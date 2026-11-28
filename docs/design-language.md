@@ -537,9 +537,9 @@ steps until it clears both fills.
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
-| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
+| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
 | moss | ready | `#76B082` | `#3B7448` | `#76B082` |
 | frost | starting and working, the work line | `#78A9C6` | `#2C6688` | `#78A9C6` |

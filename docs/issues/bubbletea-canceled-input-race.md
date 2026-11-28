@@ -11,8 +11,9 @@ or production occurrence is known.
 evidence: 2026-10-20, a temporary pty browser run under `go test -race` reported
 the race during cancellation: `tea.go:1265` closed cancelreader's signal pipe while
 `terminal_reader.go:124` and `cancelreader_bsd.go:139-141` read its descriptor.
-pins (`go.mod`): bubbletea v2.0.9, ultraviolet `f5a850f9c2b7`, cancelreader
-v0.2.2. upstream as of 2026-10-20: ultraviolet
+pins (`go.mod`): bubbletea v2.0.9, ultraviolet `6c9e17dc7a16`, cancelreader
+v0.2.2. the race was seen with ultraviolet `f5a850f9c2b7`, whose
+`terminal_reader.go` is identical. upstream as of 2026-10-20: ultraviolet
 [`0b88c25f3fff`](https://github.com/charmbracelet/ultraviolet/commit/0b88c25f3fff665a5f9dfd226ee71868f5e8d51a)
 joins its worker; bubbletea v2.1.0 still skips the reader wait on killed shutdown
 (its graceful wait times out at 500 ms); cancelreader head keeps the bsd reader.

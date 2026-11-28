@@ -68,8 +68,8 @@ Desktop:
 - Rail over SSH (`NOT_RUN`). From Ghostty, use the rail and switch on dev-server,
   close the connection and check that the run's processes and directory are gone.
 - Rail keys on a host (`NOT_RUN`). From the rail, create, close, interrupt and
-  rename a real session, and quit skid beside one. The change ran against an
-  in-process fake gateway and a stand-in stage only.
+  rename a real session, and quit skid beside one. Checked only against an
+  in-process fake gateway and a stand-in stage.
 - Rail folds, form and search in Ghostty (`NOT_RUN`). Check the 28-column
   folds and key map, the form's `—` and gold marks, the search box and the
   two-entry hint line in dark and light themes. Press `ctrl-d` with a fold

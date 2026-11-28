@@ -1264,7 +1264,7 @@ state and `fleet.json`. the browser presents facts from those observations.
   host's rows read `—`. checking holds the sign and queue place while the host
   is re-read. the hub supplies ready over an idle sign.
 - **guest**: the selected lifetime when fleet inventory still lists it but its
-  group or queue view excludes it. it keeps live facts and action admission.
+  group, queue or search view excludes it. it keeps live facts and action admission.
   the needs-input view admits top-level sessions only.
 - **captured target**: a confirmation or editor retains its exact reference,
   session name and listing host. an open details fold follows the cursor.
@@ -1579,9 +1579,11 @@ sessions`.
 
 up or down leaves the box for the list. there every key is its table shortcut
 and `/` returns to the box with its text. enter attaches the highlighted
-session from either. escape ends the search, after closing an open fold. the
+session from either. escape ends the search. with a fold open, the first
+escape closes the fold. the
 view it began in returns, and the highlight keeps its row where that view
-shows it, else returns to the row it left, as a guest if it was one, else to
+shows it, else returns to the row it left, as a guest where the view excludes
+it, else to
 the first row. an emptied box returns the same way and keeps the keys. a view
 step or a click on a group heading ends the search and keeps the highlight
 where the new view lists it. an attach, a successful creation and the keys
@@ -1607,7 +1609,7 @@ place gives the directory's last component and a slash, with `/` for root and
 colon only when that host's handle differs from the browser's. the host label
 is capped at 12 cells. a cut directory keeps its tail. an unresolved remote
 reads `remote context unknown`. stale rows keep place and drop group and agent
-facts. only `all` draws group headings. the table keeps a heading with its
+facts. only `all` and a search draw group headings. the table keeps a heading with its
 first row when both fit. an inline fold can cover the heading while it
 keeps the cursor in place.
 
@@ -1648,7 +1650,8 @@ attach and status observation retain their own routes.
 `x` previews interrupt and close with exact targets and machine names. the
 branch confirmation scrolls through its full list. `s` opens an inline
 question for the selected pane. enter or `y` confirms once against the captured
-mode and targets. escape, `n` and `q` cancel. any other key press closes the
+mode and targets. before a close preview lands, and on its report, they close
+it like any other key. escape, `n` and `q` cancel. any other key press closes the
 question or the preview unsent and is consumed, so stray typing cannot hold it
 open for a later enter. the preview's scroll keys, `ctrl-r`, the interrupt
 question's `u` and a visit's two keys keep their own effects. a paste closes
@@ -1694,7 +1697,7 @@ a directory search after 150 ms. the line under create holds the focused
 field's candidate as `‹ label ›`, reading as the field will, or a status. left
 and right move the candidate and never a field's text, tab or enter accepts it
 and advances, shift-tab returns without accepting and `ctrl-u` clears the
-field. edits, machine change, focus loss and cancellation retire
+directory, group or parent. edits, machine change, focus loss and cancellation retire
 old search replies. group suggestions use observed labels. the group editor's
 `ctrl-s` saves the typed draft.
 
@@ -1711,14 +1714,16 @@ unavailable and is refused.
 of fold text the map shows session, create and browser keys in three columns,
 then a sign legend, the open-row keys and the colour path. under 72 it is one
 column without headings: a visit's two keys, the table's in table order, the
-open-row keys, the legend and the colour path. key lines beyond the fold's
-capacity end with `… n more keys`. unavailable entries are
+open-row keys, the legend and the colour path, and its key lines beyond the
+fold's capacity end with `… n more keys`. in three columns the colour path
+and then the legend give way before the open-row keys. unavailable entries are
 quiet. an admitted table key closes the map and acts, and `ctrl-d` keeps it.
 the hint line takes
 admitted entries by rank when they fit and ends with its kept close or quit
 entries, which leave from the front when they alone do not fit. beside a visit
 the kept way out is `ctrl-] back` and `q` is in the map alone. during a search
-it is `esc cancel`. tab and
+`esc cancel` is kept last: after `q quit` in the table, in place of
+`ctrl-] back` beside a visit. tab and
 shift-tab wrap through rows that need input and carry an open fold.
 movement keys close an open fold before navigating. arrow and letter keys inside
 an editor or chooser belong to that field. escape closes a fold, returning an
@@ -1893,7 +1898,8 @@ for the palette.
   next read confirms any loss of host access.
 - `ctrl-c` is refused in flight for up to 15 s; a held `ctrl-c` then quits as soon
   as the outcome lands, possibly unread, and a restart keeps no record. After `n`,
-  `N`, `T` or `c`, a creation attaches if the stage fits. Quitting from there
+  `N`, `T` or `c`, a creation attaches if the stage fits, unless the stage has
+  the keys. Quitting from there
   takes `ctrl-]` first. The browser's keys act immediately, in the table and the
   rail, even after an unexpected end.
   Stray keys can create, interrupt or close a session or quit skid. A question
