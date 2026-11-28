@@ -1,15 +1,16 @@
 package sessionui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -96,16 +97,7 @@ func (m *model) foldRoom(f fold) string {
 	switch f.kind {
 	case foldConfirm:
 		question, effect := f.confirmationText()
-		questionLines, effectLines := wrapped(question, width), wrapped(effect, width)
-		count = len(questionLines) + len(effectLines)
-		for _, lines := range [...][]string{questionLines, effectLines} {
-			for _, part := range lines {
-				cells = max(cells, ansi.StringWidth(part))
-			}
-		}
-		for _, word := range strings.Fields(question) {
-			cells = max(cells, ansi.StringWidth(word))
-		}
+		count = len(wrapped(question, width)) + len(wrapped(effect, width))
 		action = "to confirm interruption of " + subject
 	case foldRename:
 		count, cells, action = 1, len("name  ")+8, "to rename "+subject
@@ -117,7 +109,7 @@ func (m *model) foldRoom(f fold) string {
 			count++
 		}
 	case foldTerminal:
-		count, cells, action = 5, len("directory  home (~)"), "for the terminal chooser"
+		count, cells, action = 5, len("directory  ")+8, "for the terminal chooser"
 	default:
 		panic("size predicate without an effect")
 	}
@@ -135,7 +127,7 @@ func (m *model) openKeys() []key {
 			can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
 		{keys: []string{"space", " "}, show: "space", label: "fold", keep: true,
 			act: (*model).toggleInfo},
-		{keys: []string{"esc", "q"}, show: "escape", label: "close info", act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "q"}, show: "esc", label: "close info", act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 	}
 	if row := m.selectedRow(); row != nil && row.Session.Parent != nil {
 		entries = append(entries, key{keys: []string{"p"}, show: "p", label: "make top-level", rank: 1, can: rowGuard("make top-level", false),
@@ -285,7 +277,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 				reserve = 1
 			}
 			if len(lines)+len(parts)+reserve > capacity {
-				lines = append(lines, line{{text: fmt.Sprintf("… %d more facts in a taller window", len(facts)-index), role: quietRole}})
+				lines = append(lines, line{{text: fmt.Sprintf("… %d more facts", len(facts)-index), role: quietRole}})
 				break
 			}
 			for _, part := range parts {
@@ -309,13 +301,11 @@ func (m *model) foldLines(capacity, columns int) []line {
 		} else {
 			draft = trimField(draft, (width-7)/2, editing)
 			lines = append(lines, line{{text: "group  ", role: quietRole}, {text: draft, bold: editing}})
-			preview := m.groupChoicePreview(editor.draft, &editor.selection)
-			rest := width - ansi.StringWidth(draft) - 13
-			pickerRole := quietRole
-			if editing {
-				pickerRole = goldRole
+			preview, pickerRole := m.groupCandidate(editor.draft, &editor.selection, width-ansi.StringWidth(draft)-9)
+			if !editing {
+				pickerRole = quietRole
 			}
-			lines[0] = append(lines[0], span{text: "  ‹ " + ansi.Truncate(attention.SingleLine(preview), rest, "…") + " ›", role: pickerRole})
+			lines[0] = append(lines[0], span{text: "  " + preview, role: pickerRole})
 			_, verdict, _ := m.metadataRequest(false)
 			lines = append(lines, line{{text: "save", bold: !m.busy && !editor.checking && editor.saveFocused}, {text: "  " + verdict, role: quietRole}})
 			if editor.saveFocused && capacity == 1 {
@@ -332,15 +322,15 @@ func (m *model) foldLines(capacity, columns int) []line {
 		lines = []line{
 			{{text: "new terminal", bold: true}},
 			{{text: "machine  ", role: quietRole}, {text: "‹ " + m.fold.request.Machine + " ›", role: goldRole, bold: true}},
-			{{text: "directory  ", role: quietRole}, {text: "home (~)"}},
-			{{text: "group  ", role: quietRole}, {text: fleetview.GroupHeading(m.fold.request.Group)}},
-			{{text: "parent  ", role: quietRole}, {text: "top-level"}},
+			{{text: "directory  ", role: quietRole}, {text: "~"}},
+			{{text: "group      ", role: quietRole}, {text: cmp.Or(m.fold.request.Group.String(), "—")}},
+			{{text: "parent     ", role: quietRole}, {text: "—"}},
 		}
 		if refusal := m.terminalRefusal(); refusal != "" {
 			lines = append(lines, line{{text: refusal, role: quietRole}})
 		}
 	case m.fold.kind == foldKeys:
-		lines = m.keyMap(width)
+		lines = m.keyMap(width, capacity)
 	}
 	lines = lines[:min(capacity, len(lines))]
 	for index := range lines {
@@ -384,13 +374,18 @@ func (m *model) metadataDraftDisplay() string {
 	return draft
 }
 
-func (m *model) groupChoicePreview(draft string, selection *groupSelection) string {
-	return selection.preview(m.groupChoices(draft), func(choice groupChoice) string {
-		if choice.label.IsUnassigned() {
-			return "unassigned"
-		}
-		return choice.label.String()
-	})
+// candidate draws a choice as its field will read after tab, within width: both
+// marks kept and the label's tail inside them.
+func candidate(label string, width int) string {
+	return "‹ " + trimField(cmp.Or(attention.SingleLine(label), "—"), width-4, true) + " ›"
+}
+
+// groupCandidate is the selected group as a gold candidate, or a quiet status.
+func (m *model) groupCandidate(draft string, selection *groupSelection, width int) (string, role) {
+	if choice, _, selected := selection.current(m.groupChoices(draft)); selected {
+		return candidate(choice.label.String(), width), goldRole
+	}
+	return "no choice selected", quietRole
 }
 
 func (m *model) draftLines(capacity, width int) []line {
@@ -400,78 +395,86 @@ func (m *model) draftLines(capacity, width int) []line {
 		capacity--
 	}
 	names := [...]string{"machine", "launch", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine, m.form.launch.label(), m.form.name, m.form.directory, m.form.group, m.form.parentQuery}
+	values := [...]string{m.form.machine, m.form.launch.label(), m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""
 	noteRole := quietRole
 	for field, name := range names {
-		value := values[field]
+		value := cmp.Or(attention.SingleLine(values[field]), "—")
 		focused := m.field == field
-		role := inkRole
+		label, role := fmt.Sprintf("%-9s  ", name), inkRole
 		switch field {
 		case formMachine, formLaunch:
-			if value == "" {
-				value = "choose"
-			}
+			// Focus hangs ‹ in the label's gutter and › in room the value always
+			// leaves, so focus neither moves nor cuts the value.
+			value = ansi.Truncate(value, room-2, "…")
 			if focused {
-				value, role = "‹ "+value+" ›", goldRole
+				label, value, role = fmt.Sprintf("%-9s", name), "‹ "+value+" ›", goldRole
 			}
 		case formName:
-			if value == "" {
-				value = "—"
-				if focused {
-					note = "blank: follows the terminal title"
-				}
+			if focused && m.form.name == "" {
+				note = "—: follows the title"
 			}
 		case formDirectory:
 			if focused {
 				note = m.directoryStatus()
 				if choice, _, selected := m.directorySelection.current(m.searchDirectories); selected {
-					preview := "‹ " + choice + " ›"
+					preview := candidate(choice, width)
 					if note != "" {
 						preview += "  " + note
 					}
 					note, noteRole = preview, goldRole
 				}
 			}
-			if value == "" {
-				value = "home (~)"
-			}
-		case formParent:
-			selected, _ := m.parentChoice()
-			value = selected
-			if focused {
-				value = m.form.parentQuery
-				if value == "" {
-					value = "search sessions"
-				}
-				note, noteRole = "‹ "+selected+" ›", goldRole
-			}
 		case formGroup:
 			if focused {
-				note, noteRole = m.groupChoicePreview(value, &m.groupSelection), goldRole
+				note, noteRole = m.groupCandidate(m.form.group, &m.groupSelection, width)
 			}
-			if value == "" {
-				value = "unassigned"
-			} else {
-				value = groupDraftDisplay(value)
+		case formParent:
+			// An accepted parent reads name on host, or the name alone where that
+			// does not fit; the note keeps both.
+			if id := m.form.parent; id != nil && m.form.parentQuery == "" {
+				if row := m.parentRow(*id); row == nil {
+					value = "selected parent unavailable"
+				} else {
+					value = attention.SingleLine(row.Session.Name + " on " + row.Label)
+					if ansi.StringWidth(value) > room {
+						value = ansi.Truncate(attention.SingleLine(row.Session.Name), room, "…")
+					}
+				}
+			}
+			if focused {
+				switch choice := m.parentSelection.choice; {
+				case choice == nil:
+					note = "no matching sessions"
+				case *choice == (api.SessionRef{}):
+					note, noteRole = candidate("", width), goldRole
+				default:
+					if row := m.parentRow(*choice); row == nil {
+						note = "selected parent unavailable"
+					} else {
+						note, noteRole = candidate(target(row.Session.Name, row.Label, width-4), width), goldRole
+					}
+				}
 			}
 		}
-		if focused && field >= formName && field < formCreate {
-			value = trimField(attention.SingleLine(value), width-11, true)
+		// Typed text and paths keep their tail, focused or not.
+		if field >= formName {
+			value = trimField(value, room, true)
 		}
-		lines = append(lines, line{{text: fmt.Sprintf("%-9s  ", name), role: quietRole}, {text: value, role: role, bold: focused}})
+		lines = append(lines, line{{text: label, role: quietRole}, {text: value, role: role, bold: focused}})
 	}
 	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
 	switch {
 	case m.busy:
-		note, noteRole = "operation in flight; delivery will be reported", quietRole
+		note, noteRole = inFlight, quietRole
 	case m.noticeFailure:
 		note, noteRole = m.notice, quietRole
 	case m.field == formCreate:
 		_, note, _ = m.draftRequest()
-	case m.field == formLaunch && m.fold.seeded && m.form.launch.kind == "":
-		note = m.selectedRow().Session.Name + " does not say how it was started"
+	case m.field == formLaunch && m.form.launch.kind == "":
+		note = "—: not recorded"
 	}
 	// A note may use spare space but cannot displace a field when all fit.
 	if note != "" && len(lines) != capacity {

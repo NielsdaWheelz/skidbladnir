@@ -118,6 +118,11 @@ func (m *model) afterInventory(machine string) {
 	m.rebuildFromPeers()
 	observed := fleetclient.ObservedGroups(m.peers)
 	m.groupSelection.retain(groupChoices(m.form.group, observed))
+	// A parent candidate is kept when inventory drops it, and reads unavailable.
+	// Parent text that matched nothing starts at the first session that now does.
+	if m.field == formParent && m.parentSelection.choice == nil {
+		m.startCandidate()
+	}
 	m.reconcileMetadata(machine, observed)
 }
 

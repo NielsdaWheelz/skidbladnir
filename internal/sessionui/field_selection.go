@@ -1,9 +1,6 @@
 package sessionui
 
-import (
-	"fmt"
-	"slices"
-)
+import "slices"
 
 // fieldSelection owns a highlight's identity, never the editable draft. Choice
 // values include their domain action kind, so refresh cannot change its meaning.
@@ -39,12 +36,4 @@ func (selection *fieldSelection[T]) current(choices []T) (T, int, bool) {
 	}
 	var absent T
 	return absent, -1, false
-}
-
-func (selection *fieldSelection[T]) preview(choices []T, display func(T) string) string {
-	value, index, selected := selection.current(choices)
-	if !selected {
-		return "no choice selected"
-	}
-	return fmt.Sprintf("‹ %d/%d › %s", index+1, len(choices), display(value))
 }

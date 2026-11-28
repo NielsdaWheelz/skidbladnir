@@ -537,9 +537,9 @@ steps until it clears both fills.
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
-| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
+| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
 | moss | ready | `#76B082` | `#3B7448` | `#76B082` |
 | frost | starting and working, the work line | `#78A9C6` | `#2C6688` | `#78A9C6` |
@@ -561,6 +561,9 @@ quiet `▏` while the session has them. every fold line carries gold `▌`.
 names and fold text begin in column 5. a parent puts `▸` or `▾` in column 3.
 children indent inside the name lane. one rule separates the body from the
 usage band, while shown, and the controls. hints use ink and quiet.
+the search box puts `/` in column 2 and its words in column 5: gold `/` and
+bold words while the box has the keys, quiet `/` and plain words in the list.
+its count is quiet.
 
 `▐` marks the shown row before the rail's blank last column. on the full path
 the divider is gold when the stage has the keys and quiet when the rail has
@@ -572,7 +575,9 @@ the state.
 Copy is lowercase and literal. Preserve the host's words for status and the
 shared desktop outcome words. Browser copy names the session and listing host,
 reports only what was sampled or completed, and names the refused action and
-reason. Label ellipses mean a pending confirmation before sending. Fit within
+reason. Label ellipses mean a pending confirmation before sending. An empty
+draft value reads `—` and an empty directory `~`; a key has one label at every
+width. Fit within
 78 cells or wrap whole. A narrower window wraps outcomes and cuts other
 lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline and usage readings' staleness are style-only.

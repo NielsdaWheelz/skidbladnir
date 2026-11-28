@@ -146,7 +146,7 @@ func (m *model) frame() frame {
 
 func (m *model) tableHeadings() []bool {
 	headings := make([]bool, len(m.rows))
-	if m.view.kind != viewAll || m.width < 14 {
+	if m.view.kind != viewAll && m.view.kind != viewSearch || m.width < 14 {
 		return headings
 	}
 	for index, row := range m.rows {
@@ -426,8 +426,11 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	}
 	if m.guest {
 		note := "left the queue"
-		if m.view.kind == viewGroup {
+		switch m.view.kind {
+		case viewGroup:
 			note = "left this group"
+		case viewSearch:
+			note = "no longer matches"
 		}
 		caption = append(caption, span{text: " · " + note, role: mutedRole, italic: true})
 	}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
-	"slices"
 	"sync"
 	"time"
 
@@ -75,9 +74,9 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		m.fail("session no longer listed at that pane; nothing was sent.")
 		return nil
 	}
+	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
-	m.clearDirectorySearch()
 	candidate := visit{
 		ref: ref, name: attention.SingleLine(row.Session.Name), host: attention.SingleLine(row.Label),
 	}
@@ -120,9 +119,11 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.rail.err = errors.New("the compositor reported an unrequested visit")
 		return tea.Quit
 	}
-	if returned && current != nil {
-		m.fold = fold{}
+	// A fold with a write in flight stays open for its result.
+	if returned && current != nil && !m.busy {
+		m.closeFold()
 		m.inform("")
+		m.endSearch()
 		m.selectVisit(current.ref)
 	}
 	if current == nil || state.Live {
@@ -132,7 +133,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return nil
 	}
 	m.rail.visit = nil
-	m.fold = fold{}
 	subject := current.subject()
 	switch state.End {
 	case "rail":
@@ -160,8 +160,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	return m.refresh(true)
 }
 
-const discardedRailInput = "the rail has the keys; nothing was sent."
-
 func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	if m.rail.moving {
 		return nil
@@ -175,73 +173,13 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	}
 	switch message := message.(type) {
 	case tea.KeyPressMsg:
-		if m.rail.visit != nil {
-			action = m.railKey(message.String())
-		} else {
-			action = m.onKey(message)
-		}
+		action = m.onKey(message)
 	case tea.PasteMsg:
-		if m.rail.visit != nil {
-			m.fail(discardedRailInput)
-		} else {
-			action = m.onPaste(message)
-		}
+		action = m.onPaste(message)
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
 	}
 	return tea.Batch(ended, action)
-}
-
-func (m *model) railKey(pressed string) tea.Cmd {
-	current := m.rail.visit
-	if m.notice == discardedRailInput {
-		m.inform("")
-	}
-	for _, entry := range movementKeys {
-		if slices.Contains(entry.keys, pressed) {
-			return entry.act(m)
-		}
-	}
-	switch pressed {
-	case "tab", "shift+tab":
-		direction := 1
-		if pressed == "shift+tab" {
-			direction = -1
-		}
-		if refusal := queuedGuard(direction)(m); refusal != "" {
-			m.fail(refusal)
-		} else {
-			return queuedMove(direction)(m)
-		}
-	case "enter":
-		return m.attachSelected()
-	case "ctrl+]":
-		return m.returnStageKeys(current.id)
-	case "ctrl+d":
-		err := m.rail.client.Table(current.id)
-		command := m.readRail(nil)
-		if err != nil && m.rail.visit != nil {
-			m.fail("could not detach from " + current.subject() + ".")
-		}
-		return command
-	case "?":
-		if m.fold.kind == foldKeys {
-			m.fold = fold{}
-		} else {
-			m.fold = fold{kind: foldKeys}
-		}
-	case "esc", "q":
-		if m.fold.kind == foldKeys {
-			m.fold = fold{}
-		} else {
-			m.fail(discardedRailInput)
-		}
-	case "ctrl+r":
-		return m.refreshManually()
-	default:
-		m.fail(discardedRailInput)
-	}
-	return nil
 }
 
 func (m *model) returnStageKeys(visitID string) tea.Cmd {
@@ -267,39 +205,4 @@ func (m *model) settleGround(answered bool) tea.Cmd {
 		return tea.Quit
 	}
 	return nil
-}
-
-func (m *model) railHints() line {
-	if m.rail.state.StageKeys {
-		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
-	}
-	back := appendHint(nil, key{show: "ctrl-]", label: "back"})
-	if m.fold.kind == foldKeys {
-		return appendHint(back, key{show: "escape", label: "close"})
-	}
-	return appendHint(back, key{show: "ctrl-d", label: "detach"})
-}
-
-func (m *model) railKeyMap() []line {
-	lines := []line{
-		{{text: "rail keys", bold: true}},
-		{{text: "ctrl-] back"}},
-		{{text: "enter attach"}},
-		{{text: "ctrl-d detach"}},
-	}
-	for _, entry := range movementKeys {
-		if entry.show != "" {
-			lines = append(lines, line{{text: entry.show + " " + entry.label}})
-		}
-	}
-	return append(lines,
-		line{{text: "tab next needing input"}},
-		line{{text: "shift-tab previous"}},
-		line{{text: "ctrl-r refresh"}},
-		line{{text: "escape close"}},
-		line{{text: "▌", role: goldRole}, {text: " rail has keys", role: quietRole}},
-		line{{text: "▏", role: quietRole}, {text: " session has keys", role: quietRole}},
-		line{{text: "▐ shown at right", role: quietRole}},
-		line{{text: "other keys do nothing"}},
-	)
 }

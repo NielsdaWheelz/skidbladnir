@@ -65,7 +65,7 @@ func (m *model) openMetadata(operation string) {
 
 func (m *model) metadataKeys() []key {
 	editor := m.metadata
-	entries := []key{{keys: []string{"esc"}, show: "escape", label: "open", keep: true,
+	entries := []key{{keys: []string{"esc"}, show: "esc", label: "open", keep: true,
 		act: func(m *model) tea.Cmd {
 			m.fold.kind = foldOpen
 			if !editor.checking {
@@ -117,7 +117,7 @@ func (m *model) metadataKeys() []key {
 		choices := m.groupChoices(editor.draft)
 		draft, err := editor.selection.accept(editor.draft, choices)
 		entries = append(entries, toggle, commit,
-			key{keys: []string{"tab", "enter"}, show: "enter", label: "use and continue", rank: 2,
+			key{keys: []string{"tab", "enter"}, show: "enter", label: "next", rank: 2,
 				can: func(*model) string {
 					if err != nil {
 						return group.ErrInvalid.Error()
@@ -132,7 +132,7 @@ func (m *model) metadataKeys() []key {
 			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3,
 				act: func(*model) tea.Cmd { editor.selection.cycle(choices, true); return nil }},
 			key{keys: []string{"right"}, act: func(*model) tea.Cmd { editor.selection.cycle(choices, false); return nil }},
-			key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "unassigned", rank: 5,
+			key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 5,
 				act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
 	}
 	return append(entries,

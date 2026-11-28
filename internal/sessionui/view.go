@@ -226,7 +226,32 @@ func (m *model) View() tea.View {
 	return view
 }
 
+// header draws the strip, or the search box in its place: its / over the signs
+// and its words over the names. The count gives way before the words' head.
 func (m *model) header(room int) line {
+	if m.sessionSearch.typing || m.view.kind == viewSearch {
+		slash, words := span{text: "/", role: quietRole}, span{text: attention.SingleLine(m.view.words)}
+		if m.sessionSearch.typing {
+			slash.role, words.bold = goldRole, true
+		}
+		box := line{slash, {text: "  "}}
+		room -= box.width()
+		if m.view.kind == viewSearch {
+			listed, retained := len(m.rows), 0
+			if m.guest {
+				listed--
+			}
+			for _, peer := range m.peers {
+				retained += len(peer.Sessions)
+			}
+			count := "  " + strconv.Itoa(listed) + " of " + strconv.Itoa(retained)
+			if ansi.StringWidth(words.text+count) <= room {
+				return append(box, words, span{text: count, role: quietRole})
+			}
+		}
+		words.text = trimField(words.text, room, true)
+		return append(box, words)
+	}
 	tabs, current := []tab{}, 0
 	for index, view := range m.viewOptions() {
 		t := tab{view: view}
@@ -498,6 +523,9 @@ func (m *model) emptyTable() string {
 	if partial {
 		return "no matching sessions in available inventory"
 	}
+	if m.view.kind == viewSearch {
+		return "no matching sessions"
+	}
 	return "no sessions in this view"
 }
 
@@ -528,10 +556,13 @@ func groupDraftDisplay(draft string) string {
 	return draft
 }
 
+// wrapped breaks text into lines no wider than width (a wide grapheme still
+// overflows a one-cell line). ansi.Wrap alone keeps a hyphen with a word piece
+// that already fills the line; Hardwrap breaks it.
 func wrapped(text string, width int) []string {
 	lines := strings.Split(text, "\n")
 	for index, line := range lines {
-		lines[index] = ansi.Wrap(attention.SingleLine(line), max(1, width), "")
+		lines[index] = ansi.Hardwrap(ansi.Wrap(attention.SingleLine(line), max(1, width), ""), max(1, width), false)
 	}
 	return strings.Split(strings.Join(lines, "\n"), "\n")
 }

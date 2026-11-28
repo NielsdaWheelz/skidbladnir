@@ -124,7 +124,7 @@ func (d *branchDialog) lines(capacity, width int) []line {
 		lines = append(lines, line{part})
 	}
 	if scroll {
-		lines = append(lines, line{{text: fmt.Sprintf("lines %d–%d of %d · ↑↓ scroll", at+1, at+room, len(rows)), role: quietRole}})
+		lines = append(lines, line{{text: fmt.Sprintf("%d–%d of %d · ↑↓ scroll", at+1, at+room, len(rows)), role: quietRole}})
 	}
 	return lines
 }
@@ -146,12 +146,12 @@ func (m *model) branchKeys() []key {
 		dismiss = "dismiss"
 	}
 	keys := []key{
-		{keys: []string{"esc", "n", "q"}, show: "escape", label: dismiss, keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
-		{keys: []string{"up", "k"}, show: "↑↓", label: "scroll", rank: 2, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
+		{keys: []string{"esc", "n", "q"}, show: "esc", label: dismiss, keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
+		{keys: []string{"up", "k"}, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
 		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
 	}
 	if d.plan != nil && d.report == nil {
-		keys = append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "confirm close", rank: 1,
+		keys = append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "close", rank: 1,
 			can: func(m *model) string {
 				f := m.chrome()
 				width := f.rowWidth - rowNameStart
@@ -173,6 +173,11 @@ func (m *model) branchKeys() []key {
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	m.busy = false
+	// The report lands in its dialog, so it retires only the notice of keys
+	// refused in flight; an outcome that arrived meanwhile stays.
+	if m.notice == inFlight {
+		m.inform("")
+	}
 	d := msg.dialog
 	d.report = &msg.report
 	d.offset = 0

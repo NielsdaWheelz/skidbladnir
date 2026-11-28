@@ -129,7 +129,7 @@ var commandHelp = []struct{ names, text string }{
   tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
   20–1024 columns and 5–512 rows; from 110 columns it sits beside a
   28-column list. ctrl-] moves the keys between them, and under 110 columns
-  detaches. in the list, ctrl-d detaches and an unused key does nothing.
+  detaches. the list keeps the browser's keys, and ctrl-d detaches.
   ? lists the keys.
 `},
 	{"list", `skid list [--machine HOST] [--group LABEL | --unassigned]

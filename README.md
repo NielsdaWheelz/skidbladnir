@@ -96,7 +96,7 @@ runtime replacement can instead use an explicit checkpoint-preserving
 
 2. Run `skid` to open the session browser. `n`, then `enter`, opens a terminal in
    your home directory; `ctrl-]` then `ctrl-d` detaches, and it keeps running in tmux.
-   `q` quits; `skid help browser` lists every key.
+   `q` quits; `?` in the browser lists its keys.
 
 3. To start agents too, list them as profiles in the hub's
    `${XDG_CONFIG_HOME:-~/.config}/skidbladnir/config.yaml` and run `skid apply`;
