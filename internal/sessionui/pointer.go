@@ -63,7 +63,13 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		m.navigateRow(m.rowIndex(m.tree[target.parent].row.Session.Ref.Reference))
 		m.setExpanded(target.parent, !m.expanded[target.parent])
 	case pointerChoose:
+		// As in step, a search's highlight keeps its row where the view lists it.
+		highlighted := m.selectedRef()
+		m.endSearch()
 		m.chooseView(target.view)
+		if row := m.rowIndex(highlighted); row >= 0 {
+			m.navigateRow(row)
+		}
 	}
 	return nil
 }

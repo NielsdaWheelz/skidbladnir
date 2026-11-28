@@ -3,6 +3,7 @@ package sessionui
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -17,13 +18,40 @@ const (
 	viewAll viewKind = iota
 	viewNeedsInput
 	viewGroup
+	viewSearch
 )
 
 // selectedView is one collection, not intersecting filters. Its zero value is
-// all; a group with the zero label selects unassigned sessions.
+// all; a group with the zero label selects unassigned sessions; a search lists
+// the sessions its words match.
 type selectedView struct {
 	kind  viewKind
 	label group.Label
+	words string
+}
+
+// editSearch lists the sessions the words match. An empty box returns the view
+// the search began in: the highlight keeps its row where that view shows it,
+// else goes back to the row of the search's first /, as a guest if it was one.
+func (m *model) editSearch(words string) {
+	if words != "" {
+		m.chooseView(selectedView{kind: viewSearch, words: words})
+		return
+	}
+	if m.view.kind != viewSearch {
+		return
+	}
+	highlighted := m.selectedRef()
+	m.chooseView(m.sessionSearch.from)
+	if m.rowIndex(highlighted) < 0 {
+		m.selectVisit(m.sessionSearch.row)
+	}
+}
+
+// endSearch takes the keys from the box and lands where an emptied box does.
+func (m *model) endSearch() {
+	m.sessionSearch.typing = false
+	m.editSearch("")
 }
 
 func (m *model) rebuild() {
@@ -114,21 +142,25 @@ func (m *model) viewOptions() []selectedView {
 	return options
 }
 
-// step clamps at each end of the same sequence the header renders.
+// step clamps at each end of the same sequence the header renders. A search
+// steps from the view it began in, and its highlight keeps its row where the
+// stepped view lists it.
 func (m *model) step(delta int) {
+	highlighted := m.selectedRef()
+	m.endSearch()
 	options := m.viewOptions()
 	index := slices.Index(options, m.view)
 	m.chooseView(options[min(max(0, index+delta), len(options)-1)])
+	if row := m.rowIndex(highlighted); row >= 0 {
+		m.navigateRow(row)
+	}
 }
 
 func (m *model) chooseView(view selectedView) {
 	if m.view == view {
 		return
 	}
-	var previous fleetclient.Reference
-	if row := m.selectedRow(); row != nil {
-		previous = row.Session.Ref.Reference
-	}
+	previous := m.selectedRef()
 	m.fold = fold{}
 	m.view = view
 	m.rebuild()
@@ -223,6 +255,20 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 		}
 	}
 	inView := func(node *treeNode) bool { return m.view.kind != viewGroup || m.view.label == node.row.Session.Group }
+	if m.view.kind == viewSearch {
+		words := strings.Fields(strings.ToLower(m.view.words))
+		inView = func(node *treeNode) bool {
+			row := node.row
+			// A word holds no whitespace, so none matches across two fields.
+			fields := strings.ToLower(strings.Join([]string{row.Session.Name, fleetview.GroupHeading(row.Session.Group), row.Label, m.rowCells(row)[profileColumn], row.Session.CWD}, "\n"))
+			for _, word := range words {
+				if !strings.Contains(fields, word) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	var roots []*treeNode
 	for _, node := range nodes {
 		p := node.row.Session.Parent
@@ -232,6 +278,7 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 				parent.count++
 			}
 			switch {
+			case m.view.kind == viewSearch: // flat: every match is a root without a parent's context
 			case parent == nil || !m.rowAttachable(parent.row):
 				node.context = "parent unavailable"
 			case !inView(parent):

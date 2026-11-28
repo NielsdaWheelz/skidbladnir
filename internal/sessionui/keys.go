@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -12,10 +13,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// onPaste appends to the focused text: a metadata draft or a create field.
+// onPaste appends to the focused text: the search box, a metadata draft or a
+// create field.
 func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 	if m.busy || m.fold.loss != "" {
 		return nil
+	}
+	if m.sessionSearch.typing {
+		m.editSearch(m.view.words + message.Content)
 	}
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused {
 		m.editMetadataText(m.metadata.draft + message.Content)
@@ -64,6 +69,9 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.fold.kind == foldConfirm || m.fold.kind == foldBranch {
 		m.closeFold()
 		return nil
+	}
+	if m.sessionSearch.typing && message.Text != "" {
+		m.editSearch(m.view.words + message.Text)
 	}
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
 		m.editMetadataText(m.metadata.draft + message.Text)
@@ -142,14 +150,32 @@ func (m *model) keys() []key {
 	case m.fold.kind == foldKeys:
 		entries = []key{{keys: []string{"esc", "q", "?"}, show: "esc", label: "close", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }}}
-		// A table key closes the map before it acts; a detach keeps it, as it
-		// keeps any fold.
+		// Any other table key closes the map before it acts; a detach keeps it,
+		// as it keeps any fold.
 		for _, entry := range m.tableKeys() {
-			if entry.keys[0] != "q" && entry.keys[0] != "?" {
+			if entry.keys[0] != "q" && entry.keys[0] != "?" && entry.keys[0] != "esc" {
 				act := entry.act
 				entry.rank, entry.act = 0, func(m *model) tea.Cmd { m.fold = fold{}; return act(m) }
 				entries = append(entries, entry)
 			}
+		}
+	case m.sessionSearch.typing:
+		// Leaving the box keeps a search; an empty box has none to keep.
+		entries = []key{
+			{keys: []string{"enter"}, show: "enter", label: "attach", rank: 1,
+				can: rowGuard("attach", true), act: (*model).attach},
+			{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 2,
+				act: func(m *model) tea.Cmd { m.editSearch(""); return nil }},
+			{keys: []string{"up"}, show: "↑↓", label: "move", rank: 3,
+				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
+			{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
+			{keys: []string{"backspace"}, act: func(m *model) tea.Cmd {
+				_, size := utf8.DecodeLastRuneInString(m.view.words)
+				m.editSearch(m.view.words[:len(m.view.words)-size])
+				return nil
+			}},
+			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
+				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}
 	default:
 		entries = m.tableKeys()
@@ -161,9 +187,24 @@ func (m *model) keys() []key {
 // order is the key map's.
 func (m *model) tableKeys() []key {
 	defaultIndex := m.peerIndex(m.client.DefaultMachine().Handle)
-	return []key{
+	entries := []key{
 		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
 			can: rowGuard("attach", true), act: (*model).attach},
+		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
+			can: func(m *model) string {
+				if !m.chrome().strip {
+					return "window too small for the search box."
+				}
+				return ""
+			},
+			act: func(m *model) tea.Cmd {
+				// Returning to the box keeps where the search began.
+				if m.view.kind != viewSearch {
+					m.sessionSearch.from, m.sessionSearch.row = m.view, m.selectedRef()
+				}
+				m.sessionSearch.typing = true
+				return nil
+			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			can: func(m *model) string {
 				if defaultIndex < 0 {
@@ -240,6 +281,11 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
 	}
+	if m.view.kind == viewSearch {
+		entries = append(entries, key{keys: []string{"esc"}, show: "esc", label: "cancel", group: "browser", keep: true,
+			act: func(m *model) tea.Cmd { m.endSearch(); return nil }})
+	}
+	return entries
 }
 
 // visitKeys end every key set while a session is shown beside the browser.
@@ -249,7 +295,7 @@ func (m *model) visitKeys() []key {
 		return nil
 	}
 	return []key{
-		{keys: []string{"ctrl+]"}, show: "ctrl-]", label: "back", group: "browser", keep: m.fold.kind == foldNone,
+		{keys: []string{"ctrl+]"}, show: "ctrl-]", label: "back", group: "browser", keep: m.fold.kind == foldNone && !m.sessionSearch.typing && m.view.kind != viewSearch,
 			act: func(m *model) tea.Cmd { return m.returnStageKeys(current.id) }},
 		{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "detach", group: "browser",
 			act: func(m *model) tea.Cmd {

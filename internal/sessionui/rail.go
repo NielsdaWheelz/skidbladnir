@@ -74,6 +74,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		m.fail("session no longer listed at that pane; nothing was sent.")
 		return nil
 	}
+	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
 	candidate := visit{
@@ -122,6 +123,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if returned && current != nil && !m.busy {
 		m.closeFold()
 		m.inform("")
+		m.endSearch()
 		m.selectVisit(current.ref)
 	}
 	if current == nil || state.Live {

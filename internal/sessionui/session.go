@@ -96,6 +96,13 @@ type model struct {
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ProfileUsage
 	usageNext             time.Time
+	// sessionSearch is whether the search box has the keys, and the view and row
+	// a search returns to.
+	sessionSearch struct {
+		typing bool
+		from   selectedView
+		row    fleetclient.Reference
+	}
 }
 
 // Run browses until quit, cancels its reads and joins any compositor mutation.
@@ -392,6 +399,7 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 	// to this peer's earlier inventory receipt.
 	value.Session.TerminalUsage = nil
 	value.Session.TerminalFooter = nil
+	m.endSearch()
 	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
 		m.view = selectedView{kind: viewGroup, label: value.Session.Group}
 	}
@@ -500,4 +508,11 @@ func (m *model) selectedRow() *fleetclient.Row {
 		return nil
 	}
 	return &m.rows[m.cursor]
+}
+
+func (m *model) selectedRef() fleetclient.Reference {
+	if row := m.selectedRow(); row != nil {
+		return row.Session.Ref.Reference
+	}
+	return fleetclient.Reference{}
 }
