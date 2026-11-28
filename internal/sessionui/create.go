@@ -41,7 +41,6 @@ type createDraft struct {
 	launch                          launchChoice
 	parent                          *api.SessionRef
 	parentQuery                     string
-	parentAccepted                  bool
 }
 
 type launchChoice struct {
@@ -104,7 +103,7 @@ func (m *model) openDraft(form createDraft, field int, seeded bool) tea.Cmd {
 	m.fold = fold{kind: foldDraft, seeded: seeded}
 	m.form, m.field = form, field
 	m.defaultDirectories()
-	m.groupSelection.prefill(form.group, m.groupChoices(form.group))
+	m.startCandidate()
 	m.inform("")
 	return nil
 }
@@ -161,9 +160,12 @@ func (m *model) defaultDirectories() {
 	m.searchDirectories, m.directorySelection.choice = choices, &choices[0]
 }
 
-// Keep the selected lifetime even if it disappears while the form is open.
+// The zero reference is no parent, offered while nothing is typed.
 func (m *model) parentChoices() []api.SessionRef {
 	var choices []api.SessionRef
+	if m.form.parentQuery == "" {
+		choices = append(choices, api.SessionRef{})
+	}
 	query := strings.Fields(strings.ToLower(m.form.parentQuery))
 	for _, peer := range m.peers {
 		if !peer.OK {
@@ -180,18 +182,13 @@ func (m *model) parentChoices() []api.SessionRef {
 	}
 	return choices
 }
-func (m *model) parentChoice() (string, string) {
-	if id := m.form.parent; id != nil {
-		node := m.tree[*id]
-		if node == nil || node.row.Session.Ref.SessionRef() != *id || !node.row.Available {
-			return "selected parent unavailable", "selected parent is unavailable. choose a parent or clear the field."
-		}
-		return node.row.Session.Name + " on " + node.row.Label, ""
+
+// parentRow is the available session a parent choice names, or nil.
+func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
+	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available {
+		return &node.row
 	}
-	if m.form.parentQuery != "" {
-		return "no parent selected", "choose a matching parent or clear the field."
-	}
-	return "top-level", ""
+	return nil
 }
 
 func (m *model) draftRequest() (fleetclient.Request, string, int) {
@@ -207,11 +204,14 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if err != nil {
 		return fleetclient.Request{}, machine + ": " + group.ErrInvalid.Error() + "; nothing was sent.", formGroup
 	}
-	if m.form.parent != nil && !m.form.parentAccepted {
-		return fleetclient.Request{}, "confirm the selected parent before creating.", formParent
+	if m.form.parentQuery != "" {
+		if len(m.parentChoices()) > 0 {
+			return fleetclient.Request{}, "confirm the selected parent before creating.", formParent
+		}
+		return fleetclient.Request{}, "choose a matching parent or clear the field.", formParent
 	}
-	if _, problem := m.parentChoice(); problem != "" {
-		return fleetclient.Request{}, problem, formParent
+	if m.form.parent != nil && m.parentRow(*m.form.parent) == nil {
+		return fleetclient.Request{}, "selected parent is unavailable. choose a parent or clear the field.", formParent
 	}
 	if refusal := m.hostRefusal(machine); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
@@ -234,7 +234,13 @@ func (m *model) advanceChoice() (string, string) {
 	case formDirectory:
 		return m.directoryAcceptance()
 	case formParent:
-		return m.parentChoice()
+		switch choice := m.parentSelection.choice; {
+		case choice == nil:
+			return "", "choose a matching parent or clear the field."
+		case *choice != (api.SessionRef{}) && m.parentRow(*choice) == nil:
+			return "", "selected parent is unavailable. choose a parent or clear the field."
+		}
+		return "", ""
 	case formGroup:
 		label, err := m.groupSelection.accept(m.form.group, m.groupChoices(m.form.group))
 		if err != nil {
@@ -252,7 +258,10 @@ func (m *model) advanceForm() tea.Cmd {
 		m.form.directory, _ = m.directoryAcceptance()
 		m.clearDirectorySearch()
 	case formParent:
-		m.form.parentAccepted = true
+		m.form.parent, m.form.parentQuery = nil, ""
+		if choice := *m.parentSelection.choice; choice != (api.SessionRef{}) {
+			m.form.parent = &choice
+		}
 	case formGroup:
 		m.form.group, _ = m.advanceChoice()
 	}
@@ -265,9 +274,7 @@ func (m *model) focusForm(field int) tea.Cmd {
 		m.clearDirectorySearch()
 	}
 	m.field = field
-	if field == formGroup {
-		m.groupSelection.prefill(m.form.group, m.groupChoices(m.form.group))
-	}
+	m.startCandidate()
 	if field == formDirectory && m.searchState == directorySearchIdle && len(m.searchDirectories) == 0 {
 		if _, terms, problem := parseDirectoryDraft(m.form.directory); problem == "" && len(terms) == 0 {
 			m.defaultDirectories()
@@ -276,6 +283,22 @@ func (m *model) focusForm(field int) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// A focused group or parent starts its candidate at the accepted value, so tab
+// alone changes nothing; typed parent text starts it at the first match.
+func (m *model) startCandidate() {
+	switch {
+	case m.field == formGroup:
+		m.groupSelection.prefill(m.form.group, m.groupChoices(m.form.group))
+	case m.field == formParent && m.form.parentQuery == "":
+		m.parentSelection.choice = cmp.Or(m.form.parent, &api.SessionRef{})
+	case m.field == formParent:
+		m.parentSelection.choice = nil
+		if choices := m.parentChoices(); len(choices) > 0 {
+			m.parentSelection.choice = &choices[0]
+		}
+	}
 }
 
 func cycleChoice[T comparable](choices []T, current T, direction int) T {
@@ -294,20 +317,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 	case formDirectory:
 		m.directorySelection.cycle(m.searchDirectories, direction < 0)
 	case formParent:
-		m.form.parentAccepted = false
-		choices := m.parentChoices()
-		var choice api.SessionRef
-		if m.form.parent != nil {
-			choice = *m.form.parent
-		}
-		if m.form.parentQuery == "" {
-			choices = append([]api.SessionRef{{}}, choices...)
-		}
-		choice = cycleChoice(choices, choice, direction)
-		m.form.parent = nil
-		if choice != (api.SessionRef{}) {
-			m.form.parent = &choice
-		}
+		m.parentSelection.cycle(m.parentChoices(), direction < 0)
 	case formGroup:
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
 	case formLaunch:
@@ -364,12 +374,8 @@ func (m *model) setDraftText(value string) tea.Cmd {
 		m.form.directory = value
 		return m.searchDirectory()
 	case formParent:
-		m.form.parentAccepted = false
 		m.form.parentQuery = value
-		m.form.parent = nil
-		if choices := m.parentChoices(); value != "" && len(choices) > 0 {
-			m.form.parent = &choices[0]
-		}
+		m.startCandidate()
 	case formGroup:
 		m.form.group = value
 		m.groupSelection.reset(value, m.groupChoices(value))
@@ -378,7 +384,7 @@ func (m *model) setDraftText(value string) tea.Cmd {
 }
 
 func (m *model) draftKeys() []key {
-	advance := key{keys: []string{"tab", "enter"}, show: "tab", label: "uses and continues", rank: 1,
+	advance := key{keys: []string{"tab", "enter"}, show: "tab", label: "next", rank: 1,
 		can: func(m *model) string { _, refusal := m.advanceChoice(); return refusal },
 		act: (*model).advanceForm}
 	keys := []key{advance,
@@ -389,15 +395,13 @@ func (m *model) draftKeys() []key {
 	}
 	switch m.field {
 	case formCreate:
-		keys[0].keys, keys[0].label = []string{"tab"}, "first field"
+		keys[0].keys, keys[0].rank = []string{"tab"}, 2
 		request, refusal, field := m.draftRequest()
-		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "create", rank: 2,
+		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "create", rank: 1,
 			can: func(*model) string { return refusal },
 			onRefusal: func(m *model) {
 				m.field = field
-				if field == formGroup {
-					m.groupSelection.prefill(m.form.group, m.groupChoices(m.form.group))
-				}
+				m.startCandidate()
 			},
 			act: func(m *model) tea.Cmd { return m.execute(request, request.Machine) }})
 	case formMachine, formLaunch, formDirectory, formGroup, formParent:
@@ -418,14 +422,15 @@ func (m *model) draftKeys() []key {
 		}})
 	}
 	switch m.field {
-	case formDirectory:
-		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "home", rank: 4,
-			act: func(m *model) tea.Cmd { return m.setDraftText("") }})
-	case formParent:
-		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "top-level", rank: 4, act: func(m *model) tea.Cmd { return m.setDraftText("") }})
-	case formGroup:
-		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "unassigned", rank: 4,
-			act: func(m *model) tea.Cmd { return m.setDraftText("") }})
+	case formDirectory, formGroup, formParent:
+		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 4,
+			act: func(m *model) tea.Cmd {
+				// Erased parent text leaves the accepted parent; clearing drops it.
+				if m.field == formParent {
+					m.form.parent = nil
+				}
+				return m.setDraftText("")
+			}})
 	}
 	return keys
 }
@@ -438,7 +443,7 @@ func (m *model) terminalKeys() []key {
 				return m.openDraft(createDraft{machine: r.Machine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: r.Group.String()}, formParent, false)
 			}},
 
-		{keys: []string{"enter"}, show: "enter", label: "open terminal", rank: 1, can: (*model).terminalRefusal,
+		{keys: []string{"enter"}, show: "enter", label: "create", rank: 1, can: (*model).terminalRefusal,
 			act: func(m *model) tea.Cmd {
 				request := m.fold.request
 				m.fold = fold{}

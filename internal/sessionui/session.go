@@ -70,6 +70,7 @@ type model struct {
 	form                  createDraft
 	field                 int
 	groupSelection        groupSelection
+	parentSelection       fieldSelection[api.SessionRef]
 	view                  selectedView
 	metadata              *metadataEditor
 	top                   int
