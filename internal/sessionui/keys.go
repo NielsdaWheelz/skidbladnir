@@ -56,7 +56,16 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if pressed == "ctrl+r" {
 		return m.refreshManually()
 	}
-	if m.fold.loss == "" && m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
+	if m.fold.loss != "" {
+		return nil
+	}
+	// Any other key closes a question, so stray typing cannot hold it open for a
+	// later enter or y.
+	if m.fold.kind == foldConfirm || m.fold.kind == foldBranch {
+		m.closeFold()
+		return nil
+	}
+	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
 		m.editMetadataText(m.metadata.draft + message.Text)
 	}
 	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate && message.Text != "" {
