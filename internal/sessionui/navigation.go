@@ -32,7 +32,8 @@ type selectedView struct {
 
 // editSearch lists the sessions the words match. An empty box returns the view
 // the search began in: the highlight keeps its row where that view shows it,
-// else goes back to the row of the search's first /, as a guest if it was one.
+// else goes back to the row of the search's first /, as a guest where that
+// view no longer lists it.
 func (m *model) editSearch(words string) {
 	if words != "" {
 		m.chooseView(selectedView{kind: viewSearch, words: words})

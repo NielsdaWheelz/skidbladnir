@@ -569,6 +569,8 @@ func (m *model) keyMap(width, capacity int) []line {
 		}
 		lines = append(lines, keyRow)
 	}
+	// The legend gives way before the open-row keys; the note goes first.
+	legend = legend[:min(len(legend), max(0, capacity-len(lines)-1))]
 	return slices.Concat(lines, legend, []line{{{text: strings.Join(rowKeys, "  "), role: quietRole}}, {{text: note, role: quietRole}}})
 }
 

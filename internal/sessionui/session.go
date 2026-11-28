@@ -265,11 +265,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	// Keys that left while a write was in flight close nothing: read the
 	// compositor before the write's result releases the browser.
 	case actionMsg:
-		read := m.readRail(nil)
-		command = tea.Batch(read, m.onAction(message))
+		command = tea.Batch(m.readRail(nil), m.onAction(message))
 	case branchClosedMsg:
-		read := m.readRail(nil)
-		command = tea.Batch(read, m.onBranchClosed(message))
+		command = tea.Batch(m.readRail(nil), m.onBranchClosed(message))
 	case branchPreviewMsg:
 		m.onPreview(message)
 	case searchMsg:
