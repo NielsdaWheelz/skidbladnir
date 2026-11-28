@@ -384,7 +384,7 @@ func (m *model) draftKeys() []key {
 	keys := []key{advance,
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "back", rank: 3,
 			act: func(m *model) tea.Cmd { return m.focusForm((m.field + formCreate) % (formCreate + 1)) }},
-		{keys: []string{"esc"}, show: "escape", label: "cancel", keep: true,
+		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; m.clearDirectorySearch(); return nil }},
 	}
 	switch m.field {
@@ -449,7 +449,7 @@ func (m *model) terminalKeys() []key {
 			act: func(m *model) tea.Cmd { m.chooseTerminalHost(-1); return nil }},
 		{keys: []string{"right"},
 			act: func(m *model) tea.Cmd { m.chooseTerminalHost(1); return nil }},
-		{keys: []string{"esc", "q"}, show: "escape", label: "cancel", keep: true,
+		{keys: []string{"esc", "q"}, show: "esc", label: "cancel", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 	}
 }

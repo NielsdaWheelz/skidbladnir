@@ -146,7 +146,7 @@ func (m *model) branchKeys() []key {
 		dismiss = "dismiss"
 	}
 	keys := []key{
-		{keys: []string{"esc", "n", "q"}, show: "escape", label: dismiss, keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "n", "q"}, show: "esc", label: dismiss, keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
 		{keys: []string{"up", "k"}, show: "↑↓", label: "scroll", rank: 2, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
 		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
 	}

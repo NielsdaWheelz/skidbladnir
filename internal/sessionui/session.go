@@ -254,12 +254,16 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.acceptContext(message)
 	case notificationMsg:
 		command = m.acceptNotifications(message)
+	// Keys that left while a write was in flight close nothing: read the
+	// compositor before the write's result releases the browser.
 	case actionMsg:
-		command = m.onAction(message)
+		read := m.readRail(nil)
+		command = tea.Batch(read, m.onAction(message))
+	case branchClosedMsg:
+		read := m.readRail(nil)
+		command = tea.Batch(read, m.onBranchClosed(message))
 	case branchPreviewMsg:
 		m.onPreview(message)
-	case branchClosedMsg:
-		command = m.onBranchClosed(message)
 	case searchMsg:
 		command = m.onSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
@@ -335,6 +339,7 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	switch operation {
 	case "start", "shell":
 		m.fold = fold{}
+		m.clearDirectorySearch()
 		value := result.Value.(fleetclient.ObservedSession)
 		if actual >= 0 {
 			visit := m.adoptCreated(actual, value)
@@ -344,7 +349,6 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 			}
 			return refresh
 		}
-		m.clearDirectorySearch()
 		m.inform("terminal created on " + value.Label + ".")
 	case "group", "rename":
 		m.completeMetadata(message.subject, nil)
@@ -380,7 +384,8 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 	m.fail(text)
 }
 
-// adoptCreated reveals and selects the new session before attempting to attach.
+// adoptCreated reveals and selects the new session, then attaches it unless the
+// session shown has the keys.
 func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
 	// Creation is a separate sample. Do not attach its observation metadata
 	// to this peer's earlier inventory receipt.
@@ -411,12 +416,15 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 	if row := m.rowIndex(created); row >= 0 {
 		m.selectRow(row)
 	}
-	after := m.readRail(nil)
+	// Update read the compositor just before this result; a failed read is quitting.
 	if m.rail.err != nil {
-		return after
+		return nil
+	}
+	if m.rail.state.StageKeys {
+		m.inform(value.Session.Name + " created on " + value.Label + ".")
+		return nil
 	}
 	if !m.stageFits() {
-		m.clearDirectorySearch()
 		m.fail("terminal created on " + value.Label + "; " + attachSize + ".")
 		return nil
 	}

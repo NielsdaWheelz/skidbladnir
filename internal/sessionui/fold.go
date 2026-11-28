@@ -103,9 +103,6 @@ func (m *model) foldRoom(f fold) string {
 				cells = max(cells, ansi.StringWidth(part))
 			}
 		}
-		for _, word := range strings.Fields(question) {
-			cells = max(cells, ansi.StringWidth(word))
-		}
 		action = "to confirm interruption of " + subject
 	case foldRename:
 		count, cells, action = 1, len("name  ")+8, "to rename "+subject
@@ -135,7 +132,7 @@ func (m *model) openKeys() []key {
 			can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
 		{keys: []string{"space", " "}, show: "space", label: "fold", keep: true,
 			act: (*model).toggleInfo},
-		{keys: []string{"esc", "q"}, show: "escape", label: "close info", act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "q"}, show: "esc", label: "close info", act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 	}
 	if row := m.selectedRow(); row != nil && row.Session.Parent != nil {
 		entries = append(entries, key{keys: []string{"p"}, show: "p", label: "make top-level", rank: 1, can: rowGuard("make top-level", false),
@@ -285,7 +282,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 				reserve = 1
 			}
 			if len(lines)+len(parts)+reserve > capacity {
-				lines = append(lines, line{{text: fmt.Sprintf("… %d more facts in a taller window", len(facts)-index), role: quietRole}})
+				lines = append(lines, line{{text: fmt.Sprintf("… %d more facts", len(facts)-index), role: quietRole}})
 				break
 			}
 			for _, part := range parts {
@@ -340,7 +337,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 			lines = append(lines, line{{text: refusal, role: quietRole}})
 		}
 	case m.fold.kind == foldKeys:
-		lines = m.keyMap(width)
+		lines = m.keyMap(width, capacity)
 	}
 	lines = lines[:min(capacity, len(lines))]
 	for index := range lines {

@@ -65,7 +65,7 @@ func (m *model) openMetadata(operation string) {
 
 func (m *model) metadataKeys() []key {
 	editor := m.metadata
-	entries := []key{{keys: []string{"esc"}, show: "escape", label: "open", keep: true,
+	entries := []key{{keys: []string{"esc"}, show: "esc", label: "open", keep: true,
 		act: func(m *model) tea.Cmd {
 			m.fold.kind = foldOpen
 			if !editor.checking {

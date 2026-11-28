@@ -54,7 +54,11 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	switch target.kind {
 	case pointerAttach:
 		m.navigateRow(m.rowIndex(target.ref))
-		return m.attach(target.ref)
+		if refusal := rowGuard("attach", true)(m); refusal != "" {
+			m.fail(refusal)
+			return nil
+		}
+		return m.attach()
 	case pointerDisclose:
 		m.navigateRow(m.rowIndex(m.tree[target.parent].row.Session.Ref.Reference))
 		m.setExpanded(target.parent, !m.expanded[target.parent])
