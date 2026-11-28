@@ -51,7 +51,8 @@ terminal beside an existing session; create quiet child sessions under an exact
 parent on any enrolled machine, browse their tree, and promote a child; attach the same tmux client view the laptop
 sees; type, paste and dictate through Gboard; select and copy terminal text on the
 phone; detach without stopping anything; keep the browser's list beside an
-attached terminal; navigate the desktop browser with two-axis scrolling and
+attached terminal and act on any session from it; find a session in the desktop
+browser by typing; navigate the desktop browser with two-axis scrolling and
 clicks on session names, disclosures and views; interrupt or close an exact,
 confirmed session or a confirmed whole branch; read, write and wait on terminals
 from the CLI; exchange addressed
@@ -1321,12 +1322,15 @@ state and `fleet.json`. the browser presents facts from those observations.
    attaching. from needs input or a non-matching group, adoption selects the new
    session's group. failed or unknown creation preserves view and selection, and
    a later attach to a created row does not repeat creation. a closing browser
-   does not enter a session it created.
-10. return and selection. a visit's end keeps the view and cursor and names the
-    session and listing host with its outcome. when the stage gains the keys the
-    cursor selects the shown lifetime, as a guest when the view excludes it and
-    inventory still lists it. if the shown lifetime is ineligible as a guest,
-    the cursor stays. every drawn row has a retained lifetime.
+   does not enter a session it created. a creation that returns while the stage
+   has the keys selects and reports the new row and leaves the visit as it is.
+10. return and selection. a visit's end keeps the view, cursor and open fold and
+    names the session and listing host with its outcome. when the stage gains
+    the keys an open fold closes as its escape would and the cursor selects the
+    shown lifetime, as a guest when the view excludes it and inventory still
+    lists it. if the shown lifetime is ineligible as a guest, the cursor stays.
+    while a write is in flight the fold and cursor stay and the result lands in
+    its fold. every drawn row has a retained lifetime.
     a close receipt with `terminal: closed` removes that lifetime immediately,
     independent of the interrupt result. a successful inventory replaces its
     peer's rows. a roster removal drops the peer's rows. a rebuild follows a
@@ -1347,8 +1351,9 @@ state and `fleet.json`. the browser presents facts from those observations.
     reference for life.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
-    compositor. Beyond a return's read, the rail sends only what the table would
-    send. Before exiting, terminalclient joins both readers and restores the TTY,
+    compositor before each input and each write's result. Its keys are the
+    table's, so beyond a return's read it sends only what the table would send.
+    Before exiting, terminalclient joins both readers and restores the TTY,
     resetting remote presentation modes and restoring cooked mode.
 13. Quota is evidence only: usage never supplies readiness, attention, admission
     or control.
@@ -1377,7 +1382,6 @@ state and `fleet.json`. the browser presents facts from those observations.
   selection stays available through the terminal's mouse reporting override.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
-- Pointer navigation leaves sidebar Space behavior to the drawer work.
 
 ### Desktop interfaces
 
@@ -1478,7 +1482,8 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
 
 ### Views and the needs-input queue
 
-Shared with the phone. Views are exclusive, never intersecting filters, in this
+Shared with the phone, except the desktop's [search](#browser). Views are
+exclusive, never intersecting filters, in this
 order: `needs input`, `all`, the observed named groups in `group.Compare` order,
 then unassigned. A selected group stays while empty; a label appearing or
 vanishing moves tabs, never the view. Built-in views and same-named groups remain
@@ -1536,11 +1541,15 @@ fold, refresh and quit keep their ordinary key rules at every size.
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
 divider. either side holds the keys. under 110 the visit fills the window and
 `ctrl-]` ends it, as does narrowing under 110 while the rail has the keys.
-in the rail up/down and `j`/`k` move between rows. left/right and `h`/`l` step
-between views. `tab` and `shift-tab` move among rows needing input. `enter`
-gives the shown row the keys or visits another. `ctrl-]` returns the keys,
-`ctrl-d` detaches and `?` and `ctrl-r` work. session management stays in the
-full table. unused keys and paste are discarded with a notice.
+the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
+map and size refusals. while a visit exists every key set, a disabled fold's
+included, ends with `ctrl-]`, which returns the keys to the stage, and
+`ctrl-d`, which ends the visit. `enter` on the shown row returns the keys and
+on another row attaches. `q` and `ctrl-c` quit skid, and the session keeps
+running on its host. when the keys go to the stage an open fold closes as its
+escape would, unless a write is in flight. a visit's end keeps the fold, so
+`ctrl-d` gives it the full width. while the stage has the keys the hint line
+reads `ctrl-] browse`.
 a click gives keys to a live pane. wheel and drag reach the active program
 when it asked for mouse input.
 
@@ -1551,6 +1560,33 @@ then only that sign and the current view remain, with at least three cells for
 the current label. the sign alone is the smallest strip. left and right clamp.
 a view change keeps a lifetime present in the new view, otherwise selects its
 first row.
+
+**search.** `/` opens a box in the strip's place, in the table and the rail.
+it is a table key, also admitted from the key map, and refused where the strip
+is not drawn. typed characters and pastes are its text, `q` and `/` included.
+backspace deletes one character and `ctrl-u` empties the box. from the first
+character the body is a view of its own, outside the strip's order: every
+retained session on every machine for which each typed word, ignoring case,
+is inside its name, its group heading, its listing machine's label, its
+profile cell or its working directory. status does not match. rows are flat
+in `all`'s order under their own group's headings, and a child carries no
+parent context. the box shows `/`, the words and `m of n`, listed of retained.
+the count gives way before the words' head. results follow inventory. a
+highlighted row that stops matching stays as a guest, uncounted, with `no
+longer matches` in its caption. an edit keeps the highlight on its row while
+it matches, else moves it to the first match. no match reads `no matching
+sessions`.
+
+up or down leaves the box for the list. there every key is its table shortcut
+and `/` returns to the box with its text. enter attaches the highlighted
+session from either. escape ends the search, after closing an open fold. the
+view it began in returns, and the highlight keeps its row where that view
+shows it, else returns to the row it left, as a guest if it was one, else to
+the first row. an emptied box returns the same way and keeps the keys. a view
+step or a click on a group heading ends the search and keeps the highlight
+where the new view lists it. an attach, a successful creation and the keys
+going to the stage end it. a visit's end keeps it. a search has no group, so
+`N` and `n` seed none.
 
 **table.** from two columns the cursor's lip occupies the first cell and
 every status sign the second. at one column the sign fills the cell. names
@@ -1612,7 +1648,11 @@ attach and status observation retain their own routes.
 `x` previews interrupt and close with exact targets and machine names. the
 branch confirmation scrolls through its full list. `s` opens an inline
 question for the selected pane. enter or `y` confirms once against the captured
-mode and targets. escape, `n` and `q` cancel.
+mode and targets. escape, `n` and `q` cancel. any other key press closes the
+question or the preview unsent and is consumed, so stray typing cannot hold it
+open for a later enter. the preview's scroll keys, `ctrl-r`, the interrupt
+question's `u` and a visit's two keys keep their own effects. a paste closes
+nothing.
 sending or canceling returns to the table. `r` and `g` open inline editors
 from an open row. a write's draft and uncertainty survive until a
 fresh read settles them. pending reconciliation blocks another edit. matching
@@ -1628,8 +1668,8 @@ question says `nothing sent`. an editor keeps its frozen draft. a sent edit's
 reply reports against its captured subject and ends checking if the subject is
 gone. the disabled fold takes precedence in a one-line body. with room,
 the successor or empty state also draws. escape dismisses the fold. while
-idle, `ctrl-c` quits and `ctrl-r` refreshes. every other key and paste belongs
-to the disabled fold and has no effect. reappearance cannot rearm it. a seeded creation draft
+idle, `ctrl-c` quits, `ctrl-r` refreshes and a visit's `ctrl-]` and `ctrl-d`
+work. every other key and paste belongs to the disabled fold and has no effect. reappearance cannot rearm it. a seeded creation draft
 becomes standalone and keeps its fields, focus and any valid search.
 
 `n` opens the terminal chooser at the configured default. it cycles every
@@ -1645,22 +1685,40 @@ draft with a known launch opens on create.
 drafts keep machine, launch, name, directory, group, parent and create in focus
 order. parent starts blank, including for seeded drafts, and searches exact
 sessions across the fleet by name or machine.
+an empty name, group, parent, machine or launch reads `—` and an empty
+directory `~`, in the draft and the terminal chooser.
 blank name follows the terminal title. the directory chooser first offers the
 draft value, home, and up to four directories from that machine's sessions by
 frequency. typed absolute paths and home paths are literal. other text starts
-a directory search after 150 ms. left and right preview values, tab or enter
-accepts and advances, shift-tab returns without accepting and `ctrl-u` clears
-to home or unassigned. edits, machine change, focus loss and cancellation retire
+a directory search after 150 ms. the line under create holds the focused
+field's candidate as `‹ label ›`, reading as the field will, or a status. left
+and right move the candidate and never a field's text, tab or enter accepts it
+and advances, shift-tab returns without accepting and `ctrl-u` clears the
+field. edits, machine change, focus loss and cancellation retire
 old search replies. group suggestions use observed labels. the group editor's
-`ctrl-s` saves the typed draft. a focused text field shows the tail of what
-was typed.
+`ctrl-s` saves the typed draft.
 
-**keys.** the same entries drive dispatch, hints and the `?` map. the map shows
-session, create and browser keys, `ctrl-]`, open-row keys and a sign
-legend. it names the colour path when there is room. unavailable entries are
-quiet. an admitted listed key closes the map and acts. the hint line takes
+a focused field shows the text it showed unfocused, cut the same way. typed
+text and paths keep their tail. machine and launch hang gold `‹ ›` beside the
+value. the parent's candidate starts at the accepted parent, so tab alone
+changes nothing, or at the first match of typed text. typed parent text shows
+until tab accepts a candidate or `ctrl-u` clears it, and create refuses while
+it is pending. erasing it restores the accepted parent and `ctrl-u` drops
+that parent. a candidate or accepted parent that inventory drops reads
+unavailable and is refused.
+
+**keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
+of fold text the map shows session, create and browser keys in three columns,
+then a sign legend, the open-row keys and the colour path. under 72 it is one
+column without headings: a visit's two keys, the table's in table order, the
+open-row keys, the legend and the colour path. key lines beyond the fold's
+capacity end with `… n more keys`. unavailable entries are
+quiet. an admitted table key closes the map and acts, and `ctrl-d` keeps it.
+the hint line takes
 admitted entries by rank when they fit and ends with its kept close or quit
-entries, which leave from the front when they alone do not fit. tab and
+entries, which leave from the front when they alone do not fit. beside a visit
+the kept way out is `ctrl-] back` and `q` is in the map alone. during a search
+it is `esc cancel`. tab and
 shift-tab wrap through rows that need input and carry an open fold.
 movement keys close an open fold before navigating. arrow and letter keys inside
 an editor or chooser belong to that field. escape closes a fold, returning an
@@ -1670,7 +1728,8 @@ table, in an open row and in a confirm. it waits for the terminal's colours. sho
 with Claude or 71 without, and room for three band lines. hiding it needs
 no room. the band starts hidden in each run and only `u` changes it.
 `ctrl-r` refreshes inventory and usage in every fold. `ctrl-c` quits from any fold. a write in flight refuses every key until
-its result lands. see `?` for the
+its result lands, `ctrl-]` and `ctrl-d` included. a click on the stage still
+moves the keys. see `?` for the
 remaining keys and the [design language](design-language.md#17-terminal-browser)
 for the palette.
 
@@ -1813,10 +1872,20 @@ for the palette.
   remote host. Replacing the terminal service's tmux path requires a drain or a
   checkpoint-preserving restart. The terminal's mouse selection spans the rail.
   A browser open across an update starts later visits with the new release.
-- The browser accepts a literal `ctrl-]` in a paste. `escape` and `ctrl-c` stay
-  in the rail when it has the keys. A stray movement key then `enter` can switch
+- The browser accepts a literal `ctrl-]` in a paste. `escape`, `q` and `ctrl-c`
+  stay in the rail when it has the keys, and the last two quit skid. A stray
+  movement key then `enter` can switch
   the session and send subsequent typing there. A view excluding the shown row
   omits its mark.
+- A search covers every session and cannot be combined with a group's view.
+  A session renamed by its pane title can leave the results while they are
+  read, unless highlighted. Opening a session ends the search. The words are
+  not kept across runs. A box hidden by a resize keeps the keys, as any fold
+  does. Search and the draft's parent field match by different rules.
+- The rail has the table's keys and no guard of its own. A click or `ctrl-]`
+  to the stage discards a half-typed draft or rename. At 28 columns a draft
+  value has 12 cells, the hint line holds two entries, `u` is refused and the
+  interrupt question breaks a long name inside a word.
   The rail discards keys it handles while a switch is pending. In the stage,
   keys wait for the new visit and `ctrl-c` can end it before readiness.
 - A detach, session exit, and the gateway's PTY, resize and presence errors
@@ -1824,9 +1893,11 @@ for the palette.
   next read confirms any loss of host access.
 - `ctrl-c` is refused in flight for up to 15 s; a held `ctrl-c` then quits as soon
   as the outcome lands, possibly unread, and a restart keeps no record. After `n`,
-  `N`, `T` or `c`, a creation attaches if the stage fits. Detach before
-  quitting. The table's keys act immediately, even after an unexpected end.
-  Stray keys can create, interrupt or close a session or quit skid.
+  `N`, `T` or `c`, a creation attaches if the stage fits. Quitting from there
+  takes `ctrl-]` first. The browser's keys act immediately, in the table and the
+  rail, even after an unexpected end.
+  Stray keys can create, interrupt or close a session or quit skid. A question
+  closes on a stray key, so only a delayed answer is prevented.
 - Duplicate suppression lasts only while an action is in flight; a later `n`
   creates another terminal. There is no exactly-once creation or remote
   cancellation.
@@ -1843,7 +1914,8 @@ for the palette.
 - an external close waits for a successful read.
   a guest keeps context after leaving a filter. reorder can move the cursor with the selected lifetime or its old successor.
 - a foot fold can cover the cursor. short windows clip facts, field notes and
-  key maps. unfocused draft values may look cut and are sent whole. a narrow
+  key maps. draft values may look cut and are sent whole. a candidate moved
+  under typed parent text restarts at the first match when focus returns. a narrow
   window needs more height to show a whole question within its cap. for a
   26-cell name, closing takes 23 lines at 40 columns or 13 at 80. a refusal can
   scroll the table and its explanation can be cut, disappearing at one line.
@@ -1928,7 +2000,10 @@ for the palette.
 
 ### Desktop rationale
 
-- One table with one cursor forms the rail at its narrower width. The strip
+- One table with one cursor forms the rail at its narrower width, with one key
+  set: a second set for the rail would be a second browser to learn and to keep
+  in step. Search is one more view, so the collection stays one and the
+  cursor, guest and inventory rules are the views' own. The strip
   gives left and right a visible referent and names views. Digits or Tab cycling would name different
   views on different days, since tabs come from observed labels.
 - tmux composes the rail and stage with the terminal's own input and rendering.
@@ -1962,8 +2037,10 @@ for the palette.
   Their common scale lets Fable's end read against the stem.
 - Escape never quits because Codex and Claude train a reflexive escape, often
   right after `ctrl-] d`.
-- Styles are plain `x/ansi` values: lipgloss 2 would pull an ultraviolet revision
-  that Bubble Tea 2.0.9 was not released with.
+- Styles are plain `x/ansi` values: lipgloss 2 would pull its own ultraviolet
+  revision. ultraviolet already runs ahead of the one Bubble Tea 2.0.9 was
+  released with, for one fix: the renderer resizes its screen model before
+  diffing, so a rail widened to the table is repainted from what was drawn.
 
 ## 12. Notifications
 

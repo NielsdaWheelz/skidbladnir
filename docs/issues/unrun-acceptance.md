@@ -67,6 +67,13 @@ Desktop:
   and check both clients' sizes before and after typing on the phone.
 - Rail over SSH (`NOT_RUN`). From Ghostty, use the rail and switch on dev-server,
   close the connection and check that the run's processes and directory are gone.
+- Rail keys on a host (`NOT_RUN`). From the rail, create, close, interrupt and
+  rename a real session, and quit skid beside one. The change ran against an
+  in-process fake gateway and a stand-in stage only.
+- Rail folds, form and search in Ghostty (`NOT_RUN`). Check the 28-column
+  folds and key map, the form's `—` and gold marks, the search box and the
+  two-entry hint line in dark and light themes. Press `ctrl-d` with a fold
+  open and check the widened table for stale cells.
 - Pending ready (`NOT_RUN`). Enter a row whose ready is pending. Verify that
   its first output acknowledges it on every device and the sign follows.
 - v0.11.0: pending ready restored after a failed host recovers (terminal-observation-stale-live).
