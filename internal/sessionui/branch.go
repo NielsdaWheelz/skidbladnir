@@ -173,6 +173,11 @@ func (m *model) branchKeys() []key {
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
 	m.busy = false
+	// The report lands in its dialog, so it retires only the notice of keys
+	// refused in flight; an outcome that arrived meanwhile stays.
+	if m.notice == inFlight {
+		m.inform("")
+	}
 	d := msg.dialog
 	d.report = &msg.report
 	d.offset = 0

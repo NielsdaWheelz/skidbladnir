@@ -556,10 +556,13 @@ func groupDraftDisplay(draft string) string {
 	return draft
 }
 
+// wrapped breaks text into lines no wider than width (a wide grapheme still
+// overflows a one-cell line). ansi.Wrap alone keeps a hyphen with a word piece
+// that already fills the line; Hardwrap breaks it.
 func wrapped(text string, width int) []string {
 	lines := strings.Split(text, "\n")
 	for index, line := range lines {
-		lines[index] = ansi.Wrap(attention.SingleLine(line), max(1, width), "")
+		lines[index] = ansi.Hardwrap(ansi.Wrap(attention.SingleLine(line), max(1, width), ""), max(1, width), false)
 	}
 	return strings.Split(strings.Join(lines, "\n"), "\n")
 }

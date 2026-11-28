@@ -97,13 +97,7 @@ func (m *model) foldRoom(f fold) string {
 	switch f.kind {
 	case foldConfirm:
 		question, effect := f.confirmationText()
-		questionLines, effectLines := wrapped(question, width), wrapped(effect, width)
-		count = len(questionLines) + len(effectLines)
-		for _, lines := range [...][]string{questionLines, effectLines} {
-			for _, part := range lines {
-				cells = max(cells, ansi.StringWidth(part))
-			}
-		}
+		count = len(wrapped(question, width)) + len(wrapped(effect, width))
 		action = "to confirm interruption of " + subject
 	case foldRename:
 		count, cells, action = 1, len("name  ")+8, "to rename "+subject
@@ -474,7 +468,7 @@ func (m *model) draftLines(capacity, width int) []line {
 	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
 	switch {
 	case m.busy:
-		note, noteRole = "operation in flight; delivery will be reported", quietRole
+		note, noteRole = inFlight, quietRole
 	case m.noticeFailure:
 		note, noteRole = m.notice, quietRole
 	case m.field == formCreate:

@@ -31,6 +31,9 @@ func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 	return nil
 }
 
+// inFlight is the notice for a key refused while a write is in flight.
+const inFlight = "operation in flight; delivery will be reported"
+
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	pressed := message.String()
@@ -38,7 +41,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.inform("")
 	}
 	if m.busy {
-		m.inform("operation in flight; delivery will be reported")
+		m.inform(inFlight)
 		return nil
 	}
 	if pressed == "ctrl+c" {
