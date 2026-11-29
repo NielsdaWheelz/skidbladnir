@@ -32,13 +32,14 @@ and trust each other's outputs:
   the consumer does not know, fails the decode of that response.
 - Go declares each gateway JSON document once, for the gateway and Go clients alike:
   `internal/api` holds the inventory, session, terminal, profile-usage and error
-  documents and the vocabulary they carry; pressure, workdir, notification and
-  WebSocket documents stay with their producers. Go clients share those types with the
-  gateway and decode same-release documents with plain `encoding/json`: a missing key
-  is its zero value, not a failed decode. An unknown value of an enum a Go client
-  branches on or republishes (status, name mode, recovery, provider, write and close
-  outcomes, read state) fails the decode; one it only prints (read source and scope,
-  write method, transport) passes through. An unknown error code is still the
+  documents and the vocabulary they carry; pressure, workdir, checkout, notification
+  and WebSocket documents stay with their producers. Go clients share those types
+  with the gateway and decode same-release documents with plain `encoding/json`: a
+  missing key is its zero value, not a failed decode. An unknown value of an enum a
+  Go client branches on or republishes (status, name mode, recovery, provider, write
+  and close outcomes, read state, checkout file code) fails the decode; one it only
+  prints (read source and scope, write method, transport) passes through. An unknown
+  error code is still the
   gateway's answer: the failure keeps the code and the body's dispatch, else the
   call's default (`not_sent` for a read, `unknown` for a sent write); an empty code or
   an unknown dispatch fails the decode.

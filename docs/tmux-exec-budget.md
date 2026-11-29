@@ -23,7 +23,9 @@ keeps terminal scheduling responsive. dev-server's `docs/macbook-capacity-plan.m
 - One pane's refusal or failure never fails another pane's observation or the
   inventory.
 - Budgets and cadence: 5 s inventory, one shared 2 s enrichment deadline, 5 s
-  callers. No new daemon, connection, route or polling loop.
+  callers. No new daemon, connection, route or polling loop, beyond the checkout
+  route (`POST /v1/sessions/{tmuxId}/checkout`) and the browser's re-read of it
+  while a right sidebar is drawn ([retained loops](#retained-loops)).
 
 ## Two execs per list
 
@@ -169,6 +171,10 @@ owner-approved.
 - recovery checkpoint: every 30 s, five steady execs: two server inspections,
   inventory and two workspace captures. the final capture fences graph/process/
   settings changes during provider discovery outside the gate; retain it.
+- Checkout: while a right sidebar is drawn, at most one read a minute plus its
+  triggers. Each resolves its target (one session read and one server
+  inspection), lists the inventory once in a repository and runs at most twelve
+  git processes.
 - WebSocket pings, pressure sampling and process inspection spawn nothing.
 
 ## Priority (macbook-capacity d7)
