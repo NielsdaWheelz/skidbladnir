@@ -37,13 +37,20 @@ func slotDigest(slot api.ParentSlot) string {
 
 // Called at startup before any request can acquire a grant.
 func (s *Service) initializeParentJournal() error {
-	if s.doc.Authority != nil && s.doc.Authority.ParentSlot != nil {
-		return nil
-	}
 	fleetID := s.doc.Fleet.State.FleetID
 	path := filepath.Join(s.options.Directory, "parent-edit.json")
 	data, err := privatefile.Read(path, maximumRequestBytes)
 	var witness parentJournal
+	if s.doc.Authority != nil && s.doc.Authority.ParentSlot != nil {
+		// Same-hub recovery changes the membership identity in fleet.json.
+		// It transfers the exact slot; only that equality allows rebinding.
+		if err == nil && json.Unmarshal(data, &witness) == nil && witness.FleetID != fleetID &&
+			slotDigest(witness.Slot) == slotDigest(*s.doc.Authority.ParentSlot) {
+			witness.FleetID = fleetID
+			return s.writeParentJournal(witness)
+		}
+		return nil
+	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		witness.FleetID = fleetID
