@@ -1044,12 +1044,19 @@ selected evidence. history mode uses a completed provider cutoff and can see
 the rest of that turn. the passage retains the source profile and directory
 for confirmation after the original session closes. the source attests the
 selection and the child checks its own history and effective settings. its
-tools see the live checkout. the client establishes
-branch membership before sending a question. the home retains sealed results
-from the execution host. deletion waits for verification at home, acknowledgement
-at the execution host and settlement of the supervisor admission. stopping names
-the active root. folding an answer
-returns the reader to the passage while its worker remains discoverable.
+tools see the live checkout. the claude worker indexes row addresses from the
+native journal in memory. paging reads the requested rows. a historical child
+opens the source journal once to locate and verify its selected occurrences
+before asking the provider to fork. later native replacement metadata can
+affect how retained tool results appear in that fork.
+
+the client establishes branch membership before sending a question. if the
+bound child's target makes the encoded input too large, the home records
+the refusal. the child stays supervised and can receive a shorter question.
+the home retains sealed results from the execution host. deletion waits for
+verification at home, acknowledgement at the execution host and settlement of
+the supervisor admission. stopping names the active root. folding an answer
+returns to the passage and leaves the child available in the terminal list.
 
 ## 8. Workspace recovery
 
