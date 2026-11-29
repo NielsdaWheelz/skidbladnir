@@ -179,7 +179,6 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
             work.message?.let { Text(it, Modifier.padding(horizontal = 12.dp), color = Gold) }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val wide = maxWidth >= 720.dp
-                val viewportHeight = constraints.maxHeight
                 val scroll = rememberScrollState()
                 when (work.view) {
                     ReviewView.Fold -> ReviewFold(work, machines, live, act)
@@ -199,7 +198,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                             }
                         } else Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp)) {
                             if (work.view == ReviewView.Reading) {
-                                ReviewReader(work, machines, live, viewportHeight, act)
+                                ReviewReader(work, machines, live, scroll, act)
                             } else {
                                 CaptureWindow(work, imeUp)
                                 panel()
@@ -242,7 +241,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     "${target.session.tmuxName} on ${machines.find { it.machine.handle == target.machineHandle }?.machine?.label?.text ?: target.machineHandle.encoded}"
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun ReviewReader(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, viewportHeight: Int, act: ReviewAction) {
+@Composable private fun ReviewReader(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, scroll: ScrollState, act: ReviewAction) {
     PickSession("Source", w.source, machines, live, !w.busy) { next ->
         act { w.source = next; w.pages = emptyList(); w.files = emptyList(); w.snapshot = null; w.readPage("terminal") }
     }
@@ -304,7 +303,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
                     val first = result.getLineForOffset(selection.min)
                     val top = result.getLineTop(first)
                     val end = result.getLineBottom(result.getLineForOffset(selection.max - 1))
-                    val bottom = if (end - top <= viewportHeight) end else result.getLineBottom(first)
+                    val bottom = if (end - top <= scroll.viewportSize) end else result.getLineBottom(first)
                     reveal.bringIntoView(Rect(0f, top, result.size.width.toFloat(), bottom))
                 }
             } }) { Text("Next match") }
