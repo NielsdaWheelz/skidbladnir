@@ -197,7 +197,13 @@ internal class Branches(private val machines: Machines) {
             throw lost
         }
         val current = node.resolve(parent)
-        for (edge in node.children.filter { it.revision == revision && (it.child == child || it.child in previous) }) {
+        val childLifetimes = setOf(child) + previous
+        val listed = node.children.filter { it.revision == revision && it.child in childLifetimes }
+        // A pending completion may still register the generation under a pre-restore lifetime.
+        val retiring = if (listed.isEmpty() && node.pending) {
+            childLifetimes.map { Registration(it, revision) }
+        } else listed
+        for (edge in retiring) {
             change(current, BranchRequest("unlink", current.identityToken, registration = edge))
         }
     }
