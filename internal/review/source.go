@@ -48,6 +48,7 @@ func (p *Pages) find(id string) (*capture, error) {
 func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origin *AsideOrigin) (api.ReviewPage, error) {
 	page.ID = rand.Text()
 	page.CapturedAt = time.Now().UTC()
+	page.ClippedBefore = page.ClippedBefore || page.OmittedBefore
 	for i := range page.Blocks {
 		page.Blocks[i].ID = strconv.Itoa(i + 1)
 	}
@@ -140,6 +141,7 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 	out := c.ReviewPage
 	out.Blocks = []api.ReviewBlock{}
 	out.ClippedBefore = out.ClippedBefore || index != 0 || offset != 0
+	out.OmittedBefore = out.OmittedBefore && index == 0 && offset == 0
 	out.NextCursor = ""
 	metadata, _ := api.EncodeJSON(out)
 	// Leave room for the continuation field, its block and byte indices and the wire newline.
@@ -181,7 +183,18 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 			return len(encoded)-2 > room
 		})
 		if fit == 0 {
-			return api.ReviewPage{}, ErrOversize
+			if room <= 0 || len(block.VisibleText) == 0 {
+				return api.ReviewPage{}, ErrOversize
+			}
+			// A single grapheme cannot straddle wire pages. Keep later occurrences reachable.
+			first, _ := ansi.FirstGraphemeCluster(block.VisibleText, ansi.GraphemeWidth)
+			offset += len(first)
+			if offset == len(c.Blocks[index].VisibleText) {
+				index++
+				offset = 0
+			}
+			out.OmittedBefore, out.ClippedBefore = true, true
+			continue
 		}
 		end = stops[fit-1]
 		block.VisibleText = block.VisibleText[:end]
@@ -267,19 +280,6 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 	if len(parts) == 0 || parts[0].PageID != pageID {
 		return api.ReviewSnapshot{}, nil, ErrInvalid
 	}
-	// Adjacent visible windows of one logical block have no separator.
-	merged := make([]api.ReviewPart, 0, len(parts))
-	for _, part := range parts {
-		if len(merged) > 0 {
-			last := &merged[len(merged)-1]
-			if last.PageID == part.PageID && last.BlockID == part.BlockID && last.EndByte == part.StartByte && part.EndByte > part.StartByte {
-				last.EndByte = part.EndByte
-				continue
-			}
-		}
-		merged = append(merged, part)
-	}
-	parts = merged
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var result api.ReviewSnapshot
@@ -287,7 +287,9 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 	var origin *AsideOrigin
 	lastBlock, lastEnd := 0, 0
 	size := 0
-	for _, part := range parts {
+	for len(parts) != 0 {
+		part := parts[0]
+		parts = parts[1:]
 		page, err := p.find(part.PageID)
 		if err != nil {
 			return api.ReviewSnapshot{}, nil, err
@@ -300,6 +302,16 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 		start, end := part.StartByte-block.StartByte, part.EndByte-block.StartByte
 		if block.ID != part.BlockID || !validRange(block.VisibleText, start, end) {
 			return api.ReviewSnapshot{}, nil, ErrInvalid
+		}
+		// Consecutive wire windows of a captured block carry separate validated ranges.
+		for len(parts) != 0 && parts[0].PageID == part.PageID && parts[0].BlockID == part.BlockID {
+			next := parts[0]
+			if next.StartByte != part.EndByte || !validRange(block.VisibleText[end:], 0, next.EndByte-next.StartByte) {
+				return api.ReviewSnapshot{}, nil, ErrInvalid
+			}
+			part.EndByte = next.EndByte
+			end = part.EndByte - block.StartByte
+			parts = parts[1:]
 		}
 		continues := false
 		if previous == nil {
@@ -314,7 +326,7 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 				if index != lastBlock+1 {
 					return api.ReviewSnapshot{}, nil, ErrInvalid
 				}
-			} else if lastBlock != len(previous.Blocks) || index != 1 || page.after != previous.ID {
+			} else if lastBlock != len(previous.Blocks) || index != 1 || page.after != previous.ID || page.OmittedBefore {
 				return api.ReviewSnapshot{}, nil, ErrInvalid
 			}
 			if block.StartByte > 0 && (page == previous || page.providerContinuation) {

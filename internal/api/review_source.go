@@ -71,6 +71,7 @@ type ReviewPage struct {
 	TabLabel       string        `json:"tabLabel"`
 	CapturedAt     time.Time     `json:"capturedAt"`
 	ClippedBefore  bool          `json:"clippedBefore"`
+	OmittedBefore  bool          `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
 	ClippedAfter   bool          `json:"clippedAfter"`
 	Blocks         []ReviewBlock `json:"blocks"`
 	NextCursor     string        `json:"nextCursor,omitempty"`

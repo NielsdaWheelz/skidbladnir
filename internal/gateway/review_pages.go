@@ -144,6 +144,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 			actor.Thread = native.Thread
 			origin = &review.AsideOrigin{Target: actor, CWD: native.CWD, Model: native.Model, Effort: native.Effort, SettingsDigest: native.SettingsDigest}
 			page.Blocks, page.NextCursor, page.ClippedBefore = native.Blocks, native.NextCursor, native.ClippedBefore
+			page.OmittedBefore = native.OmittedBefore
 			if native.SettingsDigest == "" || actor.Profile == "" || actor.Account == "" {
 				for i := range page.Blocks {
 					page.Blocks[i].Source.Cutoff = ""
