@@ -342,10 +342,6 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 			out.Note = edit.Note
 			c.Marks[index].Mark = out
 		}
-		encoded, _ := api.EncodeJSON(out)
-		if len(encoded)+1 > 64*1024 {
-			return ErrOversize
-		}
 		d.changed(c)
 		return nil
 	})
