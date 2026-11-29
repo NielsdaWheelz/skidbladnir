@@ -190,6 +190,11 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
         if (w.marks.isNotEmpty()) TextButton(onClick = {
             w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks))); w.view = ReviewView.Draft }
         }) { Text("Insert in draft") }
+        w.book.aside?.let { pending ->
+            if (w.asides.none { it.asideId == pending.id && it.actionId == pending.action }) {
+                TextButton(onClick = { w.open(pending.mark); w.view = ReviewView.Ask }) { Text("Open pending question") }
+            }
+        }
         for ((index, ref) in w.asides.withIndex()) {
             TextButton(onClick = { act { w.reopenAside(ref) } }) { Text("Open aside · exchange ${index + 1}") }
         }

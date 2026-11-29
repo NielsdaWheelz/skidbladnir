@@ -8,13 +8,28 @@ import kotlinx.serialization.json.*
 internal val LocalAside.turnPath get() = listOf("asides", id, "turns", action)
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
-private suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<String>): JsonObject? =
+internal suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<String>): JsonObject? =
     try { read<JsonObject>(machine, "GET", path) } catch (e: ReviewCallFailure) { if (e.missing) null else throw e }
+
+// A home turn can be reopened by any paired reader. Only the originating
+// phone holds its private literal and question revision before destination custody.
+internal suspend fun PassageReview.checkAsideSwitch(next: AsideRef?) {
+    val current = book.aside ?: return
+    if (current.id == next?.asideId && current.action == next.actionId) return
+    if (current.homeReserved && current.questionRevision == null && current.payloadDigest == null && "mode" !in current.request) return
+    val cached = asideResponse?.takeIf { it.word("actionId") == current.action }
+    fun settled(turn: JsonObject?) = turn?.objectAt("receipt")?.word("state") in setOf("accepted", "steered", "queued", "refused", "unknown") ||
+        turn?.objectAt("launchReceipt")?.word("state") in setOf("refused", "unknown")
+    if (!settled(cached) && !settled(api.existing(home.machine, base + current.turnPath))) {
+        throw ReviewCallFailure(null, "open the pending question before starting or opening another exchange")
+    }
+}
 
 internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHandle, profile: String, cwd: String,
     supervisor: SessionLifetime, scope: String, mode: String, follow: LocalAside?, root: String?) {
     val question = book.question
     if (question.isBlank()) return
+    checkAsideSwitch(null)
     val literal = if (follow != null) question else
         "you are a separate agent answering the new question below. " +
         "earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
