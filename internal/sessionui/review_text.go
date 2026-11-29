@@ -20,8 +20,9 @@ func comparePos(a, b bookPos) int {
 
 type bookLine struct{ block, start, end int }
 type reading struct {
-	page          api.ReviewPage
-	origins       []string
+	page api.ReviewPage
+	// One displayed block can span several canonical page/block addresses.
+	windows       map[int][]api.ReviewPart
 	anchor, caret bookPos
 	top           int
 	// A retained window starts at WindowStart in the original block.
@@ -119,8 +120,12 @@ func (b reading) parts() []api.ReviewPart {
 		if i == z.block {
 			hi = z.offset
 		}
-		if hi > lo {
-			out = append(out, api.ReviewPart{PageID: b.pageID(i), BlockID: blk.ID, StartByte: blk.StartByte + lo, EndByte: blk.StartByte + hi})
+		for _, p := range b.addresses(i) {
+			p.StartByte = max(p.StartByte, blk.StartByte+lo)
+			p.EndByte = min(p.EndByte, blk.StartByte+hi)
+			if p.EndByte > p.StartByte {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
@@ -148,10 +153,10 @@ func (b reading) selectedText() string {
 
 func retained(mark api.ReviewMark) reading {
 	s := mark.Snapshot
-	b := reading{page: api.ReviewPage{Session: s.Session, TabLabel: s.TabLabel, WorkspaceLabel: s.WorkspaceLabel}, mark: &mark}
+	b := reading{page: api.ReviewPage{Session: s.Session, TabLabel: s.TabLabel, WorkspaceLabel: s.WorkspaceLabel}, mark: &mark, windows: make(map[int][]api.ReviewPart)}
 	for i, p := range s.Parts {
 		b.page.Blocks = append(b.page.Blocks, api.ReviewBlock{ID: p.BlockID, StartByte: p.WindowStart, Source: p.Source, VisibleText: p.WindowText})
-		b.origins = append(b.origins, p.PageID)
+		b.windows[i] = []api.ReviewPart{{PageID: p.PageID, BlockID: p.BlockID, StartByte: p.WindowStart, EndByte: p.WindowStart + len(p.WindowText)}}
 		if i == 0 {
 			b.anchor = bookPos{i, p.StartByte - p.WindowStart}
 			b.page.ClippedBefore = p.ClippedBefore
@@ -234,26 +239,46 @@ func editSegments(d api.ReviewDraft, lo, hi int, insert ...api.ReviewSegment) ap
 	return d
 }
 
-func (b reading) pageID(i int) string {
-	if len(b.origins) > i {
-		return b.origins[i]
+func (b reading) addresses(i int) []api.ReviewPart {
+	if windows := b.windows[i]; len(windows) > 0 {
+		return windows
 	}
-	return b.page.ID
+	block := b.page.Blocks[i]
+	return []api.ReviewPart{{PageID: b.page.ID, BlockID: block.ID, StartByte: block.StartByte, EndByte: block.StartByte + len(block.VisibleText)}}
+}
+func capturedPage(page api.ReviewPage) reading {
+	page.ClippedBefore = page.ClippedBefore || page.OmittedBefore
+	b := reading{page: page}
+	b.page.Blocks = nil
+	b.appendPage(page)
+	return b
 }
 func (b *reading) appendPage(page api.ReviewPage) {
-	for len(b.origins) < len(b.page.Blocks) {
-		b.origins = append(b.origins, b.page.ID)
+	if b.windows == nil {
+		b.windows = make(map[int][]api.ReviewPart)
 	}
 	for _, block := range page.Blocks {
 		n := len(b.page.Blocks)
-		if n > 0 && b.origins[n-1] == page.ID {
+		part := api.ReviewPart{PageID: page.ID, BlockID: block.ID, StartByte: block.StartByte, EndByte: block.StartByte + len(block.VisibleText)}
+		if n > 0 {
 			last := &b.page.Blocks[n-1]
-			if last.ID == block.ID && last.StartByte+len(last.VisibleText) == block.StartByte {
+			addresses := b.addresses(n - 1)
+			tail := &addresses[len(addresses)-1]
+			same := tail.PageID == part.PageID && tail.BlockID == part.BlockID && tail.EndByte == part.StartByte
+			if same || block.Continues(*last) {
+				if same {
+					tail.EndByte = part.EndByte
+				} else {
+					addresses = append(addresses, part)
+				}
+				b.windows[n-1] = addresses
 				last.VisibleText += block.VisibleText
 				continue
 			}
 		}
-		b.origins = append(b.origins, page.ID)
+		if page.ID != b.page.ID {
+			b.windows[n] = []api.ReviewPart{part}
+		}
 		b.page.Blocks = append(b.page.Blocks, block)
 	}
 	b.page.NextCursor, b.page.ClippedAfter = page.NextCursor, page.ClippedAfter

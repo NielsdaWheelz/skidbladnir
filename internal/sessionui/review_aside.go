@@ -43,7 +43,19 @@ func (a asideEditor) heading() string {
 	}
 	return "excerpt only"
 }
-func (a asideEditor) contextLine() string {
+func (m *reader) asideContext() []string {
+	a := m.aside
+	host := a.setup.Machine
+	for _, machine := range m.machines {
+		if machine.Handle == host {
+			host = machine.Label
+			break
+		}
+	}
+	name := a.setup.Profile + " on " + host
+	if a.setup.Scope == "through" && m.mark != nil && m.mark.Snapshot.History != nil {
+		name += " · " + m.mark.Snapshot.History.Account
+	}
 	state := ""
 	if a.turn.Receipt != nil {
 		state = " · " + a.turn.Receipt.State
@@ -51,7 +63,7 @@ func (a asideEditor) contextLine() string {
 	if a.turn.Result != nil {
 		state = " · " + string(a.turn.Result.State)
 	}
-	return a.setup.Profile + " · can act in " + a.setup.CWD + state
+	return []string{name, "can act in " + a.setup.CWD + state}
 }
 func (a asideEditor) modes() ([]string, bool) {
 	if a.turn.Child == nil && a.action == "" && a.setup.Profile != "" && a.setup.CWD != "" {
@@ -74,7 +86,7 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 	if !slices.Contains(m.opening.Profiles[m.home.Ref.Machine], m.aside.setup.Profile) {
 		m.aside.setup.Profile = ""
 	}
-	if pending := m.local.Aside; pending != nil && pending.Request.Mark != nil && pending.Request.Mark.ID == mark.ID {
+	if pending := m.local.Aside; pending != nil && pending.Request.Mark != nil && *pending.Request.Mark == markRef(mark) {
 		m.aside.id, m.aside.action = pending.ID, pending.Action
 		m.aside.setup = *pending.Request.Setup
 		m.field = pending.Request.Question
@@ -82,36 +94,21 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 		return m.observeAside(0)
 	}
 	parts := mark.Snapshot.Parts
-	if len(parts) == 0 {
-		return nil
-	}
-	last := parts[len(parts)-1].Source
-	for _, p := range parts {
-		if p.Source.Kind != "item" || p.Source.Provider != last.Provider || p.Source.Thread != last.Thread || p.Source.Cutoff == "" {
-			return nil
-		}
-	}
-	m.aside.through = last.Turn
-	for _, r := range m.opening.Sessions {
-		if r.Ref.SessionRef() != mark.Snapshot.Session {
-			continue
-		}
-		return m.task(func() (reviewReply, error) {
-			controls, _, err := m.inspectRef(r.Ref)
-			return func(m *reader) tea.Cmd {
-				if err == nil && controls.Target.Thread == last.Thread && strings.EqualFold(controls.Target.Foreground.Provider, last.Provider) {
-					m.aside.setup.Origin = &controls.Target
-					m.aside.setup.Scope = "through"
-					m.aside.setup.Machine = mark.Snapshot.Session.Machine
-					m.aside.setup.Profile = controls.Target.Profile
-					m.aside.setup.CWD = r.CWD
-				}
-				return nil
-			}, nil
-		})
+	if mark.Snapshot.History != nil && len(parts) > 0 {
+		m.aside.through = parts[len(parts)-1].Source.Turn
+		m.useHistory(mark.Snapshot)
 	}
 	return nil
 }
+
+func (m *reader) useHistory(s api.ReviewSnapshot) {
+	a := &m.aside.setup
+	a.Scope, a.Machine = "through", s.Session.Machine
+	a.Profile, a.CWD = s.History.Profile, s.History.CWD
+	// The execution host verifies the saved selection and its original actor.
+	a.Origin = nil
+}
+
 func (m *reader) asideActions() []readerAction {
 	a := &m.aside
 	actions := []readerAction{{"back to passage", m.back}, {"edit question", func() tea.Cmd { m.focus = "question"; return nil }}, {"newline", func() tea.Cmd { m.typeText("\n"); return nil }}}
@@ -126,29 +123,35 @@ func (m *reader) asideActions() []readerAction {
 					a.setup.Scope = "excerpt"
 					a.setup.Origin = nil
 				} else {
-					a.setup.Scope = "through"
-					a.setup.Machine = m.mark.Snapshot.Session.Machine
+					m.useHistory(m.mark.Snapshot)
 				}
 				return nil
 			}})
 		}
-		actions = append(actions, readerAction{"execution profile and directory", func() tea.Cmd {
-			var c []reviewChoice
-			for _, r := range m.opening.Sessions {
-				if a.setup.Scope == "through" && r.Ref.SessionRef() != m.mark.Snapshot.Session {
-					continue
+		if a.setup.Scope == "excerpt" {
+			actions = append(actions, readerAction{"execution profile and directory", func() tea.Cmd {
+				var c []reviewChoice
+				for _, r := range m.opening.Sessions {
+					for _, p := range m.opening.Profiles[r.Ref.Machine] {
+						c = append(c, reviewChoice{p + " · " + r.Host + " · can act in " + r.CWD, func() tea.Cmd {
+							a.setup.Machine, a.setup.Profile, a.setup.CWD = r.Ref.Machine, p, r.CWD
+							m.panel, m.focus = "question", "question"
+							return nil
+						}})
+					}
 				}
-				for _, p := range m.opening.Profiles[r.Ref.Machine] {
-					c = append(c, reviewChoice{p + " · " + r.Host + " · can act in " + r.CWD, func() tea.Cmd {
-						a.setup.Machine, a.setup.Profile, a.setup.CWD = r.Ref.Machine, p, r.CWD
-						m.panel, m.focus = "question", "question"
-						return nil
-					}})
-				}
+				m.choose("execution profile and directory", c)
+				return nil
+			}})
+		}
+		supervisor := "choose live supervisor"
+		for _, r := range m.opening.Sessions {
+			if r.Ref.SessionRef() == a.setup.Supervisor {
+				supervisor = "supervisor · " + r.label()
+				break
 			}
-			m.choose("execution profile and directory", c)
-			return nil
-		}}, readerAction{"supervisor · " + a.setup.Supervisor.TmuxID, func() tea.Cmd {
+		}
+		actions = append(actions, readerAction{supervisor, func() tea.Cmd {
 			var c []reviewChoice
 			for _, r := range m.opening.Sessions {
 				c = append(c, reviewChoice{r.label(), func() tea.Cmd {

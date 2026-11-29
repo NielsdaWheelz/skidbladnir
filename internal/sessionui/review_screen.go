@@ -78,7 +78,12 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 		} else {
 			for _, mark := range m.marks {
 				for _, part := range mark.Snapshot.Parts {
-					if part.PageID == b.pageID(row.block) && part.BlockID == block.ID && part.StartByte >= block.StartByte+row.start && part.StartByte <= block.StartByte+row.end {
+					if part.StartByte < block.StartByte+row.start || part.StartByte > block.StartByte+row.end {
+						continue
+					}
+					if slices.ContainsFunc(b.addresses(row.block), func(w api.ReviewPart) bool {
+						return w.PageID == part.PageID && w.BlockID == part.BlockID
+					}) {
 						number = mark.Number
 						break
 					}
@@ -165,14 +170,20 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 	lines[0] = gold(ansi.Truncate(safe(title), w, "…"))
 	bodyTop := 1
 	if m.panel == "question" && h > 3 {
-		info := m.aside.contextLine()
-		lines[1] = ansi.Truncate(safe(info), w, "…")
-		bodyTop = 2
-		if m.aside.turn.Question != "" && h >= 6 {
+		for _, info := range m.asideContext() {
+			for _, line := range strings.Split(ansi.Hardwrap(safe(info), w, true), "\n") {
+				if bodyTop >= h-1 {
+					break
+				}
+				lines[bodyTop] = line
+				bodyTop++
+			}
+		}
+		if m.aside.turn.Question != "" && bodyTop < h-2 {
 			lines[bodyTop] = ansi.Truncate(safe(m.aside.turn.Question), w, "…")
 			bodyTop++
 		}
-		if m.aside.answer != "" {
+		if m.aside.answer != "" && bodyTop < h-1 {
 			answer := reading{page: api.ReviewPage{Blocks: []api.ReviewBlock{{VisibleText: m.aside.answer}}}}
 			rows := answer.rows(w)
 			room := min(len(rows), max(1, (h-bodyTop)/2))

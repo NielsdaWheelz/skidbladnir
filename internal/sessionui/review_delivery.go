@@ -89,6 +89,11 @@ func (m *reader) keepMark(action string, mark api.ReviewMark, note string) tea.C
 	req := api.ReviewMarkEdit{Session: &home, ExpectedRevision: mark.Revision, Note: note}
 	if mark.Revision == 0 {
 		req.Snapshot = &mark.Snapshot
+		req = req.FitContext()
+		if data, err := api.EncodeJSON(req); err != nil || len(data) > fleetclient.MaximumInputBytes {
+			m.notice = "selection and note exceed the keep limit"
+			return nil
+		}
 	}
 	path := m.base() + "/marks/" + url.PathEscape(mark.ID)
 	return m.task(func() (reviewReply, error) {

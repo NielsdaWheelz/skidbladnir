@@ -195,7 +195,7 @@ func RunReview(ctx context.Context, client *fleetclient.Client, input, output *o
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: reading{page: opening.Page}, kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, panel: "page", focus: "page", notice: opening.ReadFailure}
+	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, panel: "page", focus: "page", notice: opening.ReadFailure}
 	if !m.home.Ref.IsZero() {
 		if err := m.openDraft(); err != nil {
 			return err
@@ -426,21 +426,30 @@ func (m *reader) capture(row reviewSession, kind string, file *api.ReviewFile, c
 	}
 	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (cursor != "" || m.kind != kind || file != nil)
 	if adjoining && cursor == "" {
-		req.AppendTo = m.book.pageID(len(m.book.page.Blocks) - 1)
+		parts := m.book.addresses(len(m.book.page.Blocks) - 1)
+		req.AppendTo = parts[len(parts)-1].PageID
 	}
 	return m.task(func() (reviewReply, error) {
 		var page api.ReviewPage
 		err := m.client.Review(m.ctx, row.Ref.Machine, "POST", "/v1/review-pages", req, &page)
 		return func(m *reader) tea.Cmd {
-			if adjoining {
+			if adjoining && !page.OmittedBefore {
+				start := len(m.book.page.Blocks)
 				m.book.appendPage(page)
+				if cursor == "" && m.book.anchor == m.book.caret && start < len(m.book.page.Blocks) {
+					m.book.anchor = bookPos{block: start}
+					m.book.caret = m.book.anchor
+				}
 			} else {
-				m.book = reading{page: page}
+				m.book = capturedPage(page)
 			}
 			m.source, m.kind, m.file = row, kind, file
 			m.returns = nil
 			m.mark = nil
 			m.panel, m.focus = "page", "page"
+			if cursor == "" {
+				m.revealCaret()
+			}
 			return nil
 		}, err
 	})
