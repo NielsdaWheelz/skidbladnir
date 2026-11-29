@@ -37,16 +37,26 @@ type CreateInput struct {
 	Model            *string
 	Effort           *string
 	OptionalTmuxName string
-	Managed          bool
-	WorkerKey        []byte // delegated jobs address the same worker on follow-up
-	ForkThread       string
-	ForkCutoff       string
-	ForkEvidence     string
-	ForkSettings     string
+	Worker           *WorkerLaunch
 	Parent           *api.SessionRef
 	Admission        string
 	Objective        string
 	Group            group.Label
+}
+
+// WorkerLaunch runs the profile in a managed terminal. A nil key allocates
+// a fresh socket. Jobs and asides supply their stable key for later contact.
+type WorkerLaunch struct {
+	Key  []byte
+	Fork *ReviewFork
+}
+
+// ReviewFork describes the historical prefix the child must verify before readiness.
+type ReviewFork struct {
+	Thread   string
+	Cutoff   string
+	Evidence string
+	Settings string
 }
 
 type ShellInput struct {

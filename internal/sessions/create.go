@@ -147,31 +147,11 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	// agent-exec decodes it for the initialized shell (one binary produces and
 	// consumes it).
 	launch := ""
-	if input.Managed {
-		key := input.WorkerKey
-		if key == nil {
-			key = make([]byte, 16)
-			rand.Read(key)
+	if input.Worker != nil {
+		command, err = input.Worker.command(filepath.Dir(manager.recovery.path), command)
+		if err != nil {
+			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
 		}
-		stateDir := filepath.Dir(manager.recovery.path)
-		path := managedworker.SocketPath(stateDir, key)
-		if len(path) > 103 {
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("managed worker socket path too long")
-		}
-		resultsDir := managedworker.ResultDirectory(stateDir)
-		for _, dir := range []string{filepath.Dir(path), resultsDir} {
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				return ObservedSession{}, tmuxclient.ServerIdentity{}, err
-			}
-		}
-		if input.ForkThread != "" {
-			command = "SKID_REVIEW_THREAD=" + quoteLaunchArgument(input.ForkThread) + " SKID_REVIEW_CUTOFF=" + quoteLaunchArgument(input.ForkCutoff) + " SKID_REVIEW_EVIDENCE=" + quoteLaunchArgument(input.ForkEvidence) + " SKID_REVIEW_SETTINGS=" + quoteLaunchArgument(input.ForkSettings) + " " + command
-		}
-		socket := quoteLaunchArgument(path)
-		results := quoteLaunchArgument(resultsDir)
-		// Evaluate the same profile command after shell startup so aliases,
-		// options, account setup and tool environment stay profile-owned.
-		command = "SKID_MANAGED_SOCKET=" + socket + " SKID_MANAGED_RESULTS=" + results + " " + command
 	}
 	if input.Kind == LaunchAgent {
 		launch = base64.RawURLEncoding.EncodeToString([]byte(command))
@@ -286,4 +266,37 @@ func generatedTmuxName(names map[string]struct{}, profile string) string {
 		}
 	}
 	panic("unreachable generated session namespace exhaustion")
+}
+
+// Run the configured command after shell initialization so aliases, account
+// selection and tool configuration remain the profile's responsibility.
+func (launch *WorkerLaunch) command(stateDir, profileCommand string) (string, error) {
+	key := launch.Key
+	if key == nil {
+		key = make([]byte, 16)
+		rand.Read(key)
+	}
+	socket := managedworker.SocketPath(stateDir, key)
+	if len(socket) > 103 {
+		return "", managedworker.ErrSocketUnavailable
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		return "", errors.Join(managedworker.ErrSocketUnavailable, err)
+	}
+	results := managedworker.ResultDirectory(stateDir)
+	if err := os.MkdirAll(results, 0700); err != nil {
+		return "", err
+	}
+	assignments := []string{
+		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
+		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),
+	}
+	if f := launch.Fork; f != nil {
+		assignments = append(assignments,
+			"SKID_REVIEW_THREAD="+quoteLaunchArgument(f.Thread),
+			"SKID_REVIEW_CUTOFF="+quoteLaunchArgument(f.Cutoff),
+			"SKID_REVIEW_EVIDENCE="+quoteLaunchArgument(f.Evidence),
+			"SKID_REVIEW_SETTINGS="+quoteLaunchArgument(f.Settings))
+	}
+	return strings.Join(append(assignments, profileCommand), " "), nil
 }

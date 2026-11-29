@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
@@ -24,6 +25,9 @@ func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Sessi
 	}
 	if errors.Is(err, sessions.ErrTerminalWriteUnknown) {
 		return "unknown", "inspect the terminal before trying again"
+	}
+	if errors.Is(err, agentcontrol.ErrNativePasteUnverifiable) {
+		return "refused", "the native prompt cannot display this paste in full. use copy or a managed prompt."
 	}
 	return "refused", "open the native prompt and check its caret"
 }

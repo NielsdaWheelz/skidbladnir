@@ -147,8 +147,8 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorGroupInvalid)
 		return
 	}
-	created, err := gateway.sessions.Create(request.Context(), sessions.CreateInput{
-		Kind: input.Kind, Managed: input.Managed,
+	create := sessions.CreateInput{
+		Kind:   input.Kind,
 		Parent: input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
 		Profile:          valueOf(input.Profile),
@@ -157,7 +157,11 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		Group:            label,
 		Model:            input.Model,
 		Effort:           input.Effort,
-	})
+	}
+	if input.Managed {
+		create.Worker = &sessions.WorkerLaunch{}
+	}
+	created, err := gateway.sessions.Create(request.Context(), create)
 	gateway.completeCreation(request.Context(), writer, created, err, startedAt)
 }
 

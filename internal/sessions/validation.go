@@ -63,7 +63,7 @@ func (manager *Manager) validateCreate(input CreateInput) (string, agentruntime.
 		if !found {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "Choose an available profile.")
 		}
-		if input.Managed && !profile.Managed {
+		if input.Worker != nil && !profile.Managed {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "This profile does not support managed workers.")
 		}
 	case LaunchTerminal:

@@ -199,7 +199,7 @@ func (store *Store) dispatch(ctx context.Context, value *record, request api.Job
 		key, _ := api.JobIDBytes(value.Worker)
 		created, err := store.sessions.Create(ctx, sessions.CreateInput{
 			Kind: sessions.LaunchAgent, CWD: request.CWD, Profile: request.Profile,
-			Model: request.Model, Effort: request.Effort, Managed: true, WorkerKey: key,
+			Model: request.Model, Effort: request.Effort, Worker: &sessions.WorkerLaunch{Key: key},
 		})
 		if created.Session.TmuxID != "" {
 			value.Terminal = &api.JobTerminal{
@@ -208,6 +208,8 @@ func (store *Store) dispatch(ctx context.Context, value *record, request api.Job
 		}
 		var refused *sessions.Error
 		switch {
+		case errors.Is(err, managedworker.ErrSocketUnavailable):
+			return api.JobFailed, "worker_socket_unavailable"
 		case errors.Is(err, sessions.ErrCreateDispatchUnknown):
 			return api.JobFailed, "launch_unknown"
 		case errors.As(err, &refused):
