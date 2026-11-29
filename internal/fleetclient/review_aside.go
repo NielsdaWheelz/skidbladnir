@@ -28,7 +28,7 @@ func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action,
 }
 
 // ReadAside observes the original launch and input, settles their receipts
-// and copies available results. Only explicit submission or resume can create
+// and copies available results. Only an explicit resume can create
 // a child or dispatch input that its owner has never seen.
 func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
 	return client.reconcileAside(ctx, home, handle, id, action, "")
@@ -57,7 +57,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 			return t, nil
 		}
 		var err error
-		t, err = client.bindAside(ctx, home, path, t, submit)
+		t, err = client.bindAside(ctx, home, path, t, literalDigest)
 		if err != nil || t.Input == nil {
 			return t, err
 		}
@@ -70,7 +70,7 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 			if !submit || t.Receipt != nil {
 				return t, nil
 			}
-			if fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != literalDigest {
+			if t.PayloadDigest != literalDigest || fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != literalDigest {
 				return t, Failed("ReviewStale", "not_sent").Error
 			}
 			err = client.Review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
@@ -137,8 +137,9 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 	return t, nil
 }
 
-func (client *Client) bindAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, submit bool) (api.ReviewAsideTurn, error) {
+func (client *Client) bindAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, literalDigest string) (api.ReviewAsideTurn, error) {
 	setup := t.Launch.Setup
+	submit := literalDigest != ""
 	dest := "/v1/review-asides/" + url.PathEscape(t.AsideID)
 	admission := strings.ReplaceAll(t.AsideID, "-", "")
 	if r := t.LaunchReceipt; r != nil && (r.State == "refused" && !t.AdmissionPending || r.State == "unknown") {
@@ -154,6 +155,9 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	if asideFailure(err, "ReviewNotFound") {
 		if !submit || t.LaunchReceipt != nil {
 			return t, nil
+		}
+		if t.PayloadDigest != literalDigest {
+			return t, Failed("ReviewStale", "not_sent").Error
 		}
 		if failure := client.checkBranchWriter(ctx, setup.Supervisor.Machine); failure != nil {
 			return t, failure
