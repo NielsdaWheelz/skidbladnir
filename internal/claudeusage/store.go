@@ -13,9 +13,9 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
-// Dir is the private state shared by the quota store, machine bindings and native block.
+// Dir is the private state shared by quota records and machine bindings.
 func Dir(stateDir string) string {
-	return filepath.Join(stateDir, "claude-quota")
+	return filepath.Join(stateDir, "quota", "claude")
 }
 
 func accountPath(stateDir, account string) (string, error) {

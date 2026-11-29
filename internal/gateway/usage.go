@@ -7,7 +7,7 @@ import (
 )
 
 func (gateway *Gateway) readProfileUsage(writer http.ResponseWriter, request *http.Request) {
-	observed, err := gateway.quota.Observe(request.Context(), request.URL.Path == "/v1/claude-usage")
+	observed, err := gateway.quota.Observe(request.Context(), request.URL.Path == api.ClaudeUsagePath)
 	if err != nil {
 		writeError(writer, errorInternal)
 		return

@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 // ClaudeUsage carries independently observed quota fields for one verified Claude account.
 type ClaudeUsage struct {
@@ -21,8 +25,31 @@ type ClaudeAmount struct {
 }
 
 type ClaudeReset struct {
-	ResetsAt  time.Time `json:"resetsAt"`
-	FetchedAt time.Time `json:"fetchedAt"`
+	ResetsAt  *time.Time `json:"resetsAt"` // nil is an explicit clear observed at FetchedAt
+	FetchedAt time.Time  `json:"fetchedAt"`
+}
+
+// UnmarshalJSON keeps an omitted resetsAt distinct from an explicit clear.
+func (r *ClaudeReset) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		ResetsAt  json.RawMessage `json:"resetsAt"`
+		FetchedAt time.Time       `json:"fetchedAt"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields.ResetsAt == nil || fields.FetchedAt.IsZero() {
+		return errors.New("claude reset requires resetsAt and fetchedAt")
+	}
+	var date *time.Time
+	if err := json.Unmarshal(fields.ResetsAt, &date); err != nil {
+		return err
+	}
+	if date != nil && date.IsZero() {
+		return errors.New("claude reset date is zero")
+	}
+	*r = ClaudeReset{ResetsAt: date, FetchedAt: fields.FetchedAt}
+	return nil
 }
 
 func (r ClaudeUsage) HasReading() bool {
@@ -30,7 +57,7 @@ func (r ClaudeUsage) HasReading() bool {
 }
 
 // Merge orders each supplied field by the Claude cache's original fetch time.
-// On an exact tie, the larger value wins so every reader converges in any order.
+// On an exact tie, a reset clear wins over a date; otherwise the larger value wins.
 func (r *ClaudeUsage) Merge(next ClaudeUsage) {
 	if next.Account == "" {
 		return
@@ -52,8 +79,17 @@ func (w *ClaudeWindow) merge(next ClaudeWindow) {
 		n.FetchedAt.Equal(old.FetchedAt) && n.UsedPercent > old.UsedPercent) {
 		w.Usage = n
 	}
-	if n, old := next.Reset, w.Reset; n != nil && (old == nil || n.FetchedAt.After(old.FetchedAt) ||
-		n.FetchedAt.Equal(old.FetchedAt) && n.ResetsAt.After(old.ResetsAt)) {
+	if n := next.Reset; n != nil && n.supersedes(w.Reset) {
 		w.Reset = n
 	}
+}
+
+func (r *ClaudeReset) supersedes(old *ClaudeReset) bool {
+	if old == nil || r.FetchedAt.After(old.FetchedAt) {
+		return true
+	}
+	if !r.FetchedAt.Equal(old.FetchedAt) || old.ResetsAt == nil {
+		return false
+	}
+	return r.ResetsAt == nil || r.ResetsAt.After(*old.ResetsAt)
 }

@@ -103,8 +103,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
-	gateway.routes.HandleFunc("GET /v1/profile-usage", gateway.readProfileUsage)
-	gateway.routes.HandleFunc("GET /v1/claude-usage", gateway.readProfileUsage)
+	gateway.routes.HandleFunc("GET "+api.ProfileUsagePath, gateway.readProfileUsage)
+	gateway.routes.HandleFunc("GET "+api.ClaudeUsagePath, gateway.readProfileUsage)
 	gateway.routes.HandleFunc("GET /v1/pressure", gateway.readPressure)
 	gateway.routes.HandleFunc("/", func(writer http.ResponseWriter, _ *http.Request) { writeError(writer, errorInvalidRequest) })
 	return gateway

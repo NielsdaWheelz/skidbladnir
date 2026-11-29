@@ -245,7 +245,8 @@ skid uninstall
 	{"claude-usage", `skid claude-usage
   prints the last known 5h, 7d and fable used percentages for the active
   claude account (CLAUDE_CONFIG_DIR, or the default profile). skid keeps
-  the newest reading from any enrolled machine. this command reads locally.
+  the newest reading from any enrolled machine and labels each percentage
+  once its measurement is an hour old. this command reads locally.
 `},
 	{"version", `skid version
 skid --version

@@ -80,9 +80,6 @@ func (peer ProfileUsagePeer) claudeBindings(previous []claudeBinding) []claudeBi
 
 // Both the browser and the background gateway can be first to see a reading.
 func (client *Client) rememberClaudePeer(ctx context.Context, peer ProfileUsagePeer) (err error) {
-	if peer.ClaudeAccounts == nil {
-		return nil
-	}
 	for _, reading := range peer.ClaudeAccounts {
 		_, saveErr := claudeusage.Remember(ctx, client.directory, reading)
 		err = errors.Join(err, saveErr)
@@ -123,7 +120,7 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsag
 
 	byMachine := make(map[string]ProfileUsagePeer)
 	for _, response := range recent {
-		if !response.OK || response.ClaudeAccounts == nil {
+		if !response.OK {
 			continue
 		}
 		byMachine[response.Machine] = response

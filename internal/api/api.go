@@ -141,6 +141,11 @@ type ContextAgent struct {
 	Label    string `json:"label,omitempty"` // Profile's configured label
 }
 
+const (
+	ProfileUsagePath = "/v1/quota/profiles"
+	ClaudeUsagePath  = "/v1/quota/claude-accounts"
+)
+
 // ProfileUsageReport answers both usage routes. Both arrays are required, including when empty.
 type ProfileUsageReport struct {
 	Machine        Machine        `json:"machine"`
