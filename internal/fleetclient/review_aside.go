@@ -53,6 +53,9 @@ func (client *Client) driveAside(ctx context.Context, home, path string, t api.R
 	defer cancel()
 	host := t.Launch.Setup.Machine
 	if t.Input == nil {
+		if t.Receipt != nil && t.Receipt.State == "refused" {
+			return t, nil
+		}
 		var err error
 		t, err = client.bindAside(ctx, home, path, t, submit)
 		if err != nil || t.Input == nil {

@@ -30,19 +30,20 @@ type homeAside struct {
 	Turns            []asideTurn
 }
 type asideTurn struct {
-	ID            string
-	RequestDigest string
-	Sequence      uint64
-	Question      string
-	Payload       string
-	Mode          string
-	ObservedRoot  string
-	WantResult    bool
-	Receipt       *api.ReviewReceipt
-	Transfer      *api.ReviewAsideResult
-	NextOffset    int
-	Sealed        bool
-	Acknowledged  bool
+	ID                string
+	RequestDigest     string
+	Sequence          uint64
+	Question          string
+	Payload           string
+	Mode              string
+	ObservedRoot      string
+	WantResult        bool
+	RefusedBeforeSend bool `json:",omitempty"`
+	Receipt           *api.ReviewReceipt
+	Transfer          *api.ReviewAsideResult
+	NextOffset        int
+	Sealed            bool
+	Acknowledged      bool
 }
 
 func (t *asideTurn) input(target api.ReviewTarget) api.ReviewInput {
@@ -50,6 +51,22 @@ func (t *asideTurn) input(target api.ReviewTarget) api.ReviewInput {
 		Target: target, Mode: t.Mode, ObservedRoot: t.ObservedRoot,
 		Payload: t.Payload, WantResult: t.WantResult,
 	}
+}
+
+// Before birth only the execution machine and profile are fixed. Size the
+// real input with the shortest legal values for the remaining target fields.
+func minimumAsideTarget(setup api.ReviewAsideSetup) api.ReviewTarget {
+	server := tmux.ServerIdentity{Epoch: "v1-" + strings.Repeat("0", 32), PID: "1", StartTime: "1"}
+	target := api.ReviewTarget{
+		Session: api.SessionRef{Machine: setup.Machine, TmuxID: "$0", IdentityToken: server.SessionToken("$0")},
+		PaneID:  "%0", Foreground: api.PeerForeground{Provider: "Codex", PID: 1, StartIdentity: "1"},
+		Profile: setup.Profile, Account: "x", Thread: "x",
+	}
+	if setup.Scope == "through" && setup.Origin != nil {
+		target.Foreground.Provider = setup.Origin.Foreground.Provider
+		target.Account = setup.Origin.Account
+	}
+	return target
 }
 
 func (a *homeAside) turn(id string) *asideTurn {
@@ -128,7 +145,9 @@ func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsi
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child
 	}
-	if a.Target != nil {
+	if t.RefusedBeforeSend {
+		out.InputDigest = t.Receipt.Digest
+	} else if a.Target != nil {
 		input := t.input(*a.Target)
 		out.Input = &input
 		out.InputDigest = digest(input)
@@ -371,17 +390,18 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		} else if r.Mark != nil || a.Target == nil {
 			return ErrStale
 		}
-		if len(payload) > api.ReviewTextLimit {
-			return ErrOversize
-		}
 		t := asideTurn{
 			ID: action, RequestDigest: key, Question: r.Question, Payload: payload,
 			Mode: r.Mode, ObservedRoot: r.ObservedRoot, WantResult: true,
 		}
-		if a.Target != nil {
-			if err := validateInput(t.input(*a.Target)); err != nil {
-				return err
-			}
+		var target api.ReviewTarget
+		if a.Target == nil {
+			target = minimumAsideTarget(a.Launch.Setup)
+		} else {
+			target = *a.Target
+		}
+		if err := validateInput(t.input(target)); err != nil {
+			return err
 		}
 		d.changed(c)
 		t.Sequence = c.Revision
@@ -458,8 +478,19 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 					b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
 					return ErrStale
 				}
-				if err := validateInput(t.input(*b.Target)); err != nil {
-					return err
+				if a.Target == nil {
+					input := t.input(*b.Target)
+					if err := validateInput(input); errors.Is(err, ErrOversize) {
+						// The supervised child exists. Settle this question at home
+						// before exposing any dispatchable input to a paired client.
+						t.RefusedBeforeSend = true
+						t.Receipt = &api.ReviewReceipt{
+							ActionID: action, Target: *b.Target, Digest: digest(input), State: "refused",
+							Reason: "question not sent. the input exceeds the limit for this child.",
+						}
+					} else if err != nil {
+						return err
+					}
 				}
 			}
 		case "refused", "unknown":
