@@ -358,7 +358,7 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 		}
 		previous, lastBlock, lastEnd = page, index, part.EndByte
 		size += end - start
-		if size > 32<<10 {
+		if size > api.ReviewTextLimit {
 			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 		// Include the unselected part of the endpoint lines and two adjacent
@@ -409,9 +409,9 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			result.Parts[i].Source.Cutoff = ""
 		}
 	}
-	if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
+	if data, _ := api.EncodeJSON(result); len(data) > api.RequestBodyLimit {
 		result = result.SelectionOnly()
-		if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
+		if data, _ := api.EncodeJSON(result); len(data) > api.RequestBodyLimit {
 			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 	}
@@ -457,7 +457,7 @@ func ValidateSnapshot(s api.ReviewSnapshot) error {
 			return ErrInvalid
 		}
 		size += p.EndByte - p.StartByte
-		if size > 32<<10 {
+		if size > api.ReviewTextLimit {
 			return ErrOversize
 		}
 	}

@@ -84,7 +84,7 @@ func RenderDraft(draft api.ReviewDraft) (string, error) {
 			length++
 			text.WriteString(RenderMark(*m))
 		}
-		if text.Len() > api.JobPageSize {
+		if text.Len() > api.ReviewTextLimit {
 			return "", ErrOversize
 		}
 	}
@@ -102,7 +102,7 @@ func RenderMarks(marks []api.ReviewMark) (string, error) {
 			text.WriteString("\n\n")
 		}
 		text.WriteString(RenderMark(m))
-		if text.Len() > api.JobPageSize {
+		if text.Len() > api.ReviewTextLimit {
 			return "", ErrOversize
 		}
 	}

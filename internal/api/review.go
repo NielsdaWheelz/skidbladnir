@@ -1,5 +1,8 @@
 package api
 
+// ReviewTextLimit bounds a selection or expanded input in UTF-8 bytes.
+const ReviewTextLimit = 32 << 10
+
 // ReviewResponseLimit includes the framing newline of a gateway review response.
 const ReviewResponseLimit = 1 << 20
 

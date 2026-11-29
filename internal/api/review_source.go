@@ -134,7 +134,7 @@ func (s ReviewSnapshot) SelectionOnly() ReviewSnapshot {
 // FitContext accounts for the actual first-keep envelope, including its home session and note.
 func (edit ReviewMarkEdit) FitContext() ReviewMarkEdit {
 	if edit.Snapshot != nil {
-		if data, _ := EncodeJSON(edit); len(data) > 64<<10 {
+		if data, _ := EncodeJSON(edit); len(data) > RequestBodyLimit {
 			snapshot := edit.Snapshot.SelectionOnly()
 			edit.Snapshot = &snapshot
 		}

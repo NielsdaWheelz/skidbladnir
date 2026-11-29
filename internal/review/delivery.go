@@ -31,11 +31,11 @@ func validateInput(input api.ReviewInput) error {
 	default:
 		return ErrInvalid
 	}
-	if len(input.Payload) > api.JobPageSize {
+	if len(input.Payload) > api.ReviewTextLimit {
 		return ErrOversize
 	}
 	b, _ := api.EncodeJSON(input)
-	if len(b) > 64*1024 {
+	if len(b) > api.RequestBodyLimit {
 		return ErrOversize
 	}
 	return nil

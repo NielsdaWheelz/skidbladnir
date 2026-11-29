@@ -59,7 +59,7 @@ func (m *reader) beginPassage(action string) tea.Cmd {
 	if m.book.page.Blocks[0].Source.Kind == "aside" && m.book.mark == nil {
 		b := m.book.page.Blocks[0]
 		p := parts[0]
-		if p.EndByte-p.StartByte > 32<<10 {
+		if p.EndByte-p.StartByte > api.ReviewTextLimit {
 			m.notice = "selection exceeds the send limit"
 			return nil
 		}
@@ -170,7 +170,7 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 		return nil
 	}
 	encoded, _ := api.EncodeJSON(req)
-	if len(encoded) > 64*1024 {
+	if len(encoded) > api.RequestBodyLimit {
 		m.notice = "selection or draft exceeds the send limit"
 		return nil
 	}

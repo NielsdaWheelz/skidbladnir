@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	MaximumInputBytes     = 64 * 1024
+	MaximumInputBytes     = api.RequestBodyLimit
 	MaximumControlBytes   = 64 * 1024
 	MaximumInventoryBytes = 1024 * 1024
 	Timeout               = 15 * time.Second

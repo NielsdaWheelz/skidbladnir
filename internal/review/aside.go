@@ -174,7 +174,7 @@ func validateLaunch(l api.ReviewAsideLaunch) error {
 		return ErrInvalid
 	}
 	b, _ := api.EncodeJSON(l)
-	if len(b) > 64<<10 {
+	if len(b) > api.RequestBodyLimit {
 		return ErrOversize
 	}
 	return nil
@@ -371,7 +371,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		} else if r.Mark != nil || a.Target == nil {
 			return ErrStale
 		}
-		if len(payload) > api.JobPageSize {
+		if len(payload) > api.ReviewTextLimit {
 			return ErrOversize
 		}
 		t := asideTurn{

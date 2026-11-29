@@ -28,7 +28,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
-const MaximumBodyBytes int64 = 64 * 1024
+const MaximumBodyBytes int64 = api.RequestBodyLimit
 
 type Config struct {
 	Agents        *agentcontrol.Service
