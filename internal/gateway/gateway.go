@@ -375,11 +375,13 @@ func sessionFailure(err error) apiError {
 	}
 }
 
-// writeJSON writes value and a newline. A non-nil tooLarge bounds the whole response to
-// MaximumBodyBytes, answering *tooLarge instead, and marks it no-store; unbounded responses
-// carry no cache header. The bounded routes are exactly the no-store ones, so one parameter
-// carries both facts.
+// Routes with a size failure use the ordinary gateway response limit.
 func writeJSON(writer http.ResponseWriter, status int, value any, tooLarge *apiError) {
+	writeJSONWithin(writer, status, value, int(MaximumBodyBytes), tooLarge)
+}
+
+// A bounded response is private. Its limit includes the framing newline.
+func writeJSONWithin(writer http.ResponseWriter, status int, value any, limit int, tooLarge *apiError) {
 	payload, err := api.EncodeJSON(value)
 	if err != nil {
 		writeError(writer, errorInternal)
@@ -387,7 +389,7 @@ func writeJSON(writer http.ResponseWriter, status int, value any, tooLarge *apiE
 	}
 	payload = append(payload, '\n')
 	if tooLarge != nil {
-		if len(payload) > int(MaximumBodyBytes) {
+		if len(payload) > limit {
 			writeError(writer, *tooLarge)
 			return
 		}

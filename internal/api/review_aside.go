@@ -1,8 +1,5 @@
 package api
 
-// ReviewResponseLimit includes the framing newline of a gateway review response.
-const ReviewResponseLimit = 1 << 20
-
 type ReviewAsideSetup struct {
 	Machine    string        `json:"machine"`
 	Scope      string        `json:"scope"`

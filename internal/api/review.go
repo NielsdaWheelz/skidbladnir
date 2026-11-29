@@ -1,5 +1,8 @@
 package api
 
+// ReviewResponseLimit includes the framing newline of a gateway review response.
+const ReviewResponseLimit = 1 << 20
+
 // ReviewTarget pins the pane and the actor that can receive the effect.
 type ReviewTarget struct {
 	Session    SessionRef     `json:"session"`
