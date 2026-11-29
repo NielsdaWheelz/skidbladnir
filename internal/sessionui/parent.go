@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -31,53 +30,27 @@ func (m *model) openParent() {
 	m.inform("")
 }
 
+// parentMoveExcluded follows observed relationships across all filters. A held
+// ancestor or repeated lifetime cannot establish a safe destination.
+func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
+	seen := map[api.SessionRef]bool{}
+	for node := m.tree[id]; node != nil; {
+		ref := node.row.Session.Ref.SessionRef()
+		if node.row.Session.ParentUnresolved || ref == root || seen[ref] {
+			return true
+		}
+		seen[ref] = true
+		if node.row.Session.Parent == nil {
+			break
+		}
+		node = m.tree[*node.row.Session.Parent]
+	}
+	return false
+}
+
 func (m *model) parentEditorChoices() []api.SessionRef {
-	e := m.parentEditor
-	var choices []api.SessionRef
-	if e.query == "" {
-		choices = append(choices, api.SessionRef{})
-	}
-	terms := strings.Fields(strings.ToLower(e.query))
-	for _, peer := range m.peers {
-		if !peer.OK {
-			continue
-		}
-		sessions := slices.Clone(peer.Sessions)
-		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
-		for _, s := range sessions {
-			if s.ParentUnresolved {
-				continue
-			}
-			id := s.Ref.SessionRef()
-			// Follow observed relationships regardless of the current filter.
-			seen := map[api.SessionRef]bool{}
-			excluded := false
-			for node := m.tree[id]; node != nil; {
-				ref := node.row.Session.Ref.SessionRef()
-				if node.row.Session.ParentUnresolved {
-					excluded = true
-					break
-				}
-				if ref == e.ref.SessionRef() || seen[ref] {
-					excluded = true
-					break
-				}
-				seen[ref] = true
-				if node.row.Session.Parent == nil {
-					break
-				}
-				node = m.tree[*node.row.Session.Parent]
-			}
-			if excluded {
-				continue
-			}
-			label := strings.ToLower(s.Name + " on " + peer.Label)
-			if !slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(label, term) }) {
-				choices = append(choices, id)
-			}
-		}
-	}
-	return choices
+	id := m.parentEditor.ref.SessionRef()
+	return m.parentChoices(m.parentEditor.query, &id)
 }
 
 func (m *model) parentCandidate() {
