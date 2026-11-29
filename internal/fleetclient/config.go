@@ -46,7 +46,7 @@ func (client *Client) Adopt(local fleet.Local) {
 		}
 	}
 	client.mu.Lock()
-	client.peers, client.defaultMachine, client.hub, client.self = peers, defaultMachine, local.Hub, local.Target(local.Machine)
+	client.peers, client.defaultMachine, client.editor, client.hub, client.self = peers, defaultMachine, local.Settings.Editor, local.Hub, local.Target(local.Machine)
 	client.mu.Unlock()
 }
 
@@ -88,6 +88,13 @@ func (client *Client) DefaultMachine() Machine {
 	client.mu.RLock()
 	defer client.mu.RUnlock()
 	return client.defaultMachine
+}
+
+// Editor returns config.yaml's editor command, "" when unset.
+func (client *Client) Editor() string {
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	return client.editor
 }
 
 // Self returns this browser's machine handle.

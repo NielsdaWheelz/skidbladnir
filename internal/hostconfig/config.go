@@ -24,6 +24,7 @@ profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
 # default_machine: laptop
+# editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
 #   - name: work
 #     label: "codex · work"
@@ -86,12 +87,14 @@ type Config struct {
 	Shell          string       `yaml:"shell,omitempty" json:"shell,omitempty"`
 	Terminal       string       `yaml:"terminal,omitempty" json:"terminal,omitempty"`
 	DefaultMachine string       `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
+	Editor         string       `yaml:"editor,omitempty" json:"editor,omitempty"`
 }
 
 type Settings struct {
 	Shell          string    `json:"shell"`
 	Terminal       string    `json:"terminal"`
 	DefaultMachine string    `json:"defaultMachine"`
+	Editor         string    `json:"editor"`
 	Profiles       []Profile `json:"profiles"`
 }
 
@@ -142,6 +145,9 @@ func validate(c *Config) error {
 	}
 	if c.Terminal != "" && c.Terminal != "apple-terminal" && c.Terminal != "ghostty" {
 		return errors.New("config.terminal: expected apple-terminal or ghostty")
+	}
+	if c.Editor != "" && (strings.TrimSpace(c.Editor) == "" || !utf8.ValidString(c.Editor) || strings.ContainsRune(c.Editor, 0)) {
+		return errors.New("config.editor: expected nonblank command without nul bytes")
 	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	names := map[string]bool{}
@@ -207,7 +213,7 @@ func (c Config) ValidateMachines(names []string) error {
 // execute ("" when there is no login shell fails it). Provider homes default and
 // expand against home.
 func Resolve(c Config, name, home, loginShell string) (Settings, error) {
-	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Profiles: append([]Profile{}, c.Profiles...)}
+	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: append([]Profile{}, c.Profiles...)}
 	if s.Shell == "" {
 		s.Shell = loginShell
 	}

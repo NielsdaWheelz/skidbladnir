@@ -54,6 +54,7 @@ type Client struct {
 	claudeHistory  claudeHistory
 	peers          []peer
 	defaultMachine Machine
+	editor         string
 	hub            string
 	self           fleet.Target
 	http           *http.Client
