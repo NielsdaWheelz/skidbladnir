@@ -103,7 +103,7 @@ type Session struct {
 	ActiveCommand    string
 	AttachedClients  int
 	Parent           *api.SessionRef
-	Promoted         bool
+	ParentRevision   string
 	Previous         []api.SessionRef
 }
 

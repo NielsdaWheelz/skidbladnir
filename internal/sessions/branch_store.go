@@ -6,23 +6,24 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 type sessionFamily struct {
 	Parent    *api.SessionRef  `json:"parent,omitempty"`
 	Admission string           `json:"admission,omitempty"`
-	Promoted  bool             `json:"promoted,omitempty"`
 	Previous  []api.SessionRef `json:"previous,omitempty"`
 }
 
 func encodeFamily(family sessionFamily) string {
+	if family.Parent == nil && len(family.Previous) == 0 {
+		return ""
+	}
 	data, _ := json.Marshal(family)
 	return base64.RawURLEncoding.EncodeToString(data)
 }
@@ -42,10 +43,10 @@ func decodeFamily(encoded string) (sessionFamily, error) {
 		return sessionFamily{}, branchUnresolved()
 	}
 	if family.Parent != nil {
-		if family.Promoted || !ValidSessionRef(*family.Parent) || !ValidBranchID(family.Admission) {
+		if !ValidSessionRef(*family.Parent) || !ValidBranchID(family.Admission) {
 			return sessionFamily{}, branchUnresolved()
 		}
-	} else if family.Admission != "" || !family.Promoted && len(family.Previous) == 0 {
+	} else if family.Admission != "" || len(family.Previous) == 0 {
 		return sessionFamily{}, branchUnresolved()
 	}
 	for _, previous := range family.Previous {
@@ -64,11 +65,22 @@ type closeFence struct {
 }
 
 type branchClaims struct {
-	Canceled []string          `json:"canceled,omitempty"`
-	Promoted bool              `json:"promoted,omitempty"`
-	Children []api.SessionRef  `json:"children,omitempty"`
-	Pending  map[string]string `json:"pending,omitempty"`
-	Fence    *closeFence       `json:"fence,omitempty"`
+	Canceled     []string                         `json:"canceled,omitempty"`
+	Children     []api.BranchRegistration         `json:"children,omitempty"`
+	Reservations map[string]api.BranchReservation `json:"reservations,omitempty"`
+	Fence        *closeFence                      `json:"fence,omitempty"`
+	Relationship *api.Relationship                `json:"relationship,omitempty"`
+	Edits        map[string]api.ParentEditReceipt `json:"edits,omitempty"`
+	Unresolved   bool                             `json:"unresolved,omitempty"`
+}
+
+func (node *branchClaims) pending() bool {
+	for _, reservation := range node.Reservations {
+		if reservation.Disposition == "reserved" {
+			return true
+		}
+	}
+	return false
 }
 
 // A parent owns its admissions even if a remote child is offline. Keep them
@@ -78,39 +90,65 @@ type branchStore struct {
 	Completed map[string]tmux.ServerIdentity `json:"completed,omitempty"`
 	Nodes     map[string]*branchClaims       `json:"nodes"`
 	Restored  map[string]api.SessionRef      `json:"restored,omitempty"`
+	LastGrant *api.ParentGrant               `json:"lastGrant,omitempty"`
 }
 
 func (manager *Manager) branchFile() string {
 	return filepath.Join(filepath.Dir(manager.recovery.path), "session-branches-"+manager.recovery.machine.String()+".json")
 }
 
+func (manager *Manager) branchFormatFile() string {
+	return manager.branchFile() + ".format"
+}
+
 func (manager *Manager) readBranches() (branchStore, error) {
+	marker, err := privatefile.Read(manager.branchFormatFile(), 2)
+	if err != nil || string(marker) != "2\n" {
+		return branchStore{}, branchUnresolved()
+	}
+	path := manager.branchFile()
+	if manager.branchDirty {
+		if privatefile.Sync(path) != nil {
+			return branchStore{}, branchUnresolved()
+		}
+		manager.branchDirty = false
+	}
+	return readBranchStore(path)
+}
+
+func readBranchStore(path string) (branchStore, error) {
 	var store branchStore
-	data, err := privatefile.Read(manager.branchFile(), 8<<20)
-	if errors.Is(err, os.ErrNotExist) {
-		return branchStore{Nodes: map[string]*branchClaims{}}, nil
-	}
+	data, err := privatefile.Read(path, 8<<20)
 	if err != nil {
-		return branchStore{}, err
+		return branchStore{}, errors.Join(branchUnresolved(), err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if !json.Valid(data) || decoder.Decode(&store) != nil || store.Nodes == nil {
+	if strictjson.Decode(data, &store) != nil || store.Nodes == nil {
+		return branchStore{}, branchUnresolved()
+	}
+	if store.LastGrant != nil && !ValidParentGrant(*store.LastGrant) {
 		return branchStore{}, branchUnresolved()
 	}
 	for token, node := range store.Nodes {
 		if token == "" || node == nil {
 			return branchStore{}, branchUnresolved()
 		}
-		for _, child := range node.Children {
-			if !ValidSessionRef(child) {
+		for _, edge := range node.Children {
+			if !ValidBranchRegistration(edge) {
 				return branchStore{}, branchUnresolved()
 			}
 		}
-		for id, machineID := range node.Pending {
-			if _, err := machine.Parse(machineID); err != nil || !ValidBranchID(id) {
+		for id, reservation := range node.Reservations {
+			if id != reservation.ID || !ValidBranchReservation(reservation) {
 				return branchStore{}, branchUnresolved()
 			}
+		}
+		for id, receipt := range node.Edits {
+			if !ValidParentEditReceipt(receipt) || id != receipt.Edit.ID {
+				return branchStore{}, branchUnresolved()
+			}
+		}
+		if node.Relationship != nil && !ValidBranchRelationship(*node.Relationship) {
+			return branchStore{}, branchUnresolved()
 		}
 		if fence := node.Fence; fence != nil && (!ValidBranchID(fence.ID) || fence.Mode != "terminal" && fence.Mode != "interrupt") {
 			return branchStore{}, branchUnresolved()
@@ -125,8 +163,29 @@ func (manager *Manager) readBranches() (branchStore, error) {
 }
 
 func (manager *Manager) saveBranches(store branchStore) error {
+	path := manager.branchFile()
+	err := saveBranchStore(path, store)
+	if !errors.Is(err, ErrBranchWriteUnknown) {
+		return err
+	}
+	manager.branchDirty = true
+	if syncErr := privatefile.Sync(path); syncErr != nil {
+		return errors.Join(err, syncErr)
+	}
+	expected, encodeErr := json.Marshal(store)
+	observed, readErr := privatefile.Read(path, 8<<20)
+	if encodeErr == nil && readErr == nil {
+		manager.branchDirty = false
+		if bytes.Equal(expected, observed) {
+			return nil
+		}
+	}
+	return errors.Join(err, encodeErr, readErr)
+}
+
+func saveBranchStore(path string, store branchStore) error {
 	for key, n := range store.Nodes {
-		if len(n.Canceled) == 0 && !n.Promoted && n.Fence == nil && len(n.Pending) == 0 && len(n.Children) == 0 {
+		if len(n.Canceled) == 0 && n.Fence == nil && len(n.Reservations) == 0 && len(n.Children) == 0 && n.Relationship == nil && len(n.Edits) == 0 && !n.Unresolved {
 			delete(store.Nodes, key)
 		}
 	}
@@ -137,10 +196,30 @@ func (manager *Manager) saveBranches(store branchStore) error {
 	if len(data) > 8<<20 {
 		return branchUnresolved()
 	}
-	if err = privatefile.WriteFile(manager.branchFile(), data); err != nil {
+	if err = privatefile.WriteFile(path, data); err != nil {
 		return errors.Join(ErrBranchWriteUnknown, err)
 	}
 	return nil
+}
+
+func (store branchStore) project(token, encoded string) (api.Relationship, []api.SessionRef, error) {
+	family, err := decodeFamily(encoded)
+	if err != nil {
+		return api.Relationship{}, nil, err
+	}
+	if claims := store.Nodes[token]; claims != nil {
+		if claims.Unresolved {
+			return api.Relationship{}, nil, branchUnresolved()
+		}
+		if claims.Relationship != nil {
+			return *claims.Relationship, family.Previous, nil
+		}
+	}
+	revision := api.BaseParentRevision
+	if family.Parent != nil {
+		revision = family.Admission
+	}
+	return api.Relationship{Parent: family.Parent, Revision: revision}, family.Previous, nil
 }
 
 var ErrBranchWriteUnknown = errors.New("branch mutation completion is unknown")
@@ -185,11 +264,17 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 		}
 	}
 	for _, claims := range store.Nodes {
-		for index, child := range claims.Children {
+		for index, edge := range claims.Children {
+			child := edge.Child
 			if child.Machine == local {
 				if current, found := store.Restored[child.IdentityToken]; found {
-					claims.Children[index] = current
+					claims.Children[index].Child = current
 				}
+			}
+		}
+		if relation := claims.Relationship; relation != nil && relation.Parent != nil && relation.Parent.Machine == local {
+			if current, found := store.Restored[relation.Parent.IdentityToken]; found {
+				relation.Parent = &current
 			}
 		}
 	}
@@ -207,11 +292,6 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 			return err
 		}
 		family.Previous = append(family.Previous, previous)
-		if claims := store.Nodes[current.IdentityToken]; claims != nil && claims.Promoted {
-			family.Parent = nil
-			family.Admission = ""
-			family.Promoted = true
-		}
 		if p := family.Parent; p != nil && p.Machine == local {
 			if mapped, ok := store.Restored[p.IdentityToken]; ok {
 				family.Parent = &mapped

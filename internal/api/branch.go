@@ -1,5 +1,17 @@
 package api
 
+const (
+	BranchProtocol       = 2
+	BaseParentRevision   = "base"
+	ParentEditUnseen     = "unseen"
+	ParentEditCommitted  = "committed"
+	ParentEditAborted    = "aborted"
+	ParentEditUnresolved = "unresolved"
+	BranchReserved       = "reserved"
+	BranchCompleted      = "completed"
+	BranchCanceled       = "canceled"
+)
+
 // SessionRef identifies a session across devices and changes to its selected pane.
 type SessionRef struct {
 	Machine       string `json:"machine"`
@@ -7,27 +19,81 @@ type SessionRef struct {
 	IdentityToken string `json:"identityToken"`
 }
 
+type Relationship struct {
+	Parent   *SessionRef `json:"parent" required:"true"`
+	Revision string      `json:"revision"`
+}
+
+func (r Relationship) Equal(other Relationship) bool {
+	return r.Revision == other.Revision && SameParent(r.Parent, other.Parent)
+}
+
+func SameParent(a, b *SessionRef) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+type BranchRegistration struct {
+	Child    SessionRef `json:"child"`
+	Revision string     `json:"revision"`
+}
+
 type BranchNode struct {
-	Target   Target       `json:"target"`
-	Name     string       `json:"name"`
-	Parent   *SessionRef  `json:"parent,omitempty"`
-	Previous []SessionRef `json:"previous,omitempty"`
-	Children []SessionRef `json:"children"`
-	Pending  bool         `json:"pending"`
+	Target       Target               `json:"target"`
+	Name         string               `json:"name"`
+	Relationship Relationship         `json:"relationship"`
+	Previous     []SessionRef         `json:"previous,omitempty"`
+	Children     []BranchRegistration `json:"children"`
+	Pending      bool                 `json:"pending"` // unresolved direct child admissions
+}
+
+type ParentEdit struct {
+	ID       string       `json:"id"`
+	Child    SessionRef   `json:"child"`
+	Expected Relationship `json:"expected"`
+	Parent   *SessionRef  `json:"parent" required:"true"`
+}
+
+func (e ParentEdit) Equal(other ParentEdit) bool {
+	return e.ID == other.ID && e.Child == other.Child && e.Expected.Equal(other.Expected) && SameParent(e.Parent, other.Parent)
+}
+
+type ParentGrant struct {
+	Epoch      string     `json:"epoch"`
+	Generation uint64     `json:"generation"`
+	Edit       ParentEdit `json:"edit"`
+}
+
+func (g ParentGrant) Equal(other ParentGrant) bool {
+	return g.Epoch == other.Epoch && g.Generation == other.Generation && g.Edit.Equal(other.Edit)
+}
+
+type ParentEditReceipt struct {
+	Disposition string       `json:"disposition"`
+	Edit        *ParentEdit  `json:"edit,omitempty"`
+	Grant       *ParentGrant `json:"grant,omitempty"`
 }
 
 type BranchRequest struct {
-	Action        string      `json:"action"`
-	IdentityToken string      `json:"identityToken"`
-	ID            string      `json:"id,omitempty"`
-	Machine       string      `json:"machine,omitempty"`
-	CloseID       string      `json:"closeId,omitempty"`
-	Mode          string      `json:"mode,omitempty"`
-	Parent        *SessionRef `json:"parent,omitempty"`
-	Child         *SessionRef `json:"child,omitempty"`
-	Expected      *BranchNode `json:"expected,omitempty"`
+	Protocol      int                 `json:"protocol"`
+	Action        string              `json:"action"`
+	IdentityToken string              `json:"identityToken"`
+	ID            string              `json:"id,omitempty"`
+	Machine       string              `json:"machine,omitempty"`
+	CloseID       string              `json:"closeId,omitempty"`
+	Mode          string              `json:"mode,omitempty"`
+	Expected      *BranchNode         `json:"expected,omitempty"`
+	Registration  *BranchRegistration `json:"registration,omitempty"`
+	Edit          *ParentEdit         `json:"edit,omitempty"`
+	Grant         *ParentGrant        `json:"grant,omitempty"`
+	Reservation   *BranchReservation  `json:"reservation,omitempty"`
+	Receipt       *ParentEditReceipt  `json:"receipt,omitempty"`
 }
 
 type BranchReservation struct {
-	ID string `json:"id"`
+	ID           string              `json:"id"`
+	Parent       SessionRef          `json:"parent"`
+	Machine      string              `json:"machine"`
+	Grant        *ParentGrant        `json:"grant,omitempty"`
+	Disposition  string              `json:"disposition"`
+	Registration *BranchRegistration `json:"registration,omitempty"`
 }

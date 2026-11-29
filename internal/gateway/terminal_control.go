@@ -28,6 +28,7 @@ var (
 type terminalRequest struct {
 	IdentityToken  string              `json:"identityToken"`
 	CloseID        string              `json:"closeId,omitempty"`
+	Protocol       int                 `json:"protocol"`
 	PaneID         string              `json:"paneId"`
 	Text           *string             `json:"text"`
 	InitialProfile *string             `json:"initialProfile"`
@@ -42,7 +43,8 @@ type terminalRequest struct {
 // agentcontrol, sessions and tmux take the values as given. Key names and
 // initialProfile are admitted downstream, where their sets live.
 func (input terminalRequest) shaped(operation string) bool {
-	if input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
+	if input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
+		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
 		input.InitialProfile != nil && (operation != "send" || *input.InitialProfile == "") ||
 		input.Foreground != nil && (operation != "address" || !validPeerForeground(*input.Foreground)) {
 		return false
@@ -74,6 +76,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	}
 	input, ok := decodeJSON[terminalRequest](writer, request)
 	if !ok {
+		return
+	}
+	if operation == "close" && input.CloseID != "" && input.Protocol != api.BranchProtocol {
+		writeError(writer, errorBranchProtocolMismatch)
 		return
 	}
 	if !input.shaped(operation) {

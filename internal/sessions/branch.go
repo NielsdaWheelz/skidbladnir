@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -17,6 +18,7 @@ const (
 	ErrorBranchConfirmationRequired ErrorCode = "BranchConfirmationRequired"
 	ErrorBranchChanged              ErrorCode = "BranchChanged"
 	ErrorBranchUnresolved           ErrorCode = "BranchUnresolved"
+	ErrorBranchProtocolMismatch     ErrorCode = "BranchProtocolMismatch"
 )
 
 func branchChanged() error {
@@ -41,8 +43,8 @@ func ValidBranchID(id string) bool {
 	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
-func equalParent(a, b *api.SessionRef) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
+func branchProtocolMismatch() error {
+	return newSessionError(ErrorBranchProtocolMismatch, "branch operations require the current skid release. upgrade the participating devices.")
 }
 
 func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, store branchStore, lookupPrevious bool) (api.BranchNode, error) {
@@ -103,65 +105,70 @@ func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, s
 		return api.BranchNode{}, sessionNotFound()
 	}
 	row := capture.Rows[0]
-	family, err := decodeFamily(row.LocalSession.Family)
+	relation, previous, err := store.project(ref.IdentityToken, row.LocalSession.Family)
 	if err != nil {
 		return api.BranchNode{}, err
 	}
 	claims := store.claims(ref.IdentityToken)
-	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: ref.IdentityToken, PaneID: row.PaneID}, Name: row.Name, Parent: family.Parent, Previous: family.Previous, Children: append([]api.SessionRef{}, claims.Children...), Pending: len(claims.Pending) > 0}, nil
+	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: ref.IdentityToken, PaneID: row.PaneID}, Name: row.Name, Relationship: relation, Previous: previous, Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
 }
 
-func (manager *Manager) Branch(ctx context.Context, id string, request api.BranchRequest) (any, error) {
+func (manager *Manager) Branch(ctx context.Context, id string, request api.BranchRequest, verifyGrant func(context.Context, api.ParentGrant) (bool, error)) (any, error) {
+	if request.Protocol != api.BranchProtocol {
+		return nil, branchProtocolMismatch()
+	}
+	var grantFailure error
+	if request.Grant != nil {
+		grantCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		active, err := verifyGrant(grantCtx, *request.Grant)
+		cancel()
+		switch {
+		case err != nil:
+			grantFailure = branchUnresolved()
+		case !active:
+			grantFailure = branchChanged()
+		}
+	}
 	if err := manager.acquire(ctx); err != nil {
 		return nil, err
 	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
+	defer manager.release()
 	store, err := manager.readBranches()
 	if err != nil {
+		if request.Action == "edit-status" {
+			return api.ParentEditReceipt{Disposition: "unresolved"}, nil
+		}
 		return nil, err
 	}
 	self := api.SessionRef{Machine: manager.recovery.machine.String(), TmuxID: id, IdentityToken: request.IdentityToken}
-	claimsToken := request.IdentityToken
-	if request.Action == "complete" {
-		if current, ok := store.Restored[claimsToken]; ok {
-			claimsToken = current.IdentityToken
+	if request.Action == "edit-status" {
+		current := store.current(self)
+		claims := store.claims(current.IdentityToken)
+		if receipt, ok := claims.Edits[request.ID]; ok {
+			return receipt, nil
 		}
+		if claims.Unresolved {
+			return api.ParentEditReceipt{Disposition: "unresolved"}, nil
+		}
+		return api.ParentEditReceipt{Disposition: "unseen"}, nil
 	}
-	claims := store.claims(claimsToken)
+	if request.Action != "inspect" && store.current(self) != self {
+		return nil, branchChanged()
+	}
+	claims := store.claims(self.IdentityToken)
+	if claims.Unresolved {
+		return nil, branchUnresolved()
+	}
+
 	// These operations settle an existing exact-lifetime record. External
 	// tmux removal between the effect and this acknowledgement is harmless.
 	switch request.Action {
+	case "set-parent", "abort-edit":
+		return manager.decideParentEdit(ctx, store, claims, self, request, grantFailure)
 	case "complete":
-		reserved, ok := claims.Pending[request.ID]
-		if !ok {
-			if request.Child == nil {
-				return nil, manager.cancelUndelivered(store, claims, request.ID)
-			}
-			if slices.Contains(claims.Children, *request.Child) {
-				return nil, nil
-			}
-			return nil, branchChanged()
-		}
-		if request.Child != nil {
-			if request.Child.Machine != reserved || *request.Child == self {
-				return nil, branchChanged()
-			}
-			if !slices.Contains(claims.Children, *request.Child) {
-				claims.Children = append(claims.Children, *request.Child)
-			}
-		}
-		delete(claims.Pending, request.ID)
-		return nil, manager.saveBranches(store)
+		return manager.completeBranch(store, claims, self, request)
 	case "release":
 		if claims.Fence == nil || claims.Fence.ID != request.CloseID {
-			if _, restored := store.Restored[claimsToken]; restored {
-				return nil, nil
-			}
 			return nil, manager.cancelUndelivered(store, claims, request.CloseID)
 		}
 		if claims.Fence.Dispatching {
@@ -173,7 +180,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		if claims.Fence != nil && (claims.Fence.ID != request.CloseID || claims.Fence.Dispatching) {
 			return nil, branchChanged()
 		}
-		if i := slices.Index(claims.Children, *request.Child); i >= 0 {
+		if i := slices.Index(claims.Children, *request.Registration); i >= 0 {
 			claims.Children = slices.Delete(claims.Children, i, i+1)
 			return nil, manager.saveBranches(store)
 		}
@@ -188,23 +195,30 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 	case "inspect":
 		return node, nil
 	case "reserve":
-		if slices.Contains(claims.Canceled, request.ID) || claims.Fence != nil {
+		if prior, ok := claims.Reservations[request.ID]; ok {
+			if prior.Machine == request.Machine && equalGrant(prior.Grant, request.Grant) {
+				return prior, nil
+			}
 			return nil, branchChanged()
 		}
-		if claims.Pending == nil {
-			claims.Pending = map[string]string{}
+		if grantFailure != nil {
+			return nil, grantFailure
 		}
-		if prior, ok := claims.Pending[request.ID]; ok && prior != request.Machine {
+		if !store.admitGrant(request.Grant) || slices.Contains(claims.Canceled, request.ID) || claims.Fence != nil {
 			return nil, branchChanged()
 		}
-		claims.Pending[request.ID] = request.Machine
-		return api.BranchReservation{ID: request.ID}, manager.saveBranches(store)
+		if claims.Reservations == nil {
+			claims.Reservations = map[string]api.BranchReservation{}
+		}
+		reservation := api.BranchReservation{ID: request.ID, Parent: self, Machine: request.Machine, Grant: request.Grant, Disposition: "reserved"}
+		claims.Reservations[request.ID] = reservation
+		return reservation, manager.saveBranches(store)
 	case "prepare":
 		want := request.Expected
 		if slices.Contains(claims.Canceled, request.CloseID) {
 			return nil, branchChanged()
 		}
-		if node.Pending || want.Pending || !equalParent(node.Parent, want.Parent) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || request.Mode == "interrupt" && node.Target.PaneID != want.Target.PaneID {
+		if node.Pending || want.Pending || !node.Relationship.Equal(want.Relationship) || !slices.Equal(node.Children, want.Children) || node.Target.TmuxID != want.Target.TmuxID || node.Target.IdentityToken != want.Target.IdentityToken || request.Mode == "interrupt" && node.Target.PaneID != want.Target.PaneID {
 			return nil, branchChanged()
 		}
 		fence := closeFence{ID: request.CloseID, Mode: request.Mode}
@@ -219,39 +233,6 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		}
 		claims.Fence = &fence
 		return nil, manager.saveBranches(store)
-	case "promote":
-		if claims.Fence != nil || !equalParent(node.Parent, request.Parent) {
-			return nil, branchChanged()
-		}
-		server, row, err := manager.resolve(ctx, id, request.IdentityToken)
-		if err != nil {
-			return nil, err
-		}
-		family, err := decodeFamily(row.LocalSession.Family)
-		if err != nil {
-			return nil, err
-		}
-		family.Parent = nil
-		family.Admission = ""
-		family.Promoted = true
-		applied, err := manager.tmux.SetSessionFamily(ctx, id, server, row.Format.Family, encodeFamily(family))
-		if errors.Is(err, tmux.ErrDispatchUnknown) {
-			return nil, ErrBranchWriteUnknown
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !applied {
-			return nil, branchChanged()
-		}
-		claims.Promoted = true
-		if err := manager.saveBranches(store); err != nil {
-			return nil, err
-		}
-		manager.release()
-		locked = false
-		manager.checkpointAfterMutation(ctx, server)
-		return nil, nil
 	}
 	return nil, branchChanged()
 }
@@ -273,7 +254,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 		return "", err
 	}
 	claims := store.claims(token)
-	if len(claims.Pending) > 0 {
+	if claims.pending() {
 		return "", branchUnresolved()
 	}
 	if len(claims.Children) > 0 {
@@ -320,11 +301,7 @@ func (manager *Manager) FinishClose(ctx context.Context, token, closeID string, 
 	if claims.Fence == nil || claims.Fence.ID != closeID {
 		return branchChanged()
 	}
-	if closed {
-		delete(store.Nodes, token)
-	} else {
-		claims.Fence = nil
-	}
+	claims.Fence = nil
 	return manager.saveBranches(store)
 }
 

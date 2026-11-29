@@ -29,8 +29,9 @@ type Manager struct {
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.
-	admitted atomic.Pointer[tmuxclient.ServerIdentity]
-	recovery workspaceRecovery
+	admitted    atomic.Pointer[tmuxclient.ServerIdentity]
+	recovery    workspaceRecovery
+	branchDirty bool // an uncertain replacement must sync before it supplies evidence
 }
 
 func New(config Config) (*Manager, error) {
@@ -145,6 +146,10 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 			return Inventory{}, err
 		}
 	}
+	branches, err := manager.readBranches()
+	if err != nil {
+		return Inventory{}, err
+	}
 	if len(capture.Rows) == 0 {
 		return Inventory{ObservedAt: time.Now().UTC(), Sessions: []Session{}, Profiles: settings.profiles, Recovery: manager.recovery.fact, Server: capture.Server}, nil
 	}
@@ -167,6 +172,9 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 		}
 		session, rowErr := enrichSession(capture.Server, row, settings)
 		if rowErr != nil {
+			return Inventory{}, rowErr
+		}
+		if rowErr := projectMembership(&session, row, branches); rowErr != nil {
 			return Inventory{}, rowErr
 		}
 		sessions = append(sessions, session)
@@ -203,7 +211,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return err
 	}
 	c := b.claims(input.IdentityToken)
-	if c.Fence == nil || !c.Fence.Dispatching || c.Fence.ID != input.CloseID || len(c.Children)+len(c.Pending) != 0 {
+	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
 		return branchChanged()
 	}
 	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
@@ -252,11 +260,6 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 			session.Objective = string(objective)
 		}
 	}
-	family, err := decodeFamily(row.LocalSession.Family)
-	if err != nil {
-		return Session{}, err
-	}
-	session.Parent, session.Promoted, session.Previous = family.Parent, family.Promoted, family.Previous
 	var foregroundErr error
 	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Managed)
 	session.foregroundFailed = foregroundErr != nil
@@ -274,6 +277,15 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		}
 	}
 	return session, nil
+}
+
+func projectMembership(session *Session, row tmuxclient.InventoryRow, branches branchStore) error {
+	relation, previous, err := branches.project(session.IdentityToken, row.LocalSession.Family)
+	if err != nil {
+		return err
+	}
+	session.Parent, session.ParentRevision, session.Previous = relation.Parent, relation.Revision, previous
+	return nil
 }
 
 // sessionScan is one inventory's rows with their name set and catalogue key

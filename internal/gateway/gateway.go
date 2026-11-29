@@ -237,7 +237,7 @@ func (gateway *Gateway) apiMachine() api.Machine {
 	if runtime.GOOS == "darwin" {
 		platform = "Darwin"
 	}
-	return api.Machine{Handle: gateway.machine.String(), Platform: platform}
+	return api.Machine{Handle: gateway.machine.String(), Platform: platform, BranchProtocol: api.BranchProtocol}
 }
 
 func (gateway *Gateway) readPressure(writer http.ResponseWriter, _ *http.Request) {
@@ -251,10 +251,23 @@ func (gateway *Gateway) readPressure(writer http.ResponseWriter, _ *http.Request
 // 400 or 413 itself when it cannot.
 func decodeJSON[T any](writer http.ResponseWriter, request *http.Request) (T, bool) {
 	var zero T
+	encoded, ok := readJSONBody(writer, request)
+	if !ok {
+		return zero, false
+	}
+	var decoded *T
+	if strictjson.Decode(encoded, &decoded) != nil || decoded == nil {
+		writeError(writer, errorInvalidRequest)
+		return zero, false
+	}
+	return *decoded, true
+}
+
+func readJSONBody(writer http.ResponseWriter, request *http.Request) ([]byte, bool) {
 	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" || request.Header.Get("Content-Encoding") != "" {
 		writeError(writer, errorInvalidRequest)
-		return zero, false
+		return nil, false
 	}
 	// MaxBytesReader marks the connection for closure through an unexported
 	// method of net/http's own writer, which the tracking wrapper would hide.
@@ -263,15 +276,13 @@ func decodeJSON[T any](writer http.ResponseWriter, request *http.Request) (T, bo
 	var maximum *http.MaxBytesError
 	if errors.As(err, &maximum) {
 		writeError(writer, errorRequestTooLarge)
-		return zero, false
+		return nil, false
 	}
-	// internal/strictjson owns this repository's one strict protocol decode.
-	var decoded *T
-	if err != nil || strictjson.Decode(encoded, &decoded) != nil || decoded == nil {
+	if err != nil {
 		writeError(writer, errorInvalidRequest)
-		return zero, false
+		return nil, false
 	}
-	return *decoded, true
+	return encoded, true
 }
 
 // valueOf reads an optional member; absent is empty.
@@ -288,7 +299,7 @@ func sessionFailure(err error) apiError {
 		return errorInternal
 	}
 	switch sessionError.Code {
-	case sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved:
+	case sessions.ErrorBranchChanged, sessions.ErrorBranchConfirmationRequired, sessions.ErrorBranchUnresolved, sessions.ErrorBranchProtocolMismatch:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusConflict}
 	case sessions.ErrorTerminalServiceUnavailable:
 		return apiError{api.Error{Code: string(sessionError.Code), Message: sessionError.Message}, http.StatusServiceUnavailable}

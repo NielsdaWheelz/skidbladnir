@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -9,21 +10,45 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
+var errorBranchProtocolMismatch = apiError{
+	api.Error{Code: string(sessions.ErrorBranchProtocolMismatch), Dispatch: "not_sent", Message: "branch operations require the current skid release. upgrade the participating devices."},
+	http.StatusConflict,
+}
+
 func (g *Gateway) sessionBranch(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeJSON[api.BranchRequest](w, r)
+	encoded, ok := readJSONBody(w, r)
 	if !ok {
+		return
+	}
+	// Old writers may still send fields removed from this version. Refuse their
+	// version before checking the current request's exact schema.
+	var envelope *struct {
+		Protocol int `json:"protocol"`
+	}
+	if json.Unmarshal(encoded, &envelope) != nil || envelope == nil {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if envelope.Protocol != api.BranchProtocol {
+		writeError(w, errorBranchProtocolMismatch)
+		return
+	}
+	var req api.BranchRequest
+	if strictjson.Decode(encoded, &req) != nil {
+		writeError(w, errorInvalidRequest)
 		return
 	}
 	id := r.PathValue("tmuxId")
 	ref := api.SessionRef{Machine: g.machine.String(), TmuxID: id, IdentityToken: req.IdentityToken}
-	if !sessions.ValidSessionRef(ref) || !validBranchRequest(req) {
+	if !sessions.ValidSessionRef(ref) || !validBranchRequest(ref, req) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	result, err := g.sessions.Branch(r.Context(), id, req)
+	result, err := g.sessions.Branch(r.Context(), id, req, g.fleet.VerifyParentGrant)
 	if err != nil {
 		writeError(w, branchFailure(err))
 		return
@@ -35,29 +60,46 @@ func (g *Gateway) sessionBranch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result, nil)
 }
 
-func validBranchRequest(req api.BranchRequest) bool {
+func validBranchRequest(self api.SessionRef, req api.BranchRequest) bool {
 	if req.ID != "" && !sessions.ValidBranchID(req.ID) || req.CloseID != "" && !sessions.ValidBranchID(req.CloseID) ||
-		req.Parent != nil && !sessions.ValidSessionRef(*req.Parent) || req.Child != nil && !sessions.ValidSessionRef(*req.Child) {
+		req.Registration != nil && !sessions.ValidBranchRegistration(*req.Registration) ||
+		req.Grant != nil && !sessions.ValidParentGrant(*req.Grant) {
 		return false
 	}
-	fields := api.BranchRequest{Action: req.Action, IdentityToken: req.IdentityToken}
+	fields := api.BranchRequest{Protocol: api.BranchProtocol, Action: req.Action, IdentityToken: req.IdentityToken}
 	switch req.Action {
 	case "inspect":
 	case "reserve":
 		if _, err := machine.Parse(req.Machine); err != nil || req.ID == "" {
 			return false
 		}
-		fields.Machine, fields.ID = req.Machine, req.ID
+		if grant := req.Grant; grant != nil &&
+			(grant.Edit.ID != req.ID || *grant.Edit.Parent != self || grant.Edit.Child.Machine != req.Machine) {
+			return false
+		}
+		fields.Machine, fields.ID, fields.Grant = req.Machine, req.ID, req.Grant
 	case "complete":
 		if req.ID == "" {
 			return false
 		}
-		fields.ID, fields.Child = req.ID, req.Child
+		if req.Receipt != nil {
+			if req.Registration != nil || !sessions.ValidParentEditReceipt(*req.Receipt) ||
+				req.Receipt.Grant == nil || req.Receipt.Grant.Edit.ID != req.ID ||
+				req.Receipt.Grant.Edit.Parent.Machine != self.Machine {
+				return false
+			}
+		} else if req.Registration != nil && req.Registration.Revision != req.ID {
+			return false
+		}
+		fields.ID, fields.Receipt, fields.Registration = req.ID, req.Receipt, req.Registration
 	case "prepare":
 		if req.CloseID == "" || req.Mode != "interrupt" && req.Mode != "terminal" || req.Expected == nil {
 			return false
 		}
 		if req.Mode == "interrupt" && !tmux.ValidID(req.Expected.Target.PaneID, '%') {
+			return false
+		}
+		if !sessions.ValidBranchRelationship(req.Expected.Relationship) {
 			return false
 		}
 		fields.CloseID, fields.Mode, fields.Expected = req.CloseID, req.Mode, req.Expected
@@ -66,16 +108,29 @@ func validBranchRequest(req api.BranchRequest) bool {
 			return false
 		}
 		fields.CloseID = req.CloseID
-	case "promote":
-		if req.Parent == nil {
+	case "set-parent", "abort-edit":
+		if req.Edit == nil || !sessions.ValidParentEdit(*req.Edit) || req.Edit.Child.Machine != self.Machine ||
+			(req.Grant == nil) != (req.Edit.Parent == nil) ||
+			req.Grant != nil && !req.Grant.Edit.Equal(*req.Edit) {
 			return false
 		}
-		fields.Parent = req.Parent
+		fields.Edit, fields.Grant = req.Edit, req.Grant
+		if req.Action == "set-parent" && req.Grant != nil {
+			if req.Reservation == nil || !sessions.ValidBranchReservation(*req.Reservation) {
+				return false
+			}
+			fields.Reservation = req.Reservation
+		}
+	case "edit-status":
+		if req.ID == "" {
+			return false
+		}
+		fields.ID = req.ID
 	case "unlink":
-		if req.Child == nil {
+		if req.Registration == nil {
 			return false
 		}
-		fields.Child, fields.CloseID = req.Child, req.CloseID
+		fields.Registration, fields.CloseID = req.Registration, req.CloseID
 	default:
 		return false
 	}

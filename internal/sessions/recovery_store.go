@@ -159,7 +159,10 @@ func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
 	// sourceGone reads the pid as a number, so only the canonical grammar keeps
 	// it naming the saved process.
 	source, err := tmuxclient.ParseServerIdentity(recipe.Source.Server.Epoch, recipe.Source.Server.PID, recipe.Source.Server.StartTime)
-	if err != nil || source.Epoch == "" || tmuxclient.ValidateWorkspace(recipe.workspace()) != nil || !manager.restorable(recipe.workspace()) {
+	marker, markerErr := privatefile.Read(manager.branchFormatFile(), 2)
+	preCutover := errors.Is(markerErr, os.ErrNotExist)
+	if err != nil || source.Epoch == "" || !preCutover && (markerErr != nil || string(marker) != "2\n") ||
+		tmuxclient.ValidateWorkspace(recipe.workspace()) != nil || !manager.restorable(recipe.workspace(), preCutover) {
 		return nil, invalid
 	}
 	return &recipe, nil

@@ -27,6 +27,7 @@ type createSessionRequest struct {
 	Group            *string             `json:"group"`
 	Parent           *api.SessionRef     `json:"parent"`
 	Admission        string              `json:"admission"`
+	Protocol         int                 `json:"protocol"`
 	Model            *string             `json:"model"`
 	Effort           *string             `json:"effort"`
 }
@@ -106,6 +107,10 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 	startedAt := time.Now()
 	input, ok := decodeJSON[createSessionRequest](writer, request)
 	if !ok {
+		return
+	}
+	if (input.Parent != nil || input.Admission != "") && input.Protocol != api.BranchProtocol {
+		writeError(writer, errorBranchProtocolMismatch)
 		return
 	}
 	if input.CWD == nil || (input.Parent == nil) != (input.Admission == "") || input.Parent != nil && (!sessions.ValidSessionRef(*input.Parent) || !sessions.ValidBranchID(input.Admission)) {
@@ -212,8 +217,13 @@ func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Re
 	input, ok := decodeJSON[struct {
 		IdentityToken string `json:"identityToken"`
 		CloseID       string `json:"closeId,omitempty"`
+		Protocol      int    `json:"protocol"`
 	}](writer, request)
 	if !ok {
+		return
+	}
+	if input.CloseID != "" && input.Protocol != api.BranchProtocol {
+		writeError(writer, errorBranchProtocolMismatch)
 		return
 	}
 	if input.IdentityToken == "" || input.CloseID != "" && !sessions.ValidBranchID(input.CloseID) {
@@ -296,7 +306,7 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 
 // apiSession maps one observed session; profiles labels its agent's profile.
 func apiSession(session sessions.Session, profiles []agentruntime.Profile) api.Session {
-	wire := api.Session{Parent: session.Parent, Promoted: session.Promoted, Previous: session.Previous,
+	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
 		TerminalUsage:   session.TerminalUsage,
 		TerminalFooter:  session.TerminalFooter,

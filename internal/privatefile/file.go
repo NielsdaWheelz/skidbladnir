@@ -82,6 +82,16 @@ func Remove(path string) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
+// Sync makes a reopened, visible replacement durable without changing its bytes.
+// The caller excludes competing writers.
+func Sync(path string) error {
+	file, err := Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close(), syncDirectory(filepath.Dir(path)))
+}
+
 // syncDirectory makes a rename or unlink in path durable.
 func syncDirectory(path string) error {
 	directory, err := os.Open(path)

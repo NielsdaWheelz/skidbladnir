@@ -131,6 +131,18 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			savedAt := recipe.SavedAt.UTC() // the wire instant is UTC whatever offset the file spelled
 			manager.recovery.fact.SavedAt = &savedAt
 		}
+		if failure == nil {
+			if err := manager.initializeBranches(ctx); err != nil {
+				failure = osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
+			} else {
+				// A previous gateway can exit after the rename and before the
+				// directory sync. Confirm the visible branch decisions on startup.
+				manager.branchDirty = true
+				if _, err := manager.readBranches(); err != nil {
+					failure = osFailure(api.RecoveryPhaseOwnership, "branch_durability", err, api.RecoveryCauseIO)
+				}
+			}
+		}
 	}
 	if failure != nil {
 		manager.failRecovery(failure, api.RecoveryBroken)
@@ -632,7 +644,7 @@ func (manager *Manager) captureCheckpoint(ctx context.Context, server tmuxclient
 	if err != nil {
 		return checkpoint{}, tmuxFailure(ctx, api.RecoveryPhaseCapture, "graph_capture", err)
 	}
-	if !manager.restorable(workspace) {
+	if !manager.restorable(workspace, false) {
 		return checkpoint{}, &recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseInvalid, operation: "validate"}
 	}
 	boot, err := processinfo.BootIdentity()
@@ -650,9 +662,15 @@ func (manager *Manager) captureCheckpoint(ctx context.Context, server tmuxclient
 // tmux.ValidateWorkspace: catalogue characters, skid group labels and parseable
 // local cwds. tmux reports any option text and the file holds any decodable
 // value; restore must never build what verification will refuse.
-func (manager *Manager) restorable(workspace tmuxclient.Workspace) bool {
+func (manager *Manager) restorable(workspace tmuxclient.Workspace, preCutover bool) bool {
 	for _, session := range workspace.Sessions {
-		if _, err := decodeFamily(session.Family); err != nil {
+		var err error
+		if preCutover {
+			_, _, err = decodeLegacyFamily(session.Family)
+		} else {
+			_, err = decodeFamily(session.Family)
+		}
+		if err != nil {
 			return false
 		}
 		if _, found := catalog.Character(session.Character); !found {

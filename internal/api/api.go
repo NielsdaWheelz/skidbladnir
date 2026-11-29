@@ -11,8 +11,9 @@ import "time"
 
 // Machine names the answering gateway; a client compares Handle with the machine it addressed.
 type Machine struct {
-	Handle   string `json:"handle"`
-	Platform string `json:"platform"`
+	Handle         string `json:"handle"`
+	Platform       string `json:"platform"`
+	BranchProtocol int    `json:"branchProtocol"`
 }
 
 // Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
@@ -55,7 +56,7 @@ type Session struct {
 	Objective       string          `json:"objective,omitempty"`
 	Group           string          `json:"group,omitempty"`
 	Parent          *SessionRef     `json:"parent,omitempty"`
-	Promoted        bool            `json:"promoted,omitempty"`
+	ParentRevision  string          `json:"parentRevision"`
 	Previous        []SessionRef    `json:"previous,omitempty"`
 	CWD             string          `json:"cwd,omitempty"`
 	ActiveCommand   string          `json:"activeCommand,omitempty"`
