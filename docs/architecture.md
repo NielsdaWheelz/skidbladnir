@@ -324,17 +324,20 @@ joining again.
     changes, `configRevision` on accepted-settings changes; a report advances
     `stateRevision` only when it changes the reporter's origin.
 
-the hub keeps the slot in its private authority. a write first persists
+each installation publishes `parent-edit.format` after initialization. this marker
+survives fleet recovery and loss of the journal. the hub keeps the slot in
+its private authority. a write first persists
 `parent-edit.json` with the next slot and the digest of its predecessor.
-after a restart the hub can finish that exact publication. recovery on the existing hub carries the same epoch,
+after a restart the hub can finish that exact publication. recovery on the
+existing hub carries the same epoch,
 generation and outstanding grant into its new fleet. a new hub's reduced
 roster cannot establish what happened on its former peers. missing or
 discontinuous history returns `503 ParentJournalUnresolved` on assignment.
 there is no expiry. treat a whole-machine rollback as journal loss before
 serving the restored hub. the two local files cannot witness their own joint
 rollback. recovery requires demonstrably continuous history, or an offline
-repair in which every fleet computer drains undecided work and acknowledges
-a new durable epoch before the hub issues any grant.
+repair in which every participating computer acknowledges a new durable epoch.
+see [recovering parent assignments](#recovering-parent-assignments).
 
 ### Fleet interfaces
 
@@ -3448,6 +3451,43 @@ it.
   then `skid connect` once for the route. Android refuses an in-place
   downgrade: uninstall the app, losing its data, and re-pair. The release's
   cutover issue names the state files to restore or delete.
+
+### recovering parent assignments
+
+with proven continuous history, stop the hub gateway and restore the exact
+private journal for its retained authority. on restart, read the slot and
+compare the full grant, including any pending operation. a matching pair from
+an older backup cannot establish continuity. `skid recover` on the existing
+hub can transfer continuous history. it cannot recreate missing decisions.
+
+when continuity is lost, the owner coordinates an offline epoch change.
+
+1. account for every computer and installation that could still act on the
+   previous epoch, including removed members and the former hub. an unknown
+   roster or unreachable participant holds assignment. pause clients, enrollment,
+   recovery and service relaunch. stop each gateway, keep tmux running, and
+   hold the state's exclusive `authority.lock` and then `workspace.lock`.
+2. preserve private before-images. verify each machine handle, both format
+   markers (exactly `2\n`) and its current, durably readable branch store.
+   reconcile the grants in surviving slots, host fences, child edit receipts
+   and destination reservations. for each known grant require the exact terminal
+   pair, committed/completed or aborted/canceled. resolve pending work with
+   the participant protocol, then stop and verify every participant again.
+   missing, conflicting or rolled-back evidence keeps publication blocked.
+3. choose one new random 128-bit epoch. on every host replace only the branch
+   store's `grantFence` with `{"epoch":"<new epoch>","generation":0}`.
+   preserve overrides, receipts, aliases and generation retirements. use private
+   atomic replacements, syncing the file and containing directory. reopen and
+   verify each store under its locks. record the host's handle, epoch and
+   resulting digest as its acknowledgment. an interruption resumes the same
+   epoch with gateways still stopped.
+4. require every acknowledgment against the original roster. on the designated
+   hub write `parent-edit.json` with its fleet id and the new empty slot
+   `{"epoch":"<new epoch>","generation":1,"grant":null}`. omit `previous`.
+   then replace only `fleet.json.authority.parentSlot` with that slot. reopen
+   and compare both copies before releasing the locks. retire old authorities
+   before restarting service. verify a stale grant refuses and the new slot
+   advances exactly once on the next settled move.
 
 ### Logs
 
