@@ -105,12 +105,14 @@ func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, s
 		return api.BranchNode{}, sessionNotFound()
 	}
 	row := capture.Rows[0]
-	relation, previous, err := store.project(ref.IdentityToken, row.LocalSession.Family)
+	relation, birth, err := store.project(ref.IdentityToken, row.LocalSession.Family)
 	if err != nil {
 		return api.BranchNode{}, err
 	}
 	claims := store.claims(ref.IdentityToken)
-	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: ref.IdentityToken, PaneID: row.PaneID}, Name: row.Name, Relationship: relation, Previous: previous, Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
+	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: ref.IdentityToken, PaneID: row.PaneID}, Name: row.Name,
+		Relationship: relation, Previous: birth.Previous, BirthAdmission: birth.Admission,
+		Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
 }
 
 func (manager *Manager) Branch(ctx context.Context, id string, request api.BranchRequest, verifyGrant func(context.Context, api.ParentGrant) (bool, error)) (any, error) {
@@ -118,7 +120,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		return nil, branchProtocolMismatch()
 	}
 	var grantFailure error
-	if request.Grant != nil {
+	if request.Grant != nil && request.Action != "abort-edit" {
 		grantCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		active, err := verifyGrant(grantCtx, *request.Grant)
 		cancel()
@@ -136,7 +138,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 	store, err := manager.readBranches()
 	if err != nil {
 		if request.Action == "edit-status" {
-			return api.ParentEditReceipt{Disposition: "unresolved"}, nil
+			return api.ParentEditReceipt{Disposition: api.ParentEditUnresolved}, nil
 		}
 		return nil, err
 	}
@@ -148,15 +150,15 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 			return receipt, nil
 		}
 		if claims.Unresolved {
-			return api.ParentEditReceipt{Disposition: "unresolved"}, nil
+			return api.ParentEditReceipt{Disposition: api.ParentEditUnresolved}, nil
 		}
-		return api.ParentEditReceipt{Disposition: "unseen"}, nil
+		return api.ParentEditReceipt{Disposition: api.ParentEditUnseen}, nil
 	}
 	if request.Action != "inspect" && store.current(self) != self {
 		return nil, branchChanged()
 	}
 	claims := store.claims(self.IdentityToken)
-	if claims.Unresolved {
+	if claims.Unresolved && request.Action != "inspect" {
 		return nil, branchUnresolved()
 	}
 
@@ -175,9 +177,11 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 			return nil, branchChanged()
 		}
 		claims.Fence = nil
-		return nil, manager.saveBranches(store)
+		return nil, manager.cancelUndelivered(store, claims, request.CloseID)
 	case "unlink":
-		if claims.Fence != nil && (claims.Fence.ID != request.CloseID || claims.Fence.Dispatching) {
+		fence := claims.Fence
+		if request.CloseID == "" && fence != nil ||
+			request.CloseID != "" && (fence == nil || fence.ID != request.CloseID || fence.Dispatching || fence.PreCut) {
 			return nil, branchChanged()
 		}
 		if i := slices.Index(claims.Children, *request.Registration); i >= 0 {
@@ -210,7 +214,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		if claims.Reservations == nil {
 			claims.Reservations = map[string]api.BranchReservation{}
 		}
-		reservation := api.BranchReservation{ID: request.ID, Parent: self, Machine: request.Machine, Grant: request.Grant, Disposition: "reserved"}
+		reservation := api.BranchReservation{ID: request.ID, Parent: self, Machine: request.Machine, Grant: request.Grant, Disposition: api.BranchReserved}
 		claims.Reservations[request.ID] = reservation
 		return reservation, manager.saveBranches(store)
 	case "prepare":
@@ -226,7 +230,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 			fence.PaneID = node.Target.PaneID
 		}
 		if claims.Fence != nil {
-			if *claims.Fence == fence {
+			if !claims.Fence.PreCut && *claims.Fence == fence {
 				return nil, nil
 			}
 			return nil, branchChanged()
@@ -264,7 +268,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 		return "", ErrTerminalTargetChanged
 	}
 	if closeID != "" {
-		if claims.Fence == nil || claims.Fence.ID != closeID || claims.Fence.Mode != mode || claims.Fence.PaneID != pane || claims.Fence.Dispatching {
+		if claims.Fence == nil || claims.Fence.ID != closeID || claims.Fence.Mode != mode || claims.Fence.PaneID != pane || claims.Fence.Dispatching || claims.Fence.PreCut {
 			return "", branchChanged()
 		}
 	} else {
@@ -298,10 +302,13 @@ func (manager *Manager) FinishClose(ctx context.Context, token, closeID string, 
 		return err
 	}
 	claims := store.claims(token)
-	if claims.Fence == nil || claims.Fence.ID != closeID {
+	if claims.Fence == nil || claims.Fence.ID != closeID || claims.Fence.PreCut {
 		return branchChanged()
 	}
 	claims.Fence = nil
+	if closed {
+		claims.Canceled = nil
+	}
 	return manager.saveBranches(store)
 }
 

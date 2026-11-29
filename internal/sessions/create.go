@@ -75,7 +75,7 @@ func (manager *Manager) CreateShell(ctx context.Context, input ShellInput) (Obse
 
 func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID string, sourceServer tmuxclient.ServerIdentity) (_ ObservedSession, _ tmuxclient.ServerIdentity, resultErr error) {
 	branches, err := manager.readBranches()
-	if err != nil {
+	if err != nil && input.Parent != nil {
 		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
 	}
 	cwd, profile, err := manager.validateCreate(input)
@@ -99,7 +99,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 		// A remote parent is pinned by the trusted client's durable reservation.
 		claims := branches.claims(input.Parent.IdentityToken)
 		reservation := claims.Reservations[input.Admission]
-		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved ||
+		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved || reservation.BirthRevision != "" ||
 			reservation.Grant != nil || reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
 			return ObservedSession{}, tmuxclient.ServerIdentity{}, branchChanged()
 		}
@@ -230,13 +230,8 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	}
 	// Under the mutation lock, this is the snapshot validateCreate admitted
 	// the profile from.
-	session, err := enrichSession(server, created.Rows[0], manager.settings.Load())
-	if err != nil {
-		return ObservedSession{}, server, err
-	}
-	if err := projectMembership(&session, created.Rows[0], branches); err != nil {
-		return ObservedSession{}, server, err
-	}
+	session := enrichSession(server, created.Rows[0], manager.settings.Load())
+	projectMembership(&session, created.Rows[0], branches)
 	observed := ObservedSession{ObservedAt: time.Now().UTC(), Session: session}
 	// The target is captured; a later failure retains it for the caller.
 	if err := manager.RequireServer(ctx, server); err != nil {

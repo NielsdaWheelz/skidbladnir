@@ -38,12 +38,13 @@ type BranchRegistration struct {
 }
 
 type BranchNode struct {
-	Target       Target               `json:"target"`
-	Name         string               `json:"name"`
-	Relationship Relationship         `json:"relationship"`
-	Previous     []SessionRef         `json:"previous,omitempty"`
-	Children     []BranchRegistration `json:"children"`
-	Pending      bool                 `json:"pending"` // unresolved direct child admissions
+	Target         Target               `json:"target"`
+	Name           string               `json:"name"`
+	Relationship   Relationship         `json:"relationship"`
+	Previous       []SessionRef         `json:"previous,omitempty"`
+	BirthAdmission string               `json:"birthAdmission,omitempty"`
+	Children       []BranchRegistration `json:"children"`
+	Pending        bool                 `json:"pending"` // unresolved direct child admissions
 }
 
 type ParentEdit struct {
@@ -90,10 +91,11 @@ type BranchRequest struct {
 }
 
 type BranchReservation struct {
-	ID           string              `json:"id"`
-	Parent       SessionRef          `json:"parent"`
-	Machine      string              `json:"machine"`
-	Grant        *ParentGrant        `json:"grant,omitempty"`
-	Disposition  string              `json:"disposition"`
-	Registration *BranchRegistration `json:"registration,omitempty"`
+	ID            string              `json:"id"`
+	Parent        SessionRef          `json:"parent"`
+	Machine       string              `json:"machine"`
+	Grant         *ParentGrant        `json:"grant,omitempty"`
+	Disposition   string              `json:"disposition"`
+	Registration  *BranchRegistration `json:"registration,omitempty"`
+	BirthRevision string              `json:"birthRevision,omitempty"`
 }

@@ -26,14 +26,14 @@ func (g *Gateway) sessionBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Old writers may still send fields removed from this version. Refuse their
 	// version before checking the current request's exact schema.
-	var envelope *struct {
-		Protocol int `json:"protocol"`
-	}
-	if json.Unmarshal(encoded, &envelope) != nil || envelope == nil {
+	var envelope map[string]json.RawMessage
+	var protocol int
+	if strictjson.Decode(encoded, &envelope) != nil || envelope == nil ||
+		envelope["protocol"] != nil && json.Unmarshal(envelope["protocol"], &protocol) != nil {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if envelope.Protocol != api.BranchProtocol {
+	if protocol != api.BranchProtocol {
 		writeError(w, errorBranchProtocolMismatch)
 		return
 	}
@@ -88,8 +88,17 @@ func validBranchRequest(self api.SessionRef, req api.BranchRequest) bool {
 				req.Receipt.Grant.Edit.Parent.Machine != self.Machine {
 				return false
 			}
-		} else if req.Registration != nil && req.Registration.Revision != req.ID {
-			return false
+		} else if req.Registration != nil {
+			switch req.Registration.Revision {
+			case req.ID:
+			case api.BaseParentRevision:
+				if req.Expected == nil || !sessions.ValidBranchRelationship(req.Expected.Relationship) {
+					return false
+				}
+				fields.Expected = req.Expected
+			default:
+				return false
+			}
 		}
 		fields.ID, fields.Receipt, fields.Registration = req.ID, req.Receipt, req.Registration
 	case "prepare":

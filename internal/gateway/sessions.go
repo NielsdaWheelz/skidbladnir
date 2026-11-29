@@ -306,7 +306,7 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 
 // apiSession maps one observed session; profiles labels its agent's profile.
 func apiSession(session sessions.Session, profiles []agentruntime.Profile) api.Session {
-	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, Previous: session.Previous,
+	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
 		TerminalUsage:   session.TerminalUsage,
 		TerminalFooter:  session.TerminalFooter,

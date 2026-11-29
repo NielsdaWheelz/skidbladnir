@@ -26,7 +26,7 @@ func ValidParentGrant(grant api.ParentGrant) bool {
 }
 
 func ValidParentEditReceipt(receipt api.ParentEditReceipt) bool {
-	return (receipt.Disposition == "committed" || receipt.Disposition == "aborted") &&
+	return (receipt.Disposition == api.ParentEditCommitted || receipt.Disposition == api.ParentEditAborted) &&
 		receipt.Edit != nil && ValidParentEdit(*receipt.Edit) &&
 		(receipt.Edit.Parent == nil && receipt.Grant == nil ||
 			receipt.Grant != nil && ValidParentGrant(*receipt.Grant) && receipt.Grant.Edit.Equal(*receipt.Edit))
@@ -43,16 +43,24 @@ func ValidBranchReservation(reservation api.BranchReservation) bool {
 	}
 	if grant := reservation.Grant; grant != nil {
 		if !ValidParentGrant(*grant) || grant.Edit.ID != reservation.ID ||
-			*grant.Edit.Parent != reservation.Parent || grant.Edit.Child.Machine != reservation.Machine {
+			*grant.Edit.Parent != reservation.Parent || grant.Edit.Child.Machine != reservation.Machine ||
+			reservation.BirthRevision != "" {
 			return false
 		}
 	}
+	revision := reservation.ID
+	if reservation.BirthRevision != "" {
+		if reservation.BirthRevision != api.BaseParentRevision {
+			return false
+		}
+		revision = reservation.BirthRevision
+	}
 	switch reservation.Disposition {
-	case "reserved", "canceled":
+	case api.BranchReserved, api.BranchCanceled:
 		return reservation.Registration == nil
-	case "completed":
+	case api.BranchCompleted:
 		edge := reservation.Registration
-		return edge != nil && ValidBranchRegistration(*edge) && edge.Revision == reservation.ID &&
+		return edge != nil && ValidBranchRegistration(*edge) && edge.Revision == revision &&
 			edge.Child.Machine == reservation.Machine &&
 			(reservation.Grant == nil || edge.Child == reservation.Grant.Edit.Child)
 	default:
@@ -79,13 +87,13 @@ func (store *branchStore) admitGrant(grant *api.ParentGrant) bool {
 	if grant == nil {
 		return true
 	}
-	if last := store.LastGrant; last != nil {
+	if last := store.GrantFence; last != nil {
 		if last.Epoch != grant.Epoch || last.Generation > grant.Generation ||
-			last.Generation == grant.Generation && !last.Equal(*grant) {
+			last.Generation == grant.Generation && (last.ID != grant.Edit.ID || !last.Edit.Equal(grant.Edit)) {
 			return false
 		}
 	}
-	store.LastGrant = grant
+	store.GrantFence = &branchGrantFence{Epoch: grant.Epoch, Generation: grant.Generation, ID: grant.Edit.ID, Edit: &grant.Edit}
 	return true
 }
 
@@ -102,15 +110,12 @@ func (manager *Manager) decideParentEdit(ctx context.Context, store branchStore,
 			return nil, branchChanged()
 		}
 	}
-	if grantFailure != nil {
-		return nil, grantFailure
-	}
-	if !store.admitGrant(request.Grant) {
-		return nil, branchChanged()
-	}
-	receipt := api.ParentEditReceipt{Disposition: "aborted", Edit: edit, Grant: request.Grant}
+	receipt := api.ParentEditReceipt{Disposition: api.ParentEditAborted, Edit: edit, Grant: request.Grant}
 	if request.Action == "set-parent" {
-		if claims.Fence != nil {
+		if grantFailure != nil {
+			return nil, grantFailure
+		}
+		if !store.admitGrant(request.Grant) || claims.Fence != nil {
 			return nil, branchChanged()
 		}
 		observed, err := manager.inspectBranch(ctx, self, store, false)
@@ -122,14 +127,14 @@ func (manager *Manager) decideParentEdit(ctx context.Context, store branchStore,
 		}
 		if edit.Parent != nil {
 			reservation := request.Reservation
-			if reservation == nil || reservation.Disposition != "reserved" || reservation.ID != edit.ID ||
+			if reservation == nil || reservation.Disposition != api.BranchReserved || reservation.ID != edit.ID ||
 				reservation.Parent != *edit.Parent || reservation.Machine != self.Machine ||
 				!equalGrant(reservation.Grant, request.Grant) {
 				return nil, branchChanged()
 			}
 		}
 		claims.Relationship = &api.Relationship{Parent: edit.Parent, Revision: edit.ID}
-		receipt.Disposition = "committed"
+		receipt.Disposition = api.ParentEditCommitted
 	}
 	if claims.Edits == nil {
 		claims.Edits = map[string]api.ParentEditReceipt{}
@@ -144,14 +149,14 @@ func (manager *Manager) decideParentEdit(ctx context.Context, store branchStore,
 func (manager *Manager) completeBranch(store branchStore, claims *branchClaims, self api.SessionRef, request api.BranchRequest) (any, error) {
 	reservation, found := claims.Reservations[request.ID]
 	edge := request.Registration
-	disposition := "canceled"
+	disposition := api.BranchCanceled
 	if receipt := request.Receipt; receipt != nil {
 		grant := receipt.Grant
 		parent := *grant.Edit.Parent
 		if store.current(parent) != self || found && !equalGrant(reservation.Grant, grant) {
 			return nil, branchChanged()
 		}
-		if receipt.Disposition == "committed" {
+		if receipt.Disposition == api.ParentEditCommitted {
 			edge = &api.BranchRegistration{Child: grant.Edit.Child, Revision: grant.Edit.ID}
 		} else if !found {
 			// An abort fences even a reservation that has not arrived yet.
@@ -167,13 +172,24 @@ func (manager *Manager) completeBranch(store branchStore, claims *branchClaims, 
 		}
 		return nil, branchChanged()
 	}
+	if reservation.BirthRevision != "" {
+		proof := request.Expected
+		if proof == nil || edge == nil || edge.Revision != reservation.BirthRevision ||
+			proof.BirthAdmission != reservation.ID || proof.Relationship.Revision != reservation.BirthRevision ||
+			proof.Relationship.Parent == nil || store.current(*proof.Relationship.Parent) != self ||
+			proof.Target.TmuxID != edge.Child.TmuxID || proof.Target.IdentityToken != edge.Child.IdentityToken {
+			return nil, branchUnresolved()
+		}
+	} else if edge != nil && edge.Revision != reservation.ID {
+		return nil, branchChanged()
+	}
 	if edge != nil {
 		if edge.Child.Machine != reservation.Machine || store.current(edge.Child) == self {
 			return nil, branchChanged()
 		}
-		disposition = "completed"
+		disposition = api.BranchCompleted
 	}
-	if reservation.Disposition == "completed" || reservation.Disposition == "canceled" {
+	if reservation.Disposition == api.BranchCompleted || reservation.Disposition == api.BranchCanceled {
 		if reservation.Disposition != disposition ||
 			(edge != nil && (reservation.Registration == nil || *edge != *reservation.Registration)) {
 			return nil, branchChanged()

@@ -62,6 +62,7 @@ type closeFence struct {
 	Mode        string `json:"mode"`
 	PaneID      string `json:"paneId,omitempty"`
 	Dispatching bool   `json:"dispatching,omitempty"`
+	PreCut      bool   `json:"preCut,omitempty"`
 }
 
 type branchClaims struct {
@@ -76,7 +77,7 @@ type branchClaims struct {
 
 func (node *branchClaims) pending() bool {
 	for _, reservation := range node.Reservations {
-		if reservation.Disposition == "reserved" {
+		if reservation.Disposition == api.BranchReserved {
 			return true
 		}
 	}
@@ -87,10 +88,17 @@ func (node *branchClaims) pending() bool {
 // independent of the periodically captured workspace recipe. Recovery moves
 // these records only across its verified session mapping.
 type branchStore struct {
-	Completed map[string]tmux.ServerIdentity `json:"completed,omitempty"`
-	Nodes     map[string]*branchClaims       `json:"nodes"`
-	Restored  map[string]api.SessionRef      `json:"restored,omitempty"`
-	LastGrant *api.ParentGrant               `json:"lastGrant,omitempty"`
+	Completed  map[string]tmux.ServerIdentity `json:"completed,omitempty"`
+	Nodes      map[string]*branchClaims       `json:"nodes"`
+	Restored   map[string]api.SessionRef      `json:"restored,omitempty"`
+	GrantFence *branchGrantFence              `json:"grantFence,omitempty"`
+}
+
+type branchGrantFence struct {
+	Epoch      string          `json:"epoch"`
+	Generation uint64          `json:"generation"`
+	ID         string          `json:"id,omitempty"`
+	Edit       *api.ParentEdit `json:"edit,omitempty"`
 }
 
 func (manager *Manager) branchFile() string {
@@ -125,8 +133,12 @@ func readBranchStore(path string) (branchStore, error) {
 	if strictjson.Decode(data, &store) != nil || store.Nodes == nil {
 		return branchStore{}, branchUnresolved()
 	}
-	if store.LastGrant != nil && !ValidParentGrant(*store.LastGrant) {
-		return branchStore{}, branchUnresolved()
+	if fence := store.GrantFence; fence != nil {
+		if !ValidBranchID(fence.Epoch) || fence.Generation == 0 && (fence.ID != "" || fence.Edit != nil) ||
+			fence.Generation > 0 && (fence.Edit == nil || fence.ID != fence.Edit.ID ||
+				!ValidParentGrant(api.ParentGrant{Epoch: fence.Epoch, Generation: fence.Generation, Edit: *fence.Edit})) {
+			return branchStore{}, branchUnresolved()
+		}
 	}
 	for token, node := range store.Nodes {
 		if token == "" || node == nil {
@@ -202,24 +214,24 @@ func saveBranchStore(path string, store branchStore) error {
 	return nil
 }
 
-func (store branchStore) project(token, encoded string) (api.Relationship, []api.SessionRef, error) {
+func (store branchStore) project(token, encoded string) (api.Relationship, sessionFamily, error) {
 	family, err := decodeFamily(encoded)
 	if err != nil {
-		return api.Relationship{}, nil, err
+		return api.Relationship{}, sessionFamily{}, err
 	}
 	if claims := store.Nodes[token]; claims != nil {
 		if claims.Unresolved {
-			return api.Relationship{}, nil, branchUnresolved()
+			return api.Relationship{}, family, branchUnresolved()
 		}
 		if claims.Relationship != nil {
-			return *claims.Relationship, family.Previous, nil
+			return *claims.Relationship, family, nil
 		}
 	}
 	revision := api.BaseParentRevision
 	if family.Parent != nil {
 		revision = family.Admission
 	}
-	return api.Relationship{Parent: family.Parent, Revision: revision}, family.Previous, nil
+	return api.Relationship{Parent: family.Parent, Revision: revision}, family, nil
 }
 
 var ErrBranchWriteUnknown = errors.New("branch mutation completion is unknown")
@@ -252,7 +264,9 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 		current := api.SessionRef{Machine: local, TmuxID: newID, IdentityToken: destination.SessionToken(newID)}
 		store.Restored[oldToken] = current
 		if claims := store.Nodes[oldToken]; claims != nil {
-			claims.Fence = nil
+			if claims.Fence == nil || !claims.Fence.PreCut {
+				claims.Fence = nil
+			}
 			claims.Canceled = nil
 			store.Nodes[current.IdentityToken] = claims
 			delete(store.Nodes, oldToken)

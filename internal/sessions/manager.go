@@ -146,10 +146,7 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 			return Inventory{}, err
 		}
 	}
-	branches, err := manager.readBranches()
-	if err != nil {
-		return Inventory{}, err
-	}
+	branches, _ := manager.readBranches() // nil Nodes means the sample cannot prove membership.
 	if len(capture.Rows) == 0 {
 		return Inventory{ObservedAt: time.Now().UTC(), Sessions: []Session{}, Profiles: settings.profiles, Recovery: manager.recovery.fact, Server: capture.Server}, nil
 	}
@@ -170,13 +167,8 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 		if err = ctx.Err(); err != nil {
 			break
 		}
-		session, rowErr := enrichSession(capture.Server, row, settings)
-		if rowErr != nil {
-			return Inventory{}, rowErr
-		}
-		if rowErr := projectMembership(&session, row, branches); rowErr != nil {
-			return Inventory{}, rowErr
-		}
+		session := enrichSession(capture.Server, row, settings)
+		projectMembership(&session, row, branches)
 		sessions = append(sessions, session)
 	}
 	if err != nil {
@@ -211,7 +203,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return err
 	}
 	c := b.claims(input.IdentityToken)
-	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
+	if c.Unresolved || c.Fence == nil || !c.Fence.Dispatching || c.Fence.PreCut || c.Fence.ID != input.CloseID || len(c.Children) != 0 || c.pending() {
 		return branchChanged()
 	}
 	killed, err := manager.tmux.KillSessionIfIdentity(ctx, input.TmuxID, server, c.Fence.PaneID)
@@ -235,7 +227,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 // validated identity) and the row id came from tmux ingress, so the token needs
 // no validation. A failed sample is recorded by ForegroundFailed; the session
 // remains a terminal.
-func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, settings *runtimeSettings) (Session, error) {
+func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, settings *runtimeSettings) Session {
 	character, _ := catalog.Character(row.LocalSession.Character)
 	panePID := processinfo.PID(row.PanePID)
 	session := Session{
@@ -269,23 +261,24 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 			environment, err := processinfo.ObserveForegroundEnvironment(panePID, foreground)
 			if errors.Is(err, processinfo.ErrForegroundMismatch) {
 				session.Agent, session.foreground, session.foregroundFailed = nil, nil, true
-				return session, nil
+				return session
 			}
 			session.Connection = &Connection{Transport: transport, ID: connectionID(environment)}
 			session.Agent = nil
 			session.CWD = ""
 		}
 	}
-	return session, nil
+	return session
 }
 
-func projectMembership(session *Session, row tmuxclient.InventoryRow, branches branchStore) error {
-	relation, previous, err := branches.project(session.IdentityToken, row.LocalSession.Family)
-	if err != nil {
-		return err
+func projectMembership(session *Session, row tmuxclient.InventoryRow, branches branchStore) {
+	relation, birth, err := branches.project(session.IdentityToken, row.LocalSession.Family)
+	session.Previous = birth.Previous
+	if branches.Nodes == nil || err != nil {
+		session.ParentUnresolved = true
+		return
 	}
-	session.Parent, session.ParentRevision, session.Previous = relation.Parent, relation.Revision, previous
-	return nil
+	session.Parent, session.ParentRevision = relation.Parent, relation.Revision
 }
 
 // sessionScan is one inventory's rows with their name set and catalogue key

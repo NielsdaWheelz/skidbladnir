@@ -104,6 +104,7 @@ type Session struct {
 	AttachedClients  int
 	Parent           *api.SessionRef
 	ParentRevision   string
+	ParentUnresolved bool
 	Previous         []api.SessionRef
 }
 

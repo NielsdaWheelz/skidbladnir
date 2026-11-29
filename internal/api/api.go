@@ -41,26 +41,27 @@ type Profile struct {
 }
 
 type Session struct {
-	TerminalStatus  TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage   *TerminalUsage  `json:"terminalUsage,omitempty"`
-	TerminalFooter  *TerminalFooter `json:"terminalFooter,omitempty"`
-	TmuxID          string          `json:"tmuxId"`
-	ActivePaneID    string          `json:"activePaneId"`
-	TmuxName        string          `json:"tmuxName"`
-	NameMode        NameMode        `json:"nameMode"`
-	IdentityToken   string          `json:"identityToken"`
-	Character       Character       `json:"character"`
-	LaunchProfile   string          `json:"launchProfile,omitempty"`
-	Agent           *Agent          `json:"agent,omitempty"`
-	Connection      *Connection     `json:"connection,omitempty"`
-	Objective       string          `json:"objective,omitempty"`
-	Group           string          `json:"group,omitempty"`
-	Parent          *SessionRef     `json:"parent,omitempty"`
-	ParentRevision  string          `json:"parentRevision"`
-	Previous        []SessionRef    `json:"previous,omitempty"`
-	CWD             string          `json:"cwd,omitempty"`
-	ActiveCommand   string          `json:"activeCommand,omitempty"`
-	AttachedClients int             `json:"attachedClients"`
+	TerminalStatus   TerminalStatus  `json:"terminalStatus"`
+	TerminalUsage    *TerminalUsage  `json:"terminalUsage,omitempty"`
+	TerminalFooter   *TerminalFooter `json:"terminalFooter,omitempty"`
+	TmuxID           string          `json:"tmuxId"`
+	ActivePaneID     string          `json:"activePaneId"`
+	TmuxName         string          `json:"tmuxName"`
+	NameMode         NameMode        `json:"nameMode"`
+	IdentityToken    string          `json:"identityToken"`
+	Character        Character       `json:"character"`
+	LaunchProfile    string          `json:"launchProfile,omitempty"`
+	Agent            *Agent          `json:"agent,omitempty"`
+	Connection       *Connection     `json:"connection,omitempty"`
+	Objective        string          `json:"objective,omitempty"`
+	Group            string          `json:"group,omitempty"`
+	Parent           *SessionRef     `json:"parent,omitempty"`
+	ParentRevision   string          `json:"parentRevision,omitempty"`
+	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`
+	Previous         []SessionRef    `json:"previous,omitempty"`
+	CWD              string          `json:"cwd,omitempty"`
+	ActiveCommand    string          `json:"activeCommand,omitempty"`
+	AttachedClients  int             `json:"attachedClients"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.
