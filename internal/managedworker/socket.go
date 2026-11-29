@@ -52,6 +52,7 @@ type Page struct {
 	Thread         string            `json:"thread"`
 	NextCursor     string            `json:"next_cursor"`
 	ClippedBefore  bool              `json:"clipped_before"`
+	OmittedBefore  bool              `json:"omitted_before"`
 	Model          *string           `json:"model"`
 	Effort         *string           `json:"effort"`
 	CWD            string            `json:"cwd"`
