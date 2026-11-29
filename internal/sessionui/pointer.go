@@ -2,6 +2,9 @@ package sessionui
 
 import tea "charm.land/bubbletea/v2"
 
+// listingChanged answers a click on a control that a newer frame moved or dropped.
+const listingChanged = "listing changed. click again."
+
 // touch is the control pressed or hovered on the painted frame.
 type touch struct {
 	pressed, hovered pointerTarget
@@ -38,7 +41,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		return nil
 	}
-	if m.fold.kind != foldNone && m.fold.kind != foldOpen {
+	if !m.admitsClick() {
 		return nil
 	}
 	if _, motion := message.(tea.MouseMotionMsg); motion {
@@ -62,7 +65,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		return nil
 	}
 	if m.currentPointer(mouse.X, mouse.Y).target != target {
-		m.fail("listing changed. click again.")
+		m.fail(listingChanged)
 		// An identical picture can keep the old renderer callback. Repaint the hit map too.
 		return tea.ClearScreen
 	}
@@ -70,7 +73,23 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		m.touch.pressed = target
 		return nil
 	}
+	return m.click(target)
+}
+
+// admitsClick is the rule a control of either frame acts under: no write in
+// flight, no lost fold, and no fold but the facts.
+func (m *model) admitsClick() bool {
+	return !m.busy && m.fold.loss == "" && (m.fold.kind == foldNone || m.fold.kind == foldOpen)
+}
+
+// click acts on a control its frame admitted: the browser's, or the right
+// sidebar's.
+func (m *model) click(target pointerTarget) tea.Cmd {
 	switch target.kind {
+	case pointerEditor:
+		return m.openEditor()
+	case pointerFile:
+		return m.openDiff(target.file)
 	case pointerAttach:
 		m.navigateRow(m.rowIndex(target.ref))
 		if refusal := rowGuard("attach", true)(m); refusal != "" {

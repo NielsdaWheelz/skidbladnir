@@ -34,6 +34,8 @@ func (m *model) refresh(manual bool) tea.Cmd {
 	if !m.observing() {
 		return nil
 	}
+	// A manual refresh owes the right sidebar its read too; paintSide starts it.
+	m.side.lane.trailing = m.side.lane.trailing || manual
 	commands := []tea.Cmd{m.refreshNotifications(manual), m.refreshFleet()}
 	for index := range m.peers {
 		commands = append(commands, m.refreshInventory(index, manual))
@@ -90,6 +92,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 					received.Sessions[i].Execution = previous.Sessions[previousIndex].Execution
 				}
 			}
+			m.checkoutAfterInventory(previous, received)
 			m.peers[index] = received
 		} else {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
