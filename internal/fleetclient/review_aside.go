@@ -2,7 +2,9 @@ package fleetclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,26 +23,31 @@ func (client *Client) SubmitAside(ctx context.Context, home, handle, id, action 
 	if err = client.Review(ctx, home, http.MethodPut, path, req, &t); err != nil {
 		return
 	}
-	return client.driveAside(ctx, home, path, t, true)
+	return client.driveAside(ctx, home, path, t, true, nil)
 }
 
-func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action string) (t api.ReviewAsideTurn, err error) {
-	path := asideTurnPath(handle, id, action)
-	if err = client.Review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
-		return
-	}
-	return client.driveAside(ctx, home, path, t, true)
+func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
+	return client.readAside(ctx, home, asideTurnPath(handle, id, action), true, nil)
+}
+
+// ResumeAsideWithDigest binds a fresh input dispatch to the SHA-256 of the
+// literal payload the originating device saved before contacting the home.
+func (client *Client) ResumeAsideWithDigest(ctx context.Context, home, handle, id, action, payloadDigest string) (api.ReviewAsideTurn, error) {
+	return client.readAside(ctx, home, asideTurnPath(handle, id, action), true, &payloadDigest)
 }
 
 // ReadAside observes the original launch and input, settles their receipts
 // and copies available results. Only explicit submission or resume can create
 // a child or dispatch input that its owner has never seen.
-func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (t api.ReviewAsideTurn, err error) {
-	path := asideTurnPath(handle, id, action)
+func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
+	return client.readAside(ctx, home, asideTurnPath(handle, id, action), false, nil)
+}
+
+func (client *Client) readAside(ctx context.Context, home, path string, submit bool, payloadDigest *string) (t api.ReviewAsideTurn, err error) {
 	if err = client.Review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
 		return
 	}
-	return client.driveAside(ctx, home, path, t, false)
+	return client.driveAside(ctx, home, path, t, submit, payloadDigest)
 }
 
 func asideFailure(err error, code string) bool {
@@ -48,7 +55,7 @@ func asideFailure(err error, code string) bool {
 	return errors.As(err, &f) && f.Code == code
 }
 
-func (client *Client) driveAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, submit bool) (api.ReviewAsideTurn, error) {
+func (client *Client) driveAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, submit bool, payloadDigest *string) (api.ReviewAsideTurn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	host := t.Launch.Setup.Machine
@@ -69,6 +76,9 @@ func (client *Client) driveAside(ctx context.Context, home, path string, t api.R
 		if asideFailure(err, "ReviewNotFound") {
 			if !submit || t.Receipt != nil {
 				return t, nil
+			}
+			if payloadDigest != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != *payloadDigest {
+				return t, Failed("ReviewStale", "not_sent").Error
 			}
 			err = client.Review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
 		}

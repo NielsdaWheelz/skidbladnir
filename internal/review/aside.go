@@ -69,6 +69,17 @@ func minimumAsideTarget(setup api.ReviewAsideSetup) api.ReviewTarget {
 	return target
 }
 
+// RenderAsideQuestion is the literal input saved by the originating client
+// and frozen by the review home. Only the first question includes its mark.
+func RenderAsideQuestion(mark *api.ReviewMark, question string) string {
+	if mark == nil {
+		return question
+	}
+	return "you are a separate agent answering the new question below. " +
+		"earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
+		RenderMark(*mark) + "\n\nnew question:\n" + question
+}
+
 func (a *homeAside) turn(id string) *asideTurn {
 	for i := range a.Turns {
 		if a.Turns[i].ID == id {
@@ -384,9 +395,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 				c.Asides = make(map[string]*homeAside)
 			}
 			c.Asides[id] = a
-			payload = "you are a separate agent answering the new question below. " +
-				"earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
-				RenderMark(m) + "\n\nnew question:\n" + r.Question
+			payload = RenderAsideQuestion(&m, r.Question)
 		} else if r.Mark != nil || a.Target == nil {
 			return ErrStale
 		}
