@@ -147,11 +147,12 @@ func (s *Store) removeAsideResults(handle string) error {
 }
 
 func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsideTurn {
+	payloadDigest := sha256.Sum256([]byte(t.Payload))
 	out := api.ReviewAsideTurn{
 		AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark,
 		SourceSnapshot: a.SourceSnapshot, Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
 		Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt,
-		NextOffset: t.NextOffset, Acknowledged: t.Acknowledged,
+		NextOffset: t.NextOffset, Acknowledged: t.Acknowledged, PayloadDigest: hex.EncodeToString(payloadDigest[:]),
 	}
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child

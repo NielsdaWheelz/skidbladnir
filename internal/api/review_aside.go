@@ -57,6 +57,7 @@ type ReviewAsideTurn struct {
 	ObservedRoot     string             `json:"observedRoot,omitempty"`
 	Input            *ReviewInput       `json:"input,omitempty"`
 	InputDigest      string             `json:"inputDigest,omitempty"`
+	PayloadDigest    string             `json:"payloadDigest"`
 	Receipt          *ReviewReceipt     `json:"receipt,omitempty"`
 	NextOffset       int                `json:"nextOffset"`
 	Result           *ReviewAsideResult `json:"result,omitempty"`
