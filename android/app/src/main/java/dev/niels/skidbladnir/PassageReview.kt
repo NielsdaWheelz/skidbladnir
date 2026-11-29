@@ -64,7 +64,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     fun save(next: ReviewNotebook) {
         if (!readable) throw IOException("private draft unavailable")
-        val updated = if (next.questionRevision == book.questionRevision) next else next.copy(questionAction = "")
+        val updated = if (next.questionRevision == book.questionRevision) next else next.copy(questionAction = "", submittedCaret = null)
         file.save(updated)
         book = updated
     }

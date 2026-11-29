@@ -96,10 +96,15 @@ import kotlinx.serialization.json.JsonObject
     val request: JsonObject, val execution: MachineHandle, val questionRevision: Long? = null,
     val homeReserved: Boolean = false, val payloadDigest: String? = null, val previous: String? = null)
 
+@Serializable internal data class QuestionCaret(val anchor: Int, val focus: Int = anchor) {
+    val range get() = TextRange(anchor, focus)
+}
+
 @Serializable internal data class ReviewNotebook(val session: SessionLifetime, val draft: ReviewDraft = ReviewDraft(),
     val deliveries: List<PhoneDelivery> = emptyList(), val aside: LocalAside? = null,
     val editingMark: PassageMark? = null, val editingNote: String? = null, val question: String = "", val questionRevision: Long = 0,
-    val questionAction: String = aside?.takeIf { it.questionRevision == questionRevision }?.action.orEmpty())
+    val questionAction: String = aside?.takeIf { it.questionRevision == questionRevision }?.action.orEmpty(),
+    val questionCaret: QuestionCaret = QuestionCaret(question.length), val submittedCaret: QuestionCaret? = null)
 
 internal class ReviewDraftFile(context: Context, private val home: SessionLifetime) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "review-${home.reviewHandle}.json"))

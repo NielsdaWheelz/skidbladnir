@@ -53,7 +53,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
     if (body.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES) throw ReviewCallFailure(413, "question exceeds 64 kib")
     val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution,
         questionRevision = book.questionRevision, payloadDigest = reviewDigest(literal), previous = follow?.action)
-    save(book.copy(aside = action, questionAction = action.action))
+    save(book.copy(aside = action, questionAction = action.action, submittedCaret = book.questionCaret))
     asideResponse = null
     answer = ""
     advanceAside(action, resume = true)
@@ -86,8 +86,10 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
         if (book.aside?.action == a.action) asideResponse = value
         if (book.questionAction != a.action) return
         val state = value.objectAt("receipt")?.word("state")
-        if (state in setOf("accepted", "steered") && book.question == value.word("question")) {
-            save(book.copy(question = "", questionRevision = book.questionRevision + 1))
+        if (state in setOf("accepted", "steered") && book.submittedCaret != null) {
+            if (book.question == value.word("question") && book.questionCaret == book.submittedCaret) {
+                save(book.copy(question = "", questionRevision = book.questionRevision + 1, questionCaret = QuestionCaret(0)))
+            } else save(book.copy(submittedCaret = null))
         } else if (state == "refused" || value.objectAt("launchReceipt")?.word("state") == "refused") {
             save(book.copy(questionAction = ""))
         }

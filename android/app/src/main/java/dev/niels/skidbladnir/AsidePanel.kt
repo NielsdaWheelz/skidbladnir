@@ -77,8 +77,11 @@ import kotlinx.serialization.json.*
             BasicTextField(TextFieldValue(w.answer, range), { range = it.selection }, readOnly = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
             TextButton(onClick = { act { w.quoteAnswer(a, range) } }) { Text("Quote answer") }
         }
-        var field by remember(mark.id) { mutableStateOf(TextFieldValue(w.book.question, TextRange(w.book.question.length))) }
-        LaunchedEffect(w.book.question) { if (w.book.question != field.text) field = TextFieldValue(w.book.question) }
+        var field by remember(mark.id) { mutableStateOf(TextFieldValue(w.book.question, w.book.questionCaret.range)) }
+        LaunchedEffect(w.book.question, w.book.questionCaret) {
+            if (field.text != w.book.question || field.selection != w.book.questionCaret.range)
+                field = TextFieldValue(w.book.question, w.book.questionCaret.range)
+        }
         val ready = !w.busy && w.book.questionAction.isEmpty() && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
         val submit: (String) -> Unit = { mode -> act {
             if (ready) w.ask(mark, machine, profile, cwd, parent?.lifetime ?: w.home, selectedScope, mode, follow, childControls?.currentRoot)
@@ -87,7 +90,12 @@ import kotlinx.serialization.json.*
         val modes = childControls?.availableModes.orEmpty()
         fun editQuestion(value: TextFieldValue) {
             field = value
-            if (value.text != w.book.question) w.editLocal { w.save(w.book.copy(question = value.text, questionRevision = w.book.questionRevision + 1)) }
+            val caret = QuestionCaret(value.selection.start, value.selection.end)
+            val textChanged = value.text != w.book.question
+            if (textChanged || caret != w.book.questionCaret) w.editLocal {
+                w.save(w.book.copy(question = value.text, questionCaret = caret,
+                    questionRevision = if (textChanged) w.book.questionRevision + 1 else w.book.questionRevision))
+            }
         }
         OutlinedTextField(field, ::editQuestion,
             label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
