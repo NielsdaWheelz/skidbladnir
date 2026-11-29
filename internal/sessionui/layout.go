@@ -17,7 +17,7 @@ const (
 	placeColumn
 	columnCount
 
-	rowNameStart = 4 // lip, sign, branch, blank
+	rowNameStart = 4 // lip, sign, gap, root disclosure
 	unknownPlace = "remote context unknown"
 	unknownPath  = "directory unavailable"
 )
@@ -321,6 +321,7 @@ func (m *model) tableLines(f frame) []line {
 			lines[i] = line{{text: " "}}
 		}
 	}
+	showNames := m.width >= 8
 	for _, placement := range f.rows {
 		index := placement.index
 		row := m.rows[index]
@@ -354,6 +355,10 @@ func (m *model) tableLines(f frame) []line {
 			}
 		}
 		finished := line{lip, sign}
+		indent := min(node.depth*2, max(0, f.columns.name-3))
+		if showNames {
+			finished = append(finished, span{text: strings.Repeat(" ", 1+indent)})
+		}
 		if m.width >= 3 {
 			finished = append(finished, span{text: " ", role: mutedRole})
 			if m.view.kind != viewNeedsInput && len(node.children) > 0 {
@@ -365,8 +370,7 @@ func (m *model) tableLines(f frame) []line {
 				arrow.mark(pointerTarget{kind: pointerDisclose, parent: ref})
 			}
 		}
-		if m.width >= 8 {
-			indent := min(node.depth*2, max(0, f.columns.name-3))
+		if showNames {
 			name := span{
 				text: cutName(attention.SingleLine(node.name()), row.Session.NameMode, f.columns.name-indent),
 				role: inkRole,
@@ -375,7 +379,7 @@ func (m *model) tableLines(f frame) []line {
 			if !m.rowAttachable(row) {
 				name.role = quietRole
 			}
-			finished = append(finished, span{text: strings.Repeat(" ", 1+indent)}, name)
+			finished = append(finished, name)
 			finished[len(finished)-1:].mark(pointerTarget{kind: pointerAttach, ref: row.Session.Ref.Reference})
 			used := rowNameStart + indent + ansi.StringWidth(name.text)
 			cells := m.rowCells(row)

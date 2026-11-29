@@ -1744,9 +1744,13 @@ where the new view lists it. an attach, a successful creation and the keys
 going to the stage end it. a visit's end keeps it. a search has no group, so
 `N` and `n` seed none.
 
-**table.** from two columns the cursor's lip occupies the first cell and
-every status sign the second. at one column the sign fills the cell. names
-begin in the fifth column and arrive at eight columns. two spaces separate
+**table.** at one column the status sign fills the cell. from two columns
+the cursor's lip occupies the first cell and the sign the second. at widths
+three through seven the disclosure cell is third. from eight columns a blank
+follows the status, then the indentation, one disclosure cell and the name.
+root names start in column five. each tree level indents two cells, capped
+to leave three name cells wherever they fit. a row without children in this
+view leaves its disclosure cell blank. two spaces separate
 lanes. after name, the lanes are group in needs input (at most 16 cells),
 profile (at least the width of `unknown`, at most 16), model/effort (20) and
 place (at least 24, and the rest of the line). names and groups measure all
@@ -1794,12 +1798,10 @@ visible.
 
 space opens the row's facts and expands its direct children. down selects
 the first child, and enter attaches as for any other row. ancestors stay
-expanded while navigating. space on an expanded parent folds it. the cursor,
-status and branch disclosure occupy cells one, two and three, with a blank
-fourth cell and indentation within the name lane. the info fold includes the
-direct-child count and a `make top-level` action on a child. opening or carrying
-the fold, refreshing or reconnecting reads no terminal. explicit cli reads,
-attach and status observation retain their own routes.
+expanded while navigating. space on an expanded parent folds it. the info fold
+includes the direct-child count and a `make top-level` action on a child.
+opening or carrying the fold, refreshing or reconnecting reads no terminal.
+explicit cli reads, attach and status observation retain their own routes.
 
 `x` previews interrupt and close with exact targets and machine names. the
 branch confirmation scrolls through its full list. `s` opens an inline

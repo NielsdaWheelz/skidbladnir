@@ -559,9 +559,10 @@ faded. the control under the pointer carries a single underline in its text's
 colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
 quiet `▏` while the session has them. every fold line carries gold `▌`.
-names and fold text begin in column 5. a parent puts `▸` or `▾` in column 3.
-children indent inside the name lane. one rule separates the body from the
-usage band, while shown, and the controls. hints use ink and quiet.
+root names and fold text begin in column 5. immediately before its name,
+a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
+reserve that cell. one rule separates the body from the usage band, while
+shown, and the controls. hints use ink and quiet.
 the search box puts `/` in column 2 and its words in column 5: gold `/` and
 bold words while the box has the keys, quiet `/` and plain words in the list.
 its count is quiet.
