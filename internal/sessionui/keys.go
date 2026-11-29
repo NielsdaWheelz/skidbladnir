@@ -350,18 +350,26 @@ func rowGuard(action string, attach bool) func(*model) string {
 		if row == nil {
 			return "no session selected; nothing was sent."
 		}
-		// The session shown takes its keys back whatever its row reads.
-		if attach && m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) {
-			return ""
+		if attach {
+			return m.attachGuard(*row)
 		}
-		if attach && m.rowAttachable(*row) {
-			return m.attachRefusal()
-		}
-		if !attach && m.rowAvailable(*row) {
+		if m.rowAvailable(*row) {
 			return ""
 		}
 		return m.rowRefusal(*row, action)
 	}
+}
+
+// attachGuard is why row cannot be attached to, or "". The session shown takes
+// its keys back whatever its row reads.
+func (m *model) attachGuard(row fleetclient.Row) string {
+	if m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) {
+		return ""
+	}
+	if m.rowAttachable(row) {
+		return m.attachRefusal()
+	}
+	return m.rowRefusal(row, "attach")
 }
 
 // attach acts for enter and a click on a name, once rowGuard("attach", true)

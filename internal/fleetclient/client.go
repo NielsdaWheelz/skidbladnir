@@ -54,6 +54,7 @@ type Client struct {
 	claudeHistory  claudeHistory
 	peers          []peer
 	defaultMachine Machine
+	editor         string
 	hub            string
 	self           fleet.Target
 	http           *http.Client
@@ -153,6 +154,18 @@ func (client *Client) SearchDirectories(ctx context.Context, label string, terms
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return client.call(ctx, target, "directory_search", "", body)
+}
+
+// Checkout reads what git holds in the folder ref's pane stands in.
+func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
+	target, ok := client.peerByMachine(ref.Machine)
+	if !ok {
+		return Failed("machine_unknown", "not_sent")
+	}
+	body, _ := json.Marshal(map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID})
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return client.call(ctx, target, "checkout", ref.TmuxID, body)
 }
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
@@ -404,6 +417,7 @@ var routes = map[string]struct {
 	"terminal_explain": {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
 	"terminal_read":    {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
 	"terminal_address": {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
+	"checkout":         {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
 	"peer_reply":       {http.MethodPost, "/v1/peer-replies/{id}", true, http.StatusOK},
 	"terminal_send":    {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":    {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},

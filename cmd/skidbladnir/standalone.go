@@ -21,6 +21,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fcmpush"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -81,6 +82,10 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if lookupErr != nil {
 		zoxide = "" // directory search works without zoxide
 	}
+	git, lookupErr := exec.LookPath("git")
+	if lookupErr != nil {
+		git = "" // a checkout read then answers that git was not found
+	}
 	profiles, err := agentruntime.ResolveProfiles(local.Settings.Profiles)
 	if err != nil {
 		return err
@@ -111,7 +116,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 		notifications = observer
 	}
 	monitor := pressure.NewMonitor()
-	gatewayHandler := gateway.New(gateway.Config{Agents: agents, Sessions: manager, Workdir: workingDirectories, Pressure: monitor, Fleet: control, Notifications: notifications, Logger: logger, Machine: handle, StateDir: state})
+	gatewayHandler := gateway.New(gateway.Config{Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: notifications, Logger: logger, Machine: handle, StateDir: state})
 	// Bind before workers start so their first local fleet request can connect.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)
 	if err != nil {

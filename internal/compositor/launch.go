@@ -23,6 +23,8 @@ import (
 const (
 	RailColumns  = 28
 	SplitColumns = 110
+	SideColumns  = 32
+	WideColumns  = 162
 	StageEnded   = 3 // The host ended the connection.
 )
 
@@ -67,7 +69,10 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	}()
 	socket := filepath.Join(directory, "tmux")
 	conf := filepath.Join(directory, "conf")
-	body := strings.NewReplacer("RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns)).Replace(compositorConfig)
+	body := strings.NewReplacer(
+		"RAIL_COLUMNS", strconv.Itoa(RailColumns), "SPLIT_COLUMNS", strconv.Itoa(SplitColumns),
+		"SIDE_COLUMNS", strconv.Itoa(SideColumns), "WIDE_COLUMNS", strconv.Itoa(WideColumns),
+	).Replace(compositorConfig)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		return 1, fmt.Errorf("private directory unavailable: %w", err)
 	}
@@ -129,9 +134,14 @@ func paneCommand(command, mode, config string, flags ...string) []string {
 	if config != "" {
 		args = append(args, "--config", config)
 	}
-	args = append(args, flags...)
+	return escapeSemicolons(append(args, flags...))
+}
+
+// Tmux ends a command at an argument's trailing semicolon even in the
+// direct-argv form. After a backslash it keeps the semicolon and drops only
+// that backslash, so the escape is exact for every argument.
+func escapeSemicolons(args []string) []string {
 	for i, arg := range args {
-		// Tmux consumes a trailing semicolon even in the direct-argv form.
 		if strings.HasSuffix(arg, ";") {
 			args[i] = strings.TrimSuffix(arg, ";") + `\;`
 		}

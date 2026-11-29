@@ -573,6 +573,17 @@ path the stage's divider is bright yellow and both sides keep their usual ink.
 under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints carry
 the state.
 
+the right sidebar is 32 cells: a blank, the sign cell, a blank, 28 cells of text
+and a blank. it has no colour. bold is the session's name and each nonzero
+count. ink is the branch, the hash, session names, file names and each nonzero
+count; all else is quiet. a button is an underlined verb in ink, and `open in
+editor` is the only one. a link is a session or file name in ink, unmarked, as
+names are in the rail; an underline would hide `_`. a row that cannot act is a
+fact, such as `editor not set`, never a dimmed verb. a zero is said in words, as
+in `nothing uncommitted`. `—` means not read and nothing else. while the session
+has the keys, ink turns quiet and bold and the underline stay. the right sidebar
+never has the keys and carries no gold.
+
 Copy is lowercase and literal. Preserve the host's words for status and the
 shared desktop outcome words. Browser copy names the session and listing host,
 reports only what was sampled or completed, and names the refused action and

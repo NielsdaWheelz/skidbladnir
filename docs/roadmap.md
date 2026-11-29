@@ -97,6 +97,10 @@ Each removes a second owner or a needless hop:
   register the signing key, or say what not registering means.
 - [Terminal transport](issues/terminal-runtime-decision.md): control mode or an owned
   pty; replacement deferred. The ownership cutover retains tmux.
+- [Git buttons](issues/git-buttons.md): commit, push, pull request and the
+  pull-request line in the right sidebar; they need their own spec.
+- [Remote editor](issues/remote-editor.md): opening another machine's folder in
+  this computer's editor, and reading a diff there.
 
 ## Proposals under review
 

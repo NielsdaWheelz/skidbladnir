@@ -88,6 +88,7 @@ type model struct {
 	notificationFailed    bool
 	notificationQualified bool
 	rail                  rail
+	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
 	usageLane             lane
@@ -260,6 +261,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case fleetMsg:
 		command = m.onFleet()
+	case checkoutMsg:
+		m.acceptCheckout(message)
+	case editorMsg:
+		m.onEditor(message)
+	case diffMsg:
+		command = m.onDiff(message)
 	case usageMsg:
 		command = m.acceptUsage(message)
 	case inventoryMsg:
@@ -290,7 +297,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.browserInput(message, painted)
 	}
 	m.settle()
-	return m, command
+	return m, tea.Batch(command, m.paintSide())
 }
 
 // settle follows every message so the table keeps the cursor in view.

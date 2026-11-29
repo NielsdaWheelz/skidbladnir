@@ -24,6 +24,7 @@ var (
 	errorDirectoryListingTooLarge    = apiError{api.Error{Code: "DirectoryListingTooLarge", Message: "This directory has too many folders to show. Enter the path instead."}, http.StatusUnprocessableEntity}
 	errorDirectorySearchUnavailable  = apiError{api.Error{Code: "DirectorySearchUnavailable", Message: "Directory search is unavailable on this machine."}, http.StatusUnprocessableEntity}
 	errorDirectorySearchTooLarge     = apiError{api.Error{Code: "DirectorySearchTooLarge", Message: "Too many directory search results. Narrow the search."}, http.StatusUnprocessableEntity}
+	errorCheckoutUnavailable         = apiError{api.Error{Code: "CheckoutUnavailable"}, http.StatusUnprocessableEntity} // the message is checkout's sentence
 	errorTerminalContextUnavailable  = apiError{api.Error{Code: "TerminalContextUnavailable", Message: "Remote context is unavailable."}, http.StatusNotFound}
 	errorProfileUnknown              = apiError{api.Error{Code: "ProfileUnknown", Message: "Choose an available profile."}, http.StatusUnprocessableEntity}
 	errorSessionNameInvalid          = apiError{api.Error{Code: "SessionNameInvalid", Message: "use 1–64 letters, numbers, underscores, or hyphens; start with a letter or number."}, http.StatusUnprocessableEntity}

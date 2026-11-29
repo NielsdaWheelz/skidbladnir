@@ -54,7 +54,10 @@ phone; detach without stopping anything; keep the browser's list beside an
 attached terminal and act on any session from it; find a session in the desktop
 browser by typing; navigate the desktop browser with two-axis scrolling and
 clicks on session names, disclosures and views, each underlined beneath the
-pointer; interrupt or close an exact,
+pointer; see, beside an attached terminal in a window of 162 columns or more,
+what git holds in the session's folder and which sessions share it; for a
+session on this computer, open that folder in a configured editor and read a
+changed file's diff; interrupt or close an exact,
 confirmed session or a confirmed whole branch; read, write and wait on terminals
 from the CLI; exchange addressed
 peer messages; submit a profile-backed
@@ -103,8 +106,9 @@ copied provider history; transcript-derived semantic state; task-success
 judgments; durable receipts or replay for arbitrary terminal input; a worker
 queue, scheduling, a mailbox, autonomous orchestration; execution proxying; cross-machine move, broadcast, failover or
 wake; automatic hub election; durable inventory; quota enforcement, manual reset
-settings or general account queries; git or project
-discovery; arbitrary host setup or tailnet policy automation; terminal embedding
+settings or general account queries; project or repository discovery; git
+writes; git outside the folder a session's pane stands in; arbitrary host setup
+or tailnet policy automation; terminal embedding
 in another app; containment between agents of one user; multi-user anything.
 
 A new capability needs an explicit scope and acceptance decision by the owner.
@@ -384,6 +388,7 @@ profiles:                    # ordered; [] is valid and the installed default
 # shell: /bin/zsh            # absolute bash or zsh; default: each host's login shell
 # terminal: apple-terminal   # mac notification clicks: apple-terminal | ghostty
 # default_machine: laptop    # desktop creation default, by machine name
+# editor: 'code "$1"'        # desktop: run where the browser shows; $1 is the folder
 # android_push: ...          # optional; see android push
 ```
 
@@ -392,9 +397,11 @@ profiles:                    # ordered; [] is valid and the installed default
 1. Strict human ingress: at most 64 KiB, one document, unknown or duplicate keys
    and wrong types refused, then field rules with path-named errors. There is no
    `hub` or `machines` key, no per-machine override, include, interpolation,
-   credential, endpoint override or provider preflight. `command` and
-   `resume_command` are ordinary shell text. Every host reads the same `shell`,
-   `terminal` and `default_machine`.
+   credential, endpoint override or provider preflight. `command`,
+   `resume_command` and `editor` are ordinary shell text. Every host reads the
+   same `shell`, `terminal`, `default_machine` and `editor`; `editor` runs on the
+   computer showing the browser ([browser](#browser)), as `terminal`
+   serves the Mac that takes a notification click.
 2. The installer writes the commented default once and never rewrites it; skid
    never edits human YAML.
 3. The hub accepts its file at serve start, on `skid apply`, and in the background
@@ -427,7 +434,7 @@ Each gateway serves one host: its local default tmux server, that server's
 sessions and the processes in their panes. tmux owns live session metadata. the
 gateway persists direct admissions that may outlive its tmux server, and replays
 no terminal effect. §6 to §9 are the contract of
-`internal/{sessions,tmux,terminalservice,group,catalog,terminalcontext,agentcontrol,agentruntime,process,quota,workdir,pressure}`.
+`internal/{sessions,tmux,terminalservice,group,catalog,terminalcontext,agentcontrol,agentruntime,process,quota,workdir,pressure,checkout}`.
 
 ### terminal service
 
@@ -843,6 +850,7 @@ when supplied. the session inventory carries the optional `parent`,
 | `terminalcontext` | Connection registrations |
 | `quota` | Host-local Codex daemon reads, Claude cache observations and bounded native Claude usage requests |
 | `workdir`, `pressure` | Directory admission, listing and search; pressure sampling, policy and history |
+| `checkout` | Git reads of the folder a pane stands in, and their document |
 
 sessions imports neither agentcontrol nor quota; the gateway composes them. Log
 events: `Session.Created`, `Session.Killed`, `Terminal.ObservationFailed`,
@@ -1015,7 +1023,7 @@ failure vocabulary. The contract:
    the old recipe separately and arms a fresh schema-2 baseline while tmux lives;
    no migration or compatibility reader exists.
 
-## 9. Quota, pressure and directories
+## 9. Quota, pressure, directories and checkouts
 
 ### Account quota and usage
 
@@ -1146,6 +1154,49 @@ tmux, a shell, an agent or another gateway.
   `DirectorySearchTooLarge`. zoxide's own bookkeeping may update its database on
   query.
 
+### Checkouts
+
+A checkout read says what git holds in the folder a session's pane stands in
+(`internal/checkout`). It fetches nothing and caches nothing. Its git takes no
+optional locks, so it writes no index; `status` still runs the repository's
+clean filters.
+
+- `POST /v1/sessions/{tmuxId}/checkout {identityToken, paneId}` is admitted as a
+  terminal operation's target is and answers within 3 s, all its steps together:
+  `{observedAt, home, folder, repository?}`, with `repository{worktreeOf?,
+  sharedWith?, branch?, head?, changed, files?[{code, path, from?}],
+  upstream?{ahead, behind}, default?{name, ahead}, fetchedAt?}`. `folder` is the
+  checkout's top folder, or the pane's own outside git, where `repository` is
+  absent. `branch` is absent when detached, `head` with no commit, `upstream` when
+  the branch has no remote branch, `default` when `origin` names none or there
+  is no commit.
+- git decides what a repository is, under `GIT_CEILING_DIRECTORIES` at the home
+  folder: a repository at home counts only for a pane standing exactly there. The
+  host reads one line of git's error text to tell "not a repository" from a
+  failure. At most four git processes read the folder's repository (`rev-parse`,
+  `status --porcelain=v2 --branch -z`, then `symbolic-ref` and `rev-list` against
+  `origin/HEAD` when there is a commit), each in its own process group, killed
+  with it, with optional locks and `core.fsmonitor` off and an environment of six
+  variables. The host runs the `git` found on serve's `PATH` at its start.
+  `status` is read as a stream and ignores submodules. The default branch is
+  `origin/HEAD`, never a guess. `head` is the commit's first seven hex digits,
+  `worktreeOf` the main checkout's folder name and `home` the host's home
+  folder. `fetchedAt` is the newest `FETCH_HEAD` among the repository's
+  worktrees.
+- `changed` counts git's records, so an untracked folder is one. `files` are the
+  first 32 of them or 8 KiB of path text; a path that is not UTF-8 is counted and
+  not listed. Codes are `M`, `A`, `D`, `R` with `from`, `N` untracked and `U`
+  unmerged.
+- `sharedWith` names this host's other sessions whose pane stands in the same
+  checkout. It costs one inventory read, in a repository only; when that read
+  no longer lists the session under its `identityToken`, the answer is
+  `SessionIdentityMismatch`. Of the sessions under the folder the first eight
+  are asked, each below the top with one more `rev-parse`, so a read runs at
+  most twelve git processes; a nested checkout does not share.
+- `CheckoutUnavailable` carries one of four sentences: git was not found; the read
+  took too long; the folder cannot be read, as for an ssh or mosh foreground,
+  whose folder is not on this host; git failed in this folder.
+
 ## 10. Gateway wire and errors
 
 Admission, in order, for every request: an unescaped `/v1` path; bearer
@@ -1164,6 +1215,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `POST /v1/sessions/{tmuxId}/terminal/{op}`, `DELETE /v1/sessions/{tmuxId}` | [Terminal control](#terminal-control) |
 | `GET /v1/terminal-contexts/{connectionId}` | [Remote context](#remote-context) |
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
+| `POST /v1/sessions/{tmuxId}/checkout` | [Checkouts](#checkouts) |
 | `GET /v1/quota/profiles`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
@@ -1181,7 +1233,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
    session, terminal-operation, profile-usage and error documents and the vocabulary
    they carry (terminal status, usage, footer, name mode, recovery, account quota)
    with the host's status and recovery copy; pressure,
-   directory, notification (`internal/attention`) and WebSocket
+   directory, checkout, notification (`internal/attention`) and WebSocket
    (`internal/terminal`) documents belong to their producers. Kotlin declares its
    own readers by hand; there is no codegen, digest or schema lock. Optional
    members are omitted, never `null`.
@@ -1226,6 +1278,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `TerminalTargetChanged`, `TerminalUnavailable`, `TerminalInputBlocked` | 409 | Terminal control; a blocked input's message names its reason (`dialog`, `draft`, `initial_not_ready` or `unknown`); there is no reason member |
 | `TerminalContextUnavailable` | 404 | No live registration |
 | `DirectoryListingUnavailable`, `DirectoryListingTooLarge`, `DirectorySearchUnavailable`, `DirectorySearchTooLarge` | 422 | Directories |
+| `CheckoutUnavailable` | 422 | Checkouts; the message is one of four sentences |
 | `NotificationsUnavailable` | 503 | Hub notification state |
 | `InternalError` | 500 | An unmodeled defect |
 
@@ -1242,16 +1295,17 @@ creation and inventory report terminal-service unavailability as 503.
 
 the desktop uses the same gateways as the phone. there is no desktop daemon or
 durable desktop state. each run reads gateway inventory, the hub's notification
-state and `fleet.json`. the browser presents facts from those observations.
+state, `fleet.json` and, beside a visit from 162 columns, the shown row's
+checkout. the browser presents facts from those observations.
 
 | Owner | Owns |
 | --- | --- |
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's outcome sentence |
-| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation and the live visit |
+| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation and the live visit; the right sidebar's frame, its checkout read, its clicks and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
-| `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime and every control call |
+| `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime, the right sidebar's pane, popups and every control call |
 
 ### Desktop concepts
 
@@ -1274,7 +1328,10 @@ state and `fleet.json`. the browser presents facts from those observations.
 
 - **Table**, **rail**, **stage**: the browser alone, the browser beside a visit,
   and the compositor's pane holding that visit. The visit has one **shown row**.
-- **Keys**: tmux's active pane. One side has them.
+  From 162 columns the visit also has the **right sidebar**: a third pane, which
+  describes the shown row.
+- **Keys**: tmux's active pane. The rail or the stage has them; the right
+  sidebar never does.
 - **Compositor**: the browser's private tmux server, absent from fleet inventory.
 
 ### Desktop invariants
@@ -1298,8 +1355,9 @@ state and `fleet.json`. the browser presents facts from those observations.
    null is absent, unknown keys are ignored. The client checks only what it
    branches on: the answering machine handle, IDs that form a reference, and the
    closed enums (status, name mode, provider, read state, write and close
-   outcomes). A failed check rejects the whole document as `protocol_error`, a lost
-   response: the peer reads unavailable and a possibly sent write is unknown.
+   outcomes, checkout file codes). A failed check rejects the whole document as
+   `protocol_error`, a lost response: the peer reads unavailable and a possibly
+   sent write is unknown.
 5. availability. attachment needs a listed lifetime and no failed read from
    its listing host. this gates a visit's start. a checking row admits attach and local inspection. effects
    need a current successful host inventory and any hub read still owed for that
@@ -1307,10 +1365,13 @@ state and `fleet.json`. the browser presents facts from those observations.
    sampled before the write cannot restore eligibility. a typed access or machine
    identity rejection of a browser read or write invalidates its host immediately.
 6. one read per stream. each peer has at most one inventory and one remote-context
-   pass in flight. the browser has a hub read and a usage read. busy reads can
+   pass in flight. the browser has a hub read, a usage read and a checkout read
+   for the shown row. busy reads can
    owe one successor. ticks skip occupied
    lanes. inventory and remote context replies must belong to the current read
-   and the same continuous roster membership. starting a visit clears the open
+   and the same continuous roster membership. a checkout reply must belong to
+   the current read, and a new visit fences that lane. starting a visit clears
+   the open
    fold. browser reads keep their lanes and ticks during the visit.
 7. fleet-wide views. views and suggestions use retained fleet inventory. failed
    hosts keep their last rows and a notice. a healthy host is checking before its first read and after the browser writes to it. a return starts one
@@ -1356,7 +1417,8 @@ state and `fleet.json`. the browser presents facts from those observations.
     owner's key or click or a visit's end. The rail reads who has them from the
     compositor before each write's result and each input but pointer motion,
     which acts on nothing. Its keys are the
-    table's, so beyond a return's read it sends only what the table would send.
+    table's, so beyond a return's read and the right sidebar's checkout read it
+    sends only what the table would send.
     Before exiting, terminalclient joins both readers and restores the TTY,
     resetting remote presentation modes and restoring cooked mode.
 13. Quota is evidence only: usage never supplies readiness, attention, admission
@@ -1404,6 +1466,23 @@ state and `fleet.json`. the browser presents facts from those observations.
   selection stays available through the terminal's mouse reporting override.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
+- In the right sidebar a press and release on one control of the frame its pane
+  held at the press, dragged or not, acts once if the fresh frame holds the same
+  control there. Otherwise, under the same text or not, it asks for the click
+  again and the frame is resent. When a frame was sent between press and
+  release, a press on a cell that holds a control in the last frame sent or in
+  the fresh one asks for the click again, and any other press does nothing. A
+  second or third press inside tmux's 300 ms double-click time is no click. A
+  click alone, or a change of the terminal's focus alone, sends no frame, so the
+  click that focuses the terminal acts. While a write or a key handoff is in
+  flight, or a fold other than the facts is open, a click there does nothing. A
+  session name is the rail's click on that session. One the rail does not draw
+  is first revealed: its ancestors unfold or it shows as a guest, and from needs
+  input a child switches the view to all. One that cannot be attached to is
+  refused with the rail as it was. The editor row and a file name never move the
+  keys or reach the session. Everything else there is inert: the wheel and a
+  modified click over it do nothing, and neither does a press released off its
+  control.
 
 ### Desktop interfaces
 
@@ -1417,7 +1496,7 @@ state and `fleet.json`. the browser presents facts from those observations.
   `Skidbladnir-Machine`; the terminal WebSocket adds `Skidbladnir-Session-Identity`.
   Request bodies are at most 64 KiB; responses at most 64 KiB, inventories 1 MiB.
   An operation has 15 s, a directory search 2 s, a remote-context pass 2 s, a hub
-  call 3 s. No proxy; redirects are never followed.
+  call 3 s, a checkout read 5 s. No proxy; redirects are never followed.
 - **Remote context**: for an SSH/mosh row the client follows the connection chain
   through `GET /v1/terminal-contexts/{id}` on every unfailed peer
   ([remote context](#remote-context), item 4).
@@ -1437,7 +1516,25 @@ state and `fleet.json`. the browser presents facts from those observations.
   server binds `ctrl-]`, Home, End, the primary button and the plain wheel. It
   records whether the terminal has focus and whether the rail, a window under
   110 columns or the stage's exit ended the visit. Stage exit 3
-  means a `ReconnectRequired` after `Hello`: the host ended the connection.
+  means a `ReconnectRequired` after `Hello`: the host ended the connection. From
+  162 columns a visit has a third pane, the right sidebar: an empty pane with no
+  process that the rail paints, waiting alone in a second window otherwise. Each
+  frame carries a number, published once its bytes are in the pane. A click on
+  the pane selects nothing; the server records its cells and that number in
+  options and wakes the rail. A popup over the whole window shows a diff and
+  takes every key, `ctrl-]` included, until its pager quits; the diff's git
+  takes no optional locks and refreshes no index. A failed control call, whether
+  a paint of the rail, a frame of the right sidebar or a popup, ends the browser
+  with its error.
+- **Editor**: `open in editor` runs `/bin/sh -c <editor> sh <folder>` once on
+  this computer. The report's folder, the checkout's top or the pane's own
+  outside git, is `$1`, never part of the shell text. The child has its own
+  session, `/dev/null` on all three streams and the
+  browser's environment less `TMUX` and `TMUX_PANE`. One command waits for it
+  and never signals it. While it runs the button does nothing; quitting
+  abandons the wait and leaves the child running. Its start, a failed start and
+  a non-zero exit are notices, and an exit by signal reads status 128 plus the
+  signal.
 
 ### CLI
 
@@ -1562,7 +1659,7 @@ names the action and reason. navigation, inspection, draft input, closing a
 fold, refresh and quit keep their ordinary key rules at every size.
 
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
-divider. either side holds the keys. under 110 the visit fills the window and
+divider. the rail or the stage holds the keys. under 110 the visit fills the window and
 `ctrl-]` ends it, as does narrowing under 110 while the rail has the keys.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's
@@ -1573,8 +1670,42 @@ running on its host. when the keys go to the stage an open fold closes as its
 escape would, unless a write is in flight. a visit's end keeps the fold, so
 `ctrl-d` gives it the full width. while the stage has the keys the hint line
 reads `ctrl-] browse`.
-a click gives keys to a live pane. wheel and drag reach the active program
-when it asked for mouse input.
+a click gives keys to a live pane, the right sidebar excepted. wheel and drag
+reach the active program when it asked for mouse input.
+
+**right sidebar.** from 162 columns a visit also has a 32-column right sidebar
+and a second divider, and the stage is 62 columns narrower than the window. it
+describes the shown row and no other: its name, machine and folder, whether the
+folder is a linked worktree, which sessions share the checkout, the branch, what
+is uncommitted, to push, to pull and not in the default branch, the last fetch,
+the changed files, and the row's parent and children. after a read each of
+uncommitted, unpushed, unmerged and shared that can be asked has one line, a
+number or words for nothing: a detached head has no push line, the default
+branch no unmerged line, and outside git `not in git` stands alone. `to pull`
+appears only when the branch is behind. `—` means not read; under it stands the
+host's sentence once a read has failed, or `ssh or mosh connection` or `machine
+unavailable` for a row the browser does not ask. the last fetch reads as a time
+when it fell on the date of the host's read, both taken in this computer's
+zone, else as a date. bold is the name and the nonzero counts. when the pane is
+short, lists yield before lines; from five rows up the name, the sharing line
+and the counts stay.
+
+the browser reads the shown row's [checkout](#checkouts) when a visit starts
+with the sidebar drawn, when the sidebar appears, when the row's activity leaves
+`working`, when an inventory names another active pane for the row or lists it
+no more, on `ctrl-r`, and when the last answer is a minute old. it asks with the
+row's active pane, whose folder the host reads, or with the visit's own
+reference once the row is gone. it does not ask for a connection row or a failed
+host's row, holds no report for one, and reads at once when it may ask again. a
+failed read erases the last report and keeps the parent and children, which the
+inventory supplies.
+
+an underlined verb is a button; a session or file name is a link, unmarked.
+`open in editor` runs the configured `editor` ([interfaces](#desktop-interfaces))
+for a row on this computer; with no setting, or on another machine, the row is
+a fact: `editor not set`, `no editor for other machines`. a file name opens that
+file's diff in `less`, in a popup over the window, for a row on this computer in
+a repository with a commit; otherwise a notice says why nothing opened.
 
 **strip.** other group labels share a cap, from 24 to 7 cells. when that no
 longer fits, the farthest groups hide behind counted `←n` and `n→`. as the
@@ -1896,14 +2027,51 @@ for the palette.
 ### Desktop accepted limits
 
 - A visit from the split is 29 columns narrower for every client, including the
-  phone, until another client is used. Resizes wait for one settling interval
+  phone, until another client is used, and 62 narrower from 162 columns; crossing
+  162 resizes it. Resizes wait for one settling interval
   after tmux applies the final PTY size. A switch costs one blank frame and a
   process start. Narrowing under 110
   while the rail has the keys ends the visit.
+- The right sidebar describes the shown row only; another session's git is seen
+  by visiting it. Its counts against the remote are as old as the last fetch. A
+  squash-merged branch reads as not in the default branch until it is deleted.
+  A repository without `origin/HEAD`, or whose remote is not named `origin`,
+  reads `default branch unknown`. A repository at the home folder is unseen from
+  its subfolders. The folder is the pane's foreground process's: an agent whose
+  tool shell moved reads, and shares, where it started, and an ssh or mosh
+  foreground the host could not sample reads as its local folder. Sharing is
+  unseen outside a repository, and sessions in nested checkouts count against
+  the eight asked. `changed` counts git's records: an untracked folder is one
+  and has no diff, and a file removed from the index and kept on disk is two.
+  The file list takes the rows the pane has left, in git's order, so a checkout
+  with standing edits lists them for as long as they stand.
+- A checkout read is up to a minute old and costs its host a target resolution
+  and, in a repository, one inventory read; a failed one blanks the report.
+  `status` runs the repository's clean filters, as the owner's own `git status`
+  there would. With optional locks off the index is never refreshed, so a filter
+  runs again on each read of a tracked file whose stat changed, until another
+  git refreshes it.
+- Editor and diff act on this computer only. `editor` runs in a plain `/bin/sh`
+  with the browser's `PATH`, so a shell alias or function is not found. It opens
+  the checkout's top folder, so a session deep in a monorepo opens the
+  whole repository. While a launcher runs the button is dead, and quitting
+  abandons the wait on it, against the letter of
+  [no detached goroutines](rules.md#concurrency-and-lifetimes). The diff ignores
+  the owner's pager and external diff, hides the session while open, and says
+  nothing if git fails before its pager starts. File names carry no mark.
+- tmux alone decides a repeat press on the right sidebar, at a fixed 300 ms: two
+  clicks that far apart are two clicks, a click on a second control sooner is
+  dropped, and the fourth press of a fast burst acts again. Two clicks inside
+  one read of the compositor keep the second. A frame's number names what the
+  pane holds, not what the eye has seen: a press just after a repaint acts on
+  the new frame. Each frame sent costs one tmux process on the private server.
+  A drag begun on the stage and released over the right sidebar loses its
+  release, as over the rail.
 - The compositor re-encodes each key. Killing the launcher with SIGKILL leaves
   its private server and directory. SSH needs the terminal's terminfo on the
   remote host. Replacing the terminal service's tmux path requires a drain or a
-  checkpoint-preserving restart. The terminal's mouse selection spans the rail.
+  checkpoint-preserving restart. The terminal's mouse selection spans the rail
+  and the right sidebar.
   A browser open across an update starts later visits with the new release.
 - The browser accepts a literal `ctrl-]` in a paste. `escape`, `q` and `ctrl-c`
   stay in the rail when it has the keys, and the last two quit skid. A stray
@@ -1915,9 +2083,10 @@ for the palette.
   read, unless highlighted. Opening a session ends the search. The words are
   not kept across runs. A box hidden by a resize keeps the keys, as any fold
   does. Search and the draft's parent field match by different rules.
-- A fast move off a control into the stage or out of the window leaves its
-  underline until the second tick, up to 10 s. A pointer at rest loses its
-  underline 5 to 10 s after its last move and regains it on the next. skid asks
+- A fast move off a control into the stage, the right sidebar or out of the
+  window leaves its underline until the second tick, up to 10 s. A pointer at
+  rest loses its underline 5 to 10 s after its last move and regains it on the
+  next. skid asks
   the terminal for every motion while it runs. With the stage holding the keys,
   each middle, right or modified press, release or wheel step over the rail
   costs one tmux read before it is dropped. A lost focus-in report leaves hover
@@ -2048,10 +2217,11 @@ for the palette.
   cursor, guest and inventory rules are the views' own. The strip
   gives left and right a visible referent and names views. Digits or Tab cycling would name different
   views on different days, since tabs come from observed labels.
-- tmux composes the rail and stage with the terminal's own input and rendering.
-  A deliberate attach switches the stage, so cursor movement resizes no session.
-  The lip and dim show which side has keys. Under 110 columns `ctrl-]` ends the
-  visit before the layout moves, since unzooming a live stage changes its size.
+- tmux composes the rail, stage and right sidebar with the terminal's own input
+  and rendering. A deliberate attach switches the stage, so cursor movement
+  resizes no session. The lip and dim show whether the rail or the stage has the
+  keys. Under 110 columns `ctrl-]` ends the visit before the layout moves, since
+  unzooming a live stage changes its size.
 - The pointer underlines and never moves the cursor. Whatever hover sets can
   outlive the pointer, which no terminal reports leaving: an underline left
   behind is paint, and a cursor left behind is what `enter` and `x` act on. An
@@ -2060,6 +2230,13 @@ for the palette.
   it because a terminal can spend the click that focuses it. tmux 3.8 cannot
   bind bare motion without taking every unbound key, so nothing reports the
   pointer crossing into the stage.
+- the right sidebar describes the shown row and no other, so a button can only
+  act on what is on screen. the host reads git, not the agent's memory of its
+  work. a zero is said in words so that `—` alone means not read, and a failed
+  read erases the report as a failed host's rows read `—`. its pane has no
+  process so that nothing there can take the keys. each frame carries a number
+  so that a click acts only on the frame it was pressed on. today is the date of
+  the host's read, the clock that also dated the fetch.
 - folds preserve the table and put an answer or question beside its subject.
 - one fixed cell for status leaves room for trailing columns. the glyph shapes
   survive `NO_COLOR`. a failed host's rows read `—` so a glance cannot mistake

@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -33,6 +34,7 @@ type Config struct {
 	Agents        *agentcontrol.Service
 	Sessions      *sessions.Manager
 	Workdir       *workdir.Service
+	Checkout      *checkout.Service
 	Pressure      *pressure.Monitor
 	Fleet         *fleet.Service
 	Notifications http.Handler
@@ -45,6 +47,7 @@ type Gateway struct {
 	agents        *agentcontrol.Service
 	sessions      *sessions.Manager
 	workdir       *workdir.Service
+	checkout      *checkout.Service
 	jobs          *jobs.Store
 	pressure      *pressure.Monitor
 	fleet         *fleet.Service
@@ -68,6 +71,7 @@ func New(config Config) *Gateway {
 		agents:        config.Agents,
 		sessions:      config.Sessions,
 		workdir:       config.Workdir,
+		checkout:      config.Checkout,
 		jobs:          jobs.New(config.StateDir, config.Sessions),
 		pressure:      config.Pressure,
 		fleet:         config.Fleet,
@@ -96,6 +100,7 @@ func New(config Config) *Gateway {
 	mutation("DELETE /v1/sessions/{tmuxId}", gateway.killSession)
 	gateway.routes.HandleFunc("GET /v1/sessions/{tmuxId}/terminal", gateway.openTerminal)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
+	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
 	mutation("POST /v1/peer-replies/{address}", gateway.peerReply)
 	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
 	gateway.routes.HandleFunc("GET /v1/jobs/{id}", gateway.resultJob)

@@ -246,7 +246,7 @@ covers moving or replacing the hub.
 
 The hub's `$XDG_CONFIG_HOME/skidbladnir/config.yaml` configures the whole fleet:
 agent profiles, the shell, the macOS terminal for notification clicks, the
-default machine and optional Android push. Each field is defined in
+default machine, the editor and optional Android push. Each field is defined in
 [architecture §5](architecture.md#5-configuration).
 
 1. Edit the file on the hub.
@@ -258,6 +258,14 @@ If your login shell is neither bash nor zsh, set `shell:` to the absolute path o
 an installed bash or zsh. Until a computer joins a fleet, its own `config.yaml`
 is the one that applies: set it there and restart its gateway (see
 [troubleshooting](#troubleshooting)).
+
+To open a session's folder from the browser's right sidebar, set `editor:`, for
+example `editor: 'code "$1"'`. It runs on the computer showing skid, not where
+the session runs, and receives the folder as `"$1"`. It runs through `/bin/sh
+-c` with the browser's `PATH`: name a file on `PATH`, or give its path; a shell
+alias or function is not found. Every computer runs the same text, so name a
+command each one has. The button is offered only for sessions on the computer
+showing skid.
 
 ## Update
 

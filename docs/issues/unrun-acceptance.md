@@ -82,6 +82,26 @@ Desktop:
   it outlives a pointer that left. Check that the click that focuses the
   window acts or is spent, never half-acts. Checked only with injected mouse
   and focus reports on a private tmux server.
+- Right sidebar route on an installed gateway (`NOT_RUN`). At 162 columns or
+  more, a session in a repository and one outside git each draw their read; one
+  standing inside `.git` draws `—` and `git failed in this folder.`. Switch the
+  shown session's active pane and check that the next read follows it. Checked
+  only against an in-process fake gateway; the route never answered a test.
+- Right sidebar on the hosts (`NOT_RUN`). On macOS a signed gateway reads a
+  repository under `~/Documents`: note any privacy prompt and whether the read
+  answers ([prompts](macos-permission-prompts.md)). On a Linux host the counts,
+  branch, fetch and sharing match `git status` and `git log` there.
+- Right sidebar in Ghostty (`NOT_RUN`). In dark and light themes: bold on the
+  name and nonzero counts only, the underlined `open in editor`, ink turning
+  quiet while the session has the keys, `—`, `…` and a wrapped host sentence;
+  under `NO_COLOR` the same words with no style. Cross 162 columns both ways.
+  Open a diff over all three regions and close it with `q`. Click a control with
+  the window unfocused, there and in a terminal that passes the focusing click
+  through.
+- Right sidebar editor (`NOT_RUN`). With `editor: 'code "$1"'` and `code` a
+  file on `PATH`, one click opens the IDE on the session's folder once and the
+  keys stay where they were. An alias or shell function named `code` draws
+  `editor command exited with status 127.`
 - Pending ready (`NOT_RUN`). Enter a row whose ready is pending. Verify that
   its first output acknowledges it on every device and the sign follows.
 - v0.11.0: pending ready restored after a failed host recovers (terminal-observation-stale-live).

@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -33,6 +34,8 @@ const (
 	pointerAttach pointerKind = iota + 1
 	pointerDisclose
 	pointerChoose
+	pointerEditor
+	pointerFile
 )
 
 type pointerTarget struct {
@@ -40,6 +43,7 @@ type pointerTarget struct {
 	ref    fleetclient.Reference
 	parent api.SessionRef
 	view   selectedView
+	file   checkout.File
 }
 
 type pointerHit struct {
