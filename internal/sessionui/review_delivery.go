@@ -86,7 +86,7 @@ func (m *reader) useMark(action string, mark api.ReviewMark) tea.Cmd {
 }
 func (m *reader) keepMark(action string, mark api.ReviewMark, note string) tea.Cmd {
 	home := m.home.Ref.SessionRef()
-	req := api.ReviewMarkEdit{Session: &home, ExpectedRevision: mark.Revision, Note: note}
+	req := api.ReviewMarkEdit{Session: &home, ExpectedRevision: mark.Revision, Note: &note}
 	if mark.Revision == 0 {
 		req.Snapshot = &mark.Snapshot
 		req = req.FitContext()

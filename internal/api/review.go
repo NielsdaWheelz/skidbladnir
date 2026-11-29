@@ -33,7 +33,7 @@ type ReviewMarkEdit struct {
 	Session          *SessionRef     `json:"session,omitempty"`
 	ExpectedRevision int             `json:"expectedRevision" required:"true"`
 	Snapshot         *ReviewSnapshot `json:"snapshot,omitempty"`
-	Note             string          `json:"note"`
+	Note             *string         `json:"note,omitempty"`
 }
 
 type ReviewExpectedRevision struct {

@@ -300,6 +300,12 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 	if _, ok := api.JobIDBytes(id); !ok || edit.ExpectedRevision < 0 || (edit.ExpectedRevision == 0) != (edit.Snapshot != nil) {
 		return out, ErrInvalid
 	}
+	note := ""
+	if edit.Note != nil {
+		note = *edit.Note
+	} else if edit.ExpectedRevision > 0 {
+		return out, ErrInvalid
+	}
 	if edit.Snapshot != nil {
 		if err := ValidateSnapshot(*edit.Snapshot); err != nil {
 			return out, err
@@ -319,7 +325,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 			created := digest(struct {
 				Snapshot *api.ReviewSnapshot
 				Note     string
-			}{edit.Snapshot, edit.Note})
+			}{edit.Snapshot, note})
 			if index >= 0 {
 				out = c.Marks[index].Mark
 				if c.Marks[index].Created != created {
@@ -328,7 +334,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 				return nil
 			}
 			c.NextNumber++
-			out = api.ReviewMark{ID: id, Number: c.NextNumber, Revision: 1, Snapshot: *edit.Snapshot, Note: edit.Note}
+			out = api.ReviewMark{ID: id, Number: c.NextNumber, Revision: 1, Snapshot: *edit.Snapshot, Note: note}
 			c.Marks = append(c.Marks, keptMark{Mark: out, Created: created})
 		} else {
 			if index < 0 {
@@ -339,7 +345,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 				return RevisionConflict{out.Revision}
 			}
 			out.Revision++
-			out.Note = edit.Note
+			out.Note = note
 			c.Marks[index].Mark = out
 		}
 		d.changed(c)
