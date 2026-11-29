@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -135,16 +134,16 @@ func (manager *Manager) readLegacyBranches() (branchStore, error) {
 			if !ValidBranchID(n.Fence.ID) || n.Fence.Mode != "interrupt" && n.Fence.Mode != "terminal" {
 				return branchStore{}, branchUnresolved()
 			}
-			claims.Unresolved = true
+			claims.Fence.PreCut = true
 		}
 		if len(n.Pending) > 0 {
-			claims.Unresolved = true
 			claims.Reservations = make(map[string]api.BranchReservation, len(n.Pending))
 			for id, childMachine := range n.Pending {
-				if _, err := machine.Parse(childMachine); err != nil || !ValidBranchID(id) {
+				reservation := api.BranchReservation{ID: id, Parent: parent, Machine: childMachine, Disposition: api.BranchReserved, BirthRevision: api.BaseParentRevision}
+				if !ValidBranchReservation(reservation) {
 					return branchStore{}, branchUnresolved()
 				}
-				claims.Reservations[id] = api.BranchReservation{ID: id, Parent: parent, Machine: childMachine, Disposition: "reserved"}
+				claims.Reservations[id] = reservation
 			}
 		}
 	}
@@ -175,7 +174,8 @@ func (manager *Manager) initializeBranches(ctx context.Context) error {
 		return err
 	}
 	store, err := readBranchStore(stage)
-	if errors.Is(err, os.ErrNotExist) {
+	first := errors.Is(err, os.ErrNotExist)
+	if first {
 		store, err = manager.readLegacyBranches()
 	}
 	if err != nil {
@@ -212,7 +212,7 @@ func (manager *Manager) initializeBranches(ctx context.Context) error {
 	// The admitted recipe can name a different server with the same $N.
 	// Carry its own birth metadata into restore. Exact live membership takes
 	// precedence over a stale recipe for the same lifetime.
-	observed := make(map[string]api.Relationship)
+	observed := make(map[string]cutoverMembership)
 	var converted checkpoint
 	recipeChanged := false
 	if recipe != nil {
@@ -224,7 +224,7 @@ func (manager *Manager) initializeBranches(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			observed[token] = manager.cutoverRelationship(token, family, promoted)
+			observed[token] = cutoverMembership{relation: manager.cutoverRelationship(token, family, promoted), admission: family.Admission}
 			canonical := encodeFamily(family)
 			converted.Sessions[i].Family = canonical
 			recipeChanged = recipeChanged || canonical != session.Family
@@ -239,57 +239,19 @@ func (manager *Manager) initializeBranches(ctx context.Context) error {
 			return err
 		}
 		rel := manager.cutoverRelationship(token, family, promoted)
-		if saved, ok := observed[token]; ok && !saved.Equal(rel) && store.claims(token).Relationship == nil {
-			// This also keeps an untouched live root authoritative over a
-			// saved attachment if the live session disappears mid-cut.
-			store.claims(token).Relationship = &rel
-		}
-		observed[token] = rel
+		saved, inRecipe := observed[token]
+		observed[token] = cutoverMembership{relation: rel, admission: family.Admission, supersedes: inRecipe && !saved.relation.Equal(rel)}
 		if value := encodeFamily(family); value != row.LocalSession.Family {
 			rewrites = append(rewrites, rewrite{row.ID, row.Format.Family, value})
 		}
 	}
-	for token, rel := range observed {
-		if rel.Parent == nil && rel.Revision == api.BaseParentRevision {
-			continue
+	if first {
+		store.planCutover(observed, manager.recovery.machine.String(), live.Server, recipe)
+		if err := saveBranchStore(stage, store); err != nil {
+			return err
 		}
-		claims := store.claims(token)
-		if claims.Relationship == nil {
-			claims.Relationship = &rel
-		}
-	}
-	for token, node := range store.Nodes {
-		_, mapped := store.Restored[token]
-		if _, proven := observed[token]; proven || mapped || node.Relationship != nil {
-			continue
-		}
-		// On the exact running server (or its proven restore), a missing
-		// row outside its checkpoint is already provably gone.
-		sourceKey := token[:strings.LastIndexByte(token, '.')+1] + "0"
-		provenGone := live.Server.Epoch != "" && (recipe == nil || recipe.Source.Server == live.Server) &&
-			(sourceKey == live.Server.SessionToken("$0") || store.Completed[sourceKey] == live.Server)
-		if !provenGone {
-			node.Unresolved = true
-		}
-	}
-
-	// A local child proves a missing parent-side admission is inconsistent.
-	// Keep the parent closed to effects until its registrations are proved.
-	local := manager.recovery.machine.String()
-	for token, node := range store.Nodes {
-		rel := node.Relationship
-		if _, former := store.Restored[token]; former || rel == nil || rel.Parent == nil || rel.Parent.Machine != local {
-			continue
-		}
-		parent := store.claims(store.current(*rel.Parent).IdentityToken)
-		if !slices.ContainsFunc(parent.Children, func(edge api.BranchRegistration) bool {
-			return edge.Revision == rel.Revision && edge.Child.Machine == local && store.current(edge.Child).IdentityToken == token
-		}) {
-			parent.Unresolved = true
-		}
-	}
-
-	if err := saveBranchStore(stage, store); err != nil {
+	} else if err := privatefile.Sync(stage); err != nil {
+		// A previous attempt could have lost the stage's directory-sync reply.
 		return err
 	}
 	for _, r := range rewrites {
@@ -314,4 +276,60 @@ func (manager *Manager) initializeBranches(ctx context.Context) error {
 		return err
 	}
 	return privatefile.Remove(stage)
+}
+
+type cutoverMembership struct {
+	relation   api.Relationship
+	admission  string
+	supersedes bool // an exact live root can supersede a saved edge, too
+}
+
+// Freeze decisions from the original source lifetimes before erasing any
+// legacy bits. A retry can then finish from a partially rewritten workspace.
+func (store branchStore) planCutover(observed map[string]cutoverMembership, local string, live tmux.ServerIdentity, recipe *checkpoint) {
+	for token, evidence := range observed {
+		rel := evidence.relation
+		if !evidence.supersedes && rel.Parent == nil && rel.Revision == api.BaseParentRevision {
+			continue
+		}
+		claims := store.claims(token)
+		if claims.Relationship == nil {
+			claims.Relationship = &rel
+		}
+	}
+	for token, node := range store.Nodes {
+		_, mapped := store.Restored[token]
+		if _, proven := observed[token]; proven || mapped || node.Relationship != nil {
+			continue
+		}
+		// On the exact running server (or its proven restore), a missing
+		// row outside its checkpoint is already provably gone.
+		sourceKey := token[:strings.LastIndexByte(token, '.')+1] + "0"
+		provenGone := live.Epoch != "" && (recipe == nil || recipe.Source.Server == live) &&
+			(sourceKey == live.SessionToken("$0") || store.Completed[sourceKey] == live)
+		if !provenGone {
+			node.Unresolved = true
+		}
+	}
+
+	// A local child proves a missing parent-side admission is inconsistent.
+	// Keep the parent closed to effects until its registrations are proved.
+	for token, node := range store.Nodes {
+		rel := node.Relationship
+		if _, former := store.Restored[token]; former || rel == nil || rel.Parent == nil || rel.Parent.Machine != local {
+			continue
+		}
+		parent := store.claims(store.current(*rel.Parent).IdentityToken)
+		// Creation may have reached tmux just before the old client lost its
+		// completion. The exact pending admission still owns this barrier.
+		pending, ok := parent.Reservations[observed[token].admission]
+		if ok && pending.Machine == local && pending.BirthRevision == api.BaseParentRevision {
+			continue
+		}
+		if !slices.ContainsFunc(parent.Children, func(edge api.BranchRegistration) bool {
+			return edge.Revision == rel.Revision && edge.Child.Machine == local && store.current(edge.Child).IdentityToken == token
+		}) {
+			parent.Unresolved = true
+		}
+	}
 }
