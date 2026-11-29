@@ -85,11 +85,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val index = pages.indexOfFirst { it.id == page.id }
         val previous = pages.getOrNull(index)
         pages = if (!append || pages.any { it.session != page.session }) listOf(page)
-        else if (previous == null && page.prepend) {
-            val added = page.blocks.sumOf { it.visibleText.length + 1 }
-            readingRange = TextRange(readingRange.start + added, readingRange.end + added)
-            listOf(page) + pages
-        } else if (previous == null) pages + page
+        else if (previous == null) pages + page
         else {
             val blocks = previous.blocks.toMutableList()
             for (block in page.blocks) {
@@ -218,7 +214,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         do {
             val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = next?.let { mapOf("cursor" to it) }.orEmpty()) }
             catch (e: ReviewCallFailure) {
-                if (e.status != 404 || next != null) throw e
+                if (!e.missing || next != null) throw e
                 rows = emptyList(); marks = emptyList(); deliveries = emptyList()
                 return
             }
@@ -271,11 +267,11 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         relay(action.id, resume = true)
     }
 
-    suspend fun relay(id: String, resume: Boolean) {
+    suspend fun relay(id: String, resume: Boolean, discard: Boolean = false) {
         val local = book.deliveries.find { it.id == id }
         val path = base + listOf("deliveries", id)
         val frozen = try { api.read<ReviewDelivery>(home.machine, "GET", path) } catch (e: ReviewCallFailure) {
-            if (e.status != 404 || !resume || local == null) throw e
+            if (!e.missing || (!resume && !discard) || local == null) throw e
             if (reviewDigest(local.request.toString()) != local.requestDigest) throw IOException("frozen draft changed")
             api.read(home.machine, "PUT", path, local.request)
         }
@@ -284,8 +280,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val remote = listOf("review-input", id)
         var receipt = frozen.receipt
         if (receipt == null || receipt.state in setOf("claimed", "queued")) {
-            receipt = try { api.read<ReviewReceipt>(machine, "GET", remote) } catch (e: ReviewCallFailure) {
-                if (e.status != 404) throw e
+            receipt = if (discard) api.read<ReviewReceipt>(machine, "PUT", remote + "discard", frozen.input)
+            else try { api.read<ReviewReceipt>(machine, "GET", remote) } catch (e: ReviewCallFailure) {
+                if (!e.missing) throw e
                 if (!resume) throw ReviewCallFailure(404, "destination has no record · resume this action")
                 api.read(machine, "PUT", remote, frozen.input)
             }
@@ -297,7 +294,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             if (result.state in setOf("accepted", "steered") && local.draftRevision == draft.revision && !local.discarded) {
                 draft = ReviewDraft(revision = draft.revision + 1)
             }
-            save(book.copy(draft = draft, deliveries = book.deliveries.map { if (it.id == id) it.copy(receipt = result) else it }))
+            save(book.copy(draft = draft, deliveries = book.deliveries.map { if (it.id == id) it.copy(receipt = result,
+                discarded = it.discarded || discard && result.state in setOf("unknown", "refused")) else it }))
         }
         deliveries = deliveries.filter { it.id != id } + DeliveryRow(id, result)
         message = result.label(local?.name ?: machine.encoded) +

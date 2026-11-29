@@ -22,6 +22,8 @@ type localAside struct {
 	Request    api.ReviewAsideTurnRequest
 }
 type asideEditor struct {
+	interaction                         api.Interaction
+	revision                            int
 	id, action, markID, through, answer string
 	setup                               api.ReviewAsideSetup
 	turn                                api.ReviewAsideTurn
@@ -54,7 +56,7 @@ func (a asideEditor) modes() ([]string, bool) {
 	return a.controls.AvailableModes, a.controls.CurrentRoot != "" || a.controls.Activity == "working"
 }
 func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
-	if m.aside.has(mark.ID) {
+	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
 		m.panel, m.focus = "question", "question"
 		if m.aside.action != "" {
 			return m.observeAside(0)
@@ -62,7 +64,7 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 		return nil
 	}
 	// An edited collection note is a fresh question about that revision.
-	m.aside = asideEditor{id: reviewID(), markID: mark.ID, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
+	m.aside = asideEditor{id: reviewID(), markID: mark.ID, revision: mark.Revision, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
 	m.panel, m.focus, m.field, m.fieldCaret = "question", "question", "", 0
 	if !slices.Contains(m.opening.Profiles[m.home.Ref.Machine], m.aside.setup.Profile) {
 		m.aside.setup.Profile = ""
@@ -90,7 +92,7 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 			continue
 		}
 		return m.task(func() (reviewReply, error) {
-			controls, err := m.inspectRef(r.Ref)
+			controls, _, err := m.inspectRef(r.Ref)
 			return func(m *reader) tea.Cmd {
 				if err == nil && controls.Target.Thread == last.Thread && strings.EqualFold(controls.Target.Foreground.Provider, last.Provider) {
 					m.aside.setup.Origin = &controls.Target
@@ -198,7 +200,7 @@ func (m *reader) asideActions() []readerAction {
 	}
 	return actions
 }
-func (a asideEditor) approval() bool { return a.controls.Activity == "approval" }
+func (a asideEditor) approval() bool { return a.interaction == api.InteractionPermission }
 func childRef(t api.ReviewAsideTurn) fleetclient.Reference {
 	if t.Child == nil {
 		return fleetclient.Reference{}
@@ -264,12 +266,13 @@ func (m *reader) resumeAside() tea.Cmd {
 }
 
 type asideUpdate struct {
-	home       fleetclient.Reference
-	id, action string
-	turn       api.ReviewAsideTurn
-	controls   api.ReviewControls
-	answer     string
-	err        error
+	interaction api.Interaction
+	home        fleetclient.Reference
+	id, action  string
+	turn        api.ReviewAsideTurn
+	controls    api.ReviewControls
+	answer      string
+	err         error
 }
 
 func (m *reader) observeAside(delay time.Duration) tea.Cmd {
@@ -299,7 +302,7 @@ func (m *reader) observeAside(delay time.Duration) tea.Cmd {
 			return msg
 		}
 		if ref := childRef(msg.turn); !ref.IsZero() {
-			msg.controls, _ = m.inspectRef(ref)
+			msg.controls, msg.interaction, _ = m.inspectRef(ref)
 		}
 		if r := msg.turn.Result; r != nil && r.State == api.JobAnswered {
 			path := "/v1/reviews/" + home.Handle() + "/asides/" + id + "/turns/" + action + "/result?offset="
@@ -340,13 +343,17 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 		return nil
 	}
 	t := msg.turn
-	a.turn, a.controls, a.answer = t, msg.controls, msg.answer
+	a.turn, a.controls, a.answer, a.interaction = t, msg.controls, msg.answer, msg.interaction
 	a.setup = t.Launch.Setup
+	ref := api.ReviewAsideTurnRef{AsideID: t.AsideID, ActionID: t.ActionID}
+	if !slices.Contains(m.turns, ref) {
+		m.turns = append(m.turns, ref)
+	}
 	if a.markID == "" {
 		for _, mark := range m.marks {
 			if mark.ID == t.Mark.ID {
 				m.mark = &mark
-				a.markID = mark.ID
+				a.markID, a.revision = mark.ID, mark.Revision
 				m.book = retained(mark)
 				break
 			}

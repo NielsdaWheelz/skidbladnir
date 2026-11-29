@@ -206,8 +206,8 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
             TextButton(onClick = { act { w.relay(id, resume = false) } }) { Text("Check receipt") }
             if (receipt == null) TextButton(onClick = { act { w.relay(id, resume = true) } }) { Text("Resume same action") }
         }
-        if (local != null && receipt?.state == "unknown") TextButton(onClick = {
-            w.editLocal { w.save(w.book.copy(deliveries = w.book.deliveries.map { if (it.id == id) it.copy(discarded = true) else it })) }
+        if (receipt == null || receipt.state == "unknown" && local != null) TextButton(onClick = {
+            act { w.relay(id, resume = false, discard = true); w.refreshCollection() }
         }) { Text("Discard this send") }
     }
 }

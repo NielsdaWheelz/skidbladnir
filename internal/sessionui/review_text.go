@@ -244,41 +244,18 @@ func (b *reading) appendPage(page api.ReviewPage) {
 	for len(b.origins) < len(b.page.Blocks) {
 		b.origins = append(b.origins, b.page.ID)
 	}
-	at := len(b.page.Blocks)
-	existing := slices.Index(b.origins, page.ID)
-	if existing >= 0 {
-		at = existing
-		for at < len(b.origins) && b.origins[at] == page.ID {
-			at++
+	for _, block := range page.Blocks {
+		n := len(b.page.Blocks)
+		if n > 0 && b.origins[n-1] == page.ID {
+			last := &b.page.Blocks[n-1]
+			if last.ID == block.ID && last.StartByte+len(last.VisibleText) == block.StartByte {
+				last.VisibleText += block.VisibleText
+				continue
+			}
 		}
-	} else if page.Prepend {
-		at = 0
+		b.origins = append(b.origins, page.ID)
+		b.page.Blocks = append(b.page.Blocks, block)
 	}
-	blocks := page.Blocks
-	if existing >= 0 && len(blocks) > 0 {
-		last := &b.page.Blocks[at-1]
-		first := blocks[0]
-		if last.ID == first.ID && last.StartByte+len(last.VisibleText) == first.StartByte {
-			last.VisibleText += first.VisibleText
-			blocks = blocks[1:]
-		}
-	}
-	ids := make([]string, len(blocks))
-	for i := range ids {
-		ids[i] = page.ID
-	}
-	b.origins = slices.Insert(b.origins, at, ids...)
-	b.page.Blocks = slices.Insert(b.page.Blocks, at, blocks...)
-	if b.caret.block >= at {
-		b.caret.block += len(blocks)
-	}
-	if b.anchor.block >= at {
-		b.anchor.block += len(blocks)
-	}
-	if page.Prepend {
-		b.page.ClippedBefore = page.ClippedBefore
-	} else {
-		b.page.ClippedAfter = page.ClippedAfter
-	}
-	b.page.NextCursor = page.NextCursor
+	b.page.NextCursor, b.page.ClippedAfter = page.NextCursor, page.ClippedAfter
+	b.page.Capabilities = page.Capabilities
 }

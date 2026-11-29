@@ -8,7 +8,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"net/url"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -23,18 +22,18 @@ func (m *reader) inspect() tea.Cmd {
 		return nil
 	}
 	return m.task(func() (reviewReply, error) {
-		controls, err := m.inspectRef(ref)
+		controls, _, err := m.inspectRef(ref)
 		return func(m *reader) tea.Cmd { m.controls = controls; return nil }, err
 	})
 }
-func (m *reader) inspectRef(refRef fleetclient.Reference) (api.ReviewControls, error) {
+func (m *reader) inspectRef(ref fleetclient.Reference) (api.ReviewControls, api.Interaction, error) {
 	var out api.Inspect
-	in := map[string]any{"identityToken": refRef.IdentityToken, "paneId": refRef.PaneID, "review": true}
-	err := m.client.Review(m.ctx, refRef.Machine, "POST", "/v1/sessions/"+url.PathEscape(refRef.TmuxID)+"/terminal/inspect", in, &out)
+	in := map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID, "review": true}
+	err := m.client.Review(m.ctx, ref.Machine, "POST", "/v1/sessions/"+url.PathEscape(ref.TmuxID)+"/terminal/inspect", in, &out)
 	if out.Review == nil {
-		return api.ReviewControls{}, err
+		return api.ReviewControls{}, out.TerminalStatus.Interaction, err
 	}
-	return *out.Review, err
+	return *out.Review, out.TerminalStatus.Interaction, err
 }
 func (m *reader) beginPassage(action string) tea.Cmd {
 	if m.mark != nil {
@@ -130,33 +129,29 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 	} else {
 		req.ObservedRoot = c.CurrentRoot
 	}
-	var text strings.Builder
+	var text string
+	var err error
 	d := m.local
 	if kind == "draft" {
 		draft := d.Draft
 		req.Draft = &draft
-		for _, s := range draft.Segments {
-			if s.Reference != nil {
-				text.WriteString(review.RenderMark(*s.Reference))
-			} else if s.Text != nil {
-				text.WriteString(*s.Text)
-			}
-		}
+		text, err = review.RenderDraft(draft)
 	} else {
-		for i, mark := range marks {
-			if i > 0 {
-				text.WriteString("\n\n")
-			}
-			text.WriteString(review.RenderMark(mark))
+		text, err = review.RenderMarks(marks)
+		for _, mark := range marks {
 			req.Marks = append(req.Marks, markRef(mark))
 		}
 	}
-	if text.Len() == 0 {
+	if err != nil {
+		m.notice = reviewError(err)
+		return nil
+	}
+	if text == "" {
 		m.notice = "nothing selected to send"
 		return nil
 	}
 	encoded, _ := json.Marshal(req)
-	if text.Len() > 32*1024 || len(encoded) > 64*1024 {
+	if len(encoded) > 64*1024 {
 		m.notice = "selection or draft exceeds the send limit"
 		return nil
 	}
@@ -172,7 +167,7 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 			}
 		}
 	}
-	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: req, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text.String())))}
+	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: req, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	d.Pending = append(slices.Clone(d.Pending), p)
 	if !m.save(d) {
 		return nil
@@ -263,7 +258,7 @@ func (m *reader) deliver(id, action string) tea.Cmd {
 }
 func definiteRefusal(err error) bool {
 	var f *fleetclient.Failure
-	return errors.As(err, &f) && f.Dispatch == "not_sent" && (strings.Contains(f.Code, "Invalid") || strings.Contains(f.Code, "Limit") || strings.Contains(f.Code, "Stale") || strings.Contains(f.Code, "Conflict") || strings.Contains(f.Code, "Large") || missingReview(err))
+	return errors.As(err, &f) && slices.Contains([]string{"ReviewStale", "ReviewNotFound", "InvalidRequest", "RequestTooLarge", "input_limit"}, f.Code)
 }
 func (m *reader) settled(r api.ReviewReceipt) tea.Cmd {
 	d := m.local

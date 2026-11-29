@@ -1,34 +1,47 @@
 package review
 
 import (
-	"github.com/apparentlymart/go-textseg/v16/textseg"
+	"fmt"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/apparentlymart/go-textseg/v16/textseg"
 )
 
 // RenderMark expands the retained selection. Context windows never enter the message.
 func RenderMark(mark api.ReviewMark) string {
 	snap := mark.Snapshot
-	var labels, words []string
+	var words, labels []string
+	line := 1
 	for _, p := range snap.Parts {
+		part := p.WindowText[p.StartByte-p.WindowStart : p.EndByte-p.WindowStart]
+		words = append(words, part)
 		s := p.Source
 		label := s.Kind
 		switch s.Kind {
 		case "terminal":
 			label += " " + s.PaneID + " " + s.Scope
+		case "phoneScreen":
+			label = "screen text"
 		case "item":
 			label += " " + s.Provider + " " + s.Thread + " " + s.Turn + " " + s.Item + " " + s.ItemKind
 		case "diff":
-			label += " " + s.Worktree + " " + s.OldPath + " → " + s.NewPath + " " + s.Hunk
+			base := s.BaseOID
+			if base == "" {
+				base = "unborn"
+			}
+			label += " " + s.Worktree + " " + base + " " + s.OldPath + " → " + s.NewPath + " " + s.Hunk
 		case "aside":
 			label += " " + s.AsideID + " " + s.ExchangeID
 		}
 		label = strings.TrimSpace(label)
-		if len(labels) == 0 || labels[len(labels)-1] != label {
-			labels = append(labels, label)
+		// Source ranges keep multi-block text contiguous and attributable.
+		if len(snap.Parts) > 1 {
+			last := line + strings.Count(part, "\n")
+			label = fmt.Sprintf("lines %d–%d %s", line, last, label)
+			line = last + 1
 		}
-		words = append(words, p.WindowText[p.StartByte-p.WindowStart:p.EndByte-p.WindowStart])
+		labels = append(labels, label)
 	}
 	location := []string{snap.Session.Machine}
 	if snap.WorkspaceLabel != "" {
@@ -55,11 +68,10 @@ func RenderDraft(draft api.ReviewDraft) (string, error) {
 			return "", ErrInvalid
 		}
 		if s.Text != nil {
-			count, err := textseg.TokenCount([]byte(*s.Text), textseg.ScanGraphemeClusters)
-			if err != nil {
-				return "", ErrInvalid
+			for bytes := []byte(*s.Text); len(bytes) > 0; length++ {
+				size, _, _ := textseg.ScanGraphemeClusters(bytes, true)
+				bytes = bytes[size:]
 			}
-			length += count
 			text.WriteString(*s.Text)
 		} else {
 			m := s.Reference

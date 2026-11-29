@@ -125,7 +125,7 @@ func (s *Store) write(d *document) error {
 
 func digest(v any) string {
 	// All inputs are owned wire structs or scalars with total JSON encodings.
-	b, _ := json.Marshal(v)
+	b, _ := api.EncodeJSON(v)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -329,7 +329,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 			out.Note = edit.Note
 			c.Marks[index].Mark = out
 		}
-		encoded, _ := json.Marshal(out)
+		encoded, _ := api.EncodeJSON(out)
 		if len(encoded)+1 > 64*1024 {
 			return ErrOversize
 		}

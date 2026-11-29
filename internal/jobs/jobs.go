@@ -295,6 +295,13 @@ func readOutcome(path string) (outcome, bool, error) {
 	if !result.State.Terminal() || result.Length < 0 || result.Length > api.JobAnswerLimit {
 		return outcome{}, false, errors.Join(errors.New("invalid worker result"), file.Close())
 	}
+	info, err := file.Stat()
+	if err != nil {
+		return outcome{}, false, errors.Join(err, file.Close())
+	}
+	if info.Size() != int64(len(header)+result.Length) || len(result.SHA256) != 64 || strings.Trim(result.SHA256, "0123456789abcdef") != "" {
+		return outcome{}, false, errors.Join(errors.New("invalid sealed result length or digest"), file.Close())
+	}
 	result.file, result.body = file, int64(len(header))
 	return result, true, nil
 }
@@ -439,16 +446,32 @@ func (result outcome) page(receipt api.JobReceipt, offset int) (api.JobResult, e
 
 // ReviewResult reads the same sealed format as a delegated job. Each review
 // action owns its own file, including steers that share one provider root.
-func (store *Store) ReviewResult(action string, offset int) (api.JobResult, error) {
-	result, ok, err := readOutcome(filepath.Join(store.dir, "review-"+action+".result"))
+func (store *Store) ReviewResult(receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
+	path := filepath.Join(store.dir, "review-"+receipt.ActionID+".result")
+	result, ok, err := readOutcome(path)
 	if err != nil {
 		return api.JobResult{}, err
 	}
 	if !ok {
-		return api.JobResult{}, ErrPending
+		// The accepting managed process is the sole publisher. A lost socket
+		// or a changed selected pane says nothing about that process.
+		f := receipt.Target.Foreground
+		owner, err := process.Observe(process.PID(f.PID))
+		if !errors.Is(err, process.ErrProcessAbsent) && (err != nil || string(owner.StartIdentity) == f.StartIdentity) {
+			return api.JobResult{}, ErrPending
+		}
+		// The worker could have renamed its answer immediately before exit.
+		result, ok, err = readOutcome(path)
+		if err != nil {
+			return api.JobResult{}, err
+		}
+		if !ok {
+			sum := sha256.Sum256(nil)
+			result = outcome{State: api.JobUnknown, Reason: "worker_exited_before_result", SHA256: hex.EncodeToString(sum[:])}
+		}
 	}
 	defer result.close()
-	return result.page(api.JobReceipt{JobID: action}, offset)
+	return result.page(api.JobReceipt{JobID: receipt.ActionID}, offset)
 }
 func (store *Store) RemoveReviewResult(action string) error {
 	return privatefile.Remove(filepath.Join(store.dir, "review-"+action+".result"))

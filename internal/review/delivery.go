@@ -1,7 +1,6 @@
 package review
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
@@ -22,7 +21,7 @@ func validateInput(input api.ReviewInput) error {
 	}
 	switch input.Mode {
 	case "insert":
-		if input.ObservedRoot != "" || input.EditorRevision < 0 {
+		if input.ObservedRoot != "" || input.EditorRevision <= 0 {
 			return ErrInvalid
 		}
 	case "direct", "queue":
@@ -35,7 +34,7 @@ func validateInput(input api.ReviewInput) error {
 	if len(input.Payload) > api.JobPageSize {
 		return ErrOversize
 	}
-	b, _ := json.Marshal(input)
+	b, _ := api.EncodeJSON(input)
 	if len(b) > 64*1024 {
 		return ErrOversize
 	}
@@ -117,7 +116,6 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 				}
 			}
 			payload, err = RenderDraft(*draft)
-
 		} else {
 			seen := map[string]bool{}
 			marks := make([]api.ReviewMark, 0, len(req.Marks))
@@ -149,7 +147,7 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 			return err
 		}
 		out = api.ReviewDelivery{ID: id, Input: input, Digest: digest(input), Marks: req.Marks, DraftRevision: revision}
-		b, _ := json.Marshal(out)
+		b, _ := api.EncodeJSON(out)
 		if len(b)+1 > 64*1024 {
 			return ErrOversize
 		}

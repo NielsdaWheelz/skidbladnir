@@ -28,7 +28,7 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String, val startByte: Int = 0)
 @Serializable internal data class ReviewPage(val id: String, val session: SessionLifetime, val tabLabel: String,
     val workspaceLabel: String? = null, val clippedBefore: Boolean, val clippedAfter: Boolean,
-    val blocks: List<ReviewBlock>, val nextCursor: String? = null, val prepend: Boolean = false,
+    val blocks: List<ReviewBlock>, val nextCursor: String? = null,
     val capabilities: List<String> = emptyList())
 @Serializable internal data class ReviewRange(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int)
 @Serializable internal data class KeptPart(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int,
@@ -69,7 +69,9 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
 
 internal fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.content
 
-internal class ReviewCallFailure(val status: Int?, message: String) : Exception(message)
+internal class ReviewCallFailure(val status: Int?, message: String, val wireCode: String? = null) : Exception(message) {
+    val missing: Boolean get() = status == 404 && wireCode == "ReviewNotFound"
+}
 
 // Each hop resolves its own paired machine. Read errors and ambiguous writes remain
 // distinguishable from an authenticated "no such action" at the destination.
@@ -86,10 +88,10 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         if (encoded != null && encoded.encodeToByteArray().size > 64 * 1024) {
             throw ReviewCallFailure(413, "selection or draft exceeds 64 kib")
         }
-        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, null, { it }, query = query)) {
+        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, null, { it }, query = query, client = GatewayClient.reviewHttp)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
-                gatewayFailureMessage(result.failure))
+                gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
         }
     }
 }

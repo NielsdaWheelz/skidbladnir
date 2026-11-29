@@ -141,17 +141,9 @@ type desktopDraft struct {
 	Disposition string
 	Aside       *localAside
 }
-type reviewWire interface {
-	Review(context.Context, string, string, string, any, any) error
-	Checkout(context.Context, fleetclient.Reference) fleetclient.Result
-	SubmitAside(context.Context, string, string, string, string, api.ReviewAsideTurnRequest) (api.ReviewAsideTurn, error)
-	ResumeAside(context.Context, string, string, string, string) (api.ReviewAsideTurn, error)
-	ReadAside(context.Context, string, string, string, string) (api.ReviewAsideTurn, error)
-	StopAside(context.Context, string, string, string, string, string) (api.ReviewAsideStopped, error)
-}
 type reader struct {
 	ctx                     context.Context
-	client                  reviewWire
+	client                  *fleetclient.Client
 	opening                 reviewOpening
 	handoff, path           string
 	lock                    *os.File
@@ -340,7 +332,7 @@ func (m *reader) loadCollection() tea.Cmd {
 }
 func missingReview(err error) bool {
 	var f *fleetclient.Failure
-	return errors.As(err, &f) && (f.Code == "ReviewMissing" || f.Code == "NotFound" || f.Code == "ReviewNotFound" || f.Code == "SessionNotFound")
+	return errors.As(err, &f) && f.Code == "ReviewNotFound"
 }
 func (m *reader) retainedList() tea.Cmd {
 	return m.task(func() (reviewReply, error) {

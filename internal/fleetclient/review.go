@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 // Review exchanges one document with its named owner. Callers keep the exact
@@ -18,7 +20,7 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 	var body []byte
 	if in != nil {
 		var err error
-		body, err = json.Marshal(in)
+		body, err = api.EncodeJSON(in)
 		if err != nil {
 			return err
 		}

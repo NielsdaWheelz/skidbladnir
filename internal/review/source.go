@@ -4,8 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
- "reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,20 +26,23 @@ type Pages struct {
 }
 type capture struct {
 	api.ReviewPage
-	target        api.Target
-	kind          string
-	worktree      string
-	file          api.ReviewFile
-	origin *AsideOrigin
-	before, after string // explicitly adjoined captures
+	target               api.Target
+	kind                 string
+	worktree             string
+	file                 api.ReviewFile
+	origin               *AsideOrigin
+	after                string // preceding explicitly adjoined capture
+	providerContinuation bool
 }
 
 // The caller holds mu for the lifetime of the returned pointer.
-func (p *Pages) find(id string)(*capture,error){
-	for i:=range p.pages{
-		if p.pages[i].ID==id{return &p.pages[i],nil}
+func (p *Pages) find(id string) (*capture, error) {
+	for i := range p.pages {
+		if p.pages[i].ID == id {
+			return &p.pages[i], nil
+		}
 	}
-	return nil,ErrMissing
+	return nil, ErrMissing
 }
 
 func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origin *AsideOrigin) (api.ReviewPage, error) {
@@ -60,18 +63,17 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 			return api.ReviewPage{}, ErrInvalid
 		}
 		adjacent = id
+		c.providerContinuation = true
 	}
 	if adjacent != "" {
-		parent, err:=p.find(adjacent)
-		if err!=nil{return api.ReviewPage{},err}
-		if parent.Session!=c.Session {
+		parent, err := p.find(adjacent)
+		if err != nil {
+			return api.ReviewPage{}, err
+		}
+		if parent.Session != c.Session {
 			return api.ReviewPage{}, ErrStale
 		}
-		if c.Prepend {
-			c.before = adjacent
-		} else {
-			c.after = adjacent
-		}
+		c.after = adjacent
 	}
 	out, err := c.window(0, 0)
 	if err != nil {
@@ -89,12 +91,14 @@ func (p *Pages) ProviderCursor(in api.ReviewPageRequest) (string, string, error)
 	id := strings.TrimPrefix(in.Cursor, "provider:")
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	c,err:=p.find(id)
-	if err!=nil{return "","",err}
+	c, err := p.find(id)
+	if err != nil {
+		return "", "", err
+	}
 	if c.kind != "conversation" || c.target != in.Target || c.NextCursor == "" || c.origin == nil || c.origin.Target.Thread == "" {
 		return "", "", ErrStale
 	}
-	return c.NextCursor,c.origin.Target.Thread,nil
+	return c.NextCursor, c.origin.Target.Thread, nil
 }
 
 // A local cursor starts with a colon; the provider cursor is wrapped separately
@@ -111,8 +115,10 @@ func (p *Pages) Continue(in api.ReviewPageRequest) (api.ReviewPage, error) {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	c,err:=p.find(fields[1])
-	if err!=nil{return api.ReviewPage{},err}
+	c, err := p.find(fields[1])
+	if err != nil {
+		return api.ReviewPage{}, err
+	}
 	if c.target != in.Target || c.kind != in.Kind || c.worktree != in.Worktree || in.File != nil && c.file != *in.File {
 		return api.ReviewPage{}, ErrStale
 	}
@@ -125,7 +131,6 @@ func (p *Pages) Continue(in api.ReviewPageRequest) (api.ReviewPage, error) {
 func (c capture) window(index, offset int) (api.ReviewPage, error) {
 	out := c.ReviewPage
 	out.Blocks = []api.ReviewBlock{}
-	out.Prepend = c.Prepend && index == 0 && offset == 0
 	out.ClippedBefore = out.ClippedBefore || index != 0 || offset != 0
 	out.NextCursor = ""
 	metadata, _ := json.Marshal(out)
@@ -249,9 +254,9 @@ func selectionSource(block api.ReviewBlock, start, end int) api.ReviewSource {
 
 // Excerpt accepts one continuous selection in displayed block order. A client
 // can display adjoining pages from the same session, such as a tool and a diff.
-func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapshot,*AsideOrigin,error) {
+func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapshot, *AsideOrigin, error) {
 	if len(parts) == 0 || parts[0].PageID != pageID {
-		return api.ReviewSnapshot{},nil,ErrInvalid
+		return api.ReviewSnapshot{}, nil, ErrInvalid
 	}
 	// Adjacent visible windows of one logical block have no separator.
 	merged := make([]api.ReviewPart, 0, len(parts))
@@ -271,33 +276,43 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 	var result api.ReviewSnapshot
 	var previous *capture
 	var origin *AsideOrigin
-	lastBlock,lastEnd:=0,0
+	lastBlock, lastEnd := 0, 0
 	size := len(parts) - 1 // a line feed between blocks
 	for _, part := range parts {
-		page,err:=p.find(part.PageID)
-		if err!=nil{return api.ReviewSnapshot{},nil,err}
+		page, err := p.find(part.PageID)
+		if err != nil {
+			return api.ReviewSnapshot{}, nil, err
+		}
 		index, err := strconv.Atoi(part.BlockID)
 		if err != nil || index <= 0 || index > len(page.Blocks) {
-			return api.ReviewSnapshot{},nil,ErrInvalid
+			return api.ReviewSnapshot{}, nil, ErrInvalid
 		}
 		block := page.Blocks[index-1]
 		if block.ID != part.BlockID || !validRange(block.VisibleText, part.StartByte, part.EndByte) {
-			return api.ReviewSnapshot{},nil,ErrInvalid
+			return api.ReviewSnapshot{}, nil, ErrInvalid
 		}
-		if previous==nil {
-			result=api.ReviewSnapshot{Session:page.Session,WorkspaceLabel:page.WorkspaceLabel,TabLabel:page.TabLabel}
-			origin=page.origin
+		if previous == nil {
+			result = api.ReviewSnapshot{Session: page.Session, WorkspaceLabel: page.WorkspaceLabel, TabLabel: page.TabLabel}
+			origin = page.origin
 		} else {
-			if page.Session!=previous.Session || lastEnd!=len(previous.Blocks[lastBlock-1].VisibleText) || part.StartByte!=0 {return api.ReviewSnapshot{},nil,ErrInvalid}
-			if page==previous {
-				if index!=lastBlock+1{return api.ReviewSnapshot{},nil,ErrInvalid}
-			} else if lastBlock!=len(previous.Blocks) || index!=1 || (page.after!=previous.ID && previous.before!=page.ID) {return api.ReviewSnapshot{},nil,ErrInvalid}
-			if origin!=nil && !reflect.DeepEqual(origin,page.origin) {origin=nil}
+			if page.Session != previous.Session || lastEnd != len(previous.Blocks[lastBlock-1].VisibleText) || part.StartByte != 0 {
+				return api.ReviewSnapshot{}, nil, ErrInvalid
+			}
+			if page == previous {
+				if index != lastBlock+1 {
+					return api.ReviewSnapshot{}, nil, ErrInvalid
+				}
+			} else if lastBlock != len(previous.Blocks) || index != 1 || page.after != previous.ID {
+				return api.ReviewSnapshot{}, nil, ErrInvalid
+			}
+			if origin != nil && page != previous && (!page.providerContinuation || !reflect.DeepEqual(origin, page.origin)) {
+				origin = nil
+			}
 		}
-		previous,lastBlock,lastEnd=page,index,part.EndByte
+		previous, lastBlock, lastEnd = page, index, part.EndByte
 		size += part.EndByte - part.StartByte
 		if size > 32<<10 {
-			return api.ReviewSnapshot{},nil,ErrOversize
+			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 		// Include the unselected part of the endpoint lines and two adjacent
 		// lines on each side. An end at a newline already closes the last line.
@@ -337,16 +352,18 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			part.WindowStart = part.StartByte
 		}
 		if data, _ := json.Marshal(result); len(data)+1 > 64<<10 {
-			return api.ReviewSnapshot{},nil,ErrOversize
+			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 	}
-	if origin==nil || origin.SettingsDigest=="" || !historyScope(result) {
-		origin=nil
+	if origin == nil || origin.SettingsDigest == "" || !historyScope(result) {
+		origin = nil
 		// Individually completed items can still be a mixed or unproved scope.
 		// The exported capture alone determines the historical affordance.
-		for i:=range result.Parts {result.Parts[i].Source.Cutoff=""}
+		for i := range result.Parts {
+			result.Parts[i].Source.Cutoff = ""
+		}
 	}
-	return result,origin,nil
+	return result, origin, nil
 }
 
 // ValidateSnapshot admits a paired client's retained copy for display. No

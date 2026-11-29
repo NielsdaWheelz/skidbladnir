@@ -172,8 +172,18 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		return t, nil
 	case "unknown": // Keep the supervisor admission pending for an ambiguous birth.
 	case "refused":
-		if f := client.completeAdmission(ctx, setup.Supervisor, admission, nil); f != nil {
-			return t, f
+		// If tmux created a child before the worker failed, settle its birth
+		// even though no input can reach it.
+		var born *api.SessionRef
+		if child.Child != nil {
+			born = &api.SessionRef{Machine: setup.Machine, TmuxID: child.Child.TmuxID, IdentityToken: child.Child.IdentityToken}
+		}
+		if f := client.completeAdmission(ctx, setup.Supervisor, admission, born); f != nil {
+			var out api.ReviewAsideTurn
+			if e := client.Review(ctx, home, http.MethodPut, path+"/binding", api.ReviewAsideBinding{Launch: child}, &out); e != nil {
+				return t, e
+			}
+			return out, f
 		}
 	case "created":
 		if child.Child == nil {
@@ -214,10 +224,10 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if err := client.Review(ready, setup.Machine, http.MethodGet, dest, nil, &observed); err != nil {
 			return t, err
 		}
-		if observed.State != "created" || observed.Child == nil || *observed.Child != *child.Child || observed.Digest != t.LaunchDigest {
+		if (observed.State != "created" && observed.State != "refused") || observed.Child == nil || *observed.Child != *child.Child || observed.Digest != t.LaunchDigest {
 			return t, Failed("ReviewStale", "not_sent").Error
 		}
-		if observed.Ready != nil {
+		if observed.Ready != nil || observed.State == "refused" {
 			child = observed
 			return bind()
 		}

@@ -165,11 +165,12 @@ type AsideOrigin struct {
 	Model, Effort  *string
 }
 
-func (s *Store) AttestAside(snap api.ReviewSnapshot, target api.ReviewTarget, cwd string, model, effort *string, settingsDigest string) error {
+func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
+	target, cwd, settingsDigest := origin.Target, origin.CWD, origin.SettingsDigest
 	if len(settingsDigest) != 64 || strings.Trim(settingsDigest, "0123456789abcdef") != "" || !historyScope(snap) || !validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine || target.Thread != snap.Parts[0].Source.Thread || !strings.EqualFold(target.Foreground.Provider, snap.Parts[0].Source.Provider) || !filepath.IsAbs(cwd) {
 		return ErrInvalid
 	}
-	origin := AsideOrigin{Target: target, CWD: cwd, Model: model, Effort: effort, SettingsDigest: settingsDigest}
+
 	return s.update(func(d *document) error {
 		if d.AsideOrigins == nil {
 			d.AsideOrigins = make(map[string]AsideOrigin)
@@ -389,7 +390,10 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 		if a.Receipt != nil {
 			prior := *a.Receipt
 			// Readiness is observed after durable creation; the terminal cannot change.
-			if prior.Ready == nil {
+			if prior.State == "created" && prior.Ready == nil {
+				if l.State == "refused" {
+					prior.State, prior.Reason = l.State, l.Reason
+				}
 				prior.Ready = l.Ready
 			}
 			if !reflect.DeepEqual(prior, l) {
@@ -406,7 +410,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				return ErrInvalid
 			}
 			if b.Target != nil {
-				if b.Target.Session != child || b.Target.PaneID != l.Child.PaneID || b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
+				if l.Ready == nil || *l.Ready != *b.Target || b.Target.Session != child || b.Target.PaneID != l.Child.PaneID || b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
 					return ErrStale
 				}
 				if err := validateInput(api.ReviewInput{Target: *b.Target, Mode: t.Mode, Payload: t.Payload, ObservedRoot: t.ObservedRoot}); err != nil {
@@ -414,7 +418,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				}
 			}
 		case "refused", "unknown":
-			if l.Child != nil || b.Target != nil {
+			if b.Target != nil || l.Ready != nil || (l.State == "unknown" && l.Child != nil) {
 				return ErrInvalid
 			}
 		default:
@@ -429,7 +433,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				d.changed(c)
 			}
 		}
-		if a.Receipt == nil || a.Target == nil && b.Target != nil {
+		if a.Receipt == nil || a.Receipt.State != l.State || a.Target == nil && b.Target != nil {
 			a.Receipt = &l
 			if b.Target != nil {
 				a.Target = b.Target
@@ -607,13 +611,20 @@ func (s *Store) AckAsideResult(action string, m api.ReviewAsideResult) error {
 		return nil
 	})
 }
-func (s *Store) ReadyAsideChild(id string, ready api.ReviewTarget) (out api.ReviewAsideChild, err error) {
+
+// SettleAsideStartup races the ready observation against a definite failure.
+// The first durable observation owns the outcome and every reader gets it.
+func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, reason string) (out api.ReviewAsideChild, err error) {
 	err = s.update(func(d *document) error {
 		out = d.AsideLaunches[id]
-		if out.State != "created" || out.Ready != nil && *out.Ready != ready {
-			return ErrStale
+		if out.State != "created" || out.Ready != nil {
+			return nil
 		}
-		out.Ready = &ready
+		if ready == nil {
+			out.State, out.Reason = "refused", reason
+		} else {
+			out.Ready = ready
+		}
 		d.AsideLaunches[id] = out
 		return nil
 	})

@@ -459,7 +459,7 @@ func queuedMove(direction int) func(*model) tea.Cmd {
 
 func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
-		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
+		return appendHint(appendHint(nil, key{show: "ctrl-]", label: "browse"}), key{show: "F6", label: "read"})
 	}
 	if m.busy {
 		return nil

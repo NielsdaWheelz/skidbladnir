@@ -138,7 +138,7 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err == nil && child.State == "created" {
+	if err == nil && child.Child != nil {
 		child, err = g.observeAsideChild(ctx, child)
 	}
 	reviewResult(w, child, err)
@@ -216,31 +216,52 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 }
 
 func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
-	if child.Ready == nil {
+	socket := managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID))
+	marker := filepath.Join(managedworker.ResultDirectory(g.stateDir), "launch-"+filepath.Base(socket)+".failed")
+	if child.State == "created" && child.Ready == nil {
 		t := child.Child
-		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.TmuxID, IdentityToken: t.IdentityToken, PaneID: t.PaneID})
-		if err != nil || session.Agent == nil || session.Agent.WorkerSocket != managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID)) {
-			return child, nil
+		var ready *api.ReviewTarget
+		var reason string
+		if _, err := os.Stat(marker); err == nil {
+			reason = "child worker failed before readiness. inspect the child terminal."
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return child, err
+		} else {
+			session, target, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.TmuxID, IdentityToken: t.IdentityToken, PaneID: t.PaneID})
+			var typed *sessions.Error
+			switch {
+			case errors.As(err, &typed) && (typed.Code == sessions.ErrorSessionNotFound || typed.Code == sessions.ErrorSessionIdentityMismatch):
+				reason = "child session closed before worker readiness."
+			case err != nil || session.Agent == nil || session.Agent.WorkerSocket != socket:
+				return child, nil
+			default:
+				status, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+				if err != nil || status.Thread == "" || status.State == "unavailable" {
+					return child, nil
+				}
+				target.Thread = status.Thread
+				ready = &target
+			}
 		}
-		status, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
-		if err != nil || status.Thread == "" || status.State == "unavailable" {
-			return child, nil
-		}
-		target.Thread = status.Thread
-		child, err = g.reviews.ReadyAsideChild(child.AsideID, target)
+		var err error
+		child, err = g.reviews.SettleAsideStartup(child.AsideID, ready, reason)
 		if err != nil {
 			return child, err
 		}
 	}
 	// The fork and its visible-item checks precede worker readiness. Reopening
-	// also finishes cleanup after a crash between recording readiness and unlink.
-	path := g.evidencePath(child.AsideID)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return child, nil
-	} else if err != nil {
-		return child, err
+	// completes cleanup after a crash between recording the outcome and unlink.
+	for _, path := range []string{g.evidencePath(child.AsideID), marker} {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return child, err
+		}
+		if err := privatefile.Remove(path); err != nil {
+			return child, err
+		}
 	}
-	return child, privatefile.Remove(path)
+	return child, nil
 }
 
 func (g *Gateway) reviewAsideStop(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +370,7 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ack == "" {
-			p, err := g.jobs.ReviewResult(id, 0)
+			p, err := g.jobs.ReviewResult(receipt, 0)
 			if err != nil {
 				// Concurrent acknowledgements may have already removed the file.
 				if !errors.Is(err, jobs.ErrPending) {
@@ -395,7 +416,7 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 	ticks := time.NewTicker(350 * time.Millisecond)
 	defer ticks.Stop()
 	for {
-		p, err := g.jobs.ReviewResult(id, int(offset))
+		p, err := g.jobs.ReviewResult(receipt, int(offset))
 		if err == nil {
 			v := api.ReviewAsidePage{JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason, Length: p.Length, SHA256: p.SHA256, Offset: p.Offset, Page: base64.StdEncoding.EncodeToString(p.Page)}
 			reviewResult(w, v, nil)

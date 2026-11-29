@@ -86,11 +86,11 @@ import kotlinx.serialization.json.JsonObject
     val draftRevision: Long? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false)
 
 @Serializable internal data class LocalAside(val id: String, val action: String, val mark: PassageMark,
-    val request: JsonObject, val execution: MachineHandle, val previous: String? = null)
+    val request: JsonObject, val execution: MachineHandle, val previous: String? = null, val questionRevision: Long? = null)
 
 @Serializable internal data class ReviewNotebook(val session: SessionLifetime, val draft: ReviewDraft = ReviewDraft(),
     val deliveries: List<PhoneDelivery> = emptyList(), val aside: LocalAside? = null,
-    val editingMark: PassageMark? = null, val editingNote: String? = null, val question: String = "")
+    val editingMark: PassageMark? = null, val editingNote: String? = null, val question: String = "", val questionRevision: Long = 0)
 
 internal class ReviewDraftFile(context: Context, private val home: SessionLifetime) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "review-${home.reviewHandle}.json"))

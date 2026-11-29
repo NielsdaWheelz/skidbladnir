@@ -39,18 +39,6 @@ import kotlinx.serialization.json.*
     val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") }
     val root = receipt?.word("actualRoot")
     var childControls by remember(a?.action) { mutableStateOf<ReviewControls?>(null) }
-    LaunchedEffect(a?.action) {
-        if (a == null) return@LaunchedEffect
-        while (true) {
-            if (!w.busy) {
-                w.busy = true
-                try { w.report { w.advanceAside(a, resume = false) } } finally { w.busy = false }
-            }
-            if (w.asideResponse?.objectAt("result") != null && w.answerAction == a.action ||
-                w.asideResponse?.objectAt("receipt")?.word("state") in setOf("unknown", "refused")) break
-            delay(1800)
-        }
-    }
     LaunchedEffect(child, turn?.get("revision")) {
         if (child != null) w.report {
             val body = JsonObject(child.reviewPane().filterKeys { it != "tmuxId" } + ("review" to JsonPrimitive(true)))
@@ -94,7 +82,7 @@ import kotlinx.serialization.json.*
         } }
         val focus = LocalFocusManager.current
         val modes = childControls?.availableModes.orEmpty()
-        OutlinedTextField(field, { field = it; w.editLocal { w.save(w.book.copy(question = it.text)) } },
+        OutlinedTextField(field, { field = it; w.editLocal { w.save(w.book.copy(question = it.text, questionRevision = w.book.questionRevision + 1)) } },
             label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
                 { submit("direct") }.takeIf { ready && (a == null || "direct" in modes) }, { submit("queue") }.takeIf { ready && "queue" in modes }))
         ReviewBar {

@@ -120,6 +120,23 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
             } else if (opening.source != null && work.book.editingMark == null) work.report { work.readPage("terminal") }
         } finally { work.busy = false }
     }
+    val activeAside = work.book.aside
+    LaunchedEffect(activeAside?.action) {
+        val a = activeAside ?: return@LaunchedEffect
+        while (true) {
+            // Observing an answer must never take the input controls. Switching
+            // exchanges cancels the held read, even when the margin is folded.
+            try { work.advanceAside(a, resume = false) }
+            catch (e: ReviewCallFailure) { if (!e.missing && work.book.aside?.action == a.action) work.message = e.message }
+            catch (_: IOException) { work.message = "could not save the aside" }
+            catch (_: IllegalArgumentException) { work.message = "could not read the aside"; break }
+            val turn = work.asideResponse?.takeIf { it.word("actionId") == a.action }
+            if (turn?.get("acknowledged")?.jsonPrimitive?.booleanOrNull == true && work.answerAction == a.action ||
+                turn?.objectAt("receipt")?.word("state") in setOf("unknown", "refused") ||
+                turn?.objectAt("launchReceipt")?.word("state") in setOf("unknown", "refused")) break
+            delay(1500)
+        }
+    }
     val live = machines.flatMap { m ->
         m.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().map { SessionTarget(m.machine.handle, it) }
     }

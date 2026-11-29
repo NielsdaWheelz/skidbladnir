@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -66,16 +65,22 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	page := api.ReviewPage{Capabilities: []string{"copy", "quote", "note", "ask"}, Session: api.SessionRef{Machine: g.machine.String(), TmuxID: target.TmuxID, IdentityToken: target.IdentityToken}}
 	var err error
-	var thread string
+	var origin *review.AsideOrigin
 	if in.Kind == "phoneScreen" {
 		page.TabLabel, page.WorkspaceLabel, err = g.sessions.SessionLabels(ctx, target.TmuxID, target.IdentityToken)
 		if err == nil {
 			page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "phoneScreen"}, VisibleText: *in.ScreenText}}
 		}
 	} else {
-		session, e := g.sessions.ResolveTerminal(ctx, target)
-		if e != nil {
-			writeError(w, terminalFailure(e))
+		var session sessions.Session
+		var actor api.ReviewTarget
+		if in.Kind == "conversation" {
+			session, actor, err = g.reviewActor(ctx, target)
+		} else {
+			session, err = g.sessions.ResolveTerminal(ctx, target)
+		}
+		if err != nil {
+			writeError(w, terminalFailure(err))
 			return
 		}
 		page.TabLabel, page.WorkspaceLabel = session.TmuxName, session.Group.String()
@@ -109,17 +114,29 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			page.Blocks, page.NextCursor, page.ClippedBefore, thread, err = managedworker.ReviewPage(ctx, session.Agent.WorkerSocket, cursor, expectedThread)
-			page.Prepend = cursor != "" && session.Agent.Provider == agentruntime.ProviderCodex
-			if err == nil {
-				// Only the exact foreground worker can attest visible provider data.
-				current, e := g.sessions.ResolveTerminal(ctx, target)
-				err = e
-				if e == nil && (current.Agent == nil || *current.Agent != *session.Agent) {
-					err = sessions.ErrTerminalTargetChanged
-				}
-				page.ClippedAfter = page.NextCursor != "" && session.Agent.Provider == agentruntime.ProviderClaude || cursor != "" && session.Agent.Provider == agentruntime.ProviderCodex
+			var native managedworker.Page
+			native, err = managedworker.ReviewPage(ctx, session.Agent.WorkerSocket, cursor, expectedThread)
+			if err != nil {
+				break
 			}
+			current, closing, e := g.reviewActor(ctx, target)
+			if e != nil {
+				err = e
+				break
+			}
+			if current.Agent == nil || *current.Agent != *session.Agent || closing != actor {
+				err = sessions.ErrTerminalTargetChanged
+				break
+			}
+			actor.Thread = native.Thread
+			origin = &review.AsideOrigin{Target: actor, CWD: native.CWD, Model: native.Model, Effort: native.Effort, SettingsDigest: native.SettingsDigest}
+			page.Blocks, page.NextCursor, page.ClippedBefore = native.Blocks, native.NextCursor, native.ClippedBefore
+			if native.SettingsDigest == "" || actor.Profile == "" || actor.Account == "" {
+				for i := range page.Blocks {
+					page.Blocks[i].Source.Cutoff = ""
+				}
+			}
+			page.ClippedAfter = native.NextCursor != ""
 		default:
 			writeError(w, errorInvalidRequest)
 			return
@@ -139,7 +156,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, terminalFailure(err))
 	default:
-		page, err = g.pages.Freeze(page, in, thread)
+		page, err = g.pages.Freeze(page, in, origin)
 		if errors.Is(err, review.ErrMissing) {
 			writeError(w, errorReviewPageMissing)
 			return
@@ -153,10 +170,13 @@ func (g *Gateway) exportReviewExcerpt(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, err := g.pages.Excerpt(r.PathValue("id"), in.Parts)
+	snapshot, origin, err := g.pages.Excerpt(r.PathValue("id"), in.Parts)
 	if errors.Is(err, review.ErrMissing) {
 		writeError(w, errorReviewPageMissing)
 		return
+	}
+	if err == nil && origin != nil {
+		err = g.reviews.AttestAside(snapshot, *origin)
 	}
 	reviewResult(w, snapshot, err)
 }

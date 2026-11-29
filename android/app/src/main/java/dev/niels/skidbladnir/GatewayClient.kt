@@ -31,7 +31,7 @@ internal enum class MutationDispatch { NotSent, Unknown }
 
 internal sealed interface GatewayFailure {
     /** A gateway error; [message] is the gateway's copy. [dispatch] is null where the gateway did not say. */
-    data class Api(val code: ApiErrorCode, val message: String, val dispatch: MutationDispatch? = null, val httpStatus: Int? = null) : GatewayFailure
+    data class Api(val code: ApiErrorCode, val message: String, val dispatch: MutationDispatch? = null, val httpStatus: Int? = null, val wireCode: String = code.name) : GatewayFailure
     data object Transport : GatewayFailure
 }
 
@@ -60,7 +60,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
             else -> null
         }
         val code = ApiErrorCode.entries.firstOrNull { it.name == envelope.code } ?: ApiErrorCode.InternalError
-        GatewayFailure.Api(code, envelope.message, dispatch, status)
+        GatewayFailure.Api(code, envelope.message, dispatch, status, envelope.code)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
     }
@@ -116,6 +116,8 @@ internal object GatewayClient {
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    val reviewHttp = http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build()
 
     suspend fun listSessions(credential: MachineCredential): GatewayResult<SessionsResponse> =
         call(credential, "GET", listOf("v1", "sessions"), null, 200, ::decodeSessionsResponse)
@@ -230,8 +232,9 @@ internal object GatewayClient {
         decode: (String) -> Value,
         callTimeoutMillis: Long? = null,
         query: Map<String, String> = emptyMap(),
+        client: OkHttpClient = http,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val call = http.newCall(authorizedRequest(credential, segments, query).method(method, body?.toRequestBody(jsonMediaType)).build())
+        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.toRequestBody(jsonMediaType)).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

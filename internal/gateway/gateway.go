@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -381,7 +380,7 @@ func sessionFailure(err error) apiError {
 // carry no cache header. The bounded routes are exactly the no-store ones, so one parameter
 // carries both facts.
 func writeJSON(writer http.ResponseWriter, status int, value any, tooLarge *apiError) {
-	payload, err := json.Marshal(value)
+	payload, err := api.EncodeJSON(value)
 	if err != nil {
 		writeError(writer, errorInternal)
 		return

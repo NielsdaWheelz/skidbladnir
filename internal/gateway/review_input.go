@@ -44,13 +44,17 @@ func (g *Gateway) reviewControls(ctx context.Context, t sessions.TerminalTarget)
 		return g.nativeReviewControls(ctx, session, target)
 	}
 	status, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
-	if err != nil {
+	// An unavailable actor offers no review write.
+	if err != nil || status.Thread == "" {
 		return controls, nil
-	} // an unreadable worker offers no write mode
-	controls.Target.Thread = status.Thread
-	controls.Activity, controls.CurrentRoot, controls.EditorRevision = status.State, status.CurrentRoot, status.EditorRevision
-	if status.Thread != "" && status.AvailableModes != nil {
-		controls.AvailableModes = status.AvailableModes
+	}
+	switch status.State {
+	case "idle", "working", "needs-input":
+		controls.Activity, controls.Target.Thread = status.State, status.Thread
+		controls.CurrentRoot, controls.EditorRevision = status.CurrentRoot, status.EditorRevision
+		if status.AvailableModes != nil {
+			controls.AvailableModes = status.AvailableModes
+		}
 	}
 	return controls, nil
 }

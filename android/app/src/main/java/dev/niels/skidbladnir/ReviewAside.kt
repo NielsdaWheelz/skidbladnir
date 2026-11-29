@@ -9,7 +9,7 @@ internal val LocalAside.turnPath get() = listOf("asides", id, "turns", action)
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
 private suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<String>): JsonObject? =
-    try { read<JsonObject>(machine, "GET", path) } catch (e: ReviewCallFailure) { if (e.status == 404) null else throw e }
+    try { read<JsonObject>(machine, "GET", path) } catch (e: ReviewCallFailure) { if (e.missing) null else throw e }
 
 internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHandle, profile: String, cwd: String,
     supervisor: SessionLifetime, scope: String, mode: String, follow: LocalAside?, root: String?) {
@@ -26,7 +26,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
             })
         }
     }
-    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, follow?.action)
+    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, follow?.action, book.questionRevision)
     save(book.copy(aside = action))
     asideResponse = null
     answer = ""
@@ -41,7 +41,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val inputPath = listOf("review-input", a.action)
     var turn = api.existing(home.machine, path) ?: if (resume) api.read(home.machine, "PUT", path, a.request)
         else throw ReviewCallFailure(404, "aside has no home reservation · resume the same question")
-    asideResponse = turn
+    if (book.aside?.action == a.action) asideResponse = turn
     if (turn.objectAt("input") == null && turn.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown")) {
         val launch = turn.getValue("launch").jsonObject
         val parent = productJson.decodeFromJsonElement<SessionLifetime>(launch.getValue("setup").jsonObject.getValue("supervisor"))
@@ -83,30 +83,32 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
         turn = api.read(home.machine, "PUT", path + "binding", buildJsonObject {
             put("launch", requireNotNull(receipt)); target?.let { put("target", it) }
         })
-        asideResponse = turn
+        if (book.aside?.action == a.action) asideResponse = turn
     }
     val input = turn.objectAt("input") ?: return
     if (turn.objectAt("receipt")?.word("state") !in setOf("accepted", "steered", "unknown", "refused")) {
         val remoteReceipt = api.existing(remote, inputPath) ?: if (resume) api.read(remote, "PUT", inputPath, input) else return
         turn = api.read(home.machine, "PUT", path + "receipt", remoteReceipt)
-        asideResponse = turn
+        if (book.aside?.action == a.action) asideResponse = turn
     }
     val receipt = turn.objectAt("receipt") ?: return
-    if (receipt.word("state") in setOf("accepted", "steered", "queued") && book.question == a.request.word("question")) {
-        save(book.copy(question = ""))
+    if (receipt.word("state") in setOf("accepted", "steered", "queued") && book.aside?.action == a.action && a.questionRevision == book.questionRevision && book.question == a.request.word("question")) {
+        save(book.copy(question = "", questionRevision = book.questionRevision + 1))
     }
-    if (receipt.word("state") !in setOf("accepted", "steered")) return
+    // The submit path ends at its receipt. A separate, cancellable observer
+    // owns held result reads while the child still accepts steer, queue or stop.
+    if (resume || receipt.word("state") !in setOf("accepted", "steered")) return
     var offset = turn["nextOffset"]?.jsonPrimitive?.int ?: 0
     while (turn.objectAt("result") == null) {
         val page = try { api.read<JsonObject>(remote, "GET", inputPath + "result", query = mapOf("offset" to offset.toString())) }
         catch (e: ReviewCallFailure) { if (e.status in setOf(404, 409)) return else throw e }
         turn = api.read(home.machine, "PUT", path + "result", page, mapOf("offset" to offset.toString()))
-        asideResponse = turn
+        if (book.aside?.action == a.action) asideResponse = turn
         val next = turn.getValue("nextOffset").jsonPrimitive.int
         if (turn.objectAt("result") == null && next <= offset) throw ReviewCallFailure(null, "answer transfer stopped")
         offset = next
     }
-    if (answer.isNotEmpty() && answerAction == a.action) return
+    if (answerAction == a.action && turn["acknowledged"]?.jsonPrimitive?.booleanOrNull == true) return
     val result = turn.getValue("result").jsonObject
     val length = result.getValue("length").jsonPrimitive.int
     require(length in 0..16 * 1024 * 1024)
@@ -122,9 +124,17 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     require(hash == result.word("sha256"))
     val verified = bytes.decodeToString(throwOnInvalidSequence = true)
-    try { api.request(remote, "DELETE", inputPath + "result", result) } catch (e: ReviewCallFailure) { if (e.status != 404) throw e }
-    answer = verified
-    answerAction = a.action
+    if (book.aside?.action == a.action) {
+        answer = verified
+        answerAction = a.action
+    }
+    if (turn["acknowledged"]?.jsonPrimitive?.booleanOrNull != true) {
+        try { api.request(remote, "DELETE", inputPath + "result", result) } catch (e: ReviewCallFailure) { if (!e.missing) throw e }
+        val acknowledged = api.read<JsonObject>(home.machine, "PUT", path + "binding", buildJsonObject {
+            put("launch", turn.getValue("launchReceipt")); put("acknowledged", result)
+        })
+        if (book.aside?.action == a.action) asideResponse = acknowledged
+    }
 }
 
 internal suspend fun PassageReview.stopAside(a: LocalAside, root: String) {

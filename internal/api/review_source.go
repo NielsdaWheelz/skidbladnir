@@ -51,7 +51,6 @@ type ReviewBlock struct {
 }
 
 type ReviewPage struct {
-	Prepend        bool          `json:"prepend,omitempty"` // this provider continuation precedes the page that requested it
 	Capabilities   []string      `json:"capabilities"`
 	ID             string        `json:"id"`
 	Session        SessionRef    `json:"session"`

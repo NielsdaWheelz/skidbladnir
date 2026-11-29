@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 )
 
@@ -36,11 +34,8 @@ type SessionRef struct {
 
 // Handle names the session lifetime, independently of the selected pane.
 func (ref SessionRef) Handle() string {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode([]string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken})
-	digest := sha256.Sum256(bytes.TrimSuffix(encoded.Bytes(), []byte{'\n'}))
+	encoded, _ := EncodeJSON([]string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken})
+	digest := sha256.Sum256(encoded)
 	return "t-" + hex.EncodeToString(digest[:8])
 }
 

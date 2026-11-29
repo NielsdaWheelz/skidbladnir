@@ -52,7 +52,7 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 	if name == "ctrl+c" {
 		return tea.Quit
 	}
-	if m.loading && (m.focus != "draft" || name == "enter" || name == "tab" || strings.Contains(name, "esc")) {
+	if m.loading && (m.focus != "draft" || strings.Contains(name, "enter") || name == "tab" || strings.Contains(name, "esc")) {
 		return nil
 	}
 	if m.focus == "controls" {
