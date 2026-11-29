@@ -8,9 +8,6 @@ import (
 )
 
 func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.panel == "question" {
-		m.aside.draft, m.aside.caret = m.field, m.fieldCaret
-	}
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case reviewReply:
@@ -36,16 +33,13 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		cmd = m.key(msg)
 	case tea.PasteMsg:
-		if !m.loading || m.focus == "draft" {
+		if !m.loading || m.focus == "draft" || m.focus == "question" {
 			if m.focus == m.panel {
 				m.typeText(msg.Content)
 			}
 		}
 	case tea.MouseMsg:
 		cmd = m.mouse(msg)
-	}
-	if m.panel == "question" {
-		m.aside.draft, m.aside.caret = m.field, m.fieldCaret
 	}
 	return m, cmd
 }
@@ -54,8 +48,7 @@ func (m *reader) typeText(s string) {
 	case "draft":
 		m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, textSegment(s))
 	case "note", "question", "search":
-		m.field = m.field[:m.fieldCaret] + s + m.field[m.fieldCaret:]
-		m.fieldCaret += len(s)
+		m.editField(m.field[:m.fieldCaret]+s+m.field[m.fieldCaret:], m.fieldCaret+len(s))
 	}
 }
 func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
@@ -63,7 +56,9 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 	if name == "ctrl+c" {
 		return tea.Quit
 	}
-	if m.loading && (m.focus != "draft" || strings.Contains(name, "enter") || name == "tab" || strings.Contains(name, "esc")) {
+	editable := m.focus == "draft" || m.focus == "question"
+	newline := name == "shift+enter" || name == "alt+enter"
+	if m.loading && (!editable || strings.Contains(name, "enter") && !newline || strings.Contains(name, "tab") || strings.Contains(name, "esc")) {
 		return nil
 	}
 	if m.focus == "controls" {
@@ -93,6 +88,21 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	switch m.focus {
+	case "resume":
+		switch name {
+		case "up", "k":
+			m.scrollResume(-1)
+		case "down", "j":
+			m.scrollResume(1)
+		case "pgup":
+			m.scrollResume(-max(1, m.height-5))
+		case "pgdown":
+			m.scrollResume(max(1, m.height-5))
+		case "tab", "shift+tab":
+			m.focus, m.control = "controls", 0
+		case "q", "backspace":
+			return m.back()
+		}
 	case "choose", "fold":
 		n := len(m.choices)
 		if m.panel == "fold" {
@@ -175,18 +185,18 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		p := m.fieldCaret
 		switch name {
 		case "left":
-			m.fieldCaret = prevByte(m.field, p)
+			m.editField(m.field, prevByte(m.field, p))
 		case "right":
-			m.fieldCaret = nextByte(m.field, p)
+			m.editField(m.field, nextByte(m.field, p))
 		case "home":
-			m.fieldCaret = 0
+			m.editField(m.field, 0)
 		case "end":
-			m.fieldCaret = len(m.field)
+			m.editField(m.field, len(m.field))
 		case "backspace":
-			m.fieldCaret = prevByte(m.field, p)
-			m.field = m.field[:m.fieldCaret] + m.field[p:]
+			start := prevByte(m.field, p)
+			m.editField(m.field[:start]+m.field[p:], start)
 		case "delete":
-			m.field = m.field[:p] + m.field[nextByte(m.field, p):]
+			m.editField(m.field[:p]+m.field[nextByte(m.field, p):], p)
 		default:
 			if k.Text != "" {
 				m.typeText(k.Text)
@@ -294,6 +304,10 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		if wheel.Button == tea.MouseWheelUp {
 			direction = -1
 		}
+		if m.panel == "resume" {
+			m.scrollResume(direction * 3)
+			return nil
+		}
 		if m.panel == "choose" || m.panel == "fold" {
 			n := len(m.choices)
 			if m.panel == "fold" {
@@ -317,7 +331,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		switch msg.(type) {
 		case tea.MouseClickMsg:
-			if e.Button != tea.MouseLeft || m.loading {
+			if e.Button != tea.MouseLeft || m.loading && (h.kind != "editor" || m.panel != "question") {
 				return nil
 			}
 			if h.kind == "action" {
@@ -342,7 +356,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 						m.save(d)
 					}
 				} else {
-					m.fieldCaret = h.index
+					m.editField(m.field, h.index)
 				}
 			}
 			if h.kind == "list" {

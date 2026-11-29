@@ -19,6 +19,9 @@ type readerAction struct {
 
 func (m *reader) back() tea.Cmd {
 	switch {
+	case m.panel == "resume":
+		m.sharedTurn = nil
+		m.panel, m.focus, m.control = "question", "question", 0
 	case m.panel == "question":
 		m.panel, m.focus = "page", "page"
 	case m.panel == "note" || m.panel == "search":
@@ -88,6 +91,8 @@ func (m *reader) actions() []readerAction {
 	var a []readerAction
 	add := func(label string, run func() tea.Cmd) { a = append(a, readerAction{label, run}) }
 	switch m.panel {
+	case "resume":
+		return []readerAction{{"back to aside", m.back}, {"resume saved question", m.resumeShared}}
 	case "choose":
 		if len(m.choices) > 0 {
 			add("open", func() tea.Cmd { return m.choices[m.index].selectIt() })
@@ -113,14 +118,14 @@ func (m *reader) actions() []readerAction {
 			})
 		}
 		if m.book.page.NextCursor != "" {
-			add("next page", func() tea.Cmd { return m.capture(m.source, m.kind, m.file, m.book.page.NextCursor) })
+			add("next page", func() tea.Cmd { return m.capture(m.source, m.continuation()) })
 		}
 		if m.source.Ref.PaneID != "" {
 			add("checkout diff…", m.diffChoices)
 			if slices.Contains(m.book.page.Capabilities, "conversation") {
-				add("conversation", func() tea.Cmd { return m.capture(m.source, "conversation", nil, "") })
+				add("conversation", func() tea.Cmd { return m.capture(m.source, pageRequest(m.source.Ref, "conversation", nil, "")) })
 			}
-			add("terminal capture", func() tea.Cmd { return m.capture(m.source, "terminal", nil, "") })
+			add("terminal capture", func() tea.Cmd { return m.capture(m.source, pageRequest(m.source.Ref, "terminal", nil, "")) })
 		}
 		if m.mark != nil && m.mark.Revision > 0 && m.aside.has(m.mark.ID) {
 			add("open aside", func() tea.Cmd { return m.openQuestion(*m.mark) })
@@ -160,14 +165,14 @@ func (m *reader) actions() []readerAction {
 		}
 		add("refresh passages", m.loadCollection)
 		add("deliveries", m.priorDeliveries)
-		if len(m.turns) > 0 || m.local.Aside != nil {
+		if len(m.turns) > 0 || len(m.local.Asides) > 0 {
 			add("asides", m.asideChoices)
 		}
 	case "question":
 		a = append(a, m.asideActions()...)
 	}
 	if m.panel == "draft" || m.panel == "note" || m.panel == "fold" {
-		payload := map[string]string{"draft": "draft", "note": "just this", "fold": fmt.Sprintf("%d passages", len(m.pendingMarks()))}[m.panel]
+		payload := map[string]string{"draft": "draft", "note": "just this", "fold": passageCount(len(m.pendingMarks()))}[m.panel]
 		for _, mode := range m.controls.AvailableModes {
 			label := ""
 			switch mode {
@@ -196,7 +201,7 @@ func (m *reader) actions() []readerAction {
 			add("draft", func() tea.Cmd { m.panel, m.focus = "draft", "draft"; return m.inspect() })
 		}
 		if m.panel != "fold" {
-			add(fmt.Sprintf("%d passages", len(m.marks)), func() tea.Cmd { m.panel, m.focus, m.index, m.listTop = "fold", "fold", 0, 0; return m.inspect() })
+			add(passageCount(len(m.marks)), func() tea.Cmd { m.panel, m.focus, m.index, m.listTop = "fold", "fold", 0, 0; return m.inspect() })
 		}
 		if m.panel != "choose" {
 			add("read from…", func() tea.Cmd { return m.terminals(false) })
@@ -241,20 +246,53 @@ func (m *reader) deleteMark() tea.Cmd {
 	})
 	return nil
 }
+
+// Search forward from the caret before wrapping. Only a frozen window of
+// this capture can extend the search; another provider capture needs Next.
 func (m *reader) find() tea.Cmd {
-	b := &m.book
 	query := m.field
 	if query == "" {
 		return nil
 	}
 	m.search = query
-	n := len(b.page.Blocks)
-	for step := 0; step <= n && n > 0; step++ {
-		i := (b.caret.block + step) % n
+	if m.selectMatch(query, m.book.caret) {
+		return nil
+	}
+	page := m.book.page
+	if page.MoreInCapture && page.NextCursor != "" {
+		req := m.continuation()
+		machine := m.source.Ref.Machine
+		return m.task(func() (reviewReply, error) {
+			var next api.ReviewPage
+			err := m.client.Review(m.ctx, machine, "POST", "/v1/review-pages", req, &next)
+			return func(m *reader) tea.Cmd {
+				if next.OmittedBefore {
+					if !m.selectMatch(query, bookPos{}) {
+						m.notice = "search stopped at omitted text · next page to continue"
+					}
+					return nil
+				}
+				m.book.appendPage(next)
+				return m.find()
+			}, err
+		})
+	}
+	if !m.selectMatch(query, bookPos{}) {
+		m.notice = "no match in this capture"
+	}
+	return nil
+}
+
+func (m *reader) selectMatch(query string, from bookPos) bool {
+	b := &m.book
+	for i := from.block; i < len(b.page.Blocks); i++ {
 		s := b.page.Blocks[i].VisibleText
 		start := 0
-		if step == 0 {
-			start = b.caret.offset
+		if i == from.block {
+			start = from.offset
+		}
+		if !strings.Contains(s[start:], query) {
+			continue
 		}
 		for j := start; j < len(s); j = nextByte(s, j) {
 			if strings.HasPrefix(s[j:], query) {
@@ -265,13 +303,13 @@ func (m *reader) find() tea.Cmd {
 				b.anchor, b.caret = bookPos{i, j}, bookPos{i, end}
 				m.mark = nil
 				m.panel, m.focus = "page", "page"
+				m.notice = ""
 				m.revealCaret()
-				return nil
+				return true
 			}
 		}
 	}
-	m.notice = "no match"
-	return nil
+	return false
 }
 func (m *reader) chipPosition() (int, *api.ReviewMark) {
 	at := m.local.Draft.Caret

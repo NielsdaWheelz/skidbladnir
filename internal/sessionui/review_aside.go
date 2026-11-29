@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,16 +18,83 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
 // Save the exact question and launch choice before a possibly ambiguous first contact.
 type localAside struct {
-	ID, Action string
-	Request    api.ReviewAsideTurnRequest
+	ID, Action      string
+	PreviousAction  string
+	Digest          string
+	Caret, Revision int
+	Request         api.ReviewAsideTurnRequest
 }
+type questionDraft struct {
+	Text            string
+	Caret, Revision int
+	AsideID         string
+	Mark            api.ReviewMarkRef
+}
+
+func (d desktopDraft) pendingQuestion(id, action string) *localAside {
+	for _, p := range d.Asides {
+		if p.ID == id && p.Action == action {
+			return p
+		}
+	}
+	return nil
+}
+
+func (d *desktopDraft) releaseQuestion(p *localAside) {
+	d.Asides = slices.DeleteFunc(slices.Clone(d.Asides), func(prior *localAside) bool { return prior.ID == p.ID && prior.Action == p.Action })
+}
+
+func (a asideEditor) questionKey() string {
+	if a.action != "" {
+		return a.action
+	}
+	return a.markID
+}
+
+// Copy the edited map before changing it so a failed private write leaves the
+// in-memory draft at the same revision as its file.
+func (d *desktopDraft) editQuestions() {
+	d.Questions = maps.Clone(d.Questions)
+	if d.Questions == nil {
+		d.Questions = make(map[string]questionDraft)
+	}
+}
+
+func (m *reader) editField(text string, caret int) {
+	if m.field == text && m.fieldCaret == caret {
+		return
+	}
+	if m.panel == "question" {
+		d := m.local
+		key := m.aside.questionKey()
+		q := d.Questions[key]
+		if text != m.field {
+			q.Revision++
+		}
+		q.Text, q.Caret, q.AsideID = text, caret, m.aside.id
+		if m.aside.markID != "" {
+			q.Mark = api.ReviewMarkRef{ID: m.aside.markID, Revision: m.aside.revision}
+		}
+		d.editQuestions()
+		d.Questions[key] = q
+		if !m.save(d) {
+			return
+		}
+	}
+	m.field, m.fieldCaret = text, caret
+}
+
+func (m *reader) restoreQuestion() {
+	q := m.local.Questions[m.aside.questionKey()]
+	m.field, m.fieldCaret = q.Text, q.Caret
+}
+
 type asideEditor struct {
-	draft                               string
-	caret                               int
 	interaction                         api.Interaction
 	revision                            int
 	id, action, markID, through, answer string
@@ -72,32 +141,42 @@ func (a asideEditor) modes() ([]string, bool) {
 	return a.controls.AvailableModes, a.controls.CurrentRoot != "" || a.controls.Activity == "working"
 }
 func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
+	m.panel, m.focus = "question", "question"
 	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
-		m.field, m.fieldCaret = m.aside.draft, m.aside.caret
-		m.panel, m.focus = "question", "question"
+		m.restoreQuestion()
 		if m.aside.action != "" {
 			return m.observeAside(0)
 		}
 		return nil
 	}
-	// An edited collection note is a fresh question about that revision.
 	m.aside = asideEditor{id: reviewID(), markID: mark.ID, revision: mark.Revision, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
-	m.panel, m.focus, m.field, m.fieldCaret = "question", "question", "", 0
 	if !slices.Contains(m.opening.Profiles[m.home.Ref.Machine], m.aside.setup.Profile) {
 		m.aside.setup.Profile = ""
-	}
-	if pending := m.local.Aside; pending != nil && pending.Request.Mark != nil && *pending.Request.Mark == markRef(mark) {
-		m.aside.id, m.aside.action = pending.ID, pending.Action
-		m.aside.setup = *pending.Request.Setup
-		m.field = pending.Request.Question
-		m.fieldCaret = len(m.field)
-		return m.observeAside(0)
 	}
 	parts := mark.Snapshot.Parts
 	if mark.Snapshot.History != nil && len(parts) > 0 {
 		m.aside.through = parts[len(parts)-1].Source.Turn
 		m.useHistory(mark.Snapshot)
 	}
+	// The mark can reopen its edited question after a late receipt and a
+	// reader restart. The aside list still opens each exact home action.
+	var last questionDraft
+	var action string
+	for key, q := range m.local.Questions {
+		if key != mark.ID && q.Mark == markRef(mark) && (q.Revision > last.Revision || q.Revision == last.Revision && key > action) {
+			last, action = q, key
+		}
+	}
+	if action != "" {
+		m.aside.id, m.aside.action = last.AsideID, action
+		if p := m.local.pendingQuestion(last.AsideID, action); p != nil && p.Request.Setup != nil {
+			m.aside.setup = *p.Request.Setup
+		}
+		m.restoreQuestion()
+		return m.observeAside(0)
+	}
+	m.restoreQuestion()
+
 	return nil
 }
 
@@ -180,9 +259,17 @@ func (m *reader) asideActions() []readerAction {
 	}
 	if a.action != "" {
 		actions = append(actions, readerAction{"refresh answer", func() tea.Cmd { return m.observeAside(0) }})
-		if p := m.local.Aside; p != nil && p.ID == a.id && p.Action == a.action {
-			actions = append(actions, readerAction{"resume same question", m.resumeAside})
-		}
+	}
+	t := a.turn
+	if p := m.local.pendingQuestion(a.id, a.action); p != nil {
+		actions = append(actions, readerAction{"resume same question", m.resumeAside})
+	} else if t.AsideID == a.id && t.ActionID == a.action && t.ActionID != "" && t.Receipt == nil && t.Result == nil &&
+		(t.LaunchReceipt == nil || t.LaunchReceipt.State != "unknown" && t.LaunchReceipt.State != "refused") {
+		actions = append(actions, readerAction{"review saved question", func() tea.Cmd {
+			m.sharedTurn = &t
+			m.panel, m.focus, m.index, m.control = "resume", "resume", 0, 0
+			return nil
+		}})
 	}
 	if t := a.turn.Child; t != nil {
 		label := "open aside terminal"
@@ -244,11 +331,13 @@ func (m *reader) ask(mode string) tea.Cmd {
 		m.notice = "this aside does not offer " + mode
 		return nil
 	}
-	if m.local.Aside != nil {
-		m.notice = "reconcile the pending question first"
+	q := m.local.Questions[a.questionKey()]
+	if p := m.local.pendingQuestion(a.id, a.action); p != nil && p.Revision == q.Revision {
+		m.notice = "this question revision already has a submission"
 		return nil
 	}
 	req := api.ReviewAsideTurnRequest{Mode: mode, Question: m.field, ObservedRoot: a.controls.CurrentRoot}
+	var firstMark *api.ReviewMark
 	if a.turn.Child == nil {
 		if a.setup.Profile == "" || a.setup.CWD == "" {
 			m.notice = "choose an execution profile and directory"
@@ -260,35 +349,139 @@ func (m *reader) ask(mode string) tea.Cmd {
 		}
 		setup, mark := a.setup, markRef(*m.mark)
 		req.Setup, req.Mark = &setup, &mark
+		firstMark = m.mark
 	}
 	d := m.local
-	p := &localAside{ID: a.id, Action: reviewID(), Request: req}
-	d.Aside = p
+	literal := review.RenderAsideQuestion(firstMark, req.Question)
+	q.Text, q.Caret, q.AsideID = m.field, m.fieldCaret, a.id
+	q.Mark = markRef(*m.mark)
+	p := &localAside{Revision: q.Revision, ID: a.id, Action: reviewID(), PreviousAction: a.action, Request: req, Caret: m.fieldCaret, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(literal)))}
+	d.Asides = append(slices.Clone(d.Asides), p)
+	d.editQuestions()
+	delete(d.Questions, a.questionKey())
+	if old := d.pendingQuestion(a.id, a.action); old != nil {
+		prior := q
+		prior.Text, prior.Caret, prior.Revision = old.Request.Question, old.Caret, old.Revision
+		d.Questions[old.Action] = prior
+	}
+	d.Questions[p.Action] = q
 	if !m.save(d) {
 		return nil
 	}
-	a.action = p.Action
-	a.turn = api.ReviewAsideTurn{}
-	a.answer = ""
-	a.observing = false
-	home := m.home.Ref
-	return m.task(func() (reviewReply, error) {
-		t, err := m.client.SubmitAside(m.ctx, home.Machine, home.Handle(), p.ID, p.Action, p.Request)
-		return func(m *reader) tea.Cmd { m.aside.turn = t; return m.observeAside(0) }, err
-	})
+	a.action, a.turn, a.answer, a.observing = p.Action, api.ReviewAsideTurn{}, "", false
+	return m.submitQuestion(p, false)
 }
+
+func (m *reader) savedMark(ref *api.ReviewMarkRef) *api.ReviewMark {
+	if ref != nil {
+		for _, kept := range m.marks {
+			if markRef(kept) == *ref {
+				return &kept
+			}
+		}
+	}
+	return nil
+}
+
 func (m *reader) resumeAside() tea.Cmd {
-	p := m.local.Aside
+	p := m.local.pendingQuestion(m.aside.id, m.aside.action)
 	if p == nil {
+		return nil
+	}
+	return m.submitQuestion(p, true)
+}
+
+func (m *reader) resumeShared() tea.Cmd {
+	t := m.sharedTurn
+	if t == nil || t.AsideID != m.aside.id || t.ActionID != m.aside.action {
+		return nil
+	}
+	if p := m.local.pendingQuestion(t.AsideID, t.ActionID); p != nil {
+		return m.resumeAside()
+	}
+	if t.PayloadDigest == "" {
+		m.notice = "home did not return the frozen question digest"
 		return nil
 	}
 	home := m.home.Ref
 	return m.task(func() (reviewReply, error) {
-		t, err := m.client.ResumeAside(m.ctx, home.Machine, home.Handle(), p.ID, p.Action)
-		if missingReview(err) {
-			t, err = m.client.SubmitAside(m.ctx, home.Machine, home.Handle(), p.ID, p.Action, p.Request)
+		turn, err := m.client.ResumeAside(m.ctx, home.Machine, home.Handle(), t.AsideID, t.ActionID, t.PayloadDigest)
+		return func(m *reader) tea.Cmd {
+			m.back()
+			m.aside.turn = turn
+			return m.observeAside(0)
+		}, err
+	})
+}
+
+func (m *reader) submitQuestion(p *localAside, resume bool) tea.Cmd {
+	if p.Digest == "" {
+		m.notice = "saved question is missing its original payload digest"
+		return nil
+	}
+	home := m.home.Ref
+	path := m.base() + "/asides/" + url.PathEscape(p.ID) + "/turns/" + url.PathEscape(p.Action)
+	return m.task(func() (reviewReply, error) {
+		var turn api.ReviewAsideTurn
+		var err error
+		if resume {
+			err = m.client.Review(m.ctx, home.Machine, "GET", path, nil, &turn)
+			if err != nil && !missingReview(err) {
+				return nil, err
+			}
 		}
-		return func(m *reader) tea.Cmd { m.aside.turn = t; return m.observeAside(0) }, err
+		if !resume || missingReview(err) {
+			err = m.client.Review(m.ctx, home.Machine, "PUT", path, p.Request, &turn)
+			if definiteRefusal(err) {
+				return func(m *reader) tea.Cmd {
+					d := m.local
+					if d.pendingQuestion(p.ID, p.Action) == nil {
+						return nil
+					}
+					d.releaseQuestion(p)
+					q := d.Questions[p.Action]
+					key := p.PreviousAction
+					if key == "" && p.Request.Mark != nil {
+						key = p.Request.Mark.ID
+					}
+					d.editQuestions()
+					delete(d.Questions, p.Action)
+					d.Questions[key] = q
+					if m.save(d) {
+						m.notice = reviewError(err)
+						if m.aside.id == p.ID && m.aside.action == p.Action {
+							m.aside.action = p.PreviousAction
+							m.aside.observing = false
+							if p.PreviousAction != "" {
+								return m.observeAside(0)
+							}
+							if p.Request.Mark != nil {
+								m.aside.markID, m.aside.revision = p.Request.Mark.ID, p.Request.Mark.Revision
+							}
+						}
+					}
+					return nil
+				}, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		// Home already owns this exact action. Later failures retain it even
+		// when a downstream refusal has the same code as a reservation refusal.
+		t, err := m.client.ResumeAside(m.ctx, home.Machine, home.Handle(), p.ID, p.Action, p.Digest)
+		return func(m *reader) tea.Cmd {
+			if m.aside.id != p.ID || m.aside.action != p.Action || m.local.pendingQuestion(p.ID, p.Action) == nil {
+				return nil
+			}
+			m.aside.action, m.aside.turn, m.aside.answer, m.aside.observing = p.Action, turn, "", false
+			if err != nil {
+				m.notice = reviewError(err)
+				return nil
+			}
+			m.aside.turn = t
+			return m.observeAside(0)
+		}, nil
 	})
 }
 
@@ -378,8 +571,12 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 	}
 	if a.markID == "" {
 		a.markID, a.revision = t.Mark.ID, t.Mark.Revision
+		source := t.Launch.Snapshot
+		if t.SourceSnapshot != nil {
+			source = *t.SourceSnapshot
+		}
 		if m.panel == "question" {
-			mark := api.ReviewMark{ID: t.Mark.ID, Revision: t.Mark.Revision, Snapshot: t.Launch.Snapshot}
+			mark := api.ReviewMark{ID: t.Mark.ID, Revision: t.Mark.Revision, Snapshot: source}
 			for _, kept := range m.marks {
 				if kept.ID == mark.ID {
 					mark.Number = kept.Number
@@ -388,18 +585,29 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 			}
 			m.mark = &mark
 			m.book = retained(mark)
+			m.revealCaret()
 		}
-		if len(t.Launch.Snapshot.Parts) > 0 {
-			a.through = t.Launch.Snapshot.Parts[len(t.Launch.Snapshot.Parts)-1].Source.Turn
+		if len(source.Parts) > 0 {
+			a.through = source.Parts[len(source.Parts)-1].Source.Turn
 		}
 	}
-	if t.Receipt != nil || t.LaunchReceipt != nil && t.LaunchReceipt.State == "refused" {
-		d := m.local
-		if p := d.Aside; p != nil && p.Action == msg.action && p.ID == msg.id && (t.Receipt == nil || t.Receipt.State != "unknown" && t.Receipt.State != "claimed") {
-			d.Aside = nil
-			if m.save(d) && m.panel == "question" && m.field == p.Request.Question && t.Receipt != nil && t.Receipt.State != "refused" {
-				m.field = ""
-				m.fieldCaret = 0
+	if m.panel == "question" && t.Receipt != nil && t.Receipt.State == "refused" {
+		m.notice = t.Receipt.Reason
+	}
+	if p := m.local.pendingQuestion(msg.id, msg.action); p != nil {
+		accepted := t.Receipt != nil && (t.Receipt.State == "accepted" || t.Receipt.State == "steered")
+		refused := t.Receipt != nil && t.Receipt.State == "refused" || t.LaunchReceipt != nil && t.LaunchReceipt.State == "refused"
+		if accepted || refused {
+			d := m.local
+			d.releaseQuestion(p)
+			q, ok := d.Questions[p.Action]
+			clear := accepted && ok && q.Revision == p.Revision && q.Caret == p.Caret && q.Text == p.Request.Question
+			if clear {
+				d.editQuestions()
+				delete(d.Questions, p.Action)
+			}
+			if m.save(d) && clear && m.panel == "question" {
+				m.restoreQuestion()
 			}
 		}
 	}
@@ -420,7 +628,7 @@ func (m *reader) answerPage(quote bool) tea.Cmd {
 	m.book = reading{page: page}
 	m.panel, m.focus = "page", "page"
 	m.mark = nil
-	if quote && len(a.answer) <= 32<<10 {
+	if quote && len(a.answer) <= api.ReviewTextLimit {
 		m.book.caret = bookPos{0, len(a.answer)}
 		return m.beginPassage("quote")
 	}
@@ -431,11 +639,23 @@ func (m *reader) asideChoices() tea.Cmd {
 	open := func(id, action string) tea.Cmd {
 		m.aside = asideEditor{id: id, action: action}
 		m.field, m.fieldCaret = "", 0
+		if p := m.local.pendingQuestion(id, action); p != nil {
+			if p.Request.Setup != nil {
+				m.aside.setup = *p.Request.Setup
+				m.mark = m.savedMark(p.Request.Mark)
+				m.book = reading{}
+				if m.mark != nil {
+					m.book = retained(*m.mark)
+					m.revealCaret()
+				}
+			}
+		}
+		m.restoreQuestion()
 		m.panel, m.focus = "question", "question"
 		return m.observeAside(0)
 	}
-	if p := m.local.Aside; p != nil {
-		c = append(c, reviewChoice{"pending question", func() tea.Cmd { return open(p.ID, p.Action) }})
+	for _, p := range m.local.Asides {
+		c = append(c, reviewChoice{"pending question · " + p.Action, func() tea.Cmd { return open(p.ID, p.Action) }})
 	}
 	for _, ref := range m.turns {
 		c = append(c, reviewChoice{"aside " + ref.AsideID + " · " + ref.ActionID, func() tea.Cmd { return open(ref.AsideID, ref.ActionID) }})

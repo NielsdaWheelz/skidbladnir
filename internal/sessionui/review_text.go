@@ -282,5 +282,6 @@ func (b *reading) appendPage(page api.ReviewPage) {
 		b.page.Blocks = append(b.page.Blocks, block)
 	}
 	b.page.NextCursor, b.page.ClippedAfter = page.NextCursor, page.ClippedAfter
+	b.page.MoreInCapture = page.MoreInCapture
 	b.page.Capabilities = page.Capabilities
 }

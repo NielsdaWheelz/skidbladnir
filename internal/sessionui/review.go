@@ -140,7 +140,8 @@ type desktopDraft struct {
 	Draft       api.ReviewDraft
 	Pending     []pendingSend
 	Disposition string
-	Aside       *localAside
+	Asides      []*localAside
+	Questions   map[string]questionDraft
 }
 type reader struct {
 	ctx                     context.Context
@@ -173,6 +174,7 @@ type reader struct {
 	dragStart               bookPos
 	draftReturn             bool
 	aside                   asideEditor
+	sharedTurn              *api.ReviewAsideTurn
 	hits                    []reviewHit
 	pressed                 string
 	fieldReturn             string
@@ -379,7 +381,7 @@ func (m *reader) retainedList() tea.Cmd {
 				}
 				for _, s := range page.Reviews {
 					ref := fleetclient.Reference{Machine: s.Session.Machine, TmuxID: s.Session.TmuxID, IdentityToken: s.Session.IdentityToken}
-					add(reviewSession{Ref: ref, Name: s.Handle, Host: machine.Label}, fmt.Sprintf("%d passages", s.MarkCount))
+					add(reviewSession{Ref: ref, Name: s.Handle, Host: machine.Label}, passageCount(s.MarkCount))
 				}
 				path = ""
 				if page.Next != "" {
@@ -406,7 +408,7 @@ func (m *reader) retainedList() tea.Cmd {
 			if err != nil {
 				return nil, err
 			}
-			if !d.Home.Ref.IsZero() && (len(d.Draft.Segments) > 0 || len(d.Pending) > 0 || d.Aside != nil) {
+			if !d.Home.Ref.IsZero() && (len(d.Draft.Segments) > 0 || len(d.Pending) > 0 || len(d.Asides) > 0 || len(d.Questions) > 0) {
 				add(d.Home, "local draft")
 			}
 		}
@@ -419,13 +421,20 @@ func (m *reader) retainedList() tea.Cmd {
 		}, nil
 	})
 }
-func (m *reader) capture(row reviewSession, kind string, file *api.ReviewFile, cursor string) tea.Cmd {
-	req := pageRequest(row.Ref, kind, file, cursor)
-	if file != nil {
-		req.Worktree = m.worktree
-	}
-	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (cursor != "" || m.kind != kind || file != nil)
-	if adjoining && cursor == "" {
+func (m *reader) continuation() api.ReviewPageRequest {
+	req := pageRequest(m.source.Ref, m.kind, m.file, m.book.page.NextCursor)
+	req.Worktree = m.worktree
+	return req
+}
+
+func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
+	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (req.Cursor != "" || m.kind != req.Kind || req.File != nil)
+	if adjoining && req.Cursor == "" {
+		if m.book.page.MoreInCapture {
+			m.panel, m.focus = "page", "page"
+			m.notice = "next page to finish this capture"
+			return nil
+		}
 		parts := m.book.addresses(len(m.book.page.Blocks) - 1)
 		req.AppendTo = parts[len(parts)-1].PageID
 	}
@@ -436,18 +445,19 @@ func (m *reader) capture(row reviewSession, kind string, file *api.ReviewFile, c
 			if adjoining && !page.OmittedBefore {
 				start := len(m.book.page.Blocks)
 				m.book.appendPage(page)
-				if cursor == "" && m.book.anchor == m.book.caret && start < len(m.book.page.Blocks) {
+				if req.Cursor == "" && m.book.anchor == m.book.caret && start < len(m.book.page.Blocks) {
 					m.book.anchor = bookPos{block: start}
 					m.book.caret = m.book.anchor
 				}
 			} else {
 				m.book = capturedPage(page)
 			}
-			m.source, m.kind, m.file = row, kind, file
+			m.source, m.kind, m.file, m.worktree = row, req.Kind, req.File, req.Worktree
 			m.returns = nil
 			m.mark = nil
+			m.notice = ""
 			m.panel, m.focus = "page", "page"
-			if cursor == "" {
+			if req.Cursor == "" {
 				m.revealCaret()
 			}
 			return nil
@@ -469,7 +479,7 @@ func (m *reader) terminals(dest bool) tea.Cmd {
 				m.panel, m.focus = panel, "controls"
 				return m.inspect()
 			}
-			return m.capture(row, "terminal", nil, "")
+			return m.capture(row, pageRequest(row.Ref, "terminal", nil, ""))
 		}})
 	}
 	m.choose(map[bool]string{true: "send to", false: "read from"}[dest], choices)
@@ -506,8 +516,9 @@ func (m *reader) diffChoices() tea.Cmd {
 		if report.Repository != nil {
 			for _, f := range report.Repository.Files {
 				opts = append(opts, reviewChoice{f.Code + " " + f.Path, func() tea.Cmd {
-					m.worktree = report.Folder
-					return m.capture(source, "diff", &api.ReviewFile{Code: f.Code, Path: f.Path, From: f.From}, "")
+					req := pageRequest(source.Ref, "diff", &f, "")
+					req.Worktree = report.Folder
+					return m.capture(source, req)
 				}})
 			}
 		}

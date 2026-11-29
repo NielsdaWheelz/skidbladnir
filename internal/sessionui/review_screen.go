@@ -52,6 +52,8 @@ func sourceLabel(s api.ReviewSource) string {
 		return strings.TrimSpace("diff " + s.OldPath + " → " + s.NewPath + " " + s.Hunk)
 	case "terminal":
 		return "terminal " + s.PaneID + " · " + s.Scope
+	case "phoneScreen":
+		return "screen text"
 	case "aside":
 		return "aside answer"
 	default:
@@ -248,6 +250,39 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 	}
 	return lines
 }
+func passageCount(n int) string {
+	if n == 1 {
+		return "1 passage"
+	}
+	return fmt.Sprintf("%d passages", n)
+}
+
+func (m *reader) resumeLines(width int) []string {
+	t := m.sharedTurn
+	setup := t.Launch.Setup
+	rows := []string{t.Mode + " · " + setup.Profile + " on " + setup.Machine, "can act in " + setup.CWD}
+	if t.Input != nil {
+		target := t.Input.Target
+		rows = append(rows, "destination "+target.Session.Handle()+" · pane "+target.PaneID+" · thread "+target.Thread)
+	} else {
+		rows = append(rows, "new child · supervisor "+setup.Supervisor.Handle())
+	}
+	rows = append(rows, "", "saved question", t.Question)
+	if t.Input != nil && t.Input.Payload != t.Question {
+		rows = append(rows, "", "frozen input", t.Input.Payload)
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.Join(rows, "\n"), "\n") {
+		lines = append(lines, strings.Split(ansi.Hardwrap(safe(line), max(1, width), true), "\n")...)
+	}
+	return lines
+}
+
+func (m *reader) scrollResume(step int) {
+	last := len(m.resumeLines(m.width)) - max(1, m.height-5)
+	m.index = max(0, min(last, m.index+step))
+}
+
 func (m *reader) View() tea.View {
 	w, h := max(1, m.width), max(5, m.height)
 	var hits []reviewHit
@@ -258,12 +293,17 @@ func (m *reader) View() tea.View {
 	}
 	lines[0] = gold(ansi.Truncate(safe(title), w, "…"))
 	switch m.panel {
+	case "resume":
+		lines[1] = "resume saved home action"
+		body := m.resumeLines(w)
+		top := min(m.index, max(0, len(body)-(h-5)))
+		copy(lines[2:h-3], body[top:])
 	case "choose", "fold":
 		n := len(m.choices)
 		heading := m.fieldReturn
 		if m.panel == "fold" {
 			n = len(m.marks)
-			heading = fmt.Sprintf("%d passages", n)
+			heading = passageCount(n)
 		}
 		lines[1] = ansi.Truncate(safe(heading), w, "…")
 		room := h - 5
@@ -349,6 +389,8 @@ func (m *reader) View() tea.View {
 	lines[h-3] = bar.String()
 	help := "arrows move · shift selects · tab actions · esc controls"
 	switch m.focus {
+	case "resume":
+		help = "↑↓ read · tab actions · backspace back"
 	case "controls":
 		help = "tab / shift-tab choose · enter activate · esc back"
 	case "draft", "question", "note":
