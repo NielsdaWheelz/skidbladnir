@@ -160,10 +160,6 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 			return err
 		}
 		out = api.ReviewDelivery{ID: id, Input: input, Digest: digest(input), Marks: req.Marks, DraftRevision: revision}
-		b, _ := api.EncodeJSON(out)
-		if len(b)+1 > 64*1024 {
-			return ErrOversize
-		}
 		c.Deliveries = append(c.Deliveries, reservation{RequestDigest: requestDigest, DraftKey: draftKey, Delivery: out})
 		d.changed(c)
 		return nil
