@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
@@ -218,6 +219,19 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		var value api.TerminalContext
 		if json.Unmarshal(encoded, &value) != nil {
 			return nil, false
+		}
+		return value, true
+	case "checkout":
+		var value checkout.Report
+		if json.Unmarshal(encoded, &value) != nil {
+			return nil, false
+		}
+		if value.Repository != nil {
+			for _, file := range value.Repository.Files {
+				if !slices.Contains([]string{"M", "A", "D", "R", "N", "U"}, file.Code) {
+					return nil, false
+				}
+			}
 		}
 		return value, true
 	case "directory_search":
