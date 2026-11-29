@@ -125,7 +125,7 @@ func (m *model) parentRefusal() string {
 	if api.SameParent(e.parent, e.expected.Parent) {
 		return "unchanged; save disabled"
 	}
-	if e.parent != nil && (m.parentRow(*e.parent) == nil || !slices.Contains(m.parentEditorChoices(), *e.parent)) {
+	if !e.unconfirmed && e.parent != nil && (m.parentRow(*e.parent) == nil || !slices.Contains(m.parentEditorChoices(), *e.parent)) {
 		return "selected parent unavailable"
 	}
 	return ""
