@@ -25,7 +25,7 @@ func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused {
 		m.editMetadataText(m.metadata.draft + message.Content)
 	}
-	if m.fold.kind == foldParent && !m.parentEditor.saveFocused {
+	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && !m.parentEditor.unconfirmed && !m.parentEditor.committed && !m.parentEditor.settling {
 		m.editParentQuery(m.parentEditor.query + message.Content)
 	}
 	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate {
@@ -64,6 +64,9 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		}
 		return entry.act(m)
 	}
+	if m.fold.kind == foldParent && (m.parentEditor.unconfirmed || m.parentEditor.committed || m.parentEditor.settling) {
+		return nil
+	}
 	if pressed == "ctrl+r" {
 		return m.refreshManually()
 	}
@@ -82,7 +85,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
 		m.editMetadataText(m.metadata.draft + message.Text)
 	}
-	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && message.Text != "" {
+	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && !m.parentEditor.unconfirmed && !m.parentEditor.committed && !m.parentEditor.settling && message.Text != "" {
 		m.editParentQuery(m.parentEditor.query + message.Text)
 	}
 	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate && message.Text != "" {
@@ -128,7 +131,7 @@ func (m *model) keys() []key {
 				if m.fold.metadata() {
 					m.metadata = nil
 				}
-				if m.fold.kind == foldParent {
+				if m.fold.kind == foldParent && !m.parentEditor.unconfirmed && !m.parentEditor.committed {
 					m.parentEditor = nil
 				}
 				m.fold = fold{}

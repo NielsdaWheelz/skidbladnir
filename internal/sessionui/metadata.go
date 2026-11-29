@@ -35,8 +35,16 @@ func editGuard(kind foldKind, operation string) func(*model) string {
 			return refusal
 		}
 		row := m.selectedRow()
-		if kind == foldParent && row.Session.ParentUnresolved {
-			return "parent unresolved; parent edit disabled"
+		if kind == foldParent {
+			if editor := m.parentEditor; editor != nil && (editor.unconfirmed || editor.committed) {
+				if !editor.ref.SessionEqual(row.Session.Ref.Reference) {
+					return "another parent change needs attention; reopen it to review"
+				}
+				return m.foldRoom(fold{kind: kind, name: row.Session.Name, machine: row.Label})
+			}
+			if row.Session.ParentUnresolved {
+				return "parent unresolved; parent edit disabled"
+			}
 		}
 		return m.foldRoom(fold{kind: kind, name: row.Session.Name, machine: row.Label})
 	}

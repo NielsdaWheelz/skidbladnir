@@ -18,16 +18,26 @@ type parentEditor struct {
 	saveFocused bool
 	edit        *api.ParentEdit
 	unconfirmed bool
+	committed   bool
 	pending     *api.ParentGrant
 	settling    bool
 }
 
 func (m *model) openParent() {
 	row := m.selectedRow()
-	m.parentEditor = &parentEditor{ref: row.Session.Ref.Reference, expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}, parent: row.Session.Parent}
+	if m.parentEditor == nil || (!m.parentEditor.unconfirmed && !m.parentEditor.committed) {
+		m.parentEditor = &parentEditor{ref: row.Session.Ref.Reference, expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}, parent: row.Session.Parent}
+		m.parentCandidate()
+		m.inform("")
+	} else {
+		m.parentEditor.saveFocused = true
+		if m.parentEditor.unconfirmed {
+			m.inform("parent change unconfirmed; reconcile or leave for later")
+		} else {
+			m.inform("parent changed; settlement pending · ctrl-e review")
+		}
+	}
 	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
-	m.parentCandidate()
-	m.inform("")
 }
 
 // parentMoveExcluded follows observed relationships across all filters. A held
@@ -67,6 +77,9 @@ func (m *model) parentCandidate() {
 }
 func (m *model) editParentQuery(text string) {
 	e := m.parentEditor
+	if e.unconfirmed || e.committed || e.settling {
+		return
+	}
 	e.query, e.edit, e.unconfirmed = text, nil, false
 	if text == "" {
 		e.parent = nil
@@ -95,7 +108,7 @@ func (m *model) parentRefusal() string {
 	if !m.rowAvailable(*row) {
 		return m.rowRefusal(*row, "save")
 	}
-	if row.Session.ParentUnresolved {
+	if row.Session.ParentUnresolved && !e.unconfirmed {
 		return "parent unresolved; save disabled"
 	}
 	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && !e.unconfirmed {
@@ -129,7 +142,17 @@ func (m *model) parentKeys() []key {
 			{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { e.settling = false; return nil }},
 		}
 	}
-	entries := []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd { m.fold = fold{}; m.parentEditor = nil; return nil }}}
+	entries := []key{{keys: []string{"esc"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd {
+		m.fold = fold{}
+		if e.unconfirmed {
+			m.inform("parent change unconfirmed; reopen p to reconcile")
+		} else if e.committed {
+			m.inform("parent changed; settlement pending · reopen p to review")
+		} else {
+			m.parentEditor = nil
+		}
+		return nil
+	}}}
 	if e.pending != nil {
 		entries = append(entries, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "settle previous…", rank: 2, act: func(*model) tea.Cmd { e.settling = true; return nil }})
 	}
@@ -139,6 +162,14 @@ func (m *model) parentKeys() []key {
 		}
 		return m.execute(fleetclient.Request{Operation: "set-parent", Ref: e.ref, ParentEdit: e.edit}, m.fold.name+" on "+m.fold.machine)
 	}}
+	if e.committed {
+		return entries
+	}
+	if e.unconfirmed {
+		save.keys = append(save.keys, "enter")
+		save.show, save.label = "enter", "reconcile"
+		return append(entries, save)
+	}
 	if e.saveFocused {
 		save.keys = append(save.keys, "enter")
 		save.show = "enter"
@@ -215,11 +246,18 @@ func (m *model) parentLines(width int) []line {
 		return lines
 	}
 	var lines []line
+	if e.committed {
+		return []line{{{text: "parent changed", bold: true}}, {{text: "settlement pending", role: quietRole}}}
+	}
 	if e.saveFocused {
 		for _, part := range wrapped("parent  "+m.parentLabel(e.parent), width) {
 			lines = append(lines, line{{text: part}})
 		}
-		lines = append(lines, line{{text: "save", bold: true}})
+		label := "save"
+		if e.unconfirmed {
+			label = "reconcile"
+		}
+		lines = append(lines, line{{text: label, bold: true}})
 	} else {
 		value := e.query
 		if value == "" {
