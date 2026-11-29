@@ -3,6 +3,8 @@ package dev.niels.skidbladnir
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -281,15 +283,27 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     val text = w.text
     var find by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    val reveal = remember { BringIntoViewRequester() }
+    var match by remember { mutableStateOf<Int?>(null) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(match, layout) {
+        val offset = match ?: return@LaunchedEffect
+        val result = layout ?: return@LaunchedEffect
+        if (result.layoutInput.text.text == text && offset in text.indices) {
+            reveal.bringIntoView(result.getBoundingBox(offset))
+            match = null
+        }
+    }
     if (text.isNotEmpty()) {
         TextButton(onClick = { find = !find }) { Text("Find in capture") }
         if (find) {
             OutlinedTextField(query, { query = it }, label = { Text("Find") }, singleLine = true)
-            TextButton(enabled = query.isNotEmpty() && !w.busy, onClick = { act { w.findNext(query) } }) { Text("Next match") }
+            TextButton(enabled = query.isNotEmpty() && !w.busy, onClick = { act { match = w.findNext(query) } }) { Text("Next match") }
         }
     }
     if (w.pages.firstOrNull()?.clippedBefore == true) Text("earlier output omitted", color = Muted)
-    BasicTextField(TextFieldValue(text, w.readingRange), { w.readingRange = it.selection }, readOnly = true,
+    BasicTextField(TextFieldValue(text, w.readingRange), { match = null; w.readingRange = it.selection }, readOnly = true,
+        onTextLayout = { layout = it },
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = NidavellirType.Data, color = Bone),
         modifier = Modifier.fillMaxWidth().appendTextContextMenuComponents {
             if (!w.readingRange.collapsed && !w.busy) for (action in PassageAction.entries) {
@@ -299,7 +313,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
                     act { w.choose(action, parts) }
                 }
             }
-        }.padding(vertical = 8.dp))
+        }.padding(vertical = 8.dp).bringIntoViewRequester(reveal))
     if (w.pages.lastOrNull()?.clippedAfter == true) Text("later output omitted", color = Muted)
     ReviewBar {
         PassageAction.entries.forEach { action ->

@@ -147,26 +147,28 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     val text get() = reading.text
     fun selectedRanges() = reading.ranges(readingRange.start, readingRange.end)
 
-    suspend fun findNext(query: String) {
-        if (query.isEmpty()) return
+    suspend fun findNext(query: String): Int? {
+        if (query.isEmpty()) return null
         var from = readingRange.max
-        while (true) {
-            val found = text.indexOf(query, from)
-            if (found >= 0) {
-                readingRange = TextRange(found, found + query.length)
-                return
-            }
+        var found = text.indexOf(query, from)
+        while (found < 0) {
             val next = continuation
             if (next == null || pages.lastOrNull()?.moreInCapture != true) break
             from = maxOf(from, text.length - query.length + 1)
             val fetched = readPage(sourceKind, fileRow, next, append = true)
             if (fetched.omittedBefore) {
                 message = "search reached omitted output"
-                return
+                return null
             }
+            found = text.indexOf(query, from)
         }
-        val wrapped = text.indexOf(query)
-        if (wrapped >= 0) readingRange = TextRange(wrapped, wrapped + query.length) else message = "no match in this capture"
+        if (found < 0) found = text.indexOf(query)
+        if (found < 0) {
+            message = "no match in this capture"
+            return null
+        }
+        readingRange = TextRange(found, found + query.length)
+        return found
     }
 
     suspend fun choose(action: PassageAction, ranges: List<ReviewRange>? = null) {
