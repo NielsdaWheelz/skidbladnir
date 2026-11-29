@@ -549,7 +549,7 @@ version counts as qualified only after observation's
    budget) fail a host's inventory.
 10. inventory projects the live terminal. explicit passage review reads visible managed
     provider items on request and binds input to the exact foreground and thread.
-    recovery stores selected ids, profile/home scope and evidence source privately. It reads bounded native metadata and
+    recovery stores selected ids, profile/home scope and evidence source privately. it reads bounded native metadata and
     invokes the owner's exact-ID shell command; it stores no titles or history.
     the only account operations are the read-only codex daemon read and the
     native claude usage read in [§9](#account-quota-and-usage).
@@ -1015,27 +1015,40 @@ the revision it cites, so reopening it survives edits, mark deletion and an
 offline origin. the checkout host resolves the displayed worktree and row before
 reading a diff. the retained hunk records its paths and base at capture.
 
-before sending, the device saves its action id and originating draft revision.
+review requests admit 64 kib of encoded json. each send admits 32 kib of
+expanded utf-8. clients may drop surrounding context to fit a keep, preserving
+the selected words, source offsets and omission labels. a review response
+admits 1 mib so a client can reopen a turn containing both its original
+evidence and its frozen outbound input.
+
+before sending, the device saves its action id, payload digest and originating draft revision.
 the home freezes the selected revisions and exact outbound request. the paired
 client carries it to the destination, which persists a claim before contacting
 the actor. another client can read both records using the same id. receipt
 custody, provider acceptance and ambiguous contact have different effects.
 queueing preserves the draft. provider acceptance clears only the exact
 submitted revision. a lost reply permits observation of the existing action.
-an explicit resume after a missing destination claim uses the original bytes.
+an explicit resume uses the original id and bytes when the destination has no
+claim and the home has never seen a receipt. after custody, the destination
+consults the original worker even if another pane has focus.
 
 managed launch is opt-in for an eligible profile. the worker owns the prompt,
 its caret, approvals, queue and provider connection. direct input binds the
 actual receiving root. queueing reserves a separate root at the next idle
 boundary. an insert checks the editor revision and leaves the text in the
 prompt. a stock editor offers literal paste only when its foreground and
-composer can be verified.
+composer can be verified before the paste and its literal contents observed afterward.
 
 an aside is a separate supervised managed session. excerpt mode receives the
 selected evidence. history mode uses a completed provider cutoff and can see
-the rest of that turn. its tools see the live checkout. the client establishes
+the rest of that turn. the passage retains the source profile and directory
+for confirmation after the original session closes. the source attests the
+selection and the child checks its own history and effective settings. its
+tools see the live checkout. the client establishes
 branch membership before sending a question. the home retains sealed results
-from the execution host. stopping names the active root. folding an answer
+from the execution host. deletion waits for verification at home, acknowledgement
+at the execution host and settlement of the supervisor admission. stopping names
+the active root. folding an answer
 returns the reader to the passage while its worker remains discoverable.
 
 ## 8. Workspace recovery
@@ -1552,7 +1565,7 @@ checkout. the browser presents facts from those observations.
   `skid status` reports it).
 - **Gateway calls**: every request carries `Authorization: Bearer` and
   `Skidbladnir-Machine`; the terminal WebSocket adds `Skidbladnir-Session-Identity`.
-  Request bodies are at most 64 KiB; responses at most 64 KiB, inventories 1 MiB.
+  request bodies allow 64 kib. inventory and review responses allow 1 mib. other responses allow 64 kib.
   An operation has 15 s, a directory search 2 s, a remote-context pass 2 s, a hub
   call 3 s, a checkout read 5 s. No proxy; redirects are never followed.
 - **Remote context**: for an SSH/mosh row the client follows the connection chain
@@ -2947,7 +2960,7 @@ replayed; terminal content stays transient.
 | `SkidbladnirController` | Attempts, admission (connection × viewport), leave, text-size writes |
 | `TerminalConnection` | The wss: opening resize, frame order and bounds, the input queue |
 | `LockedTerminalWebView` | WebView lockdown, the port decoder, the output budget, IME requests, selection haptic and too-large toast |
-| `TerminalSelectionToolbar` | The floating `Copy` action mode, its overlay Back callback, the one clipboard write |
+| `TerminalSelectionToolbar` | the floating passage actions, back handling and the clipboard write |
 | `terminal.js` | xterm, fitting, the input reducer and modifiers, deck encoding, paste sanitizing, IME containment, touch, wheel and tap routing, selection ranges and snapshot |
 | `TerminalScreen` | Insets, rail, sheets, overlays; mirrors page snapshots |
 | `TerminalTextSize` | The committed size file |
@@ -3001,7 +3014,7 @@ replayed; terminal content stays transient.
     Selected text leaves the page only in `SelectionAvailable`. Production
     never reads the clipboard.
 13. Terminal bytes, keys, touch coordinates and selected or clipboard text
-    never enter logs, saved state, analytics or evidence.
+    stay out of logs, android activity state and analytics. keeping or quoting a passage writes its selected bytes to the private review store.
 14. The text size shown and applied is the committed one. Orientation,
     keyboard, machine and session never rewrite it. Android text scaling is
     applied once, natively (`applyDimension(SP) / density` CSS px, with
@@ -3051,7 +3064,7 @@ Native posts the handshake as a window message carrying the one port:
 | `ImeRequested` | A tap asks for the keyboard |
 | `OutputApplied{bytes}` | xterm wrote one frame; one per frame, in order |
 | `SelectionStarted` | A long press selected; native plays the long-press haptic |
-| `SelectionAvailable{anchorX,anchorY,text}` | The release snapshot, at most 256 KiB; anchors in [0, 1] of the window |
+| `SelectionAvailable{anchorX,anchorY,capture}` | frozen rows, first row, selected utf-8 offsets and clipping flags. anchors are fractions of the window. the selected text can be copied locally up to 256 kib |
 | `SelectionCleared` | The page dropped a selection it held |
 | `SelectionTooLarge` | The release text exceeded 256 KiB and was cleared |
 | `PageFailure` | The page is dead |
@@ -3125,9 +3138,10 @@ Selecting | Selected | PendingSelected | BlockingSelected | Blocked`.
   extends by cells and, beyond the top or bottom edge, scrolls 1..15 rows per
   50 ms tick. An xterm marker anchors the word, so it follows its text as
   output scrolls; the range is reapplied on every move, tick and release.
-- Release snapshots `getSelection()`: empty clears; over 256 KiB clears with a
-  toast; otherwise native shows the floating `Copy` toolbar at the release
-  point if still enabled and window-focused, else answers `ClearSelection`.
+- release freezes the displayed rows, nearby context and selection on grapheme
+  boundaries. an empty selection clears. a selection larger than 256 kib clears
+  with a toast. the focused phone offers copy, quote, note and ask at the release
+  point. losing focus closes the selection.
 - The page drops a selection on a new tap, a second contact, window blur, page
   hide, reset or failure. One still being made also drops on textarea blur or
   resize, and when its anchor row leaves the buffer or the buffer switches.
