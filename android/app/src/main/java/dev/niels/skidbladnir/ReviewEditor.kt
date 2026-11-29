@@ -3,7 +3,6 @@ package dev.niels.skidbladnir
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -100,7 +99,9 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                 starts[index] = length
                 val mark = marks[index]
                 if (mark == null) append(char)
-                else withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${mark.number}]") }
+                else withAnnotation("passage", index.toString()) {
+                    withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${mark.number}]") }
+                }
             }
             starts[text.length] = length
         }
@@ -131,35 +132,38 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Text("Draft", style = MaterialTheme.typography.titleMedium)
-        BasicDraftField(field, ::update, display, Modifier.fillMaxWidth().heightIn(min = 96.dp)
+        androidx.compose.foundation.text.BasicTextField(field, ::update, Modifier.fillMaxWidth().heightIn(min = 96.dp)
+            .background(DeepSurface).padding(8.dp)
             .reviewKeys(field, focus, { send("direct") }.takeIf { "direct" in modes },
                 { send("queue") }.takeIf { "queue" in modes && w.controls?.currentRoot != null })
             .pointerInput(display) {
                 awaitEachGesture {
                     val down = awaitFirstDown(false, PointerEventPass.Initial)
                     val measured = layout ?: return@awaitEachGesture
-                    val offset = measured.getOffsetForPosition(down.position)
-                    if (offset >= measured.layoutInput.text.length || !measured.getBoundingBox(offset).contains(down.position)) return@awaitEachGesture
-                    val mapped = display.filter(AnnotatedString(field.text)).offsetMapping.transformedToOriginal(offset)
+                    val caret = measured.getOffsetForPosition(down.position)
+                    val text = measured.layoutInput.text
+                    val glyph = listOf(caret, caret - 1).firstOrNull {
+                        it in text.indices && measured.getBoundingBox(it).contains(down.position)
+                    } ?: return@awaitEachGesture
+                    val mapped = text.getStringAnnotations("passage", glyph, glyph + 1).singleOrNull()?.item?.toIntOrNull()
+                        ?: return@awaitEachGesture
                     val mark = display.marks[mapped] ?: return@awaitEachGesture
                     down.consume()
-                    val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
-                    up.consume()
+                    do {
+                        val contact = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                            ?: return@awaitEachGesture
+                        if ((contact.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+                        contact.consume()
+                    } while (contact.pressed)
                     w.open(mark); w.chipOffset = mapped; w.returnToDraft = true; w.view = ReviewView.Reading
                 }
-            }, { layout = it })
+            }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Gold), onTextLayout = { layout = it })
         TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         Destination(w, machines, live, act)
         SendButtons(w, field.text.isNotBlank(), "Send to ${w.destination?.session?.tmuxName.orEmpty()}", send)
         ReceiptControls(w, act)
     }
-}
-
-@Composable private fun BasicDraftField(value: TextFieldValue, change: (TextFieldValue) -> Unit, display: VisualTransformation,
-    modifier: Modifier, layout: (TextLayoutResult) -> Unit) {
-    androidx.compose.foundation.text.BasicTextField(value, change, modifier.background(DeepSurface).padding(8.dp),
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,
-        cursorBrush = androidx.compose.ui.graphics.SolidColor(Gold), onTextLayout = layout)
 }
 
 @Composable internal fun ReviewFold(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
