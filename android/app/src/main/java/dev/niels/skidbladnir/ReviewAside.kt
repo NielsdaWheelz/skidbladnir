@@ -8,7 +8,7 @@ import kotlinx.serialization.json.*
 internal val LocalAside.turnPath get() = listOf("asides", id, "turns", action)
 // An opened home turn carries only the question. Every private send stores
 // its reservation request (including mode) and the originating editor revision.
-internal val LocalAside.sharedTurn get() = homeReserved && questionRevision == null && request.keys == setOf("question")
+internal val LocalAside.sharedTurn get() = homeReserved && questionRevision == null && "mode" !in request
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
 internal suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<String>): JsonObject? =
@@ -32,6 +32,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
     supervisor: SessionLifetime, scope: String, mode: String, follow: LocalAside?, root: String?) {
     val question = book.question
     if (question.isBlank()) return
+    if (book.questionAction.isNotEmpty()) throw ReviewCallFailure(null, "this question revision already has an action")
     checkAsideSwitch(null)
     val literal = if (follow != null) question else
         "you are a separate agent answering the new question below. " +
@@ -49,8 +50,10 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
             })
         }
     }
-    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, questionRevision = book.questionRevision, payloadDigest = reviewDigest(literal))
-    save(book.copy(aside = action))
+    if (body.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES) throw ReviewCallFailure(413, "question exceeds 64 kib")
+    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution,
+        questionRevision = book.questionRevision, payloadDigest = reviewDigest(literal), previous = follow?.action)
+    save(book.copy(aside = action, questionAction = action.action))
     asideResponse = null
     answer = ""
     advanceAside(action, resume = true)
@@ -64,8 +67,10 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val inputPath = listOf("review-input", a.action)
     var turn = api.existing(home.machine, path) ?: if (resume && !a.homeReserved) api.reserve<JsonObject>(home.machine, path, a.request) {
         if (book.aside?.action == a.action) {
-            save(book.copy(aside = null))
+            val prior = a.previous?.let { LocalAside(a.id, it, a.mark, JsonObject(emptyMap()), a.execution, homeReserved = true) }
+            save(book.copy(aside = prior, questionAction = book.questionAction.takeUnless { it == a.action }.orEmpty()))
             asideResponse = null
+            if (prior != null) reopenAside(AsideRef(prior.id, prior.action))
         }
     }
         else throw ReviewCallFailure(404, "aside has no home reservation · resume the same question")
@@ -77,10 +82,20 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
             throw ReviewCallFailure(null, "frozen question digest differs · question was not sent")
         }
     }
+    fun observe(value: JsonObject) {
+        if (book.aside?.action == a.action) asideResponse = value
+        if (book.questionAction != a.action) return
+        val state = value.objectAt("receipt")?.word("state")
+        if (state in setOf("accepted", "steered") && book.question == value.word("question")) {
+            save(book.copy(question = "", questionRevision = book.questionRevision + 1))
+        } else if (state == "refused" || value.objectAt("launchReceipt")?.word("state") == "refused") {
+            save(book.copy(questionAction = ""))
+        }
+    }
     if (book.aside?.action == a.action) {
         if (book.aside?.homeReserved == false) save(book.copy(aside = a.copy(homeReserved = true)))
-        asideResponse = turn
     }
+    observe(turn)
     val retained = turn.objectAt("launchReceipt")
     val pending = turn["admissionPending"]?.jsonPrimitive?.booleanOrNull == true
     if (turn.objectAt("input") == null) {
@@ -108,7 +123,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
                 if (admissionPending) put("admissionPending", true)
                 observed.objectAt("ready")?.let { put("target", it) }
             })
-            if (book.aside?.action == a.action) asideResponse = bound
+            observe(bound)
             return bound
         }
         val child = receipt.objectAt("child")
@@ -151,12 +166,9 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     } ?: return
     if (observed != witnessed) {
         turn = api.read(home.machine, "PUT", path + "receipt", observed)
-        if (book.aside?.action == a.action) asideResponse = turn
+        observe(turn)
     }
     val receipt = turn.objectAt("receipt") ?: return
-    if (receipt.word("state") in setOf("accepted", "steered", "queued") && book.aside?.action == a.action && a.questionRevision == book.questionRevision && book.question == a.request.word("question")) {
-        save(book.copy(question = "", questionRevision = book.questionRevision + 1))
-    }
     // The submit path ends at its receipt. A separate, cancellable observer
     // owns held result reads while the child still accepts steer, queue or stop.
     if (resume || receipt.word("state") !in setOf("accepted", "steered")) return

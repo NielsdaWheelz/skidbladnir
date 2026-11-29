@@ -39,7 +39,7 @@ import kotlinx.serialization.json.*
     val receipt = turn?.objectAt("receipt")
     val disposition = receipt?.word("state")
     val boundChild = turn?.objectAt("launchReceipt")?.objectAt("ready") != null
-    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") || disposition == "refused" && boundChild }
+    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") || disposition in setOf("unknown", "refused") && boundChild }
     val root = receipt?.word("actualRoot")
     var childControls by remember(a?.action) { mutableStateOf<ReviewControls?>(null) }
     LaunchedEffect(child, turn?.get("revision")) {
@@ -79,7 +79,7 @@ import kotlinx.serialization.json.*
         }
         var field by remember(mark.id) { mutableStateOf(TextFieldValue(w.book.question, TextRange(w.book.question.length))) }
         LaunchedEffect(w.book.question) { if (w.book.question != field.text) field = TextFieldValue(w.book.question) }
-        val ready = !w.busy && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
+        val ready = !w.busy && w.book.questionAction.isEmpty() && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
         val submit: (String) -> Unit = { mode -> act {
             if (ready) w.ask(mark, machine, profile, cwd, parent?.lifetime ?: w.home, selectedScope, mode, follow, childControls?.currentRoot)
         } }
@@ -87,7 +87,7 @@ import kotlinx.serialization.json.*
         val modes = childControls?.availableModes.orEmpty()
         fun editQuestion(value: TextFieldValue) {
             field = value
-            w.editLocal { w.save(w.book.copy(question = value.text, questionRevision = w.book.questionRevision + 1)) }
+            if (value.text != w.book.question) w.editLocal { w.save(w.book.copy(question = value.text, questionRevision = w.book.questionRevision + 1)) }
         }
         OutlinedTextField(field, ::editQuestion,
             label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,

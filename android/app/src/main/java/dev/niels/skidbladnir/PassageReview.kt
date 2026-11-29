@@ -64,8 +64,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     fun save(next: ReviewNotebook) {
         if (!readable) throw IOException("private draft unavailable")
-        file.save(next)
-        book = next
+        val updated = if (next.questionRevision == book.questionRevision) next else next.copy(questionAction = "")
+        file.save(updated)
+        book = updated
     }
 
     fun editingPassage() = activeMark ?: PassageMark(markId, 0, 0, requireNotNull(snapshot), "")
@@ -201,7 +202,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val kept = marks.find { it.id == version.id && it.revision == version.revision }
             ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }?.copy(snapshot = snap)
             ?: PassageMark(version.id, rows.find { it.id == version.id }?.number ?: 0, version.revision, snap, "")
-        val original = book.aside?.takeIf { it.id == ref.asideId && it.action == ref.actionId }
+        val original = book.aside?.takeIf { it.id == ref.asideId && it.action == ref.actionId && !it.sharedTurn }
         val local = original ?: LocalAside(ref.asideId, ref.actionId, kept, buildJsonObject { put("question", turn.getValue("question")) },
             MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content),
             homeReserved = true, payloadDigest = turn.word("payloadDigest"))
