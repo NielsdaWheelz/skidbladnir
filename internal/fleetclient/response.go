@@ -31,25 +31,26 @@ type ExecutionContext struct {
 	Agent   *ExecutionAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	TerminalStatus  api.TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage   *api.TerminalUsage  `json:"terminalUsage,omitempty"`
-	TerminalFooter  *api.TerminalFooter `json:"terminalFooter,omitempty"`
-	ActivePaneID    string              `json:"activePaneId"`
-	Name            string              `json:"name"`
-	NameMode        string              `json:"nameMode"`
-	TerminalHandle  string              `json:"terminalHandle"`
-	Ref             Ref                 `json:"ref"`
-	CWD             string              `json:"cwd,omitempty"`
-	ActiveCommand   string              `json:"activeCommand,omitempty"`
-	Parent          *api.SessionRef     `json:"parent,omitempty"`
-	Previous        []api.SessionRef    `json:"-"`
-	Revision        string              `json:"parentRevision"`
-	LaunchProfile   string              `json:"launchProfile,omitempty"`
-	AttachedClients int                 `json:"attachedClients"`
-	Agent           *Agent              `json:"agent,omitempty"`
-	Connection      *api.Connection     `json:"connection,omitempty"`
-	Execution       *ExecutionContext   `json:"execution,omitempty"`
-	Group           group.Label         `json:"-"`
+	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
+	TerminalUsage    *api.TerminalUsage  `json:"terminalUsage,omitempty"`
+	TerminalFooter   *api.TerminalFooter `json:"terminalFooter,omitempty"`
+	ActivePaneID     string              `json:"activePaneId"`
+	Name             string              `json:"name"`
+	NameMode         string              `json:"nameMode"`
+	TerminalHandle   string              `json:"terminalHandle"`
+	Ref              Ref                 `json:"ref"`
+	CWD              string              `json:"cwd,omitempty"`
+	ActiveCommand    string              `json:"activeCommand,omitempty"`
+	Parent           *api.SessionRef     `json:"parent,omitempty"`
+	Previous         []api.SessionRef    `json:"-"`
+	ParentUnresolved bool                `json:"parentUnresolved,omitempty"`
+	Revision         string              `json:"parentRevision,omitempty"`
+	LaunchProfile    string              `json:"launchProfile,omitempty"`
+	AttachedClients  int                 `json:"attachedClients"`
+	Agent            *Agent              `json:"agent,omitempty"`
+	Connection       *api.Connection     `json:"connection,omitempty"`
+	Execution        *ExecutionContext   `json:"execution,omitempty"`
+	Group            group.Label         `json:"-"`
 }
 
 func (s Session) MarshalJSON() ([]byte, error) {
@@ -153,7 +154,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if agent := wire.Agent; agent != nil {
 		if agent.Provider != "Codex" && agent.Provider != "Claude" {
 			return Session{}, false

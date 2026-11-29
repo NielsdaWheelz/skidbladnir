@@ -97,6 +97,14 @@ func current(c cause, status api.TerminalStatus) bool {
 // observe retains uncertainty but replaces positive identity and complete
 // causes. It reports whether this evidence is qualified to post or clear.
 func observe(previous record, present bool, ref fleetclient.Reference, session fleetclient.Session, revision int64) (record, bool) {
+	// Unknown supervision is a gap for this lifetime. Keep a proven episode
+	// and its acknowledgements, without arming or posting from this sample.
+	if session.ParentUnresolved {
+		if present {
+			return previous, false
+		}
+		return record{Key: ref, Phase: quiet}, false
+	}
 	if session.Parent != nil {
 		return record{Key: ref, Phase: quiet, ParentRevision: session.Revision}, true
 	}
