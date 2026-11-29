@@ -112,7 +112,7 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 		return
 	}
 	if err == nil {
-		if err := strictjson.Decode(data, &file); err != nil {
+		if err := decodeObserverFile(data, &file); err != nil {
 			observer.fail("decode", err)
 			return
 		}
@@ -135,6 +135,34 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 		observer.logger.Info("Notifications.Recovered")
 	}
 	wake(observer.send)
+}
+
+// A pre-cut observer file may contain a promotion bit; it cannot identify a
+// particular clear. Keep its acknowledgements and let the first observed clear
+// revision establish a baseline. recoverStore writes the converted file once.
+func decodeObserverFile(data []byte, file *observerFile) error {
+	if err := strictjson.Decode(data, file); err == nil {
+		return nil
+	}
+	var old map[string]json.RawMessage
+	if err := strictjson.Decode(data, &old); err != nil {
+		return err
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(old["records"], &rows); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if bit, ok := row["promoted"]; ok {
+			if string(bit) != "true" && string(bit) != "false" {
+				return errors.New("invalid saved promotion")
+			}
+			delete(row, "promoted")
+		}
+	}
+	old["records"], _ = json.Marshal(rows)
+	converted, _ := json.Marshal(old)
+	return strictjson.Decode(converted, file)
 }
 
 // reconcileConfiguration applies current desired settings to admitted state.

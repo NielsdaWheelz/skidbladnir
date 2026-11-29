@@ -43,7 +43,7 @@ type Session struct {
 	ActiveCommand   string              `json:"activeCommand,omitempty"`
 	Parent          *api.SessionRef     `json:"parent,omitempty"`
 	Previous        []api.SessionRef    `json:"-"`
-	Promoted        bool                `json:"-"`
+	Revision        string              `json:"parentRevision"`
 	LaunchProfile   string              `json:"launchProfile,omitempty"`
 	AttachedClients int                 `json:"attachedClients"`
 	Agent           *Agent              `json:"agent,omitempty"`
@@ -153,7 +153,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, Previous: wire.Previous, Promoted: wire.Promoted}
+	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if agent := wire.Agent; agent != nil {
 		if agent.Provider != "Codex" && agent.Provider != "Claude" {
 			return Session{}, false
@@ -258,9 +258,29 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return value, true
-	case "branch_reserve":
+	case "branch_capability":
+		var value struct {
+			Machine api.Machine `json:"machine"`
+		}
+		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine {
+			return nil, false
+		}
+		return value.Machine.BranchProtocol, true
+	case "parent_slot", "parent_acquire", "parent_settle":
+		var value api.ParentSlot
+		if json.Unmarshal(encoded, &value) != nil {
+			return nil, false
+		}
+		return value, true
+	case "branch_decide", "branch_status":
+		var value api.ParentEditReceipt
+		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{"unseen", "committed", "aborted", "unresolved"}, value.Disposition) {
+			return nil, false
+		}
+		return value, true
+	case "branch_reserve", "branch_complete_edit":
 		var value api.BranchReservation
-		if json.Unmarshal(encoded, &value) != nil || value.ID == "" {
+		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{"reserved", "completed", "canceled"}, value.Disposition) {
 			return nil, false
 		}
 		return value, true

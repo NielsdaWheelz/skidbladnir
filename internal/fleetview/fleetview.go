@@ -99,8 +99,11 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 		if request.Operation == "start" || request.Operation == "shell" {
 			return "could not confirm terminal creation. refresh before taking another action."
 		}
-		if request.Operation == "promote" {
-			return "could not confirm promotion. refresh before taking another action."
+		if request.Operation == "set-parent" {
+			return "parent change unconfirmed."
+		}
+		if request.Operation == "settle-parent" {
+			return "parent change settlement unconfirmed."
 		}
 		if request.Operation == "close" {
 			if request.TerminalOnly {
@@ -138,6 +141,13 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 			return failure.Message
 		}
 		return "branch membership is unresolved. inspect the involved machines."
+	case "BranchProtocolMismatch", "BranchCycle", "ParentEditPending":
+		if failure.Message != "" {
+			return failure.Message
+		}
+		return failure.Code + " (" + failure.Dispatch + ")"
+	case "ParentEditAborted":
+		return "parent change canceled. review before saving again."
 	case "BranchConfirmationRequired":
 		return "confirm the complete branch from an interactive terminal or the session browser."
 	default:
