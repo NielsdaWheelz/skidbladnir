@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -115,8 +116,9 @@ type applied struct {
 	ApplyStatus ApplyStatus         `json:"application"`
 }
 type authority struct {
-	Invites []invite              `json:"invites"`
-	Reports map[string]SelfReport `json:"reports"`
+	ParentSlot *api.ParentSlot       `json:"parentSlot,omitempty"`
+	Invites    []invite              `json:"invites"`
+	Reports    map[string]SelfReport `json:"reports"`
 }
 type invite struct {
 	Verifier  string `json:"verifier"`

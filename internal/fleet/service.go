@@ -124,6 +124,9 @@ func Open(o Options) (_ *Service, err error) {
 	if s.doc.Applied.ApplyStatus.AppliedConfigRevision == 0 {
 		return nil, errors.New("local settings invalid; fix config.yaml and restart skid")
 	}
+	if err := s.initializeParentJournal(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
