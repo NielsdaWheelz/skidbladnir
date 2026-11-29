@@ -35,39 +35,53 @@ func slotDigest(slot api.ParentSlot) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Called at startup before any request can acquire a grant.
+// Publish the installation marker last, before the gateway can serve. It
+// survives fleet recover and loss of either journal copy. A recovered hub
+// with no proven slot must never take the first-install path.
 func (s *Service) initializeParentJournal() error {
-	fleetID := s.doc.Fleet.State.FleetID
-	path := filepath.Join(s.options.Directory, "parent-edit.json")
-	data, err := privatefile.Read(path, maximumRequestBytes)
-	var witness parentJournal
-	if s.doc.Authority != nil && s.doc.Authority.ParentSlot != nil {
-		// Same-hub recovery changes the membership identity in fleet.json.
-		// It transfers the exact slot; only that equality allows rebinding.
-		if err == nil && json.Unmarshal(data, &witness) == nil && witness.FleetID != fleetID &&
-			slotDigest(witness.Slot) == slotDigest(*s.doc.Authority.ParentSlot) {
-			witness.FleetID = fleetID
-			return s.writeParentJournal(witness)
-		}
-		return nil
+	marker := filepath.Join(s.options.Directory, "parent-edit.format")
+	format, err := privatefile.Read(marker, 2)
+	first := errors.Is(err, os.ErrNotExist)
+	if !first && (err != nil || string(format) != "2\n") {
+		return nil // parent operations stay frozen; other routes remain usable
 	}
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		witness.FleetID = fleetID
-		if s.doc.Authority != nil {
-			witness.Slot = api.ParentSlot{Epoch: randomID(""), Generation: 1}
+	if s.doc.Authority != nil {
+		fleetID := s.doc.Fleet.State.FleetID
+		path := filepath.Join(s.options.Directory, "parent-edit.json")
+		data, err := privatefile.Read(path, maximumRequestBytes)
+		var witness parentJournal
+		valid := err == nil && json.Unmarshal(data, &witness) == nil
+		slot := s.doc.Authority.ParentSlot
+		switch {
+		case slot != nil:
+			// Same-hub recovery transfers the exact slot to the new fleet
+			// identity. Only that equality authorizes rebinding the witness.
+			if valid && witness.FleetID != fleetID && slotDigest(witness.Slot) == slotDigest(*slot) {
+				witness.FleetID = fleetID
+				if err := s.writeParentJournal(witness); err != nil {
+					return err
+				}
+			}
+		case first:
+			if errors.Is(err, os.ErrNotExist) {
+				witness = parentJournal{FleetID: fleetID, Slot: api.ParentSlot{Epoch: randomID(""), Generation: 1}}
+				if err := s.writeParentJournal(witness); err != nil {
+					return err
+				}
+				valid = true
+			}
+			if valid && witness.FleetID == fleetID && witness.Previous == "" &&
+				witness.Slot.Generation == 1 && witness.Slot.Grant == nil && sessions.ValidBranchID(witness.Slot.Epoch) {
+				if err := s.publishParentSlot(witness.Slot); err != nil {
+					return err
+				}
+			}
 		}
-		if err := s.writeParentJournal(witness); err != nil {
-			return err
-		}
-	case err != nil || json.Unmarshal(data, &witness) != nil:
-		return nil // keep unrelated fleet and terminal work available
 	}
-	if s.doc.Authority == nil || witness.FleetID != fleetID || witness.Previous != "" ||
-		witness.Slot.Generation != 1 || witness.Slot.Grant != nil || !sessions.ValidBranchID(witness.Slot.Epoch) {
-		return nil
+	if first {
+		return privatefile.WriteFile(marker, []byte("2\n"))
 	}
-	return s.publishParentSlot(witness.Slot)
+	return nil
 }
 
 func (s *Service) writeParentJournal(journal parentJournal) error {
@@ -89,6 +103,10 @@ func (s *Service) publishParentSlot(slot api.ParentSlot) error {
 func (s *Service) readParentJournal() (parentJournal, error) {
 	if s.doc.Authority == nil {
 		return parentJournal{}, errNotHub
+	}
+	format, err := privatefile.Read(filepath.Join(s.options.Directory, "parent-edit.format"), 2)
+	if err != nil || string(format) != "2\n" {
+		return parentJournal{}, errParentJournal
 	}
 	committed := s.doc.Authority.ParentSlot
 	path := filepath.Join(s.options.Directory, "parent-edit.json")
