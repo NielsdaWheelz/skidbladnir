@@ -103,7 +103,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         continuation = page.nextCursor
         val index = pages.indexOfFirst { it.id == page.id }
         val previous = pages.getOrNull(index)
-        pages = if (!append || pages.any { it.session != page.session }) listOf(page)
+        val newReading = !append || page.omittedBefore || pages.any { it.session != page.session }
+        pages = if (newReading) listOf(if (page.omittedBefore) page.copy(clippedBefore = true) else page)
         else if (previous == null) pages + page
         else {
             val blocks = previous.blocks.toMutableList()
@@ -115,7 +116,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             }
             pages.toMutableList().apply { set(index, previous.copy(blocks = blocks, clippedAfter = page.clippedAfter, nextCursor = page.nextCursor)) }
         }
-        if (!append) readingRange = TextRange.Zero
+        if (newReading) readingRange = TextRange.Zero
         sourceKind = kind
         fileRow = file
         snapshot = null

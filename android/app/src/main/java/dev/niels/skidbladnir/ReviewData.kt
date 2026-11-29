@@ -29,7 +29,7 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
 @Serializable internal data class ReviewPage(val id: String, val session: SessionLifetime, val tabLabel: String,
     val workspaceLabel: String? = null, val clippedBefore: Boolean, val clippedAfter: Boolean,
     val blocks: List<ReviewBlock>, val nextCursor: String? = null,
-    val capabilities: List<String> = emptyList())
+    val capabilities: List<String> = emptyList(), val omittedBefore: Boolean = false)
 @Serializable internal data class ReviewRange(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int)
 @Serializable internal data class KeptPart(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int,
     val source: JsonObject, val windowStart: Int, val windowText: String,
