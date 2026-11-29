@@ -1,5 +1,8 @@
 package api
 
+// ReviewResponseLimit includes the framing newline of a gateway review response.
+const ReviewResponseLimit = 1 << 20
+
 type ReviewAsideSetup struct {
 	Machine    string        `json:"machine"`
 	Scope      string        `json:"scope"`
@@ -60,6 +63,8 @@ type ReviewAsideTurn struct {
 	Receipt          *ReviewReceipt     `json:"receipt,omitempty"`
 	NextOffset       int                `json:"nextOffset"`
 	Result           *ReviewAsideResult `json:"result,omitempty"`
+	// SourceSnapshot retains the kept window when only the selection fit the launch.
+	SourceSnapshot *ReviewSnapshot `json:"sourceSnapshot,omitempty"`
 }
 
 type ReviewAsideStop struct {

@@ -23,6 +23,7 @@ import (
 type homeAside struct {
 	AdmissionPending bool
 	Mark             api.ReviewMarkRef
+	SourceSnapshot   *api.ReviewSnapshot `json:",omitempty"`
 	Launch           api.ReviewAsideLaunch
 	Receipt          *api.ReviewAsideChild
 	Target           *api.ReviewTarget
@@ -120,7 +121,7 @@ func (s *Store) removeAsideResults(handle string) error {
 func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsideTurn {
 	out := api.ReviewAsideTurn{
 		AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark,
-		Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
+		SourceSnapshot: a.SourceSnapshot, Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
 		Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt,
 		NextOffset: t.NextOffset, Acknowledged: t.Acknowledged,
 	}
@@ -188,6 +189,9 @@ type AsideOrigin struct {
 }
 
 func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
+	if err := ValidateSnapshot(snap); err != nil {
+		return err
+	}
 	target, cwd, settingsDigest := origin.Target, origin.CWD, origin.SettingsDigest
 	if len(settingsDigest) != 64 || strings.Trim(settingsDigest, "0123456789abcdef") != "" || !filepath.IsAbs(cwd) ||
 		!validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine ||
@@ -195,19 +199,26 @@ func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
 		return ErrInvalid
 	}
 
+	// Either exact export can be sent after the source has closed. A client
+	// cannot gain authority for other context by clipping it during lookup.
+	keys := [...]string{digest(snap), digest(snap.SelectionOnly())}
 	return s.update(func(d *document) error {
 		if d.AsideOrigins == nil {
 			d.AsideOrigins = make(map[string]AsideOrigin)
 		}
-		key := digest(snap)
-		if prev, ok := d.AsideOrigins[key]; ok && !reflect.DeepEqual(prev, origin) {
-			return ErrStale
+		for _, key := range keys {
+			if prev, ok := d.AsideOrigins[key]; ok && !reflect.DeepEqual(prev, origin) {
+				return ErrStale
+			}
+			d.AsideOrigins[key] = origin
 		}
-		d.AsideOrigins[key] = origin
 		return nil
 	})
 }
 func (s *Store) AsideOrigin(l api.ReviewAsideLaunch) (origin AsideOrigin, err error) {
+	if l.SnapshotDigest != digest(l.Snapshot) {
+		return origin, ErrStale
+	}
 	err = s.read(func(d *document) error {
 		var ok bool
 		origin, ok = d.AsideOrigins[l.SnapshotDigest]
@@ -338,10 +349,18 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 				return RevisionConflict{m.Revision}
 			}
 			l := api.ReviewAsideLaunch{Setup: *r.Setup, Snapshot: m.Snapshot, SnapshotDigest: digest(m.Snapshot)}
-			if err := validateLaunch(l); err != nil {
+			var full *api.ReviewSnapshot
+			err := validateLaunch(l)
+			if errors.Is(err, ErrOversize) {
+				full = &m.Snapshot
+				l.Snapshot = m.Snapshot.SelectionOnly()
+				l.SnapshotDigest = digest(l.Snapshot)
+				err = validateLaunch(l)
+			}
+			if err != nil {
 				return err
 			}
-			a = &homeAside{Mark: *r.Mark, Launch: l}
+			a = &homeAside{Mark: *r.Mark, Launch: l, SourceSnapshot: full}
 			if c.Asides == nil {
 				c.Asides = make(map[string]*homeAside)
 			}

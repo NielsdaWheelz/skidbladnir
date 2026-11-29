@@ -37,7 +37,7 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 	if _, bounded := ctx.Deadline(); method == http.MethodGet && bounded {
 		operation = "review_held"
 	}
-	encoded, failure := client.exchange(ctx, target, operation, route, body, MaximumInventoryBytes)
+	encoded, failure := client.exchange(ctx, target, operation, route, body, api.ReviewResponseLimit)
 	if failure != nil {
 		return failure
 	}

@@ -38,7 +38,17 @@ func reviewResult(w http.ResponseWriter, result any, err error) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, result, nil)
+	payload, err := api.EncodeJSON(result)
+	if err != nil {
+		writeError(w, errorInternal)
+		return
+	}
+	if len(payload)+1 > api.ReviewResponseLimit {
+		writeError(w, apiError{api.Error{Code: "ReviewResponseTooLarge", Message: "The review response exceeds the read limit."}, http.StatusRequestEntityTooLarge})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(append(payload, '\n'))
 }
 
 func reviewCursor(r *http.Request) (string, error) {
