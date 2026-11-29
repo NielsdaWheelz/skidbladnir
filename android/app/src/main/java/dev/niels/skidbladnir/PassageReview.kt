@@ -78,7 +78,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         markId = mark.id
     }
 
-    suspend fun readPage(kind: String, file: JsonObject? = null, cursor: String? = null, append: Boolean = false) {
+    suspend fun readPage(kind: String, file: JsonObject? = null, cursor: String? = null, append: Boolean = false): ReviewPage {
         val owner = source ?: throw ReviewCallFailure(null, "choose a live source")
         val released = if (kind == "phoneScreen") requireNotNull(capture) else null
         if (released != null && released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES)
@@ -127,6 +127,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         snapshot = null
         activeMark = null
         view = ReviewView.Reading
+        return page
     }
 
     suspend fun checkout() {
@@ -154,8 +155,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             val next = continuation
             if (next == null || pages.lastOrNull()?.moreInCapture != true) break
             from = maxOf(from, text.length - query.length + 1)
-            readPage(sourceKind, fileRow, next, append = true)
-            if (pages.last().omittedBefore) {
+            val fetched = readPage(sourceKind, fileRow, next, append = true)
+            if (fetched.omittedBefore) {
                 message = "search reached omitted output"
                 return
             }

@@ -38,7 +38,8 @@ import kotlinx.serialization.json.*
     }
     val receipt = turn?.objectAt("receipt")
     val disposition = receipt?.word("state")
-    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") }
+    val boundChild = turn?.objectAt("launchReceipt")?.objectAt("ready") != null
+    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") || disposition == "refused" && boundChild }
     val root = receipt?.word("actualRoot")
     var childControls by remember(a?.action) { mutableStateOf<ReviewControls?>(null) }
     LaunchedEffect(child, turn?.get("revision")) {
