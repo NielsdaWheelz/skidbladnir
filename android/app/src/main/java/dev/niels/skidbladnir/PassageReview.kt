@@ -147,7 +147,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     val text get() = reading.text
     fun selectedRanges() = reading.ranges(readingRange.start, readingRange.end)
 
-    suspend fun findNext(query: String): Int? {
+    suspend fun findNext(query: String): TextRange? {
         if (query.isEmpty()) return null
         var from = readingRange.max
         var found = text.indexOf(query, from)
@@ -168,7 +168,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             return null
         }
         readingRange = TextRange(found, found + query.length)
-        return found
+        return readingRange
     }
 
     suspend fun choose(action: PassageAction, ranges: List<ReviewRange>? = null) {
