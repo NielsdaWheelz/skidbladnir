@@ -27,6 +27,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
+internal fun passageCount(count: Int) = if (count == 1) "1 passage" else "$count passages"
+
 internal typealias ReviewAction = (suspend () -> Unit) -> Unit
 
 internal fun PassageReview.editLocal(change: () -> Unit) {
@@ -76,7 +78,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                     val m = machines.find { it.machine.handle == entry.session.machine }
                     val live = m?.inventory?.lastSnapshot()?.inventory?.sessions?.find { it.identityToken == entry.session.identityToken && it.tmuxId == entry.session.tmuxId }
                     TextButton(onClick = { controller.openReview(ReviewOpening(entry.session, live?.let { SessionTarget(entry.session.machine, it) })) }) {
-                        Text("${live?.tmuxName ?: entry.handle} · ${m?.machine?.label?.text} · ${entry.markCount} passages")
+                        Text("${live?.tmuxName ?: entry.handle} · ${m?.machine?.label?.text} · ${passageCount(entry.markCount)}")
                     }
                 }
                 errors.forEach { Text(it) }
@@ -202,7 +204,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                 }
             }
             ReviewBar {
-                TextButton(onClick = { work.view = ReviewView.Fold; act { work.refreshCollection() } }) { Text("${work.rows.size} passages") }
+                TextButton(onClick = { work.view = ReviewView.Fold; act { work.refreshCollection() } }) { Text(passageCount(work.rows.size)) }
                 TextButton(onClick = { work.view = ReviewView.Draft }) { Text("Draft") }
                 if (work.view != ReviewView.Reading) TextButton(onClick = { work.view = ReviewView.Reading }) { Text("Back to passage") }
                 else if (work.returnToDraft) TextButton(onClick = { work.returnToDraft = false; work.view = ReviewView.Draft }) { Text("Back to draft") }
