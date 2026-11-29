@@ -11,8 +11,9 @@ import "time"
 
 // Machine names the answering gateway; a client compares Handle with the machine it addressed.
 type Machine struct {
-	Handle   string `json:"handle"`
-	Platform string `json:"platform"`
+	Handle         string `json:"handle"`
+	Platform       string `json:"platform"`
+	BranchProtocol int    `json:"branchProtocol"`
 }
 
 // Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
@@ -40,26 +41,27 @@ type Profile struct {
 }
 
 type Session struct {
-	TerminalStatus  TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage   *TerminalUsage  `json:"terminalUsage,omitempty"`
-	TerminalFooter  *TerminalFooter `json:"terminalFooter,omitempty"`
-	TmuxID          string          `json:"tmuxId"`
-	ActivePaneID    string          `json:"activePaneId"`
-	TmuxName        string          `json:"tmuxName"`
-	NameMode        NameMode        `json:"nameMode"`
-	IdentityToken   string          `json:"identityToken"`
-	Character       Character       `json:"character"`
-	LaunchProfile   string          `json:"launchProfile,omitempty"`
-	Agent           *Agent          `json:"agent,omitempty"`
-	Connection      *Connection     `json:"connection,omitempty"`
-	Objective       string          `json:"objective,omitempty"`
-	Group           string          `json:"group,omitempty"`
-	Parent          *SessionRef     `json:"parent,omitempty"`
-	Promoted        bool            `json:"promoted,omitempty"`
-	Previous        []SessionRef    `json:"previous,omitempty"`
-	CWD             string          `json:"cwd,omitempty"`
-	ActiveCommand   string          `json:"activeCommand,omitempty"`
-	AttachedClients int             `json:"attachedClients"`
+	TerminalStatus   TerminalStatus  `json:"terminalStatus"`
+	TerminalUsage    *TerminalUsage  `json:"terminalUsage,omitempty"`
+	TerminalFooter   *TerminalFooter `json:"terminalFooter,omitempty"`
+	TmuxID           string          `json:"tmuxId"`
+	ActivePaneID     string          `json:"activePaneId"`
+	TmuxName         string          `json:"tmuxName"`
+	NameMode         NameMode        `json:"nameMode"`
+	IdentityToken    string          `json:"identityToken"`
+	Character        Character       `json:"character"`
+	LaunchProfile    string          `json:"launchProfile,omitempty"`
+	Agent            *Agent          `json:"agent,omitempty"`
+	Connection       *Connection     `json:"connection,omitempty"`
+	Objective        string          `json:"objective,omitempty"`
+	Group            string          `json:"group,omitempty"`
+	Parent           *SessionRef     `json:"parent,omitempty"`
+	ParentRevision   string          `json:"parentRevision,omitempty"`
+	ParentUnresolved bool            `json:"parentUnresolved,omitempty"`
+	Previous         []SessionRef    `json:"previous,omitempty"`
+	CWD              string          `json:"cwd,omitempty"`
+	ActiveCommand    string          `json:"activeCommand,omitempty"`
+	AttachedClients  int             `json:"attachedClients"`
 
 	// Status is the host's copy of TerminalStatus, PresentStatus, for the phone; go clients
 	// render it themselves.

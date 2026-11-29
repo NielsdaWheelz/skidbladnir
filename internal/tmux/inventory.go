@@ -272,6 +272,11 @@ func parseMetadata(input []byte, id string) (SessionMetadata, bool, []byte, erro
 			return SessionMetadata{}, false, nil, &ProtocolError{Record: "session_metadata", Field: field, Reason: "duplicate"}
 		}
 		if option == FamilyOption {
+			// show-options quotes an explicitly stored empty option as two
+			// single quotes. Format lookup and an absent option both yield "".
+			if value == "''" {
+				value = ""
+			}
 			options[option] = value
 		} else {
 			options[option] = token(value)

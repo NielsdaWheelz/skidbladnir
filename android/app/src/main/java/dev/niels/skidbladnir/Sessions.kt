@@ -16,7 +16,7 @@ import kotlinx.serialization.encoding.Encoder
 @Serializable internal enum class AgentProvider { Codex, Claude }
 @Serializable internal data class ProfileChoice(val key: ProfileKey, val label: String, val provider: AgentProvider? = null)
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
-@Serializable internal data class MachineSummary(val handle: MachineHandle)
+@Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
 
 @Serializable internal data class AgentRuntime(
     val provider: AgentProvider,
@@ -63,7 +63,9 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val character: CharacterSummary,
     val objective: String? = null,
     val group: GroupLabel? = null,
-    val parent: SessionLifetime? = null,
+    @SerialName("parent") private val reportedParent: SessionLifetime? = null,
+    val parentUnresolved: Boolean = false,
+    val parentRevision: String? = null,
     val previous: List<SessionLifetime> = emptyList(),
     val cwd: String? = null,
     val activeCommand: String? = null,
@@ -72,6 +74,9 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val status: StatusPresentation,
     val connection: RemoteConnection? = null,
 ) {
+    val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
+    val isTopLevel: Boolean get() = !parentUnresolved && parent == null
+
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */
     fun sameLifetime(other: TmuxSession): Boolean =
         tmuxId == other.tmuxId && identityToken == other.identityToken

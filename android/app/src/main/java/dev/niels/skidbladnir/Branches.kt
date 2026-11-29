@@ -9,25 +9,36 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
+internal const val BRANCH_PROTOCOL = 2
+// Clearing encodes the desired parent as null. The host rejects an omitted field.
+private val branchJson = Json(productJson) { explicitNulls = true }
+
+@Serializable internal data class Relationship(val parent: SessionLifetime?, val revision: String)
+@Serializable internal data class Registration(val child: SessionLifetime, val revision: String)
+@Serializable private data class ParentEdit(
+    val id: String, val child: SessionLifetime, val expected: Relationship, val parent: SessionLifetime?,
+)
+@Serializable private data class EditReceipt(val disposition: String, val edit: ParentEdit? = null)
 @Serializable internal data class BranchTarget(val tmuxId: String, val identityToken: String, val paneId: String)
 @Serializable internal data class BranchNode(
     val target: BranchTarget, val name: String,
-    val parent: SessionLifetime? = null, val children: List<SessionLifetime> = emptyList(),
+    val relationship: Relationship, val children: List<Registration>,
     val pending: Boolean, val previous: List<SessionLifetime> = emptyList(),
 )
 @Serializable private data class BranchRequest(
     val action: String, val identityToken: String,
-    val machine: MachineHandle? = null, val id: String? = null, val child: SessionLifetime? = null,
+    val machine: MachineHandle? = null, val id: String? = null, val registration: Registration? = null,
     val closeId: String? = null, val mode: String? = null, val expected: BranchNode? = null,
-    val parent: SessionLifetime? = null,
+    val edit: ParentEdit? = null, @kotlinx.serialization.Required val protocol: Int = BRANCH_PROTOCOL,
 )
-@Serializable private data class Admission(val id: String)
+@Serializable private data class Admission(val id: String, val parent: SessionLifetime, val machine: MachineHandle, val disposition: String)
 
 internal data class BranchMember(
     val lifetime: SessionLifetime, val node: BranchNode, val machineName: String,
-    val registeredAs: SessionLifetime, val inParent: SessionLifetime?,
-    val obsolete: List<SessionLifetime>,
+    val registration: Registration?, val inParent: SessionLifetime?,
+    val obsolete: List<Registration>,
 ) {
     val label: String get() = "${node.name} on $machineName"
 }
@@ -56,10 +67,33 @@ internal class Branches(private val machines: Machines) {
     private suspend inline fun <T> request(
         ref: SessionLifetime, body: BranchRequest, status: Int, crossinline decode: (String) -> T,
     ): T = GatewayClient.call(credential(ref.machine), "POST", listOf("v1", "sessions", ref.tmuxId, "branch"),
-        productJson.encodeToString(body), status, { decode(it) }).requireSuccess()
+        branchJson.encodeToString(body), status, { decode(it) }).requireSuccess()
 
     private suspend fun change(ref: SessionLifetime, body: BranchRequest) =
         request(ref, body, 204) { Unit }
+
+    private suspend fun checkWriter(machine: MachineHandle, subject: SessionLifetime? = null) {
+        val host = credential(machine)
+        val inventory = GatewayClient.listSessions(host).requireSuccess()
+        val advertised = inventory.machine
+        if (advertised.handle != machine) refuse("the machine identity changed.")
+        if (advertised.branchProtocol != BRANCH_PROTOCOL) throw BranchFailure(GatewayFailure.Api(
+            ApiErrorCode.BranchProtocolMismatch, "${host.machine.label.text} needs an upgrade for session branches.", MutationDispatch.NotSent))
+        if (subject != null && inventory.sessions.any { it.tmuxId == subject.tmuxId &&
+                it.identityToken == subject.identityToken && it.parentUnresolved }) refuse("parent relationship unresolved.")
+    }
+
+    // A restore can move bookkeeping to a replacement. A refused write plus a proven mapping
+    // permits the same settlement there. Terminal effects and set-parent stay on their reviewed lifetime.
+    private suspend fun <T> settle(ref: SessionLifetime, write: suspend (SessionLifetime) -> T): T {
+        try { return write(ref) } catch (lost: BranchFailure) {
+            val api = lost.failure as? GatewayFailure.Api
+            if (api?.code != ApiErrorCode.BranchChanged || !gatewayRefusedBeforeDispatch(api)) throw lost
+            val replacement = inspect(ref).resolve(ref)
+            if (replacement == ref) throw lost
+            return write(replacement)
+        }
+    }
 
     suspend fun create(destination: MachineCredential, draft: ForgeDraft): GatewayResult<CreatedChild> {
         val parent = draft.parent?.lifetime
@@ -67,16 +101,22 @@ internal class Branches(private val machines: Machines) {
             is GatewayResult.Success -> GatewayResult.Success(CreatedChild(result.value))
             is GatewayResult.Failure -> result
         }
+        try {
+            checkWriter(parent.machine, parent)
+            if (destination.machine.handle != parent.machine) checkWriter(destination.machine.handle)
+        } catch (failure: BranchFailure) { return GatewayResult.Failure(failure.failure) }
         val id = operationId()
-        suspend fun complete(child: SessionLifetime?) =
-            change(parent, BranchRequest("complete", parent.identityToken, id = id, child = child))
+        suspend fun complete(child: SessionLifetime?) = settle(parent) { current ->
+            change(current, BranchRequest("complete", current.identityToken, id = id, registration = child?.let { Registration(it, id) }))
+        }
         try {
             request(parent, BranchRequest("reserve", parent.identityToken, machine = destination.machine.handle, id = id), 200) {
-                productJson.decodeFromString<Admission>(it)
+                val receipt = branchJson.decodeFromString<Admission>(it)
+                require(receipt == Admission(id, parent, destination.machine.handle, "reserved"))
             }
         } catch (failure: BranchFailure) {
-            val definite = gatewayRefusedBeforeDispatch(failure.failure)
-            val cleanup = if (definite) "" else try { complete(null); "" } catch (lost: BranchFailure) {
+            if (gatewayRefusedBeforeDispatch(failure.failure)) return GatewayResult.Failure(failure.failure)
+            val cleanup = try { complete(null); "" } catch (lost: BranchFailure) {
                 " parent admission cleanup unconfirmed: ${lost.message}"
             }
             return GatewayResult.Failure(GatewayFailure.Api(ApiErrorCode.InvalidRequest,
@@ -103,65 +143,100 @@ internal class Branches(private val machines: Machines) {
         }
     }
 
-    suspend fun promote(target: SessionTarget): GatewayResult<String?> {
+    suspend fun clearParent(target: SessionTarget): GatewayResult<String?> {
         val ref = target.lifetime
-        val parent = target.session.parent ?: return GatewayResult.Success(null)
         return try {
-            change(ref, BranchRequest("promote", ref.identityToken, parent = parent))
-            val warning = try {
-                unlinkFromParent(parent, ref, target.session.previous)
-                null
+            if (target.session.parentUnresolved) refuse("parent relationship unresolved.")
+            val parent = target.session.parent ?: return GatewayResult.Success(null)
+            checkWriter(ref.machine, ref)
+            val revision = target.session.parentRevision ?: refuse("parent revision unavailable. refresh before making this session top-level.")
+            val edit = ParentEdit(operationId(), ref, Relationship(parent, revision), null)
+            suspend fun decide(at: SessionLifetime, action: String): EditReceipt =
+                request(at, BranchRequest(action, at.identityToken, edit = edit), 200) { branchJson.decodeFromString(it) }
+            val receipt = try {
+                decide(ref, "set-parent")
             } catch (lost: BranchFailure) {
-                "session is top-level. former parent registration cleanup unconfirmed: ${lost.message}"
+                if (gatewayRefusedBeforeDispatch(lost.failure)) throw lost
+                // Fence a delayed set under the same edit id. A restored child settles the original tuple.
+                try {
+                    settle(ref) { decide(it, "abort-edit") }
+                } catch (_: BranchFailure) {
+                    try {
+                        request(ref, BranchRequest("edit-status", ref.identityToken, id = edit.id), 200) {
+                            branchJson.decodeFromString<EditReceipt>(it)
+                        }
+                    } catch (_: BranchFailure) { null }
+                }
             }
+            if (receipt?.edit == edit && receipt.disposition == "aborted") refuse("parent change aborted.")
+            if (receipt?.edit != edit || receipt.disposition != "committed") {
+                throw BranchFailure(GatewayFailure.Api(ApiErrorCode.InvalidRequest, "parent change unconfirmed.", MutationDispatch.Unknown))
+            }
+            val warning = try {
+                val node = inspect(ref)
+                unlinkFromParent(parent, node.resolve(ref), node.previous, revision)
+                null
+            } catch (_: BranchFailure) { "parent changed · former parent cleanup pending" }
             GatewayResult.Success(warning)
         } catch (lost: BranchFailure) { GatewayResult.Failure(lost.failure) }
     }
 
     private suspend fun inspect(ref: SessionLifetime): BranchNode =
-        request(ref, BranchRequest("inspect", ref.identityToken), 200) { productJson.decodeFromString<BranchNode>(it) }
+        request(ref, BranchRequest("inspect", ref.identityToken), 200) { branchJson.decodeFromString<BranchNode>(it) }
 
-    private suspend fun unlinkFromParent(parent: SessionLifetime, child: SessionLifetime, previous: List<SessionLifetime>) {
+    private fun BranchNode.resolve(ref: SessionLifetime): SessionLifetime {
+        val current = SessionLifetime(ref.machine, target.tmuxId, target.identityToken)
+        if (ref != current && ref !in previous) refuse("session identity unresolved. review the branch again.")
+        return current
+    }
+
+    private suspend fun unlinkFromParent(parent: SessionLifetime, child: SessionLifetime, previous: List<SessionLifetime>, revision: String) {
+        checkWriter(parent.machine)
         val node = try { inspect(parent) } catch (lost: BranchFailure) {
             if ((lost.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound) return
             throw lost
         }
-        val current = SessionLifetime(parent.machine, node.target.tmuxId, node.target.identityToken)
-        if (current != parent && parent !in node.previous) refuse("former parent identity unresolved.")
-        for (edge in node.children.filter { it == child || it in previous }) {
-            change(current, BranchRequest("unlink", current.identityToken, child = edge))
+        val current = node.resolve(parent)
+        val childLifetimes = setOf(child) + previous
+        val listed = node.children.filter { it.revision == revision && it.child in childLifetimes }
+        // A pending completion may still register the generation under a pre-restore lifetime.
+        val retiring = if (listed.isEmpty() && node.pending) {
+            childLifetimes.map { Registration(it, revision) }
+        } else listed
+        for (edge in retiring) {
+            change(current, BranchRequest("unlink", current.identityToken, registration = edge))
         }
     }
 
-    /** Only explicit promotion or the owning host's proof of absence retires a registration. */
-    private suspend fun inspectChild(ref: SessionLifetime, parent: BranchMember): BranchNode? {
-        val node = try { inspect(ref) } catch (missing: BranchFailure) {
+    private suspend fun inspectChild(edge: Registration, parent: BranchMember): BranchNode? {
+        val node = try { inspect(edge.child) } catch (missing: BranchFailure) {
             if ((missing.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound) return null
             throw missing
         }
-        val current = SessionLifetime(ref.machine, node.target.tmuxId, node.target.identityToken)
-        if (ref != current && ref !in node.previous) refuse("child identity unresolved. review the branch again.")
-        val owner = node.parent ?: return null
-        if (owner != parent.lifetime && owner !in parent.node.previous) refuse("child ownership unresolved. nothing closed.")
-        return node
+        node.resolve(edge.child)
+        val owner = node.relationship.parent ?: return null
+        return node.takeIf { node.relationship.revision == edge.revision && (owner == parent.lifetime || owner in parent.node.previous) }
     }
 
     suspend fun preview(target: SessionTarget, terminalOnly: Boolean): GatewayResult<BranchPlan> = try {
+        if (target.session.parentUnresolved) refuse("parent relationship unresolved.")
         val members = mutableListOf<BranchMember>()
         val seen = mutableSetOf<SessionLifetime>()
-        suspend fun visit(ref: SessionLifetime, parent: BranchMember?): Boolean {
-            val node = if (parent == null) inspect(ref) else inspectChild(ref, parent) ?: return false
+        val checked = mutableSetOf<MachineHandle>()
+        suspend fun visit(ref: SessionLifetime, edge: Registration?, parent: BranchMember?): Boolean {
+            if (checked.add(ref.machine)) checkWriter(ref.machine, ref)
+            val node = if (parent == null) inspect(ref) else inspectChild(checkNotNull(edge), parent) ?: return false
             val current = SessionLifetime(ref.machine, node.target.tmuxId, node.target.identityToken)
             if (parent == null && current != ref) refuse("session replaced. review the branch again.")
             if (!seen.add(current)) refuse("the branch changed. review it again.")
             if (node.pending) refuse("${node.name} has an unresolved child creation. nothing closed.")
             if (parent == null && !terminalOnly && node.target.paneId != target.session.activePaneId) refuse("the selected pane changed. review the session again.")
-            val member = BranchMember(current, node, credential(ref.machine).machine.label.text, ref, parent?.lifetime, emptyList())
-            val obsolete = node.children.filterNot { visit(it, member) }
+            val member = BranchMember(current, node, credential(ref.machine).machine.label.text, edge, parent?.lifetime, emptyList())
+            val obsolete = node.children.filterNot { visit(it.child, it, member) }
             members += member.copy(obsolete = obsolete)
             return true
         }
-        visit(target.lifetime, null)
+        visit(target.lifetime, null, null)
         GatewayResult.Success(BranchPlan(members, terminalOnly))
     } catch (lost: BranchFailure) { GatewayResult.Failure(lost.failure) }
 
@@ -173,6 +248,7 @@ internal class Branches(private val machines: Machines) {
         val interrupts = mutableMapOf<SessionLifetime, TerminalInterrupt>()
         val errors = mutableListOf<String>()
         try {
+            for (machine in plan.members.map { it.lifetime.machine }.distinct()) checkWriter(machine)
             for (member in plan.members.asReversed()) {
                 val ref = member.lifetime
                 try {
@@ -192,7 +268,7 @@ internal class Branches(private val machines: Machines) {
             for (member in plan.members) {
                 val ref = member.lifetime
                 for (stale in member.obsolete) {
-                    change(ref, BranchRequest("unlink", ref.identityToken, child = stale, closeId = closeId))
+                    change(ref, BranchRequest("unlink", ref.identityToken, registration = stale, closeId = closeId))
                 }
                 val host = credential(ref.machine)
                 val result = machines.changeInventory(ref.machine) {
@@ -218,7 +294,7 @@ internal class Branches(private val machines: Machines) {
                 val closed = result.requireSuccess()
                 outcomes[ref] = closed
                 if (closed != TerminalClosure.Closed) break
-                if (member.node.parent != null) {
+                if (member.node.relationship.parent != null) {
                     try {
                         inspect(ref)
                         refuse("${member.label} closed, but its host still resolves its lifetime. branch close stopped.")
@@ -228,9 +304,11 @@ internal class Branches(private val machines: Machines) {
                 }
                 if (member.inParent != null) {
                     val parent = member.inParent
-                    change(parent, BranchRequest("unlink", parent.identityToken, child = member.registeredAs, closeId = closeId))
-                } else if (member.node.parent != null) {
-                    unlinkFromParent(member.node.parent, ref, member.node.previous)
+                    settle(parent) { current ->
+                        change(current, BranchRequest("unlink", current.identityToken, registration = checkNotNull(member.registration), closeId = closeId))
+                    }
+                } else if (member.node.relationship.parent != null) {
+                    unlinkFromParent(member.node.relationship.parent, ref, member.node.previous, member.node.relationship.revision)
                 }
                 if (interrupts[ref] == TerminalInterrupt.Unknown) break
             }
@@ -243,7 +321,7 @@ internal class Branches(private val machines: Machines) {
                         val ref = member.lifetime
                         val released = try {
                             withTimeoutOrNull(3_000) {
-                                change(ref, BranchRequest("release", ref.identityToken, closeId = closeId))
+                                settle(ref) { current -> change(current, BranchRequest("release", current.identityToken, closeId = closeId)) }
                                 true
                             } == true
                         } catch (lost: BranchFailure) {

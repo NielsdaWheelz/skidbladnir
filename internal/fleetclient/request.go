@@ -30,10 +30,12 @@ type Request struct {
 	Machine        string
 	MachineID      machine.Handle  // start by captured identity
 	Parent         *api.SessionRef // exact selection, independent of pane
-	ParentHandle   string          // explicit CLI selection to resolve
-	Ref            Reference       // the exact captured target; zero means resolve Handle
-	ReplyTo        Reference       // an explicit return destination
-	PeerSource     PeerSource      // automatic return destination
+	ParentEdit     *api.ParentEdit
+	ParentGrant    *api.ParentGrant
+	ParentHandle   string     // explicit CLI selection to resolve
+	Ref            Reference  // the exact captured target; zero means resolve Handle
+	ReplyTo        Reference  // an explicit return destination
+	PeerSource     PeerSource // automatic return destination
 	ReplyAddress   ReplyAddress
 	Kind           LaunchKind
 	Profile        string

@@ -61,6 +61,8 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == parentEditPath || r.URL.Path == parentEditPath+"/settle":
+		s.serveParentEdit(w, r, member)
 	case r.Method == "GET" && r.URL.Path == "/v1/fleet":
 		s.mu.Lock()
 		current := s.doc.Fleet.State

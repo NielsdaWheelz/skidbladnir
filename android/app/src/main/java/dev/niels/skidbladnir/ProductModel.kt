@@ -302,7 +302,7 @@ internal enum class ApiErrorCode {
     TerminalTargetChanged, TerminalUnavailable, TerminalInputBlocked,
     ProfileUnknown, SessionNameInvalid, ObjectiveInvalid, GroupInvalid,
     SessionNameConflict, SessionNameChanged, SessionNotFound,
-    SessionIdentityMismatch,
+    SessionIdentityMismatch, BranchProtocolMismatch, BranchChanged,
     MachineIdentityMismatch, InternalError,
     ReconnectRequired,
     TerminalConfigurationUnsupported,
@@ -331,6 +331,8 @@ internal fun apiErrorMessage(code: ApiErrorCode): String = when (code) {
     ApiErrorCode.SessionNameConflict -> "another session on this machine uses that name."
     ApiErrorCode.SessionNameChanged -> RENAME_STALE_EDIT
     ApiErrorCode.SessionNotFound -> "That session no longer exists."
+    ApiErrorCode.BranchChanged -> "the branch changed. review it again."
+    ApiErrorCode.BranchProtocolMismatch -> "upgrade required for session branches."
     ApiErrorCode.SessionIdentityMismatch -> "The session changed. Refresh and try again."
     ApiErrorCode.MachineIdentityMismatch -> "The machine identity changed. Fleet reset is required."
     ApiErrorCode.InternalError -> "Skíðblaðnir could not complete the request."
@@ -373,7 +375,7 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged, MachineAvailability.Reading,
         is MachineAvailability.Stale, is MachineAvailability.Unavailable -> false
     }
-    val ready = session.parent == null && held && status.sign == SessionSign.Idle && notification.ready
+    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.ready
     return SessionStatusContent(
         sign = when {
             !held -> SessionSign.Unknown
@@ -388,7 +390,11 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         },
         detail = status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
-        secondary = if (session.parent == null && notification.unavailable) "notifications unavailable" else null,
+        secondary = when {
+            session.parentUnresolved -> "parent relationship unresolved"
+            session.isTopLevel && notification.unavailable -> "notifications unavailable"
+            else -> null
+        },
     )
 }
 

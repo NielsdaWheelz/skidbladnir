@@ -443,7 +443,7 @@ identity) proves it; an observation failure does not. There is no PID-only test.
    lost reply or final-save failure stay broken, never rolled back, merged or
    replayed.
 
-skid checkpoints right after confirmed create, shell, rename, group, promotion and kill,
+skid checkpoints right after confirmed create, shell, rename, group and kill,
 after releasing their gate, within the existing request deadline. A failed save never changes the mutation's result and never
 invites repeating a confirmed terminal effect. Input, resize and agent stop are not
 structural. 30 s is the healthy cadence, not a real-time guarantee.

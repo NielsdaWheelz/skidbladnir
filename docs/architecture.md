@@ -48,7 +48,7 @@ of every enrolled computer in one collection, with its machine, its foreground
 provider and account when recognized, and its inferred status; create a terminal,
 or a configured profile's agent, on an explicit machine and directory, or a
 terminal beside an existing session; create quiet child sessions under an exact
-parent on any enrolled machine, browse their tree, and promote a child; attach the same tmux client view the laptop
+parent on any enrolled machine, browse their tree, and transfer a running subtree or make it top-level; attach the same tmux client view the laptop
 sees; type, paste and dictate through Gboard; select and copy terminal text on the
 phone; detach without stopping anything; keep the browser's list beside an
 attached terminal and act on any session from it; find a session in the desktop
@@ -261,7 +261,7 @@ machines hub first, then in join order. Phones get the public view: machines and
 | State `authority.lock` | Fleet | flock for serve's lifetime |
 | State `notification-observer-v2.json` | Hub notifier | Attention, acknowledgements, receivers |
 | State `workspace.json`, `workspace.lock` | Sessions | [Workspace recovery](session-recovery.md) |
-| State `session-branches-<machine>.json` | Sessions | Direct admissions, exact close fences and verified recovery mappings |
+| State `session-branches-<machine>.json` | Sessions | relationship overrides, edit receipts, admissions, close fences and recovery mappings |
 | State `serve.log`, `serve.log.1` | Logging | Mac only |
 | State `install.lock` | Installer | |
 
@@ -324,6 +324,21 @@ joining again.
     changes, `configRevision` on accepted-settings changes; a report advances
     `stateRevision` only when it changes the reporter's origin.
 
+each installation publishes `parent-edit.format` after initialization. this marker
+survives fleet recovery and loss of the journal. the hub keeps the slot in
+its private authority. a write first persists
+`parent-edit.json` with the next slot and the digest of its predecessor.
+after a restart the hub can finish that exact publication. recovery on the
+existing hub carries the same epoch,
+generation and outstanding grant into its new fleet. a new hub's reduced
+roster cannot establish what happened on its former peers. missing or
+discontinuous history returns `503 ParentJournalUnresolved` on assignment.
+there is no expiry. treat a whole-machine rollback as journal loss before
+serving the restored hub. the two local files cannot witness their own joint
+rollback. recovery requires demonstrably continuous history, or an offline
+repair in which every participating computer acknowledges a new durable epoch.
+see [recovering parent assignments](#recovering-parent-assignments).
+
 ### Fleet interfaces
 
 Fleet routes authenticate with the caller's bearer unless noted, and bind the
@@ -337,6 +352,8 @@ machine header before authenticating:
 | `POST /v1/fleet/invites` | Hub, from computers | One invitation |
 | `POST /v1/fleet/apply` | Hub, from computers | Accept the hub's `config.yaml`; status |
 | `DELETE /v1/fleet/members/{deviceId}` | Hub, from computers | Removal; refuses the hub |
+| `GET, PUT /v1/fleet/parent-edit` | hub, from computers | observe the current slot or acquire its exact empty epoch and generation |
+| `POST /v1/fleet/parent-edit/settle` | hub, from computers | settle the held grant with paired participant receipts |
 | `PUT /v1/fleet/self` | Hub, from computers | `{origin?, version, application}`, the caller's own report |
 | `/v1/local/{status,network,join,apply,recover}` | Installed local bearer | The CLI's control surface; a member's apply and network report forward to the hub |
 
@@ -751,49 +768,55 @@ duplicate key.
 
 ### Nested sessions
 
-a child starts with its parent reference and admission id in its tmux creation
-queue. the parent host first records the reservation against the exact parent
-and enrolled destination. the client calls each host directly and completes
-the reservation after receiving a child lifetime or a definitive no-create.
-cross-host admission and unlink rely on the authenticated, same-release
-client to carry these receipts between owners.
-unknown creation keeps the pending admission, which blocks branch close.
-provider-native subagents, managed jobs and peer addresses establish no edge.
+tmux records birth membership, creation admission and proven previous lifetimes.
+the child host owns the current relationship. it resolves the live tmux lifetime
+and overlays the committed `{parent, revision}` from its branch store. inventory
+loads one store snapshot. a held row carries `parentUnresolved` and remains
+browsable and attachable. if the store itself is unreadable, inventory marks
+every relation on that host unresolved. root creation remains available. a recipe can restore a lifetime, but cannot roll back an
+edit. creation uses an exact reservation on the parent. a lost creation outcome
+leaves the reservation pending. an untouched root has revision `base`.
 
-a parent-owned branch observation includes its exact local target, children
-and pending admission evidence. clients follow those edges directly and list
-every target on the confirmation. neither inventory nor a same-name
-replacement authorizes a close. confirmation revalidates every node, including
-pane for interrupt and close, then obtains an exact mode-bound fence on each.
-a failed preflight dispatches zero terminal effects. with every fence in
-place the client closes leaves first and retires each registration only after
-a positive receipt and the child host's proof it cannot restore the old
-registration from its checkpoint. the root closes last. uncertainty stops dispatch and
-leaves explicit closed, remaining and unknown results. cancellation before
-confirmation makes no change. raw close routes refuse a parent or pending
-admission before interrupt, attachment teardown or deletion.
+a transfer preserves the subtree, terminals and groups. the desktop sends an edit
+id, exact child, expected relationship and desired parent. an explicit null
+clears the edge locally. a nonblank assignment first acquires the hub's generation
+and proves every ancestor through to a root. the destination reserves the exact
+generation before the child atomically records the new relationship and its
+decision. each participant checks the full grant and its own fences. editing
+writes zero tmux options. a clear starts a fresh notification baseline.
 
-the host serializes its admissions, promotions and fences with exact session
-checks. durable fences survive gateway restart. clients release unspent
-fences at a failed or partial close. a fence that cannot be released, or a
-pending admission that cannot be resolved, requires repair using the exact
-records and observed outcomes. there is no automatic expiry or effect replay.
-each host still owns only its own effects. no client holds a fence while the user
-considers a preview.
+the client completes the destination with the child's commit, or fences the child
+first and cancels the destination with its abort. a canceled reservation fences a
+delayed reserve. the hub releases only on matching terminal receipts from both
+hosts. an explicit save can resume bookkeeping for the same operation. settling a
+different operation needs a separate decision. an unavailable participant may
+hold all nonblank assignments indefinitely. the former parent's exact registration
+can be cleaned up later and does not hold the slot. if an exact unlink arrives
+while its reservation is pending, the destination remembers the retired
+generation through restore. completion still acknowledges the child decision
+and leaves that generation absent from the live children.
 
-promotion removes the selected child's edge and preserves its descendants.
-the client retires the former registration after confirmation. a former
-parent that is gone or unavailable cannot veto promotion. a separately
-confirmed child close retires its former registration in the same way. old
-cross-host references resolve only with a proven workspace mapping. if a
-parent is unavailable the child stays independently discoverable and quiet.
+the clients classify each registration by its child's authoritative relationship,
+after proven recovery mappings. matching parent and revision means live. a
+disagreement or proven permanent absence means obsolete. an unavailable or
+undecided child blocks close. preview observes each host and lists every live
+target. confirmation revalidates the plan, takes mode-bound fences, prunes the
+obsolete generations and closes leaf first. an unprepared raw close refuses a
+parent or undecided membership. uncertainty stops dispatch. a delayed unlink
+cannot retire a later registration for the same child.
 
-`POST /v1/sessions/{id}/branch` carries the exact lifetime and one of
-`inspect`, `reserve`, `complete`, `prepare`, `release`, `unlink` or
-`promote`. [the wire types](../internal/api/branch.go) give the request and
-response shapes. the two exact close routes spend the prepared `closeId`
-when supplied. the session inventory carries the optional `parent`,
-`promoted` and proven `previous` lifetime metadata.
+branch writers preflight protocol 2. the host requires it on branch operations,
+parented creation and fenced close. older writers receive `409 BranchProtocolMismatch`
+before dispatch. ordinary root creation and unrelated features remain available.
+the branch route accepts `inspect`, `reserve`, `complete`, `prepare`, `release`,
+`unlink`, `set-parent`, `edit-status` and `abort-edit`. the wire types are in
+[branch.go](../internal/api/branch.go).
+
+at cutover, quiesce all branch writers and restart the gateways with tmux running.
+the converter rewrites live birth metadata, store records and recipes. a durable
+old promotion takes precedence, followed by exact live evidence, then a verified
+recipe when it is the only source. unproved records stay held. the host publishes
+its format marker last.
 
 ### Remote context
 
@@ -828,7 +851,7 @@ when supplied. the session inventory carries the optional `parent`,
 | `@skid_character` | Session | Catalogue key | Creation, inventory repair, recovery |
 | `@skid_auto_name_b64` | Session | base64url automatic name | Creation without a name, naming; unset by recovery |
 | `@skid_space_b64` | Session | base64url label | Creation, group route, recovery |
-| `@skid_family_b64` | Session | Parent reference, admission, promotion and verified prior lifetimes | Creation, promotion, recovery |
+| `@skid_family_b64` | Session | birth parent, creation admission and verified prior lifetimes | creation and recovery |
 | `@skid_profile` | Session | Launch profile key | Agent creation |
 | `@skid_objective_b64` | Session | base64url objective | Creation |
 
@@ -1324,7 +1347,7 @@ checkout. the browser presents facts from those observations.
   group, queue or search view excludes it. it keeps live facts and action admission.
   the needs-input view admits top-level sessions only.
 - **captured target**: a confirmation or editor retains its exact reference,
-  session name and listing host. an open details fold follows the cursor.
+  session name and listing host.
 
 - **Table**, **rail**, **stage**: the browser alone, the browser beside a visit,
   and the compositor's pane holding that visit. The visit has one **shown row**.
@@ -1376,7 +1399,7 @@ checkout. the browser presents facts from those observations.
 7. fleet-wide views. views and suggestions use retained fleet inventory. failed
    hosts keep their last rows and a notice. a healthy host is checking before its first read and after the browser writes to it. a return starts one
    coalesced read of every host and marks no row checking. a switch starts none.
-   a checking row keeps its sign and queue place. the caption and facts show
+   a checking row keeps its sign and queue place. the caption shows
    `checking` while it fits.
 8. ready is the hub's verdict for an idle row with the same observed foreground
    (provider, pid and start identity). after a visit ready follows the return's hub read. a failed hub read removes ready
@@ -1434,8 +1457,7 @@ checkout. the browser presents facts from those observations.
   painted control is still eligible. A visible session name, including clipped
   text and the rendered child suffix, follows `enter` admission. Clicking the
   shown lifetime returns its keys. A disclosure selects its parent and toggles
-  children alone. It preserves that parent's open facts. Switching away closes
-  prior facts. Each complete click on the same disclosure toggles once even
+  its visible direct children. Each complete click on the same disclosure toggles once even
   before the arrow repaints. Another view's tab and a group heading select the
   exact view and keep a surviving selection or pick the first row. The current
   view's tab, blank cells outside a control, metadata, status signs and
@@ -1448,7 +1470,7 @@ checkout. the browser presents facts from those observations.
   primary click on its cell would act on: a session name, a disclosure, another
   view's tab or a group heading. One control is underlined at most, and only
   while the terminal has focus, no write or key handoff is in flight and no
-  fold but the facts is open. The underline is single, in each cell's own text
+  editor or sheet is open. The underline is single, in each cell's own text
   colour, and is drawn only while the frame paints that control on that cell.
   A name whose terminal target changed is another control. Hover ends on
   motion to an inert cell or with a button or modifier held, on a press,
@@ -1475,7 +1497,7 @@ checkout. the browser presents facts from those observations.
   second or third press inside tmux's 300 ms double-click time is no click. A
   click alone, or a change of the terminal's focus alone, sends no frame, so the
   click that focuses the terminal acts. While a write or a key handoff is in
-  flight, or a fold other than the facts is open, a click there does nothing. A
+  flight, or an editor or sheet is open, a click there does nothing. A
   session name is the rail's click on that session. One the rail does not draw
   is first revealed: its ancestors unfold or it shows as a guest, and from needs
   input a child switches the view to all. One that cannot be attached to is
@@ -1650,7 +1672,7 @@ lines go to the body.
 
 a key that opens an effect fold or sends its action checks the current
 window. `x`, `s` and their send keys require the whole question and effect.
-`r`, `g`, `c`, `N` and `n` and their sends require their fields and controls,
+`r`, `g`, `p`, `c`, `N` and `n` and their sends require their fields and controls,
 with eight cells for a value. attaching, `T` and creation submits require
 a stage of 20–1024 columns and 5–512 rows before fencing reads. a creation that returns
 outside that range selects the session and reports the refused attach. a fold
@@ -1723,8 +1745,7 @@ character the body is a view of its own, outside the strip's order: every
 retained session on every machine for which each typed word, ignoring case,
 is inside its name, its group heading, its listing machine's label, its
 profile cell or its working directory. status does not match. rows are flat
-in `all`'s order under their own group's headings, and a child carries no
-parent context. the box shows `/`, the words and `m of n`, listed of retained.
+in `all`'s order under their own group's headings. the box shows `/`, the words and `m of n`, listed of retained.
 the count gives way before the words' head. results follow inventory. a
 highlighted row that stops matching stays as a guest, uncounted, with `no
 longer matches` in its caption. an edit keeps the highlight on its row while
@@ -1773,11 +1794,10 @@ keeps the cursor in place.
 
 the caption names the session and listing host, then the status label and
 its stale, checking or guest markers as applicable, then the host's detail.
-nonempty facts from lanes that did not fit follow in order: group, profile,
-model and place. position comes last while rows are hidden.
-as room falls the caption gives up position, the place's head then the place,
-model, profile, group, listing host, the name's tail then the name. the status
-is cut from the tail last. dashes frame the caption from 12 cells of room.
+a nested row names its own group when it differs from the visible root heading.
+`children in all` means a known direct child is visible there and hidden here.
+these hints precede optional profile, model and place. position comes last.
+as room falls, the caption drops optional facts whole. status and loss have priority. dashes frame the caption from 12 cells of room.
 weekly quota takes remaining room while the band is hidden. a foot draft or
 terminal chooser names its selected host.
 
@@ -1787,8 +1807,7 @@ row. a host label is capped at 16 cells and its notice is cut at the tail.
 notices take lines while the body keeps two. with no line to spare, an outcome
 takes the caption until the next key press.
 
-**folds.** one fold at a time. space opens any selected row, including a stale
-row or guest. inline folds stay beside that row, moving later lines down or
+**folds.** one editor or sheet at a time. inline folds stay beside the selected row, moving later lines down or
 earlier lines up without moving the selected row or table scroll. their cap is
 `max(1, min(16, (body − 1) / 2))` in whole lines. foot folds cover at
 most 11/20 of the body's last lines, including the title. they can cover the
@@ -1796,12 +1815,13 @@ cursor but cannot cover a notice. fold text fits the window. an inline fold
 draws nothing in a one-line body, and a clipped fold keeps its focused line
 visible.
 
-space opens the row's facts and expands its direct children. down selects
-the first child, and enter attaches as for any other row. ancestors stay
-expanded while navigating. space on an expanded parent folds it. the info fold
-includes the direct-child count and a `make top-level` action on a child.
-opening or carrying the fold, refreshing or reconnecting reads no terminal.
-explicit cli reads, attach and status observation retain their own routes.
+space and the name-adjacent disclosure toggle the visible direct children.
+descendant expansions survive a fold. keep the selected parent's screen line
+when the first child fits. otherwise scroll only enough to reveal both rows,
+yielding a group heading when necessary. one drawable line keeps the parent.
+space on a leaf is inert. down selects the first child and enter attaches.
+a nested row names its host when it differs from its displayed parent's.
+disclosure changes no visit, input or acknowledgement.
 
 `x` previews interrupt and close with exact targets and machine names. the
 branch confirmation scrolls through its full list. `s` opens an inline
@@ -1812,16 +1832,24 @@ question or the preview unsent and is consumed, so stray typing cannot hold it
 open for a later enter. the preview's scroll keys, `ctrl-r`, the interrupt
 question's `u` and a visit's two keys keep their own effects. a paste closes
 nothing.
-sending or canceling returns to the table. `r` and `g` open inline editors
-from an open row. a write's draft and uncertainty survive until a
+sending or canceling returns to the table. `r rename…`, `g group…` and
+`p parent…` open editors directly on the selected available lifetime. a write's draft and uncertainty survive until a
 fresh read settles them. pending reconciliation blocks another edit. matching
 fresh metadata resolves an acknowledged write or reports observation after an
-unknown outcome, then returns to the open row. conflicting metadata keeps the
+unknown outcome, then returns to the list. conflicting metadata keeps the
 draft for review. a definite rejection cannot become success because a separate
 writer matched. name edits retain their expected naming state. saving an unchanged
 automatic title claims manual naming, while `ctrl-a` restores automatic ownership.
 
-removing the subject collapses open details. a confirmation or editor moves to
+the parent picker filters eligible lifetimes by name and host. arrows choose,
+enter or tab accepts, then enter saves. clearing the field chooses top-level.
+an untouched orphan keeps its edge. review shows the selected name and host.
+a vanished candidate, unresolved text or stale relationship requires review.
+an unconfirmed save keeps its original edit id and choices across escape and
+reopen. the user can reconcile that edit or separately review a predecessor.
+a durable abort releases the draft for editing again.
+
+when its subject disappears a confirmation or editor moves to
 a disabled foot fold naming the captured subject and reason. an unanswered
 question says `nothing sent`. an editor keeps its frozen draft. a sent edit's
 reply reports against its captured subject and ends checking if the subject is
@@ -1868,11 +1896,10 @@ unavailable and is refused.
 
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
-then a sign legend, the open-row keys and the colour path. under 72 it is one
-column without headings: a visit's two keys, the table's in table order, the
-open-row keys, the legend and the colour path, and its key lines beyond the
+then a sign legend and the colour path. under 72 cells the keys share one
+column, followed by the legend and colour path. key lines beyond the
 fold's capacity end with `… n more keys`. in three columns the colour path
-and then the legend give way before the open-row keys. unavailable entries are
+and then the legend give way before the session keys. unavailable entries are
 quiet. an admitted table key closes the map and acts, and `ctrl-d` keeps it.
 the hint line takes
 admitted entries by rank when they fit and ends with its kept close or quit
@@ -1880,12 +1907,12 @@ entries, which leave from the front when they alone do not fit. beside a visit
 the kept way out is `ctrl-] back` and `q` is in the map alone. during a search
 `esc cancel` is kept last: after `q quit` in the table, in place of
 `ctrl-] back` beside a visit. tab and
-shift-tab wrap through rows that need input and carry an open fold.
+shift-tab wrap through rows that need input.
 movement keys close an open fold before navigating. arrow and letter keys inside
 an editor or chooser belong to that field. escape closes a fold, returning an
-editor to open. `q` quits from the table, closes open, confirm, terminal and
+editor to the list. `q` quits from the table, closes confirm, terminal and
 keys, and types in a text field. `u` shows and hides the usage band on the
-table, in an open row and in a confirm. it waits for the terminal's colours. showing it requires the whole grid and margin, 80 columns
+table and in a confirm. it waits for the terminal's colours. showing it requires the whole grid and margin, 80 columns
 with Claude or 71 without, and room for three band lines. hiding it needs
 no room. the band starts hidden in each run and only `u` changes it.
 `ctrl-r` refreshes inventory and usage in every fold. `ctrl-c` quits from any fold. a write in flight refuses every key until
@@ -2125,11 +2152,10 @@ for the palette.
   can cut more names as the window widens. a name longer than 40 cells is cut
   wherever a later lane fits. below about 18 cells, cuts can make names look
   alike. directories repeat within a group. a home reads as its last path
-  component. rows show execution place while the facts retain the full path
-  and context.
+  component. `skid info` shows the full path and context.
 - an external close waits for a successful read.
   a guest keeps context after leaving a filter. reorder can move the cursor with the selected lifetime or its old successor.
-- a foot fold can cover the cursor. short windows clip facts, field notes and
+- a foot fold can cover the cursor. short windows clip field notes and
   key maps. draft values may look cut and are sent whole. a candidate moved
   under typed parent text restarts at the first match when focus returns. a narrow
   window needs more height to show a whole question within its cap. for a
@@ -2245,7 +2271,7 @@ for the palette.
   an old request for a current one. needs input puts requests and errors first
   because they can block work, then ready, then interruption, usually the
   owner's own stop. a notice tells how the turn ended and takes precedence over
-  the owner's menu. the caption and facts keep the words near the cursor.
+  the owner's menu. the caption keeps the words near the cursor.
 - a row prints the facts that distinguish it. the profile carries the provider
   association, and the host appears in place only off this machine. keeping
   headings as labels keeps changes to a row's facts local to that row.
@@ -2304,9 +2330,9 @@ gateways (5 s per machine) -> hub notifier: records -> projection
 
 a child retains its actual status without an attention episode. the hub clears
 any obsolete notice for it and neither allocates its notice nor projects one
-onto the parent. after promotion, the first settled or known non-agent
-observation, or a proven foreground replacement, starts a new baseline. clients can still
-show a promoted session's current actionable status.
+onto the parent. a root whose relationship revision differs from both `base`
+and its last recorded revision establishes a fresh baseline. an already pending
+question stays visible on the session without generating a new alert.
 
 1. Evidence: non-idle is a request interaction, a menu, or activity starting or
    working; idle is activity idle with interaction none; everything else is a
@@ -2629,7 +2655,8 @@ Copy follows the [product language](#product-language).
 a card opens its terminal. the separate child-count control opens an accessible
 list with each child's own status and machine and no acknowledgement. back
 returns to the originating branch view. session details offer `make top-level`
-for a child, including an orphan. the needs-input view and count exclude nested
+for a child, including an orphan. this commits an explicit null parent against
+the observed revision. a protocol mismatch reports that an upgrade is required. the needs-input view and count exclude nested
 sessions. branch close uses the same complete preview, mode and leaf-first
 dispatch as the desktop and lists all targets, including sessions outside
 the current view.
@@ -3399,9 +3426,10 @@ fresh installation remains `bash install`, then `skid`.
 Host, desktop and phone ship from one release and consumers decode tolerantly,
 so an additive wire change needs no install order. Removing or retyping a field
 a consumer reads, adding an enum value it branches on, or changing a durable
-format is a lockstep cutover with no converter or old reader. Each such release
-records its cross-repo operator steps as an issue, deleted once the fleet runs
-it.
+format is a lockstep cutover. branch protocol 2 converts the running workspace
+once before publishing its format marker. its live routes admit only the
+current protocol. each lockstep release records its cross-repo operator steps
+as an issue until the fleet runs it.
 
 ### Fleet operations
 
@@ -3430,6 +3458,43 @@ it.
   then `skid connect` once for the route. Android refuses an in-place
   downgrade: uninstall the app, losing its data, and re-pair. The release's
   cutover issue names the state files to restore or delete.
+
+### recovering parent assignments
+
+with proven continuous history, stop the hub gateway and restore the exact
+private journal for its retained authority. on restart, read the slot and
+compare the full grant, including any pending operation. a matching pair from
+an older backup cannot establish continuity. `skid recover` on the existing
+hub can transfer continuous history. it cannot recreate missing decisions.
+
+when continuity is lost, the owner coordinates an offline epoch change.
+
+1. account for every computer and installation that could still act on the
+   previous epoch, including removed members and the former hub. an unknown
+   roster or unreachable participant holds assignment. pause clients, enrollment,
+   recovery and service relaunch. stop each gateway, keep tmux running, and
+   hold the state's exclusive `authority.lock` and then `workspace.lock`.
+2. preserve private before-images. verify each machine handle, both format
+   markers (exactly `2\n`) and its current, durably readable branch store.
+   reconcile the grants in surviving slots, host fences, child edit receipts
+   and destination reservations. for each known grant require the exact terminal
+   pair, committed/completed or aborted/canceled. resolve pending work with
+   the participant protocol, then stop and verify every participant again.
+   missing, conflicting or rolled-back evidence keeps publication blocked.
+3. choose one new random 128-bit epoch. on every host replace only the branch
+   store's `grantFence` with `{"epoch":"<new epoch>","generation":0}`.
+   preserve overrides, receipts, aliases and generation retirements. use private
+   atomic replacements, syncing the file and containing directory. reopen and
+   verify each store under its locks. record the host's handle, epoch and
+   resulting digest as its acknowledgment. an interruption resumes the same
+   epoch with gateways still stopped.
+4. require every acknowledgment against the original roster. on the designated
+   hub write `parent-edit.json` with its fleet id and the new empty slot
+   `{"epoch":"<new epoch>","generation":1,"grant":null}`. omit `previous`.
+   then replace only `fleet.json.authority.parentSlot` with that slot. reopen
+   and compare both copies before releasing the locks. retire old authorities
+   before restarting service. verify a stale grant refuses and the new slot
+   advances exactly once on the next settled move.
 
 ### Logs
 

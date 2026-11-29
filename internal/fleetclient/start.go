@@ -74,8 +74,17 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		parent = &exact
 	}
 	admission := ""
+	protocol := 0
 	if parent != nil {
-		admission = newBranchID()
+		value.Failure = client.checkBranchWriter(ctx, parent.Machine)
+		if value.Failure == nil && parent.Machine != selected.Machine {
+			value.Failure = client.checkBranchWriter(ctx, selected.Machine)
+		}
+		if value.Failure != nil {
+			return finish()
+		}
+		protocol = api.BranchProtocol
+		admission = NewBranchID()
 	}
 	body, _ := json.Marshal(struct {
 		Kind      LaunchKind      `json:"kind"`
@@ -87,7 +96,8 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		Effort    *string         `json:"effort,omitempty"`
 		Parent    *api.SessionRef `json:"parent,omitempty"`
 		Admission string          `json:"admission,omitempty"`
-	}{request.Kind, cwd, request.Profile, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission})
+		Protocol  int             `json:"protocol,omitempty"`
+	}{request.Kind, cwd, request.Profile, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()
@@ -196,5 +206,9 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 func (client *Client) completeAdmission(ctx context.Context, parent api.SessionRef, id string, child *api.SessionRef) *Failure {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	return client.branch(ctx, parent, api.BranchRequest{Action: "complete", ID: id, Child: child}).Error
+	input := api.BranchRequest{Action: "complete", ID: id}
+	if child != nil {
+		input.Registration = &api.BranchRegistration{Child: *child, Revision: id}
+	}
+	return client.settleBranch(ctx, parent, input).Error
 }

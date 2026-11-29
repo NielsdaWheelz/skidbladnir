@@ -217,8 +217,10 @@ func (m *model) sideLines() []line {
 	var parent, heading, children []line
 	if row != nil {
 		name, mode, label = attention.SingleLine(row.Session.Name), row.Session.NameMode, attention.SingleLine(row.Label)
-		// Parent and children are the facts fold's: whatever the view, whichever machine.
-		if id := row.Session.Parent; id != nil {
+		// Parent and children come from inventory, independent of the browser view.
+		if row.Session.ParentUnresolved {
+			parent = []line{quiet("parent unresolved")}
+		} else if id := row.Session.Parent; id != nil {
 			parent = []line{quiet("parent unavailable")}
 			if node := m.tree[*id]; node != nil && m.rowAttachable(node.row) {
 				parent = []line{quiet("parent"), link(node)}
@@ -229,7 +231,7 @@ func (m *model) sideLines() []line {
 			sessions := slices.Clone(peer.Sessions)
 			slices.SortStableFunc(sessions, fleetclient.CompareSessions) // the rail's order
 			for _, session := range sessions {
-				if id := session.Parent; id != nil && m.tree[*id] == node {
+				if id := session.Parent; !session.ParentUnresolved && id != nil && m.tree[*id] == node {
 					children = append(children, link(m.tree[session.Ref.SessionRef()]))
 				}
 			}
@@ -457,7 +459,7 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 			m.fail(refusal)
 			return nil
 		}
-		if m.view.kind == viewNeedsInput && row.Session.Parent != nil {
+		if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 			m.chooseView(selectedView{})
 		}
 		m.selectVisit(target.ref)

@@ -27,11 +27,13 @@ const (
 )
 
 type Failure struct {
-	TerminalInputMessage string `json:"-"`
-	Message              string `json:"-"`
-	Code                 string `json:"code"`
-	Dispatch             string `json:"dispatch"`
-	Target               Ref    `json:"target,omitzero"`
+	ParentEditAborted    bool             `json:"-"` // the child returned a durable abort for this exact edit
+	PendingGrant         *api.ParentGrant `json:"-"`
+	TerminalInputMessage string           `json:"-"`
+	Message              string           `json:"-"`
+	Code                 string           `json:"code"`
+	Dispatch             string           `json:"dispatch"`
+	Target               Ref              `json:"target,omitzero"`
 }
 
 func (failure *Failure) Error() string { return failure.Code }
@@ -84,8 +86,10 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return success(CloseReport{Proposed: plan.Targets, TerminalOnly: plan.TerminalOnly, Failure: Failed("BranchConfirmationRequired", "not_sent").Error})
 		}
 		return success(client.ConfirmClose(ctx, plan))
-	case "promote":
-		return client.promote(ctx, request)
+	case "set-parent":
+		return client.setParent(ctx, *request.ParentEdit)
+	case "settle-parent":
+		return client.settlePredecessor(ctx, *request.ParentGrant)
 	case "reply":
 		return client.reply(ctx, request)
 	}
@@ -408,33 +412,40 @@ var routes = map[string]struct {
 	write        bool
 	status       int
 }{
-	"list":             {http.MethodGet, "/v1/sessions", false, http.StatusOK},
-	"profile_usage":    {http.MethodGet, api.ProfileUsagePath, false, http.StatusOK},
-	"claude_usage":     {http.MethodGet, api.ClaudeUsagePath, false, http.StatusOK},
-	"terminal_context": {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
-	"directory_search": {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
-	"terminal_inspect": {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
-	"terminal_explain": {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
-	"terminal_read":    {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
-	"terminal_address": {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
-	"checkout":         {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
-	"peer_reply":       {http.MethodPost, "/v1/peer-replies/{id}", true, http.StatusOK},
-	"terminal_send":    {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
-	"terminal_text":    {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
-	"terminal_keys":    {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
-	"terminal_stop":    {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
-	"close":            {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},
-	"branch_inspect":   {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
-	"branch_reserve":   {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
-	"branch_mutate":    {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusNoContent},
-	"terminal_close":   {http.MethodDelete, "/v1/sessions/{id}", true, http.StatusNoContent},
-	"rename":           {http.MethodPatch, "/v1/sessions/{id}", true, http.StatusNoContent},
-	"group":            {http.MethodPut, "/v1/sessions/{id}/group", true, http.StatusNoContent},
-	"shell":            {http.MethodPost, "/v1/sessions/{id}/shell", true, http.StatusCreated},
-	"start":            {http.MethodPost, "/v1/sessions", true, http.StatusCreated},
-	"job_submit":       {http.MethodPut, "/v1/jobs/{id}", true, http.StatusOK},
-	"job_result":       {http.MethodGet, "/v1/jobs/{id}", false, http.StatusOK},
-	"job_ack":          {http.MethodDelete, "/v1/jobs/{id}", true, http.StatusNoContent},
+	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
+	"profile_usage":        {http.MethodGet, api.ProfileUsagePath, false, http.StatusOK},
+	"claude_usage":         {http.MethodGet, api.ClaudeUsagePath, false, http.StatusOK},
+	"terminal_context":     {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
+	"directory_search":     {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
+	"terminal_inspect":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
+	"terminal_explain":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
+	"terminal_read":        {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
+	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
+	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
+	"peer_reply":           {http.MethodPost, "/v1/peer-replies/{id}", true, http.StatusOK},
+	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
+	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
+	"terminal_keys":        {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
+	"terminal_stop":        {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
+	"close":                {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},
+	"branch_capability":    {http.MethodGet, "/v1/sessions", false, http.StatusOK},
+	"branch_status":        {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
+	"branch_decide":        {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
+	"branch_complete_edit": {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
+	"parent_slot":          {http.MethodGet, "/v1/fleet/parent-edit", false, http.StatusOK},
+	"parent_acquire":       {http.MethodPut, "/v1/fleet/parent-edit", true, http.StatusOK},
+	"parent_settle":        {http.MethodPost, "/v1/fleet/parent-edit/settle", true, http.StatusOK},
+	"branch_inspect":       {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
+	"branch_reserve":       {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusOK},
+	"branch_mutate":        {http.MethodPost, "/v1/sessions/{id}/branch", true, http.StatusNoContent},
+	"terminal_close":       {http.MethodDelete, "/v1/sessions/{id}", true, http.StatusNoContent},
+	"rename":               {http.MethodPatch, "/v1/sessions/{id}", true, http.StatusNoContent},
+	"group":                {http.MethodPut, "/v1/sessions/{id}/group", true, http.StatusNoContent},
+	"shell":                {http.MethodPost, "/v1/sessions/{id}/shell", true, http.StatusCreated},
+	"start":                {http.MethodPost, "/v1/sessions", true, http.StatusCreated},
+	"job_submit":           {http.MethodPut, "/v1/jobs/{id}", true, http.StatusOK},
+	"job_result":           {http.MethodGet, "/v1/jobs/{id}", false, http.StatusOK},
+	"job_ack":              {http.MethodDelete, "/v1/jobs/{id}", true, http.StatusNoContent},
 }
 
 func (client *Client) call(ctx context.Context, target peer, operation, id string, body []byte) Result {
@@ -474,7 +485,7 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	}
 	defer response.Body.Close()
 	limit := MaximumControlBytes
-	if operation == "list" || operation == "claude_usage" {
+	if operation == "list" || operation == "branch_capability" || operation == "claude_usage" {
 		limit = MaximumInventoryBytes
 	}
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
@@ -551,7 +562,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 
 func knownRejection(code string) bool {
 	switch code {
-	case "JobConflict", "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "TerminalInputBlocked", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing":
+	case "JobConflict", "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "TerminalInputBlocked", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing", "BranchProtocolMismatch", "ParentEditConflict", "ParentEditPending":
 		return true
 	default:
 		return false

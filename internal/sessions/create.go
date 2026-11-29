@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -73,6 +74,10 @@ func (manager *Manager) CreateShell(ctx context.Context, input ShellInput) (Obse
 }
 
 func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID string, sourceServer tmuxclient.ServerIdentity) (_ ObservedSession, _ tmuxclient.ServerIdentity, resultErr error) {
+	branches, err := manager.readBranches()
+	if err != nil && input.Parent != nil {
+		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+	}
 	cwd, profile, err := manager.validateCreate(input)
 	if err != nil {
 		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
@@ -92,12 +97,10 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	if input.Parent != nil && input.Parent.Machine == manager.recovery.machine.String() {
 		// A local parent can be guarded in the very queue that creates the child.
 		// A remote parent is pinned by the trusted client's durable reservation.
-		b, err := manager.readBranches()
-		if err != nil {
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
-		}
-		claims := b.claims(input.Parent.IdentityToken)
-		if claims.Fence != nil || claims.Pending[input.Admission] != input.Parent.Machine {
+		claims := branches.claims(input.Parent.IdentityToken)
+		reservation := claims.Reservations[input.Admission]
+		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved || reservation.BirthRevision != "" ||
+			reservation.Grant != nil || reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
 			return ObservedSession{}, tmuxclient.ServerIdentity{}, branchChanged()
 		}
 		sourceID = input.Parent.TmuxID
@@ -227,10 +230,8 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	}
 	// Under the mutation lock, this is the snapshot validateCreate admitted
 	// the profile from.
-	session, err := enrichSession(server, created.Rows[0], manager.settings.Load())
-	if err != nil {
-		return ObservedSession{}, server, err
-	}
+	session := enrichSession(server, created.Rows[0], manager.settings.Load())
+	projectMembership(&session, created.Rows[0], branches)
 	observed := ObservedSession{ObservedAt: time.Now().UTC(), Session: session}
 	// The target is captured; a later failure retains it for the caller.
 	if err := manager.RequireServer(ctx, server); err != nil {

@@ -161,12 +161,12 @@ func (m *model) defaultDirectories() {
 }
 
 // The zero reference is no parent, offered while nothing is typed.
-func (m *model) parentChoices() []api.SessionRef {
+func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.SessionRef {
 	var choices []api.SessionRef
-	if m.form.parentQuery == "" {
+	if query == "" {
 		choices = append(choices, api.SessionRef{})
 	}
-	query := strings.Fields(strings.ToLower(m.form.parentQuery))
+	terms := strings.Fields(strings.ToLower(query))
 	for _, peer := range m.peers {
 		if !peer.OK {
 			continue
@@ -174,9 +174,16 @@ func (m *model) parentChoices() []api.SessionRef {
 		sessions := slices.Clone(peer.Sessions)
 		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
 		for _, s := range sessions {
+			if s.ParentUnresolved {
+				continue
+			}
 			label := strings.ToLower(s.Name + " on " + peer.Label)
-			if !slices.ContainsFunc(query, func(word string) bool { return !strings.Contains(label, word) }) {
-				choices = append(choices, s.Ref.SessionRef())
+			if slices.ContainsFunc(terms, func(word string) bool { return !strings.Contains(label, word) }) {
+				continue
+			}
+			id := s.Ref.SessionRef()
+			if excluded == nil || !m.parentMoveExcluded(id, *excluded) {
+				choices = append(choices, id)
 			}
 		}
 	}
@@ -185,7 +192,7 @@ func (m *model) parentChoices() []api.SessionRef {
 
 // parentRow is the available session a parent choice names, or nil.
 func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
-	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available {
+	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available && !node.row.Session.ParentUnresolved {
 		return &node.row
 	}
 	return nil
@@ -205,7 +212,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		return fleetclient.Request{}, machine + ": " + group.ErrInvalid.Error() + "; nothing was sent.", formGroup
 	}
 	if m.form.parentQuery != "" {
-		if len(m.parentChoices()) > 0 {
+		if len(m.parentChoices(m.form.parentQuery, nil)) > 0 {
 			return fleetclient.Request{}, "confirm the selected parent before creating.", formParent
 		}
 		return fleetclient.Request{}, "choose a matching parent or clear the field.", formParent
@@ -295,7 +302,7 @@ func (m *model) startCandidate() {
 		m.parentSelection.choice = cmp.Or(m.form.parent, &api.SessionRef{})
 	case m.field == formParent:
 		m.parentSelection.choice = nil
-		if choices := m.parentChoices(); len(choices) > 0 {
+		if choices := m.parentChoices(m.form.parentQuery, nil); len(choices) > 0 {
 			m.parentSelection.choice = &choices[0]
 		}
 	}
@@ -317,7 +324,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 	case formDirectory:
 		m.directorySelection.cycle(m.searchDirectories, direction < 0)
 	case formParent:
-		m.parentSelection.cycle(m.parentChoices(), direction < 0)
+		m.parentSelection.cycle(m.parentChoices(m.form.parentQuery, nil), direction < 0)
 	case formGroup:
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
 	case formLaunch:

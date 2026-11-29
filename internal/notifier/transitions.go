@@ -24,7 +24,7 @@ const (
 type record struct {
 	Key                  fleetclient.Reference `json:"key"`
 	Foreground           *attention.Foreground `json:"foreground,omitempty"`
-	Promoted             bool                  `json:"promoted,omitempty"`
+	ParentRevision       string                `json:"parentRevision,omitempty"`
 	Phase                phase                 `json:"phase"`
 	ReadyGeneration      int64                 `json:"readyGeneration"`
 	AttentionEpisode     int64                 `json:"attentionEpisode"`
@@ -97,21 +97,32 @@ func current(c cause, status api.TerminalStatus) bool {
 // observe retains uncertainty but replaces positive identity and complete
 // causes. It reports whether this evidence is qualified to post or clear.
 func observe(previous record, present bool, ref fleetclient.Reference, session fleetclient.Session, revision int64) (record, bool) {
+	// Unknown supervision is a gap for this lifetime. Keep a proven episode
+	// and its acknowledgements, without arming or posting from this sample.
+	if session.ParentUnresolved {
+		if present {
+			return previous, false
+		}
+		return record{Key: ref, Phase: quiet}, false
+	}
 	if session.Parent != nil {
-		return record{Key: ref, Phase: quiet}, true
+		return record{Key: ref, Phase: quiet, ParentRevision: session.Revision}, true
 	}
 	foreground := fleetclient.NotificationForeground(session)
 	status := session.TerminalStatus
-	if session.Promoted && (!present || !previous.Promoted || previous.Phase == baseline) {
-		replaced := previous.Promoted && previous.Foreground != nil && foreground != nil &&
+	// A session can leave the root and return between two inventory reads.
+	// Only a replacement foreground within this same clear can end its baseline.
+	sameRevision := present && previous.ParentRevision == session.Revision
+	if session.Revision != "" && session.Revision != api.BaseParentRevision && (!sameRevision || previous.Phase == baseline) {
+		replaced := sameRevision && previous.Foreground != nil && foreground != nil &&
 			!attention.SameForeground(previous.Foreground, foreground)
 		if !replaced {
-			next := record{Key: ref, Foreground: foreground, Phase: baseline, Promoted: true}
+			next := record{Key: ref, Foreground: foreground, Phase: baseline, ParentRevision: session.Revision}
 			// A clean sample or a proven replacement ends the baseline. A
 			// sampling gap alone cannot forget the old foreground.
 			if status.Source == api.SourceTerminal && (foreground == nil || idle(status) && status.Notice == api.NoticeNone) {
 				next.Phase = quiet
-			} else if foreground == nil && previous.Promoted {
+			} else if foreground == nil && sameRevision {
 				next.Foreground = previous.Foreground
 			}
 			return next, true
@@ -119,9 +130,10 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 	}
 	identityKnown := foreground != nil || session.Connection != nil || status.Source == api.SourceTerminal
 	same := present && previous.Key == ref && (!identityKnown || attention.SameForeground(previous.Foreground, foreground))
-	next := record{Key: ref, Foreground: foreground, Phase: quiet, Promoted: session.Promoted}
+	next := record{Key: ref, Foreground: foreground, Phase: quiet, ParentRevision: session.Revision}
 	if same {
 		next = previous
+		next.ParentRevision = session.Revision
 	}
 	if foreground != nil {
 		next.Foreground = foreground

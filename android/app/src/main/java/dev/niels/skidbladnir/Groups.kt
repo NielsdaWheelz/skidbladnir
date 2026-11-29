@@ -171,7 +171,7 @@ internal class SessionTree(machines: List<MachineState>) {
 
     fun items(view: DashboardViewSelection, branch: SessionLifetime? = null): List<DashboardItem> {
         if (view == DashboardViewSelection.NeedsInput) {
-            return sessions.filter { it.target.session.parent == null && it.status.queued }
+            return sessions.filter { it.target.session.isTopLevel && it.status.queued }
                 .sortedBy { it.status.sign }.map { DashboardItem.Session(it) }
         }
         val included = mutableSetOf<SessionLifetime>()

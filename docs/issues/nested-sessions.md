@@ -46,8 +46,8 @@ losing contact with its parent cannot enable alerts. an explicit
 `skid wait --state needs-input` still observes the terminal. a worker awaiting
 approval can wait indefinitely. its orchestrator owns checking and escalation.
 
-offer `make top-level` in the child's space/info view and phone session details,
-including when its parent has disappeared. remove only the selected session's
+the desktop parent editor offers `top-level`. phone session details offer
+`make top-level`, including when the former parent has disappeared. remove only the selected session's
 parent edge. its descendants travel with it and stay silent. the promoted
 session becomes eligible for new attention. use its current state as the
 baseline so promotion never announces a backlog of child activity.
@@ -60,22 +60,10 @@ group and machine filters keep matching children reachable even when a parent
 falls outside the filter. show that parent as context. cli inventory continues
 to enumerate every matching session.
 
-- **desktop.** `space` opens the selected row's info. on a parent it also
-  reveals direct children as ordinary selectable rows. down reaches the first
-  child, enter attaches, and space on a child can open the next level. moving
-  into a child keeps its ancestors expanded. space on an expanded parent folds
-  the branch. a background update leaves the user's expansion and surviving
-  selection alone. left/right and `h`/`l` switch views.
-- **row.** the cursor occupies cell one, status two, and `▸` (folded), `▾`
-  (expanded) or a blank (leaf) occupies three. leave cell four blank. the name
-  lane starts at five, with child indentation inside that lane. status takes
-  precedence at very narrow widths. show the direct-child count in info.
-- **info.** show facts and actions. remove the screen excerpt, its cache, the
-  `i` toggle back to the screen and the “read again” hint. opening, carrying
-  the fold with tab or shift-tab, pressing ctrl-r, and a host becoming reachable
-  cause **zero terminal reads for the fold**. remove its pending reads as well
-  as its renderer. explicit `skid read`, attach and host status observation
-  retain their own purposes. [fold controls](../../internal/sessionui/fold.go)
+- **desktop.** space or the name-adjacent disclosure toggles the direct
+  children. down selects the first child and enter attaches. nested branches
+  remember their expansion. navigation and refresh send no terminal input or
+  acknowledgment. see the [browser contract](../architecture.md#browser).
 - **phone.** the card body attaches. a separate accessible control such as
   `3 children` opens the list. each child can be inspected or entered. back
   returns to the originating row. opening a disclosure acknowledges nothing.

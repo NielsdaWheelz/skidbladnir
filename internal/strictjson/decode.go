@@ -79,12 +79,17 @@ func validateExactValue(encoded json.RawMessage, targetType reflect.Type) error 
 			return err
 		}
 		for name, value := range object {
-			fieldType, present := fields[name]
+			field, present := fields[name]
 			if !present {
 				return errors.New("JSON object member is unknown or has the wrong case")
 			}
-			if err := validateExactValue(value, fieldType); err != nil {
+			if err := validateExactValue(value, field.Type); err != nil {
 				return err
+			}
+		}
+		for name, field := range fields {
+			if field.Tag.Get("required") == "true" && object[name] == nil {
+				return errors.New("a required JSON object member is missing")
 			}
 		}
 	case reflect.Slice, reflect.Array:
@@ -117,8 +122,8 @@ func validateExactValue(encoded json.RawMessage, targetType reflect.Type) error 
 	return nil
 }
 
-func exactStructFields(targetType reflect.Type) (map[string]reflect.Type, error) {
-	fields := make(map[string]reflect.Type)
+func exactStructFields(targetType reflect.Type) (map[string]reflect.StructField, error) {
+	fields := make(map[string]reflect.StructField)
 	for index := 0; index < targetType.NumField(); index++ {
 		field := targetType.Field(index)
 		if !field.IsExported() {
@@ -137,7 +142,7 @@ func exactStructFields(targetType reflect.Type) (map[string]reflect.Type, error)
 		if _, duplicate := fields[tag]; duplicate {
 			return nil, errors.New("JSON schema member is duplicated")
 		}
-		fields[tag] = field.Type
+		fields[tag] = field
 	}
 	return fields, nil
 }

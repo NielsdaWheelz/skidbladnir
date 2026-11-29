@@ -471,7 +471,7 @@ private fun TerminalSessionSheet(
                             destructive = false,
                             controller::openTextSize,
                         ),
-                    ) + listOfNotNull(session.parent?.let { MenuAction("make top-level", actionsEnabled, false) { controller.promote(state.target) } }) + terminalLifetimeActions(
+                    ) + listOfNotNull(session.parent?.let { MenuAction("make top-level", actionsEnabled, false) { controller.clearParent(state.target) } }) + terminalLifetimeActions(
                         actionsEnabled,
                         onStop = { controller.stopTerminal(state.target) },
                         onTerminalClose = { controller.requestTerminalClose(state.target) },

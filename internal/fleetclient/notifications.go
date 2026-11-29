@@ -19,8 +19,8 @@ func NotificationForeground(session Session) *attention.Foreground {
 	return &attention.Foreground{Provider: session.Agent.Provider, PID: session.Agent.PID, StartIdentity: session.Agent.StartIdentity}
 }
 
-// notificationHub is the hub's route; fleet.json always lists the hub.
-func (client *Client) notificationHub() fleet.Target {
+// hubTarget is the hub's route; fleet.json always lists the hub.
+func (client *Client) hubTarget() fleet.Target {
 	_ = client.Refresh() // an unreadable fleet.json keeps the admitted routes
 	client.mu.RLock()
 	hub := client.hub
@@ -35,7 +35,7 @@ func (client *Client) NotificationState(ctx context.Context) (attention.State, e
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var state attention.State
-	if fleet.Call(ctx, client.notificationHub(), http.MethodGet, "/v1/notifications/state", nil, &state) != nil {
+	if fleet.Call(ctx, client.hubTarget(), http.MethodGet, "/v1/notifications/state", nil, &state) != nil {
 		return attention.State{}, attention.ErrUnavailable
 	}
 	return state, nil
@@ -44,7 +44,7 @@ func (client *Client) NotificationState(ctx context.Context) (attention.State, e
 // NotificationEvents holds one hint stream open and calls wake for every
 // event; reconnecting belongs to the caller. It returns when the stream ends.
 func (client *Client) NotificationEvents(ctx context.Context, wake func()) error {
-	request, err := fleet.NewRequest(ctx, client.notificationHub(), http.MethodGet, "/v1/notifications/events", nil)
+	request, err := fleet.NewRequest(ctx, client.hubTarget(), http.MethodGet, "/v1/notifications/events", nil)
 	if err != nil {
 		return attention.ErrUnavailable
 	}
@@ -72,7 +72,7 @@ func (client *Client) NotificationEvents(ctx context.Context, wake func()) error
 func (client *Client) NotificationHandled(ctx context.Context, handled attention.Handled) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if fleet.Call(ctx, client.notificationHub(), http.MethodPost, "/v1/notifications/handled", handled, nil) != nil {
+	if fleet.Call(ctx, client.hubTarget(), http.MethodPost, "/v1/notifications/handled", handled, nil) != nil {
 		return attention.ErrUnavailable
 	}
 	return nil

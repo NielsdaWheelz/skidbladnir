@@ -839,6 +839,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			row := value.Session
 			current := row.Current(fleetclient.Peer{Label: value.Label, Machine: value.Machine})
 			fmt.Fprintf(stdout, "session: %s\ngroup: %s\n", row.Name, fleetview.GroupHeading(row.Group))
+			if row.ParentUnresolved {
+				fmt.Fprintln(stdout, "parent: unresolved")
+			}
 			if current.Kind == "remote" {
 				fmt.Fprintf(stdout, "running on: %s\n", current.Label)
 			}

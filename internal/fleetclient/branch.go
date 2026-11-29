@@ -48,12 +48,13 @@ type CloseReport struct {
 
 type closeObservation struct {
 	node     api.BranchNode
-	parent   int            // postorder index, -1 for the root
-	edge     api.SessionRef // the exact registration held by that parent
-	obsolete []api.SessionRef
+	parent   int                    // postorder index, -1 for the root
+	edge     api.BranchRegistration // the exact registration held by that parent
+	obsolete []api.BranchRegistration
 }
 
-func newBranchID() string {
+// NewBranchID mints an id for a parent edit, creation admission or close fence.
+func NewBranchID() string {
 	var id [16]byte
 	rand.Read(id[:])
 	return hex.EncodeToString(id[:])
@@ -64,7 +65,7 @@ func (client *Client) branch(ctx context.Context, ref api.SessionRef, input api.
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	input.IdentityToken = ref.IdentityToken
+	input.Protocol, input.IdentityToken = api.BranchProtocol, ref.IdentityToken
 	data, _ := json.Marshal(input)
 	if len(data) > MaximumInputBytes {
 		return Failed("input_limit", "not_sent")
@@ -75,8 +76,36 @@ func (client *Client) branch(ctx context.Context, ref api.SessionRef, input api.
 		operation = "branch_inspect"
 	case "reserve":
 		operation = "branch_reserve"
+	case "edit-status":
+		operation = "branch_status"
+	case "set-parent", "abort-edit":
+		operation = "branch_decide"
+	case "complete":
+		if input.Receipt != nil {
+			operation = "branch_complete_edit"
+		}
 	}
 	return client.call(ctx, host, operation, ref.TmuxID, data)
+}
+
+// A restore transfers bookkeeping, never permission to move a replacement.
+// Only a definite stale-address refusal and an authoritative lifetime mapping
+// allow submission of the same settlement against its new address.
+func (client *Client) settleBranch(ctx context.Context, ref api.SessionRef, input api.BranchRequest) Result {
+	result := client.branch(ctx, ref, input)
+	if result.OK || result.Error.Code != "BranchChanged" || result.Error.Dispatch != "not_sent" {
+		return result
+	}
+	observed := client.branch(ctx, ref, api.BranchRequest{Action: "inspect"})
+	if !observed.OK {
+		return result
+	}
+	node := observed.Value.(api.BranchNode)
+	current := api.SessionRef{Machine: ref.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+	if current == ref || !slices.Contains(node.Previous, ref) {
+		return result
+	}
+	return client.branch(ctx, current, input)
 }
 
 // PreviewClose consults only the relevant parent-owned registrations. A missing
@@ -95,9 +124,16 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 	}
 	plan := ClosePlan{TerminalOnly: request.TerminalOnly}
 	seen := map[api.SessionRef]bool{}
-	var visit func(api.SessionRef, *api.BranchNode, api.SessionRef) (int, *Failure)
-	visit = func(edge api.SessionRef, parent *api.BranchNode, parentRef api.SessionRef) (int, *Failure) {
-		result := client.branch(ctx, edge, api.BranchRequest{Action: "inspect"})
+	machines := map[string]bool{}
+	var visit func(api.BranchRegistration, *api.BranchNode, api.SessionRef) (int, *Failure)
+	visit = func(edge api.BranchRegistration, parent *api.BranchNode, parentRef api.SessionRef) (int, *Failure) {
+		if !machines[edge.Child.Machine] {
+			if failure := client.checkBranchWriter(ctx, edge.Child.Machine); failure != nil {
+				return -1, failure
+			}
+			machines[edge.Child.Machine] = true
+		}
+		result := client.branch(ctx, edge.Child, api.BranchRequest{Action: "inspect"})
 		if !result.OK {
 			if parent != nil && result.Error.Code == "SessionNotFound" {
 				return -1, nil
@@ -105,21 +141,18 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			return -1, result.Error
 		}
 		node := result.Value.(api.BranchNode)
-		ref := Reference{Machine: edge.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
+		ref := Reference{Machine: edge.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken, PaneID: node.Target.PaneID}
 		lifetime := ref.SessionRef()
 		if parent == nil {
 			if !ref.SessionEqual(root.ref) || !request.TerminalOnly && ref.PaneID != root.ref.PaneID {
 				return -1, Failed("BranchChanged", "not_sent").Error
 			}
 		} else {
-			if lifetime != edge && !slices.Contains(node.Previous, edge) {
+			if lifetime != edge.Child && !slices.Contains(node.Previous, edge.Child) {
 				return -1, Failed("BranchUnresolved", "not_sent").Error
 			}
-			if node.Parent == nil { // Promotion is irreversible.
+			if !registeredUnder(node, edge, parentRef, parent.Previous) {
 				return -1, nil
-			}
-			if *node.Parent != parentRef && !slices.Contains(parent.Previous, *node.Parent) {
-				return -1, Failed("BranchUnresolved", "not_sent").Error
 			}
 		}
 		if seen[lifetime] {
@@ -151,7 +184,7 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 		plan.observations = append(plan.observations, observation)
 		return index, nil
 	}
-	if _, failure := visit(root.ref.SessionRef(), nil, api.SessionRef{}); failure != nil {
+	if _, failure := visit(api.BranchRegistration{Child: root.ref.SessionRef()}, nil, api.SessionRef{}); failure != nil {
 		return ClosePlan{}, failure
 	}
 	return plan, nil
@@ -170,7 +203,17 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		report.Failure = Failed("BranchChanged", "not_sent").Error
 		return report
 	}
-	id := newBranchID()
+	machines := make(map[string]bool)
+	for _, target := range plan.Targets {
+		if !machines[target.Ref.Machine] {
+			if failure := client.checkBranchWriter(ctx, target.Ref.Machine); failure != nil {
+				report.Failure = failure
+				return report
+			}
+			machines[target.Ref.Machine] = true
+		}
+	}
+	id := NewBranchID()
 	firstPrepared := len(plan.Targets)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -212,9 +255,9 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		}
 	}
 	// Workspace recovery can supersede a preview's proof of absence.
-	for _, observed := range plan.observations {
+	for index, observed := range plan.observations {
 		for _, child := range observed.obsolete {
-			result := client.branch(ctx, child, api.BranchRequest{Action: "inspect"})
+			result := client.branch(ctx, child.Child, api.BranchRequest{Action: "inspect"})
 			if !result.OK {
 				if result.Error.Code == "SessionNotFound" {
 					continue
@@ -223,28 +266,33 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 				return report
 			}
 			node := result.Value.(api.BranchNode)
-			ref := api.SessionRef{Machine: child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
-			if node.Parent != nil || ref != child && !slices.Contains(node.Previous, child) {
+			ref := api.SessionRef{Machine: child.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+			if ref != child.Child && !slices.Contains(node.Previous, child.Child) || registeredUnder(node, child, plan.Targets[index].Ref.SessionRef(), observed.node.Previous) {
 				report.Failure = Failed("BranchChanged", "not_sent").Error
+				return report
+			}
+		}
+	}
+	// Complete all pruning while the validated parents still hold their close
+	// fences, before the first interrupt or deletion.
+	for index, observed := range plan.observations {
+		for _, child := range observed.obsolete {
+			parent := plan.Targets[index].Ref.SessionRef()
+			result := client.branch(ctx, parent, api.BranchRequest{Action: "unlink", CloseID: id, Registration: &child})
+			if !result.OK {
+				report.Failure = result.Error
 				return report
 			}
 		}
 	}
 	for index, target := range plan.Targets {
 		ref, observed := target.Ref, plan.observations[index]
-		for _, child := range observed.obsolete {
-			result := client.branch(ctx, ref.SessionRef(), api.BranchRequest{Action: "unlink", CloseID: id, Child: &child})
-			if !result.OK {
-				report.Failure = result.Error
-				return report
-			}
-		}
 		selected, found := client.peerByMachine(ref.Machine)
 		if !found {
 			report.Failure = Failed("machine_unknown", "not_sent").Error
 			return report
 		}
-		body := map[string]string{"identityToken": ref.IdentityToken, "closeId": id}
+		body := map[string]any{"identityToken": ref.IdentityToken, "closeId": id, "protocol": api.BranchProtocol}
 		operation := "terminal_close"
 		if !plan.TerminalOnly {
 			operation = "close"
@@ -280,7 +328,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		// The exact lifetime stopped. A stale checkpoint may still be able to
 		// restore a new lifetime under this parent. Its host proves absence
 		// before we erase that parent's only admission record.
-		if observed.parent >= 0 || observed.node.Parent != nil {
+		if observed.parent >= 0 || observed.node.Relationship.Parent != nil {
 			settled := client.branch(ctx, ref.SessionRef(), api.BranchRequest{Action: "inspect"})
 			if settled.OK || settled.Error.Code != "SessionNotFound" {
 				report.Failure = settled.Error
@@ -294,7 +342,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			report.CleanupFailure = client.unlinkFromParent(ctx, ref.SessionRef(), observed.node)
 		} else {
 			parent := plan.Targets[observed.parent].Ref.SessionRef()
-			result := client.branch(ctx, parent, api.BranchRequest{Action: "unlink", CloseID: id, Child: &observed.edge})
+			result := client.branch(ctx, parent, api.BranchRequest{Action: "unlink", CloseID: id, Registration: &observed.edge})
 			if !result.OK {
 				report.Failure = result.Error
 				return report
@@ -307,31 +355,25 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 	return report
 }
 
-func (client *Client) promote(ctx context.Context, request Request) Result {
-	ref := request.Ref.SessionRef()
-	inspected := client.branch(ctx, ref, api.BranchRequest{Action: "inspect"})
-	if !inspected.OK {
-		return inspected
-	}
-	node := inspected.Value.(api.BranchNode)
-	promoted := client.branch(ctx, ref, api.BranchRequest{Action: "promote", Parent: request.Parent})
-	if promoted.OK {
-		if failure := client.unlinkFromParent(ctx, ref, node); failure != nil {
-			promoted.Value = failure
-		}
-	}
-	return promoted
+// registeredUnder compares an exact generation after both session lifetimes have
+// been resolved by their respective hosts.
+func registeredUnder(child api.BranchNode, edge api.BranchRegistration, parent api.SessionRef, previous []api.SessionRef) bool {
+	r := child.Relationship
+	return r.Revision == edge.Revision && r.Parent != nil && (*r.Parent == parent || slices.Contains(previous, *r.Parent))
 }
 
 // A positive child-side acknowledgement permits retiring its registration.
 // The old parent and child references may have proven restore mappings.
 func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef, node api.BranchNode) *Failure {
-	if node.Parent == nil {
+	if node.Relationship.Parent == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	observed := client.branch(ctx, *node.Parent, api.BranchRequest{Action: "inspect"})
+	if failure := client.checkBranchWriter(ctx, node.Relationship.Parent.Machine); failure != nil {
+		return failure
+	}
+	observed := client.branch(ctx, *node.Relationship.Parent, api.BranchRequest{Action: "inspect"})
 	if !observed.OK {
 		if observed.Error.Code == "SessionNotFound" {
 			return nil
@@ -339,13 +381,25 @@ func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef
 		return observed.Error
 	}
 	parent := observed.Value.(api.BranchNode)
-	current := api.SessionRef{Machine: node.Parent.Machine, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
-	if current != *node.Parent && !slices.Contains(parent.Previous, *node.Parent) {
+	current := api.SessionRef{Machine: node.Relationship.Parent.Machine, TmuxID: parent.Target.TmuxID, IdentityToken: parent.Target.IdentityToken}
+	if current != *node.Relationship.Parent && !slices.Contains(parent.Previous, *node.Relationship.Parent) {
 		return Failed("BranchUnresolved", "not_sent").Error
 	}
 	for _, edge := range parent.Children {
-		if child == edge || slices.Contains(node.Previous, edge) {
-			return client.branch(ctx, current, api.BranchRequest{Action: "unlink", Child: &edge}).Error
+		if edge.Revision == node.Relationship.Revision && (child == edge.Child || slices.Contains(node.Previous, edge.Child)) {
+			return client.branch(ctx, current, api.BranchRequest{Action: "unlink", Registration: &edge}).Error
+		}
+	}
+	// A second edit can remove the child before its first destination receives
+	// completion. Retire that pending generation for each proven child lifetime;
+	// the parent may still hold the original reference across a child restore.
+	if parent.Pending {
+		for _, lifetime := range slices.Concat([]api.SessionRef{child}, node.Previous) {
+			edge := api.BranchRegistration{Child: lifetime, Revision: node.Relationship.Revision}
+			result := client.branch(ctx, current, api.BranchRequest{Action: "unlink", Registration: &edge})
+			if !result.OK {
+				return result.Error
+			}
 		}
 	}
 	return nil

@@ -111,5 +111,9 @@ func (client Client) SetNamingIfUnchanged(ctx context.Context, guard NamingGuard
 }
 
 func (client Client) SetSessionFamily(ctx context.Context, id string, server ServerIdentity, expected, value string) (bool, error) {
-	return client.guarded(ctx, id, server, []string{"#{==:#{" + FamilyOption + "}," + formatLiteral(expected) + "}"}, commandText("set-option", "-t", id, FamilyOption, value))
+	action := commandText("set-option", "-u", "-t", id, "--", FamilyOption)
+	if value != "" {
+		action = commandText("set-option", "-t", id, "--", FamilyOption, value)
+	}
+	return client.guarded(ctx, id, server, []string{"#{==:#{" + FamilyOption + "}," + formatLiteral(expected) + "}"}, action)
 }

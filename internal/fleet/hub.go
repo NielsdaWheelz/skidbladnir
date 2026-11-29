@@ -260,12 +260,19 @@ func (s *Service) report(member Member, report SelfReport) (Status, error) {
 func (s *Service) recover() (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Recovery on the existing hub has continuous parent-edit history. Keep
+	// its outstanding grant even though the new roster starts with one host.
+	// A former member cannot vouch for the old hub's journal.
+	journal, historyErr := s.readParentJournal()
 	previous := s.draft()
 	c := *previous.Fleet.State.Settings
 	c.DefaultMachine = previous.Name
 	next, err := s.newFleet(document{Machine: previous.Machine, Name: previous.Name, LocalBearer: previous.LocalBearer, Applied: previous.Applied}, c)
 	if err != nil {
 		return Status{}, err
+	}
+	if historyErr == nil {
+		next.Authority.ParentSlot = &journal.Slot
 	}
 	if err := s.commit(next); err != nil {
 		return Status{}, err

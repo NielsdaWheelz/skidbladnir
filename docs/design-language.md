@@ -561,7 +561,11 @@ the cursor's lip in column 1 is gold `▌` while the browser has the keys and
 quiet `▏` while the session has them. every fold line carries gold `▌`.
 root names and fold text begin in column 5. immediately before its name,
 a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
-reserve that cell. one rule separates the body from the usage band, while
+reserve that cell. children indent two cells per level. space and the arrow
+reveal children inline. the caption names an exceptional host or group and
+known direct children hidden by the current view. the parent editor reviews
+the chosen name and host, or `top-level`, with enough lines to distinguish
+choices in the rail. one rule separates the body from the usage band, while
 shown, and the controls. hints use ink and quiet.
 the search box puts `/` in column 2 and its words in column 5: gold `/` and
 bold words while the box has the keys, quiet `/` and plain words in the list.
@@ -595,7 +599,7 @@ width. Fit within
 lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
-The caption and facts can repeat `work continues` for the cursor row, and the
+The caption can repeat `work continues` for the cursor row, and the
 Fable column keeps Fable's number. The signs are text glyphs.
 The browser has no boxes, fret, runes or icons. Its one motion is the usage
 band's reveal, a gold chomper that crosses each weekly gauge's spent part once
