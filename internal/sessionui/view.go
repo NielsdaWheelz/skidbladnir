@@ -44,6 +44,7 @@ type pointerTarget struct {
 
 type pointerHit struct {
 	target  pointerTarget
+	first   int // the index in its line of the span that carries the control
 	preview *branchDialog
 }
 
@@ -151,12 +152,12 @@ func (p paintedBrowser) at(x, y int) pointerHit {
 		return pointerHit{}
 	}
 	left := 0
-	for _, part := range p.lines[y] {
+	for index, part := range p.lines[y] {
 		if part.preview != nil && x >= left && x < p.rowWidth {
 			return pointerHit{preview: part.preview}
 		}
 		if c := part.pointer; c != nil && x >= left && x < left+c.cells {
-			return pointerHit{target: c.target}
+			return pointerHit{target: c.target, first: index}
 		}
 		left += ansi.StringWidth(part.text)
 	}
@@ -205,6 +206,15 @@ func (m *model) paint() paintedBrowser {
 
 func (m *model) View() tea.View {
 	painted := m.paint()
+	// A listing that moved under a still pointer underlines nothing. The ink role
+	// has no pigment, so no underline colour is written: Mosh misreads one.
+	if hit := painted.at(m.touch.x, m.touch.y); hit.target.kind != 0 && hit.target == m.touch.hovered {
+		l := painted.lines[m.touch.y]
+		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
+			l[index].under = ansi.UnderlineSingle
+			cells -= ansi.StringWidth(l[index].text)
+		}
+	}
 	lines := make([]string, len(painted.lines))
 	for y, l := range painted.lines {
 		lines[y] = m.renderLine(l)
@@ -216,7 +226,7 @@ func (m *model) View() tea.View {
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.ReportFocus = true
-	view.MouseMode = tea.MouseModeCellMotion
+	view.MouseMode = tea.MouseModeAllMotion
 	// Bubble Tea calls the last flushed view's handler before Update.
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
 		mouse := msg.Mouse()
@@ -296,21 +306,16 @@ func (m *model) header(room int) line {
 		tabs[0].sign.background = m.ground.raise
 	}
 	views := line{left, tabs[0].sign, right}
-	needs := pointerTarget{kind: pointerChoose, view: tabs[0].view}
-	if current == 0 {
-		views.mark(needs)
-	} else if tabs[0].sign.text != " " {
-		views[1:2].mark(needs)
+	if current != 0 && tabs[0].sign.text != " " {
+		views[1:2].mark(pointerTarget{kind: pointerChoose, view: tabs[0].view})
 	}
 	label := tabs[current].fixed + tabs[current].label
 	if keep := room - views.width() - 2; current != 0 && keep >= 3 {
-		active := line{
+		views = append(views, line{
 			{text: "‹", role: goldRole, background: m.ground.raise},
 			{text: ansi.Truncate(label, keep, "…"), bold: true, background: m.ground.raise},
 			{text: "›", role: goldRole, background: m.ground.raise},
-		}
-		active.mark(pointerTarget{kind: pointerChoose, view: tabs[current].view})
-		views = append(views, active...)
+		}...)
 	}
 	return views
 }
@@ -407,11 +412,9 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 			result = append(result, t.sign)
 		}
 		result = append(result, right)
-		choice := pointerTarget{kind: pointerChoose, view: t.view}
-		if index == current {
-			result[start:].mark(choice)
-		} else if text != "" || strings.TrimSpace(t.sign.text) != "" {
-			result[start+1 : len(result)-1].mark(choice)
+		// A click on the current view's tab would change nothing: it is no control.
+		if index != current && (text != "" || strings.TrimSpace(t.sign.text) != "") {
+			result[start+1 : len(result)-1].mark(pointerTarget{kind: pointerChoose, view: t.view})
 		}
 	}
 	if last < len(tabs)-1 {

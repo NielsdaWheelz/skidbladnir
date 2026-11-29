@@ -2,9 +2,16 @@ package sessionui
 
 import tea "charm.land/bubbletea/v2"
 
+// touch is the control pressed or hovered on the painted frame.
+type touch struct {
+	pressed, hovered pointerTarget
+	x, y             int  // the hovered cell
+	rested           bool // a tick has passed since the motion
+}
+
 func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
-	pressed := m.pressedPointer
-	m.pressedPointer = pointerTarget{}
+	pressed := m.touch.pressed
+	m.touch = touch{}
 	mouse := message.Mouse()
 	if mouse.Mod != 0 || m.busy || m.fold.loss != "" {
 		return nil
@@ -31,7 +38,19 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		return nil
 	}
-	if mouse.Button != tea.MouseLeft || (m.fold.kind != foldNone && m.fold.kind != foldOpen) {
+	if m.fold.kind != foldNone && m.fold.kind != foldOpen {
+		return nil
+	}
+	if _, motion := message.(tea.MouseMotionMsg); motion {
+		// An unfocused terminal can spend the next click on taking focus.
+		if mouse.Button == tea.MouseNone && m.rail.state.Focused {
+			// An identical picture can keep the old renderer callback, whose hit map
+			// can name a replaced control.
+			m.touch = touch{hovered: m.currentPointer(mouse.X, mouse.Y).target, x: mouse.X, y: mouse.Y}
+		}
+		return nil
+	}
+	if mouse.Button != tea.MouseLeft {
 		return nil
 	}
 	target := painted.target
@@ -48,7 +67,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		return tea.ClearScreen
 	}
 	if !release {
-		m.pressedPointer = target
+		m.touch.pressed = target
 		return nil
 	}
 	switch target.kind {

@@ -53,7 +53,8 @@ sees; type, paste and dictate through Gboard; select and copy terminal text on t
 phone; detach without stopping anything; keep the browser's list beside an
 attached terminal and act on any session from it; find a session in the desktop
 browser by typing; navigate the desktop browser with two-axis scrolling and
-clicks on session names, disclosures and views; interrupt or close an exact,
+clicks on session names, disclosures and views, each underlined beneath the
+pointer; interrupt or close an exact,
 confirmed session or a confirmed whole branch; read, write and wait on terminals
 from the CLI; exchange addressed
 peer messages; submit a profile-backed
@@ -1346,12 +1347,13 @@ state and `fleet.json`. the browser presents facts from those observations.
     and measured in display cells before styling. Styled fragments never pass back
     through sanitization, which maps ESC to a space. Colour never carries meaning
     alone. `NO_COLOR` keeps the signs and words and strips every style, including
-    the work line and the Fable underline.
+    the work line, the Fable underline and the pointer's underline.
 12. A visit starts on `enter`, a session name click or a creation and keeps its
     reference for life.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
-    compositor before each input and each write's result. Its keys are the
+    compositor before each write's result and each input but pointer motion,
+    which acts on nothing. Its keys are the
     table's, so beyond a return's read it sends only what the table would send.
     Before exiting, terminalclient joins both readers and restores the TTY,
     resetting remote presentation modes and restoring cooked mode.
@@ -1370,15 +1372,33 @@ state and `fleet.json`. the browser presents facts from those observations.
   shown lifetime returns its keys. A disclosure selects its parent and toggles
   children alone. It preserves that parent's open facts. Switching away closes
   prior facts. Each complete click on the same disclosure toggles once even
-  before the arrow repaints. Tabs and group headings select the exact view and
-  keep a surviving selection or pick the first row. Tab delimiters count. Blank
-  cells, metadata, status signs and overflow counts are inert.
+  before the arrow repaints. Another view's tab and a group heading select the
+  exact view and keep a surviving selection or pick the first row. The current
+  view's tab, blank cells outside a control, metadata, status signs and
+  overflow counts are inert.
 - The painted frame owns pane-cell hit areas, including clipping and overlays.
   A release cannot redirect a press to a replacement. Drag, resize or focus
   loss cancels a press. An open sheet owns input. A close-branch preview permits
   vertical wheel over its list. Pending or disabled actions cannot dispatch.
+- Pointer motion with no button and no modifier underlines the control a
+  primary click on its cell would act on: a session name, a disclosure, another
+  view's tab or a group heading. One control is underlined at most, and only
+  while the terminal has focus, no write or key handoff is in flight and no
+  fold but the facts is open. The underline is single, in each cell's own text
+  colour, and is drawn only while the frame paints that control on that cell.
+  A name whose terminal target changed is another control. Hover ends on
+  motion to an inert cell or with a button or modifier held, on a press,
+  release or wheel step while the browser has the keys, on a key or paste, a
+  resize, a key handoff, the pane losing focus, the terminal's focus changing,
+  and the second tick after the motion. Hover needs no keys. It moves no
+  cursor, changes no caption, hint, fold or band, sends nothing to a host and
+  runs no tmux command.
 - Wheel never transfers focus and browser gestures deliver no stage input.
-  A subscribed stage receives its own mouse events. Native terminal text
+  A subscribed stage receives its own mouse events. The browser's pane takes
+  mouse input with or without the keys. Without them it ignores the presses,
+  releases and wheel steps tmux leaves unbound, those of the middle and right
+  buttons and those with a modifier held. The stage takes none without the
+  keys. Native terminal text
   selection stays available through the terminal's mouse reporting override.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
@@ -1412,8 +1432,9 @@ state and `fleet.json`. the browser presents facts from those observations.
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
 - **Compositor**: `skid` requires tmux 3.8 and starts a private server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
-  server binds `ctrl-]`, Home, End and the mouse. It records whether the rail,
-  a window under 110 columns or the stage's exit ended the visit. Stage exit 3
+  server binds `ctrl-]`, Home, End, the primary button and the plain wheel. It
+  records whether the terminal has focus and whether the rail, a window under
+  110 columns or the stage's exit ended the visit. Stage exit 3
   means a `ReconnectRequired` after `Hello`: the host ended the connection.
 
 ### CLI
@@ -1887,6 +1908,17 @@ for the palette.
   read, unless highlighted. Opening a session ends the search. The words are
   not kept across runs. A box hidden by a resize keeps the keys, as any fold
   does. Search and the draft's parent field match by different rules.
+- A fast move off a control into the stage or out of the window leaves its
+  underline until the second tick, up to 10 s. A pointer at rest loses its
+  underline 5 to 10 s after its last move and regains it on the next. skid asks
+  the terminal for every motion while it runs. With the stage holding the keys,
+  each middle, right or modified press, release or wheel step over the rail
+  costs one tmux read before it is dropped. A lost focus-in report leaves hover
+  off, and a lost focus-out report leaves it on, until the next. A terminal
+  that reports no focus is never gated, and a skid started in an unfocused
+  window hovers until the first report. A short name is a small target. With
+  an empty queue the needs-input tab's underline runs two blank cells past its
+  words.
 - The rail has the table's keys and no guard of its own. A click or `ctrl-]`
   to the stage discards a half-typed draft or rename. At 28 columns a draft
   value has 12 cells, the hint line holds two entries, `u` is refused and the
@@ -2016,6 +2048,14 @@ for the palette.
   A deliberate attach switches the stage, so cursor movement resizes no session.
   The lip and dim show which side has keys. Under 110 columns `ctrl-]` ends the
   visit before the layout moves, since unzooming a live stage changes its size.
+- The pointer underlines and never moves the cursor. Whatever hover sets can
+  outlive the pointer, which no terminal reports leaving: an underline left
+  behind is paint, and a cursor left behind is what `enter` and `x` act on. An
+  underline needs no second raised tone and survives the plain path. It carries
+  no colour of its own because Mosh misreads an underline colour. Focus gates
+  it because a terminal can spend the click that focuses it. tmux 3.8 cannot
+  bind bare motion without taking every unbound key, so nothing reports the
+  pointer crossing into the stage.
 - folds preserve the table and put an answer or question beside its subject.
 - one fixed cell for status leaves room for trailing columns. the glyph shapes
   survive `NO_COLOR`. a failed host's rows read `—` so a glance cannot mistake

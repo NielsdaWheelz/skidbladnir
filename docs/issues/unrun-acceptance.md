@@ -74,6 +74,14 @@ Desktop:
   folds and key map, the form's `—` and gold marks, the search box and the
   two-entry hint line in dark and light themes. Press `ctrl-d` with a fold
   open and check the widened table for stale cells.
+- Hover in Ghostty, over Mosh and in Apple Terminal (`NOT_RUN`). Move the
+  pointer over names, arrows, tabs and headings in the table and the rail with
+  each side holding the keys, in dark and light themes. Check the underline's
+  weight beside the work line and the Fable underline, that it goes when the
+  window loses focus and returns on the first motion after focus, and how long
+  it outlives a pointer that left. Check that the click that focuses the
+  window acts or is spent, never half-acts. Checked only with injected mouse
+  and focus reports on a private tmux server.
 - Pending ready (`NOT_RUN`). Enter a row whose ready is pending. Verify that
   its first output acknowledges it on every device and the sign follows.
 - v0.11.0: pending ready restored after a failed host recovers (terminal-observation-stale-live).
