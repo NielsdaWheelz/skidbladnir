@@ -3,6 +3,8 @@ package dev.niels.skidbladnir
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -101,9 +103,12 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                 work.report { work.relay(action.id, resume = false) }
             }
             work.report { work.inspect(opening.source) }
-            if (opening.capture != null && opening.action != null) work.report {
-                val capture = opening.capture
+            if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
                 work.readPage("phoneScreen")
+                val capture = requireNotNull(work.capture)
+                while (work.continuation != null && work.pages.last().blocks.last().let { it.startByte + it.visibleText.encodeToByteArray().size < capture.endByte }) {
+                    work.readPage("phoneScreen", cursor = work.continuation, append = true)
+                }
                 val pages = work.pages
                 val ranges = pages.flatMap { page ->
                     page.blocks.mapNotNull { block ->
@@ -117,6 +122,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                     throw ReviewCallFailure(413, "selection exceeds this page")
                 }
                 work.choose(opening.action, ranges)
+                opening.captureConsumed = true
             } else if (opening.source != null && work.book.editingMark == null) work.report { work.readPage("terminal") }
         } finally { work.busy = false }
     }
@@ -133,7 +139,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
             val turn = work.asideResponse?.takeIf { it.word("actionId") == a.action }
             if (turn?.get("acknowledged")?.jsonPrimitive?.booleanOrNull == true && work.answerAction == a.action ||
                 turn?.objectAt("receipt")?.word("state") in setOf("unknown", "refused") ||
-                turn?.objectAt("launchReceipt")?.word("state") in setOf("unknown", "refused")) break
+                turn?.objectAt("launchReceipt")?.word("state") in setOf("unknown", "refused") && turn?.get("admissionPending")?.jsonPrimitive?.booleanOrNull != true) break
             delay(1500)
         }
     }
@@ -224,6 +230,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
 internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     "${target.session.tmuxName} on ${machines.find { it.machine.handle == target.machineHandle }?.machine?.label?.text ?: target.machineHandle.encoded}"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ReviewReader(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
     PickSession("Source", w.source, machines, live, !w.busy) { next ->
         act { w.source = next; w.pages = emptyList(); w.files = emptyList(); w.snapshot = null; w.readPage("terminal") }
@@ -245,6 +252,17 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     if (selected != null) {
         CaptureWindow(w, false)
         w.activeMark?.let { m ->
+            if (w.returnToDraft) {
+                val current = w.marks.find { it.id == m.id && it.revision > m.revision }
+                val at = w.chipOffset
+                if (current != null && at != null) TextButton(onClick = {
+                    w.editLocal {
+                        val draft = w.book.draft
+                        w.save(w.book.copy(draft = draft.replaceChip(at, current)))
+                        w.view = ReviewView.Draft; w.returnToDraft = false
+                    }
+                }) { Text("Replace with revision ${current.revision}") }
+            }
             ReviewBar {
                 TextButton(onClick = { w.note = m.note; w.view = ReviewView.Note }) { Text("Note [${m.number}]") }
                 TextButton(onClick = { w.view = ReviewView.Ask }) { Text("Ask") }
@@ -270,7 +288,15 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     if (w.pages.firstOrNull()?.clippedBefore == true) Text("earlier output omitted", color = Muted)
     BasicTextField(TextFieldValue(text, w.readingRange), { w.readingRange = it.selection }, readOnly = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = NidavellirType.Data, color = Bone),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        modifier = Modifier.fillMaxWidth().appendTextContextMenuComponents {
+            if (!w.readingRange.collapsed && !w.busy) for (action in PassageAction.entries) {
+                item(key = action, label = action.name) {
+                    val parts = w.selectedRanges()
+                    close()
+                    act { w.choose(action, parts) }
+                }
+            }
+        }.padding(vertical = 8.dp))
     if (w.pages.lastOrNull()?.clippedAfter == true) Text("later output omitted", color = Muted)
     ReviewBar {
         PassageAction.entries.forEach { action ->

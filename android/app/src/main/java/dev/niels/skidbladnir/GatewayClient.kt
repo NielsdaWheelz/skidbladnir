@@ -233,6 +233,7 @@ internal object GatewayClient {
         callTimeoutMillis: Long? = null,
         query: Map<String, String> = emptyMap(),
         client: OkHttpClient = http,
+        maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.toRequestBody(jsonMediaType)).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
@@ -246,8 +247,9 @@ internal object GatewayClient {
                 val result: GatewayResult<Value> = try {
                     response.use {
                         // One byte past the bound tells an exact-limit body from a larger one without buffering it.
-                        val bytes = it.body?.byteStream()?.readNBytes(MAXIMUM_HTTP_BODY_BYTES + 1) ?: ByteArray(0)
-                        if (bytes.size > MAXIMUM_HTTP_BODY_BYTES) return@use GatewayResult.Failure(GatewayFailure.Transport)
+                        val limit = if (it.isSuccessful) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES
+                        val bytes = it.body?.byteStream()?.readNBytes(limit + 1) ?: ByteArray(0)
+                        if (bytes.size > limit) return@use GatewayResult.Failure(GatewayFailure.Transport)
                         val text = bytes.decodeToString(throwOnInvalidSequence = true)
                         if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
                         else GatewayResult.Failure(decodeGatewayHttpFailure(it.code, text))

@@ -1,6 +1,7 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,7 +11,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 
 internal data class ReviewOpening(val home: SessionLifetime, val source: SessionTarget?,
-    val action: PassageAction? = null, val capture: ScreenCapture? = null)
+    val action: PassageAction? = null, val capture: ScreenCapture? = null) {
+    var captureConsumed = false
+}
 
 internal enum class ReviewView { Reading, Note, Fold, Draft, Ask }
 
@@ -19,6 +22,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     val base = listOf("reviews", home.reviewHandle)
     private val file = ReviewDraftFile(context, home)
     var book by mutableStateOf(ReviewNotebook(home))
+        private set
+    var capture = opening.capture
         private set
     var readable by mutableStateOf(false)
         private set
@@ -43,6 +48,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var controls by mutableStateOf<ReviewControls?>(null)
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
+    var chipOffset: Int? = null
     var returnToDraft by mutableStateOf(false)
     var asideResponse by mutableStateOf<JsonObject?>(null)
     var answerAction: String? = null
@@ -79,7 +85,20 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             file?.let { put("file", it); put("worktree", checkoutFolder) }
             cursor?.let { put("cursor", it) }
             if (append && cursor == null) pages.lastOrNull()?.let { put("appendTo", it.id) }
-            if (kind == "phoneScreen") put("screenText", checkNotNull(opening.capture).window)
+            if (kind == "phoneScreen") {
+                var released = requireNotNull(capture)
+                if (released.endByte - released.startByte > 32768) throw ReviewCallFailure(413, "selection exceeds 32 kib")
+                val full = JsonPrimitive(released.window).toString()
+                if (full.encodeToByteArray().size > 63000) {
+                    val exact = released.selected
+                    released = ScreenCapture(listOf(exact), released.firstRow, 0, exact.encodeToByteArray().size,
+                        released.clippedBefore || released.startByte != 0, released.clippedAfter || released.endByte != released.window.encodeToByteArray().size)
+                    capture = released
+                }
+                put("screenText", released.window)
+                put("clippedBefore", released.clippedBefore)
+                put("clippedAfter", released.clippedAfter)
+            }
         })
         continuation = page.nextCursor
         val index = pages.indexOfFirst { it.id == page.id }
@@ -113,17 +132,13 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         if (files.isEmpty()) message = "no changed files"
     }
 
-    val text get() = pages.flatMap { it.blocks }.joinToString("\n") { it.visibleText }
+    private val reading by derivedStateOf { ReviewReading(pages) }
+    val text get() = reading.text
+    fun selectedRanges() = reading.ranges(readingRange.start, readingRange.end)
 
     suspend fun choose(action: PassageAction, ranges: List<ReviewRange>? = null) {
         val owner = source ?: return
-        val parts = ranges ?: buildList {
-            var offset = 0
-            for (page in pages) {
-                addAll(reviewSelection(page, readingRange.start - offset, readingRange.end - offset))
-                offset += page.blocks.sumOf { it.visibleText.length + 1 }
-            }
-        }
+        val parts = ranges ?: selectedRanges()
         if (parts.isEmpty()) throw ReviewCallFailure(null, "select words on the frozen page")
         val kept = api.read<ReviewSnapshot>(owner.machineHandle, "POST", listOf("review-pages", parts.first().pageId, "excerpt"),
             buildJsonObject { put("parts", productJson.encodeToJsonElement(parts)) })
@@ -153,7 +168,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }
             ?: PassageMark(version.id, rows.find { it.id == version.id }?.number ?: 0, version.revision, snap, "")
         val local = LocalAside(ref.asideId, ref.actionId, kept, buildJsonObject { put("question", turn.getValue("question")) },
-            MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content))
+            MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content), homeReserved = true)
         save(book.copy(aside = local))
         open(kept)
         asideResponse = turn
@@ -171,7 +186,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
                 put("kind", "aside"); put("asideId", aside.id); put("exchangeId", aside.action)
             }, answer)))
         val span = if (selection.collapsed) TextRange(0, answer.length) else selection
-        val part = reviewSelection(page, span.start, span.end).single()
+        val part = ReviewReading(listOf(page)).ranges(span.start, span.end).single()
         if (part.endByte - part.startByte > 32768) throw ReviewCallFailure(413, "select up to 32 kib of the answer")
         val window = answer.encodeToByteArray().decodeToString(part.startByte, part.endByte, true)
         snapshot = ReviewSnapshot(session, tabLabel = page.tabLabel, parts = listOf(KeptPart(page.id, aside.action, part.startByte,
@@ -189,20 +204,27 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val selected = snapshot ?: throw ReviewCallFailure(null, "select a passage")
         if (old != null && old.note == note) return old
         val path = base + listOf("marks", markId)
+        val submittedNote = note
+        fun edit(snap: ReviewSnapshot) = buildJsonObject {
+            put("session", productJson.encodeToJsonElement(home)); put("expectedRevision", old?.revision ?: 0)
+            if (old == null) put("snapshot", productJson.encodeToJsonElement(snap))
+            put("note", submittedNote)
+        }
+        val full = edit(selected)
+        val request = if (old == null && full.toString().encodeToByteArray().size + 1 > 64 * 1024)
+            edit(selected.selectionOnly()) else full
         val saved = try {
-            api.read<PassageMark>(home.machine, "PUT", path, buildJsonObject {
-                put("session", productJson.encodeToJsonElement(home)); put("expectedRevision", old?.revision ?: 0)
-                if (old == null) put("snapshot", productJson.encodeToJsonElement(selected))
-                put("note", note)
-            })
+            api.read<PassageMark>(home.machine, "PUT", path, request)
         } catch (error: ReviewCallFailure) {
             if (error.status == 409) conflict = api.read(home.machine, "GET", path)
             throw error
         }
+        val newerNote = note.takeIf { it != submittedNote }
         open(saved)
+        if (newerNote != null) note = newerNote
         marks = (marks.filter { it.id != saved.id } + saved).sortedBy { it.number }
         rows = (rows.filter { it.id != saved.id } + MarkRow(saved.id, saved.number, saved.revision, "pending")).sortedBy { it.number }
-        save(book.copy(editingMark = null, editingNote = null))
+        save(book.copy(editingMark = saved.takeIf { newerNote != null }, editingNote = newerNote))
         return saved
     }
 
@@ -251,6 +273,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val draft = book.draft
         if (selected == null && book.deliveries.any { it.draftRevision == draft.revision && it.receipt?.state != "refused" &&
                 it.receipt?.state != "inserted" }) throw ReviewCallFailure(null, "inspect the earlier action for this draft revision")
+        val literal = selected?.joinToString("\n\n") { it.renderText() } ?:
+            draft.segments.joinToString("") { it.text ?: requireNotNull(it.reference).renderText() }
+        checkReviewPayload(literal)
         val body = buildJsonObject {
             put("session", productJson.encodeToJsonElement(home)); put("target", bound.target); put("mode", mode)
             if (mode != "insert") bound.currentRoot?.let { put("observedRoot", it) }
@@ -261,7 +286,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             })
         }
         val action = PhoneDelivery(reviewId(), body, reviewDigest(body.toString()), dest.machineHandle, dest.session.tmuxName,
-            draft.revision.takeIf { selected == null })
+            draft.revision.takeIf { selected == null }, payloadDigest = reviewDigest(literal))
         if (body.toString().encodeToByteArray().size > 64 * 1024) throw ReviewCallFailure(413, "draft exceeds 64 kib")
         save(book.copy(deliveries = book.deliveries + action))
         relay(action.id, resume = true)
@@ -271,24 +296,28 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val local = book.deliveries.find { it.id == id }
         val path = base + listOf("deliveries", id)
         val frozen = try { api.read<ReviewDelivery>(home.machine, "GET", path) } catch (e: ReviewCallFailure) {
-            if (!e.missing || (!resume && !discard) || local == null) throw e
+            if (!e.missing || (!resume && !discard) || local == null || local.inputDigest != null || local.receipt != null) throw e
             if (reviewDigest(local.request.toString()) != local.requestDigest) throw IOException("frozen draft changed")
-            api.read(home.machine, "PUT", path, local.request)
+            api.reserve(home.machine, path, local.request) {
+                save(book.copy(deliveries = book.deliveries.filterNot { it.id == id }))
+            }
+        }
+        if (local != null && local.inputDigest != frozen.digest) {
+            require(local.inputDigest == null) { "reservation digest changed" }
+            save(book.copy(deliveries = book.deliveries.map { if (it.id == id) it.copy(inputDigest = frozen.digest) else it }))
         }
         val target = frozen.input.getValue("target").jsonObject.getValue("session").jsonObject
         val machine = MachineHandle(target.getValue("machine").jsonPrimitive.content)
-        val remote = listOf("review-input", id)
-        var receipt = frozen.receipt
-        if (receipt == null || receipt.state in setOf("claimed", "queued")) {
-            receipt = if (discard) api.read<ReviewReceipt>(machine, "PUT", remote + "discard", frozen.input)
-            else try { api.read<ReviewReceipt>(machine, "GET", remote) } catch (e: ReviewCallFailure) {
-                if (!e.missing) throw e
-                if (!resume) throw ReviewCallFailure(404, "destination has no record · resume this action")
-                api.read(machine, "PUT", remote, frozen.input)
+        val known = frozen.receipt ?: local?.receipt
+        val witnessed = known?.let { productJson.encodeToJsonElement(it).jsonObject }
+        val observed = api.reconcileInput(machine, id, frozen.input, witnessed, resume, discard) {
+            if (local != null && local.payloadDigest != reviewDigest(frozen.input.getValue("payload").jsonPrimitive.content)) {
+                throw ReviewCallFailure(null, "frozen payload differs from the private send · discard this action")
             }
-            receipt = api.read(home.machine, "PUT", base + listOf("receipts", id), productJson.encodeToJsonElement(receipt).jsonObject)
         }
-        val result = requireNotNull(receipt)
+            ?: throw ReviewCallFailure(404, "destination has no record · resume this action")
+        val result = if (frozen.receipt != null && observed == witnessed) frozen.receipt
+        else api.read<ReviewReceipt>(home.machine, "PUT", base + listOf("receipts", id), observed)
         if (local != null) {
             var draft = book.draft
             if (result.state in setOf("accepted", "steered") && local.draftRevision == draft.revision && !local.discarded) {

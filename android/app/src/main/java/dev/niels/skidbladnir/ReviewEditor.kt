@@ -142,9 +142,10 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                     if (offset >= measured.layoutInput.text.length || !measured.getBoundingBox(offset).contains(down.position)) return@awaitEachGesture
                     val mapped = display.filter(AnnotatedString(field.text)).offsetMapping.transformedToOriginal(offset)
                     val mark = display.marks[mapped] ?: return@awaitEachGesture
+                    down.consume()
                     val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
                     up.consume()
-                    w.open(mark); w.returnToDraft = true; w.view = ReviewView.Reading
+                    w.open(mark); w.chipOffset = mapped; w.returnToDraft = true; w.view = ReviewView.Reading
                 }
             }, { layout = it })
         TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
@@ -162,6 +163,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
 }
 
 @Composable internal fun ReviewFold(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
+    var delete by remember { mutableStateOf<PassageMark?>(null) }
     val pending = w.marks.filter { mark -> w.rows.any { it.id == mark.id && it.revision == mark.revision && it.state == "pending" } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (w.marks.isEmpty()) Text("no kept passages", color = Muted)
@@ -175,6 +177,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                     TextButton(onClick = { w.open(m); w.view = ReviewView.Reading }) { Text("Open capture") }
                     TextButton(onClick = { w.open(m); w.view = ReviewView.Note }) { Text("Note") }
                     TextButton(onClick = { w.open(m); w.view = ReviewView.Ask }) { Text("Ask") }
+                    TextButton(onClick = { delete = m }) { Text("Delete") }
                     if (state == "pending" && "direct" in w.controls?.availableModes.orEmpty())
                         TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)); w.refreshCollection() } }) { Text("Send just this") }
                 }
@@ -192,6 +195,17 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
         }
         ReceiptControls(w, act)
     }
+    delete?.let { kept -> AlertDialog(onDismissRequest = { delete = null },
+        title = { Text("Delete passage [${kept.number}]?") },
+        confirmButton = { TextButton(onClick = {
+            delete = null
+            act {
+                w.api.request(w.home.machine, "DELETE", w.base + listOf("marks", kept.id),
+                    buildJsonObject { put("expectedRevision", kept.revision) })
+                w.refreshCollection()
+            }
+        }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { delete = null }) { Text("Back") } }) }
 }
 
 @Composable private fun ReceiptControls(w: PassageReview, act: ReviewAction) {

@@ -75,6 +75,12 @@ import kotlinx.serialization.json.JsonObject
         return replace(start, oldEnd, listOf(DraftSegment(text = value.text.substring(start, newEnd))), value.selection)
     }
 
+    fun replaceChip(at: Int, mark: PassageMark): ReviewDraft {
+        val original = slice(at, at + 1).singleOrNull()?.reference
+        require(original?.id == mark.id)
+        return replace(at, at + 1, listOf(DraftSegment(reference = mark)), selection)
+    }
+
     fun insert(marks: List<PassageMark>): ReviewDraft {
         val at = selection.min + marks.size
         return replace(selection.min, selection.max, marks.map { DraftSegment(reference = it) }, TextRange(at))
@@ -83,10 +89,12 @@ import kotlinx.serialization.json.JsonObject
 
 @Serializable internal data class PhoneDelivery(val id: String, val request: JsonObject,
     val requestDigest: String, val destination: MachineHandle, val name: String,
-    val draftRevision: Long? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false)
+    val draftRevision: Long? = null, val inputDigest: String? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false,
+    val payloadDigest: String? = null)
 
 @Serializable internal data class LocalAside(val id: String, val action: String, val mark: PassageMark,
-    val request: JsonObject, val execution: MachineHandle, val previous: String? = null, val questionRevision: Long? = null)
+    val request: JsonObject, val execution: MachineHandle, val previous: String? = null, val questionRevision: Long? = null,
+    val homeReserved: Boolean = false, val payloadDigest: String? = null)
 
 @Serializable internal data class ReviewNotebook(val session: SessionLifetime, val draft: ReviewDraft = ReviewDraft(),
     val deliveries: List<PhoneDelivery> = emptyList(), val aside: LocalAside? = null,

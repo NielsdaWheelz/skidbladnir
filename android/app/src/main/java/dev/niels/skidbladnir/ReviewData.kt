@@ -36,8 +36,14 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
     val clippedBefore: Boolean = false, val clippedAfter: Boolean = false) {
     val selected get() = windowText.encodeToByteArray().decodeToString(startByte - windowStart, endByte - windowStart, true)
 }
+@Serializable internal data class ReviewHistoryContext(val profile: String, val account: String, val cwd: String)
 @Serializable internal data class ReviewSnapshot(val session: SessionLifetime, val workspaceLabel: String? = null,
-    val tabLabel: String, val parts: List<KeptPart>) {
+    val tabLabel: String, val parts: List<KeptPart>, val history: ReviewHistoryContext? = null) {
+    fun selectionOnly() = copy(parts = parts.map { p ->
+        val offset = p.startByte - p.windowStart
+        p.copy(windowStart = p.startByte, windowText = p.selected, clippedBefore = p.clippedBefore || offset > 0,
+            clippedAfter = p.clippedAfter || p.endByte - p.windowStart < p.windowText.encodeToByteArray().size)
+    })
     val text get() = parts.joinToString("\n") { it.selected }
 }
 @Serializable internal data class PassageMark(val id: String, val number: Int, val revision: Int,
@@ -81,14 +87,14 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         productJson.decodeFromString<T>(request(machine, method, path, body, query))
 
     suspend fun request(machine: MachineHandle, method: String, path: List<String>, body: JsonObject? = null,
-        query: Map<String, String> = emptyMap()): String {
+        query: Map<String, String> = emptyMap(), expectedStatus: Int? = null): String {
         val paired = credential(machine)?.takeIf { it.machine.origin != null }
             ?: throw ReviewCallFailure(null, "machine unavailable")
         val encoded = body?.toString()
         if (encoded != null && encoded.encodeToByteArray().size > 64 * 1024) {
-            throw ReviewCallFailure(413, "selection or draft exceeds 64 kib")
+            throw ReviewCallFailure(413, "selection or draft exceeds 64 kib", "RequestTooLarge")
         }
-        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, null, { it }, query = query, client = GatewayClient.reviewHttp)) {
+        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, expectedStatus, { it }, query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = 1024 * 1024)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
                 gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
@@ -96,21 +102,94 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
     }
 }
 
-internal fun reviewSelection(page: ReviewPage, start: Int, end: Int): List<ReviewRange> {
-    val result = mutableListOf<ReviewRange>()
-    var cursor = 0
-    for (block in page.blocks) {
-        val words = block.visibleText
-        val first = (minOf(start, end) - cursor).coerceIn(0, words.length)
-        val last = (maxOf(start, end) - cursor).coerceIn(0, words.length)
-        if (first < last) {
-            val graphemes = BreakIterator.getCharacterInstance().apply { setText(words) }
-            val from = if (graphemes.isBoundary(first)) first else graphemes.preceding(first)
-            val to = if (graphemes.isBoundary(last)) last else graphemes.following(last)
-            result += ReviewRange(page.id, block.id, block.startByte + words.substring(0, from).encodeToByteArray().size,
-                block.startByte + words.substring(0, to).encodeToByteArray().size)
+// A prior receipt witnesses destination custody, even when its store later loses the action.
+// Only an explicit submission without that witness may spend an authenticated missing response.
+internal suspend fun ReviewGateway.reconcileInput(machine: MachineHandle, id: String, input: JsonObject,
+    witnessed: JsonObject?, submit: Boolean, discard: Boolean = false, beforeSubmit: () -> Unit = {}): JsonObject? {
+    val path = listOf("review-input", id)
+    if (witnessed != null && witnessed.word("state") !in setOf("claimed", "queued")) return witnessed
+    if (discard && witnessed == null) return read(machine, "PUT", path + "discard", input)
+    return try { read<JsonObject>(machine, "GET", path) } catch (e: ReviewCallFailure) {
+        if (!e.missing) throw e
+        if (witnessed != null || !submit) witnessed else {
+            beforeSubmit()
+            read(machine, "PUT", path, input)
         }
-        cursor += words.length + 1
     }
-    return result
+}
+
+// Release private pending state only after a deterministic reservation rejection
+// and a fresh home read confirming the specified action still does not exist.
+internal suspend inline fun <reified T> ReviewGateway.reserve(machine: MachineHandle, path: List<String>,
+    request: JsonObject, onRejected: () -> Unit): T = try { read(machine, "PUT", path, request) }
+    catch (e: ReviewCallFailure) {
+        if (e.status to e.wireCode in setOf(400 to "InvalidRequest", 404 to "ReviewNotFound",
+                409 to "ReviewStale", 413 to "RequestTooLarge")) {
+            try { read<JsonObject>(machine, "GET", path) } catch (observed: ReviewCallFailure) {
+                if (observed.missing) onRejected()
+            }
+        }
+        throw e
+    }
+
+internal fun checkReviewPayload(text: String) {
+    if (text.encodeToByteArray().size > 32768) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")
+}
+
+// Mirror the home renderer for the local byte-limit preview. The home freezes the actual input.
+internal fun PassageMark.renderText(): String {
+    var line = 1
+    val labels = snapshot.parts.map { part ->
+        val s = part.source
+        fun field(key: String) = s.word(key).orEmpty()
+        val label = when (val kind = field("kind")) {
+            "phoneScreen" -> "screen text"
+            "terminal" -> "$kind ${field("paneId")} ${field("scope")}"
+            "item" -> listOf(kind, field("provider"), field("thread"), field("turn"), field("item"), field("itemKind")).joinToString(" ")
+            "diff" -> "$kind ${field("worktree")} ${field("baseOid").ifEmpty { "unborn" }} ${field("oldPath")} → ${field("newPath")} ${field("hunk")}"
+            "aside" -> "$kind ${field("asideId")} ${field("exchangeId")}"
+            else -> kind
+        }.trim()
+        if (snapshot.parts.size == 1) label else {
+            val first = line
+            line += part.selected.count { it == '\n' } + 1
+            "lines $first–${line - 1} $label"
+        }
+    }
+    val location = listOfNotNull(snapshot.session.machine.encoded, snapshot.workspaceLabel?.takeIf { it.isNotEmpty() },
+        snapshot.tabLabel, labels.joinToString(", ")).joinToString(" / ")
+    return location + "\n> " + snapshot.text.replace("\n", "\n> ") + if (note.isEmpty()) "" else "\nnote: $note"
+}
+
+private fun ReviewBlock.continues(previous: ReviewBlock?): Boolean {
+    if (previous == null || startByte <= 0 || startByte != previous.startByte + previous.visibleText.encodeToByteArray().size) return false
+    return source.word("kind") == "item" && previous.source.word("kind") == "item" &&
+        listOf("provider", "thread", "turn", "item", "itemKind").all { source[it] == previous.source[it] }
+}
+
+// Keep original page addresses while rendering contiguous windows of one provider item.
+internal class ReviewReading(pages: List<ReviewPage>) {
+    private data class Window(val page: String, val block: ReviewBlock, val offset: Int)
+    private val windows = mutableListOf<Window>()
+    val text = buildString {
+        var previous: ReviewBlock? = null
+        for (page in pages) for (block in page.blocks) {
+            if (previous != null && !block.continues(previous)) append('\n')
+            windows += Window(page.id, block, length)
+            append(block.visibleText)
+            previous = block
+        }
+    }
+
+    fun ranges(start: Int, end: Int): List<ReviewRange> = windows.mapNotNull { (page, block, offset) ->
+        val words = block.visibleText
+        val first = (minOf(start, end) - offset).coerceIn(0, words.length)
+        val last = (maxOf(start, end) - offset).coerceIn(0, words.length)
+        if (first == last) return@mapNotNull null
+        val graphemes = BreakIterator.getCharacterInstance().apply { setText(words) }
+        val from = if (graphemes.isBoundary(first)) first else graphemes.preceding(first)
+        val to = if (graphemes.isBoundary(last)) last else graphemes.following(last)
+        ReviewRange(page, block.id, block.startByte + words.substring(0, from).encodeToByteArray().size,
+            block.startByte + words.substring(0, to).encodeToByteArray().size)
+    }
 }

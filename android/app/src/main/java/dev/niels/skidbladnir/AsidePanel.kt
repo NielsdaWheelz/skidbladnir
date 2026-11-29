@@ -22,17 +22,19 @@ import kotlinx.serialization.json.*
     val child = live.find { it.machineHandle == a?.execution && it.session.tmuxId == childRef?.word("tmuxId") &&
         it.session.identityToken == childRef.word("identityToken") && it.session.activePaneId == childRef.word("paneId") }
     val scopeInfo = mark.snapshot.parts.map { it.source }
+    val history = mark.snapshot.history
     val through = scopeInfo.lastOrNull()?.takeIf {
+        history != null &&
         scopeInfo.all { s -> s.word("kind") == "item" && s.word("thread") == it.word("thread") && !s.word("cutoff").isNullOrEmpty() }
     }
     var historical by remember(mark.id) { mutableStateOf(through != null) }
-    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home }) }
+    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home } ?: live.singleOrNull()) }
     var machine by remember(mark.id, historical) { mutableStateOf(if (historical) mark.snapshot.session.machine else parent?.machineHandle ?: w.home.machine) }
     val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.inventory?.profiles.orEmpty().filter { it.managed }
     val origin = live.find { it.lifetime == mark.snapshot.session }
-    var profile by remember(machine, historical, mark.id) { mutableStateOf(origin?.session?.agent?.profile?.encoded.orEmpty()) }
+    var profile by remember(machine, historical, mark.id) { mutableStateOf(if (historical) history?.profile.orEmpty() else origin?.session?.agent?.profile?.encoded.orEmpty()) }
     var cwd by remember(machine, historical, mark.id) {
-        mutableStateOf((if (machine == origin?.machineHandle) origin.session.cwd else parent?.takeIf { it.machineHandle == machine }?.session?.cwd).orEmpty())
+        mutableStateOf((if (historical) history?.cwd else if (machine == origin?.machineHandle) origin.session.cwd else parent?.takeIf { it.machineHandle == machine }?.session?.cwd).orEmpty())
     }
     val receipt = turn?.objectAt("receipt")
     val disposition = receipt?.word("state")
@@ -58,16 +60,16 @@ import kotlinx.serialization.json.*
                     label = { Text(m.machine.label.text) }) }
             }
             PickSession("Supervisor", parent, machines, live, !w.busy) { parent = it }
-            ReviewBar {
+            if (!historical) ReviewBar {
                 choices.forEach { p -> FilterChip(selected = p.key.encoded == profile, onClick = { profile = p.key.encoded }, label = { Text(p.label) }) }
             }
-            OutlinedTextField(cwd, { cwd = it }, label = { Text("Working directory") }, singleLine = true)
+            if (!historical) OutlinedTextField(cwd, { cwd = it }, label = { Text("Working directory") }, singleLine = true)
         }
         val saved = turn?.objectAt("launch")?.objectAt("setup") ?: a?.request?.objectAt("setup")
         val selectedScope = saved?.word("scope") ?: if (historical) "through" else "excerpt"
         Text("${saved?.word("profile") ?: profile} · " + (if (selectedScope == "through") "through turn ${through?.word("turn")}" else "excerpt only") +
             " · can act in ${saved?.word("cwd") ?: cwd}", color = Bone)
-        if (selectedScope == "through") Text("includes the completed turn and any summarized history", color = Muted)
+        if (selectedScope == "through") Text("${history?.account.orEmpty()} · includes the completed turn and any summarized history", color = Muted)
         if (a != null) Text(turn?.word("question") ?: a.request.word("question").orEmpty(), color = Bone)
         if (a != null && w.answer.isNotEmpty() && w.answerAction == a.action) {
             var range by remember(a.action) { mutableStateOf(TextRange.Zero) }

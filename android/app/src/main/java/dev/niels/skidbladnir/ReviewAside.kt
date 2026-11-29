@@ -15,6 +15,11 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
     supervisor: SessionLifetime, scope: String, mode: String, follow: LocalAside?, root: String?) {
     val question = book.question
     if (question.isBlank()) return
+    val literal = if (follow != null) question else
+        "you are a separate agent answering the new question below. " +
+        "earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
+        mark.renderText() + "\n\nnew question:\n" + question
+    checkReviewPayload(literal)
     val body = buildJsonObject {
         put("question", question); put("mode", mode)
         root?.let { put("observedRoot", it) }
@@ -26,7 +31,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
             })
         }
     }
-    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, follow?.action, book.questionRevision)
+    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, follow?.action, book.questionRevision, payloadDigest = reviewDigest(literal))
     save(book.copy(aside = action))
     asideResponse = null
     answer = ""
@@ -39,27 +44,52 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val path = base + a.turnPath
     val remote = a.execution
     val inputPath = listOf("review-input", a.action)
-    var turn = api.existing(home.machine, path) ?: if (resume) api.read(home.machine, "PUT", path, a.request)
+    var turn = api.existing(home.machine, path) ?: if (resume && !a.homeReserved) api.reserve<JsonObject>(home.machine, path, a.request) {
+        if (book.aside?.action == a.action) {
+            save(book.copy(aside = a.previous?.let { a.copy(action = it, previous = null, homeReserved = true, questionRevision = null) }))
+            asideResponse = null
+        }
+    }
         else throw ReviewCallFailure(404, "aside has no home reservation · resume the same question")
-    if (book.aside?.action == a.action) asideResponse = turn
-    if (turn.objectAt("input") == null && turn.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown")) {
+    if (book.aside?.action == a.action) {
+        if (book.aside?.homeReserved == false) save(book.copy(aside = a.copy(homeReserved = true)))
+        asideResponse = turn
+    }
+    val retained = turn.objectAt("launchReceipt")
+    val pending = turn["admissionPending"]?.jsonPrimitive?.booleanOrNull == true
+    if (turn.objectAt("input") == null) {
+        if (retained?.word("state") == "unknown" || retained?.word("state") == "refused" && !pending) return
         val launch = turn.getValue("launch").jsonObject
         val parent = productJson.decodeFromJsonElement<SessionLifetime>(launch.getValue("setup").jsonObject.getValue("supervisor"))
         val branch = listOf("sessions", parent.tmuxId, "branch")
         val admission = a.id.replace("-", "")
         val launchPath = listOf("review-asides", a.id)
-        var receipt = api.existing(remote, launchPath)
+        var receipt = if (pending) requireNotNull(retained) else api.existing(remote, launchPath)
         if (receipt == null && resume) {
-            api.request(parent.machine, "POST", branch, buildJsonObject {
+            val reservation = api.read<JsonObject>(parent.machine, "POST", branch, buildJsonObject {
                 put("protocol", BRANCH_PROTOCOL); put("action", "reserve"); put("identityToken", parent.identityToken)
                 put("machine", remote.encoded); put("id", admission)
             })
-            receipt = api.read(remote, "PUT", launchPath, launch)
+            receipt = if (reservation.word("disposition") == "reserved") api.read(remote, "PUT", launchPath, launch)
+                else api.read(remote, "GET", launchPath)
         }
         if (receipt == null) return
+        suspend fun bind(observed: JsonObject, admissionPending: Boolean = false): JsonObject {
+            val bound = api.read<JsonObject>(home.machine, "PUT", path + "binding", buildJsonObject {
+                put("launch", observed)
+                if (admissionPending) put("admissionPending", true)
+                observed.objectAt("ready")?.let { put("target", it) }
+            })
+            if (book.aside?.action == a.action) asideResponse = bound
+            return bound
+        }
         val child = receipt.objectAt("child")
         val state = receipt.word("state")
+        require(receipt.word("asideId") == a.id && receipt.word("digest") == turn.word("launchDigest"))
         if (state == "launching") return
+        if (state == "unknown") { bind(receipt); return }
+        require(state == "refused" || state == "created" && child != null)
+        if (state == "refused" && !pending) bind(receipt, admissionPending = true)
         if (state == "created" || state == "refused") {
             api.request(parent.machine, "POST", branch, buildJsonObject {
                 put("protocol", BRANCH_PROTOCOL); put("action", "complete"); put("identityToken", parent.identityToken); put("id", admission)
@@ -68,27 +98,33 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
                         put("machine", remote.encoded); put("tmuxId", child.getValue("tmuxId")); put("identityToken", child.getValue("identityToken"))
                     })
                 })
-            })
+            }, expectedStatus = 204)
         }
-        var target = receipt.objectAt("ready")
-        if (child != null && target == null && resume) {
-            val deadline = android.os.SystemClock.elapsedRealtime() + 30000
-            while (target == null && android.os.SystemClock.elapsedRealtime() < deadline) {
-                kotlinx.coroutines.delay(400)
-                receipt = api.read(remote, "GET", launchPath)
-                target = receipt?.objectAt("ready")
+        turn = bind(receipt)
+        if (state != "created") return
+        if (turn.objectAt("input") == null && resume) {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 12000
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                kotlinx.coroutines.delay(350)
+                val observed = api.read<JsonObject>(remote, "GET", launchPath)
+                require(observed.word("state") in setOf("created", "refused") && observed.word("asideId") == a.id &&
+                    observed.objectAt("child") == child && observed.word("digest") == turn.word("launchDigest"))
+                if (observed.word("state") == "refused" || observed.objectAt("ready") != null) {
+                    turn = bind(observed)
+                    break
+                }
             }
         }
-        if (child != null && target == null) { message = "waiting for child conversation"; return }
-        turn = api.read(home.machine, "PUT", path + "binding", buildJsonObject {
-            put("launch", requireNotNull(receipt)); target?.let { put("target", it) }
-        })
-        if (book.aside?.action == a.action) asideResponse = turn
     }
     val input = turn.objectAt("input") ?: return
-    if (turn.objectAt("receipt")?.word("state") !in setOf("accepted", "steered", "unknown", "refused")) {
-        val remoteReceipt = api.existing(remote, inputPath) ?: if (resume) api.read(remote, "PUT", inputPath, input) else return
-        turn = api.read(home.machine, "PUT", path + "receipt", remoteReceipt)
+    val witnessed = turn.objectAt("receipt")
+    val observed = api.reconcileInput(remote, a.action, input, witnessed, resume) {
+        if (a.payloadDigest != null && a.payloadDigest != reviewDigest(input.getValue("payload").jsonPrimitive.content)) {
+            throw ReviewCallFailure(null, "frozen question differs from the private send")
+        }
+    } ?: return
+    if (observed != witnessed) {
+        turn = api.read(home.machine, "PUT", path + "receipt", observed)
         if (book.aside?.action == a.action) asideResponse = turn
     }
     val receipt = turn.objectAt("receipt") ?: return
@@ -101,7 +137,14 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     var offset = turn["nextOffset"]?.jsonPrimitive?.int ?: 0
     while (turn.objectAt("result") == null) {
         val page = try { api.read<JsonObject>(remote, "GET", inputPath + "result", query = mapOf("offset" to offset.toString())) }
-        catch (e: ReviewCallFailure) { if (e.status in setOf(404, 409)) return else throw e }
+        catch (e: ReviewCallFailure) {
+            if (e.wireCode == "JobPending") return
+            if (e.wireCode == "JobAcknowledged") {
+                turn = api.read(home.machine, "GET", path)
+                if (turn.objectAt("result") != null) break
+            }
+            throw e
+        }
         turn = api.read(home.machine, "PUT", path + "result", page, mapOf("offset" to offset.toString()))
         if (book.aside?.action == a.action) asideResponse = turn
         val next = turn.getValue("nextOffset").jsonPrimitive.int
@@ -129,7 +172,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
         answerAction = a.action
     }
     if (turn["acknowledged"]?.jsonPrimitive?.booleanOrNull != true) {
-        try { api.request(remote, "DELETE", inputPath + "result", result) } catch (e: ReviewCallFailure) { if (!e.missing) throw e }
+        api.request(remote, "DELETE", inputPath + "result", result, expectedStatus = 204)
         val acknowledged = api.read<JsonObject>(home.machine, "PUT", path + "binding", buildJsonObject {
             put("launch", turn.getValue("launchReceipt")); put("acknowledged", result)
         })
