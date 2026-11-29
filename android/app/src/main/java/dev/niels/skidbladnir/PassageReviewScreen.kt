@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -282,10 +283,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
         TextButton(onClick = { find = !find }) { Text("Find in capture") }
         if (find) {
             OutlinedTextField(query, { query = it }, label = { Text("Find") }, singleLine = true)
-            TextButton(enabled = query.isNotEmpty(), onClick = {
-                val next = text.indexOf(query, w.readingRange.max).takeIf { it >= 0 } ?: text.indexOf(query)
-                if (next >= 0) w.readingRange = TextRange(next, next + query.length) else w.message = "no match"
-            }) { Text("Next match") }
+            TextButton(enabled = query.isNotEmpty() && !w.busy, onClick = { act { w.findNext(query) } }) { Text("Next match") }
         }
     }
     if (w.pages.firstOrNull()?.clippedBefore == true) Text("earlier output omitted", color = Muted)
@@ -319,19 +317,30 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     val snap = w.snapshot ?: return
     var expanded by remember(snap) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(12.dp)) {
-        Text(listOfNotNull(snap.workspaceLabel, snap.tabLabel, snap.parts.firstOrNull()?.source?.word("kind")?.let { if (it == "phoneScreen") "screen text" else it }).joinToString(" · "),
+        Text(listOfNotNull(snap.workspaceLabel, snap.tabLabel).joinToString(" · "),
             color = Muted, style = MaterialTheme.typography.labelMedium)
+        val details = !compact || expanded
         for (part in snap.parts) {
             val bytes = part.windowText.encodeToByteArray()
             val start = part.startByte - part.windowStart
             val end = part.endByte - part.windowStart
-            if (part.clippedBefore && (!compact || expanded)) Text("earlier output omitted", color = Muted)
-            Text(buildAnnotatedString {
-                if (!compact || expanded) append(bytes.decodeToString(0, start))
-                withStyle(SpanStyle(background = Gold, color = Ink)) { append(bytes.decodeToString(start, end)) }
-                if (!compact || expanded) append(bytes.decodeToString(end, bytes.size))
-            }, fontFamily = NidavellirType.Data, color = Bone, maxLines = if (compact && !expanded) 2 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis)
+            if (details) {
+                val origin = part.source
+                val sides = if (origin.word("kind") == "diff")
+                    " · −${origin.word("oldStart") ?: 0},${origin.word("oldCount") ?: 0} +${origin.word("newStart") ?: 0},${origin.word("newCount") ?: 0}" else ""
+                Text("${origin.sourceLabel()}$sides · bytes [${part.startByte}, ${part.endByte})",
+                    color = Muted, style = MaterialTheme.typography.labelSmall)
+                if (part.clippedBefore) Text("earlier output omitted", color = Muted)
+            }
+            SelectionContainer {
+                Text(buildAnnotatedString {
+                    if (details) append(bytes.decodeToString(0, start))
+                    withStyle(SpanStyle(background = Gold, color = Ink)) { append(bytes.decodeToString(start, end)) }
+                    if (details) append(bytes.decodeToString(end, bytes.size))
+                }, fontFamily = NidavellirType.Data, color = Bone, maxLines = if (details) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis)
+            }
+            if (details && part.clippedAfter) Text("later output omitted", color = Muted)
         }
         if (compact) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Collapse source" else "Expand source") }
     }

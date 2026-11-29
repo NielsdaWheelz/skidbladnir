@@ -33,7 +33,7 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
 @Serializable internal data class ReviewPage(val id: String, val session: SessionLifetime, val tabLabel: String,
     val workspaceLabel: String? = null, val clippedBefore: Boolean, val clippedAfter: Boolean,
     val blocks: List<ReviewBlock>, val nextCursor: String? = null,
-    val capabilities: List<String> = emptyList(), val omittedBefore: Boolean = false)
+    val capabilities: List<String> = emptyList(), val omittedBefore: Boolean = false, val moreInCapture: Boolean = false)
 @Serializable internal data class ReviewRange(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int)
 @Serializable internal data class KeptPart(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int,
     val source: JsonObject, val windowStart: Int, val windowText: String,
@@ -140,20 +140,23 @@ internal fun checkReviewPayload(text: String) {
     if (text.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")
 }
 
+internal fun JsonObject.sourceLabel(): String {
+    fun field(key: String) = word(key).orEmpty()
+    return when (val kind = field("kind")) {
+        "phoneScreen" -> "screen text"
+        "terminal" -> "$kind ${field("paneId")} ${field("scope")}"
+        "item" -> listOf(kind, field("provider"), field("thread"), field("turn"), field("item"), field("itemKind")).joinToString(" ")
+        "diff" -> "$kind ${field("worktree")} ${field("baseOid").ifEmpty { "unborn" }} ${field("oldPath")} → ${field("newPath")} ${field("hunk")}"
+        "aside" -> "$kind ${field("asideId")} ${field("exchangeId")}"
+        else -> kind
+    }.trim()
+}
+
 // Mirror the home renderer for the local byte-limit preview. The home freezes the actual input.
 internal fun PassageMark.renderText(): String {
     var line = 1
     val labels = snapshot.parts.map { part ->
-        val s = part.source
-        fun field(key: String) = s.word(key).orEmpty()
-        val label = when (val kind = field("kind")) {
-            "phoneScreen" -> "screen text"
-            "terminal" -> "$kind ${field("paneId")} ${field("scope")}"
-            "item" -> listOf(kind, field("provider"), field("thread"), field("turn"), field("item"), field("itemKind")).joinToString(" ")
-            "diff" -> "$kind ${field("worktree")} ${field("baseOid").ifEmpty { "unborn" }} ${field("oldPath")} → ${field("newPath")} ${field("hunk")}"
-            "aside" -> "$kind ${field("asideId")} ${field("exchangeId")}"
-            else -> kind
-        }.trim()
+        val label = part.source.sourceLabel()
         if (snapshot.parts.size == 1) label else {
             val first = line
             line += part.selected.count { it == '\n' } + 1

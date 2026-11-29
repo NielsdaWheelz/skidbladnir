@@ -80,26 +80,31 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     suspend fun readPage(kind: String, file: JsonObject? = null, cursor: String? = null, append: Boolean = false) {
         val owner = source ?: throw ReviewCallFailure(null, "choose a live source")
-        val page = api.read<ReviewPage>(owner.machineHandle, "POST", listOf("review-pages"), buildJsonObject {
+        val released = if (kind == "phoneScreen") requireNotNull(capture) else null
+        if (released != null && released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES)
+            throw ReviewCallFailure(413, "selection exceeds 32 kib")
+        fun request(screen: ScreenCapture?) = buildJsonObject {
             put("target", owner.reviewPane()); put("kind", kind)
             file?.let { put("file", it); put("worktree", checkoutFolder) }
             cursor?.let { put("cursor", it) }
             if (append && cursor == null) pages.lastOrNull()?.let { put("appendTo", it.id) }
-            if (kind == "phoneScreen") {
-                var released = requireNotNull(capture)
-                if (released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "selection exceeds 32 kib")
-                val full = JsonPrimitive(released.window).toString()
-                if (full.encodeToByteArray().size > 63000) {
-                    val exact = released.selected
-                    released = ScreenCapture(listOf(exact), released.firstRow, 0, exact.encodeToByteArray().size,
-                        released.clippedBefore || released.startByte != 0, released.clippedAfter || released.endByte != released.window.encodeToByteArray().size)
-                    capture = released
-                }
-                put("screenText", released.window)
-                put("clippedBefore", released.clippedBefore)
-                put("clippedAfter", released.clippedAfter)
+            if (screen != null) {
+                // A continuation addresses the source's frozen bytes by cursor.
+                put("screenText", if (cursor == null) screen.window else "")
+                put("clippedBefore", screen.clippedBefore)
+                put("clippedAfter", screen.clippedAfter)
             }
-        })
+        }
+        var body = request(released)
+        var submitted = released
+        if (released != null && body.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
+            submitted = ScreenCapture(listOf(released.selected), released.firstRow, 0, released.endByte - released.startByte,
+                released.clippedBefore || released.startByte > 0,
+                released.clippedAfter || released.endByte < released.window.encodeToByteArray().size)
+            body = request(submitted)
+        }
+        val page = api.read<ReviewPage>(owner.machineHandle, "POST", listOf("review-pages"), body)
+        if (submitted != null && cursor == null) capture = submitted
         continuation = page.nextCursor
         val index = pages.indexOfFirst { it.id == page.id }
         val previous = pages.getOrNull(index)
@@ -114,7 +119,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
                     blocks[blocks.lastIndex] = last.copy(visibleText = last.visibleText + block.visibleText)
                 } else blocks += block
             }
-            pages.toMutableList().apply { set(index, previous.copy(blocks = blocks, clippedAfter = page.clippedAfter, nextCursor = page.nextCursor)) }
+            pages.toMutableList().apply { set(index, previous.copy(blocks = blocks, clippedAfter = page.clippedAfter, nextCursor = page.nextCursor, moreInCapture = page.moreInCapture)) }
         }
         if (newReading) readingRange = TextRange.Zero
         sourceKind = kind
@@ -136,6 +141,28 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     private val reading by derivedStateOf { ReviewReading(pages) }
     val text get() = reading.text
     fun selectedRanges() = reading.ranges(readingRange.start, readingRange.end)
+
+    suspend fun findNext(query: String) {
+        if (query.isEmpty()) return
+        var from = readingRange.max
+        while (true) {
+            val found = text.indexOf(query, from)
+            if (found >= 0) {
+                readingRange = TextRange(found, found + query.length)
+                return
+            }
+            val next = continuation
+            if (next == null || pages.lastOrNull()?.moreInCapture != true) break
+            from = maxOf(from, text.length - query.length + 1)
+            readPage(sourceKind, fileRow, next, append = true)
+            if (pages.last().omittedBefore) {
+                message = "search reached omitted output"
+                return
+            }
+        }
+        val wrapped = text.indexOf(query)
+        if (wrapped >= 0) readingRange = TextRange(wrapped, wrapped + query.length) else message = "no match in this capture"
+    }
 
     suspend fun choose(action: PassageAction, ranges: List<ReviewRange>? = null) {
         val owner = source ?: return
