@@ -12,6 +12,10 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+internal const val REVIEW_REQUEST_BYTES = 64 * 1024
+internal const val REVIEW_PAYLOAD_BYTES = 32 * 1024
+internal const val REVIEW_RESPONSE_BYTES = 1024 * 1024
+
 internal fun reviewId(): String = UUID.randomUUID().toString()
 internal fun reviewDigest(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.encodeToByteArray()).joinToString("") { "%02x".format(it) }
@@ -91,10 +95,10 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         val paired = credential(machine)?.takeIf { it.machine.origin != null }
             ?: throw ReviewCallFailure(null, "machine unavailable")
         val encoded = body?.toString()
-        if (encoded != null && encoded.encodeToByteArray().size > 64 * 1024) {
+        if (encoded != null && encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
             throw ReviewCallFailure(413, "selection or draft exceeds 64 kib", "RequestTooLarge")
         }
-        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, expectedStatus, { it }, query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = 1024 * 1024)) {
+        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, expectedStatus, { it }, query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = REVIEW_RESPONSE_BYTES)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
                 gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
@@ -133,7 +137,7 @@ internal suspend inline fun <reified T> ReviewGateway.reserve(machine: MachineHa
     }
 
 internal fun checkReviewPayload(text: String) {
-    if (text.encodeToByteArray().size > 32768) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")
+    if (text.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")
 }
 
 // Mirror the home renderer for the local byte-limit preview. The home freezes the actual input.

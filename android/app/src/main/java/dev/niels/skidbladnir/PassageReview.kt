@@ -87,7 +87,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             if (append && cursor == null) pages.lastOrNull()?.let { put("appendTo", it.id) }
             if (kind == "phoneScreen") {
                 var released = requireNotNull(capture)
-                if (released.endByte - released.startByte > 32768) throw ReviewCallFailure(413, "selection exceeds 32 kib")
+                if (released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "selection exceeds 32 kib")
                 val full = JsonPrimitive(released.window).toString()
                 if (full.encodeToByteArray().size > 63000) {
                     val exact = released.selected
@@ -188,7 +188,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             }, answer)))
         val span = if (selection.collapsed) TextRange(0, answer.length) else selection
         val part = ReviewReading(listOf(page)).ranges(span.start, span.end).single()
-        if (part.endByte - part.startByte > 32768) throw ReviewCallFailure(413, "select up to 32 kib of the answer")
+        if (part.endByte - part.startByte > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "select up to 32 kib of the answer")
         val window = answer.encodeToByteArray().decodeToString(part.startByte, part.endByte, true)
         snapshot = ReviewSnapshot(session, tabLabel = page.tabLabel, parts = listOf(KeptPart(page.id, aside.action, part.startByte,
             part.endByte, page.blocks.single().source, part.startByte, window, part.startByte > 0, span.max < answer.length)))
@@ -212,7 +212,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             put("note", submittedNote)
         }
         val full = edit(selected)
-        val request = if (old == null && full.toString().encodeToByteArray().size + 1 > 64 * 1024)
+        val request = if (old == null && full.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES)
             edit(selected.selectionOnly()) else full
         val saved = try {
             api.read<PassageMark>(home.machine, "PUT", path, request)
@@ -288,7 +288,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         }
         val action = PhoneDelivery(reviewId(), body, reviewDigest(body.toString()), dest.machineHandle, dest.session.tmuxName,
             draft.revision.takeIf { selected == null }, payloadDigest = reviewDigest(literal))
-        if (body.toString().encodeToByteArray().size > 64 * 1024) throw ReviewCallFailure(413, "draft exceeds 64 kib")
+        if (body.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES) throw ReviewCallFailure(413, "draft exceeds 64 kib")
         save(book.copy(deliveries = book.deliveries + action))
         relay(action.id, resume = true)
     }
