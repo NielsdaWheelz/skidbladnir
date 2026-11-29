@@ -26,6 +26,9 @@ func editGuard(kind foldKind, operation string) func(*model) string {
 	return func(m *model) string {
 		if m.metadata != nil && m.metadata.checking {
 			row := m.selectedRow()
+			if row == nil {
+				return "checking previous metadata change"
+			}
 			return row.Session.Name + " on " + row.Label + ": checking previous metadata change; refresh before editing"
 		}
 		if refusal := guard(m); refusal != "" {
@@ -65,9 +68,9 @@ func (m *model) openMetadata(operation string) {
 
 func (m *model) metadataKeys() []key {
 	editor := m.metadata
-	entries := []key{{keys: []string{"esc"}, show: "esc", label: "open", keep: true,
+	entries := []key{{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 		act: func(m *model) tea.Cmd {
-			m.fold.kind = foldOpen
+			m.fold = fold{}
 			if !editor.checking {
 				m.metadata = nil
 			}
@@ -165,6 +168,9 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 		request.Group = label
 	}
 	current := m.rowForReference(request.Ref)
+	if current == nil {
+		return request, "session no longer listed; save disabled", false
+	}
 	if !m.rowAvailable(*current) {
 		return request, m.rowRefusal(*current, "save"), false
 	}
@@ -221,7 +227,7 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		return
 	}
 	row := m.rowForReference(editor.request.Ref)
-	if !row.Available {
+	if row == nil || !row.Available {
 		return
 	}
 	selected := m.selectedRow()
@@ -235,7 +241,7 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		uncertain := editor.failure != nil && editor.failure.Dispatch == "unknown"
 		if matches && (editor.acknowledged || uncertain) {
 			if visible && editing {
-				m.fold.kind = foldOpen
+				m.fold = fold{}
 			}
 			m.metadata = nil
 			if !visible {

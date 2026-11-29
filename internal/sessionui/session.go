@@ -72,6 +72,7 @@ type model struct {
 	groupSelection        groupSelection
 	parentSelection       fieldSelection[api.SessionRef]
 	view                  selectedView
+	parentEditor          *parentEditor
 	metadata              *metadataEditor
 	top                   int
 	searchRevision        int
@@ -374,14 +375,34 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		m.inform("terminal created on " + value.Label + ".")
 	case "group", "rename":
 		m.completeMetadata(message.subject, nil)
-	case "promote":
-		m.fold = fold{}
-		text := message.subject + " is now top-level."
-		if cleanup, _ := result.Value.(*fleetclient.Failure); cleanup != nil {
-			m.fail(text + " could not confirm cleanup on the former parent (" + cleanup.Code + ").")
-		} else {
-			m.inform(text)
+	case "settle-parent":
+		report := result.Value.(fleetclient.ParentEditResult)
+		if m.parentEditor != nil {
+			m.parentEditor.settling = false
+			if report.SettlementFailure == nil {
+				m.parentEditor.pending = nil
+			}
 		}
+		if report.SettlementFailure != nil {
+			m.fail("previous parent change settlement pending")
+		} else if report.CleanupFailure != nil {
+			m.inform("previous parent change settled · former parent cleanup pending; review and save")
+		} else {
+			m.inform("previous parent change settled; review and save")
+		}
+		return m.refresh(true)
+	case "set-parent":
+		m.fold = fold{}
+		m.parentEditor = nil
+		report := result.Value.(fleetclient.ParentEditResult)
+		text := message.subject + ": parent changed"
+		if report.CleanupFailure != nil {
+			text += " · former parent cleanup pending"
+		}
+		if report.SettlementFailure != nil {
+			text += " · settlement pending"
+		}
+		m.inform(text)
 	default:
 		receipt := result.Value.(api.WriteResult)
 		text := message.subject + ": " + fleetview.WriteText(operation, receipt)
@@ -397,6 +418,29 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 func (m *model) onActionFailure(operation, subject string, failure *fleetclient.Failure) {
 	if operation == "group" || operation == "rename" {
 		m.completeMetadata(subject, failure)
+		return
+	}
+	if operation == "set-parent" && failure.Code == "ParentEditPending" && m.parentEditor != nil {
+		m.parentEditor.pending = failure.PendingGrant
+		m.fail(subject + ": previous parent change pending; use ctrl-e to review")
+		return
+	}
+	if operation == "settle-parent" && m.parentEditor != nil {
+		m.parentEditor.settling = false
+		m.fail("previous parent change could not be settled")
+		return
+	}
+	if operation == "set-parent" && failure.Code == "BranchChanged" && m.parentEditor != nil {
+		m.parentEditor.edit = nil
+		m.parentEditor.saveFocused = false
+		m.fail(subject + ": parent changed; choose and review again")
+		return
+	}
+	if operation == "set-parent" && failure.Dispatch != "unknown" && m.parentEditor != nil {
+		m.parentEditor.edit = nil
+	}
+	if operation == "set-parent" && failure.Dispatch == "unknown" {
+		m.fail(subject + ": parent change unconfirmed")
 		return
 	}
 	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)

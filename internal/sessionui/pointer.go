@@ -27,7 +27,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		switch mouse.Button {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
 			switch m.fold.kind {
-			case foldNone, foldOpen:
+			case foldNone:
 				m.move(delta)
 			case foldBranch:
 				if painted.preview == m.fold.branch && m.currentPointer(mouse.X, mouse.Y).preview == painted.preview {
@@ -35,7 +35,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 				}
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
-			if m.fold.kind == foldNone || m.fold.kind == foldOpen {
+			if m.fold.kind == foldNone {
 				m.step(delta)
 			}
 		}
@@ -79,7 +79,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 // admitsClick is the rule a control of either frame acts under: no write in
 // flight, no lost fold, and no fold but the facts.
 func (m *model) admitsClick() bool {
-	return !m.busy && m.fold.loss == "" && (m.fold.kind == foldNone || m.fold.kind == foldOpen)
+	return !m.busy && m.fold.loss == "" && (m.fold.kind == foldNone)
 }
 
 // click acts on a control its frame admitted: the browser's, or the right
@@ -99,7 +99,7 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return m.attach()
 	case pointerDisclose:
 		m.navigateRow(m.rowIndex(m.tree[target.parent].row.Session.Ref.Reference))
-		m.setExpanded(target.parent, !m.expanded[target.parent])
+		return m.toggleDisclosure()
 	case pointerChoose:
 		// As in step, a search's highlight keeps its row where the view lists it.
 		highlighted := m.selectedRef()

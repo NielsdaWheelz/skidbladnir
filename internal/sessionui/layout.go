@@ -88,9 +88,8 @@ func (m *model) frame() frame {
 	f.columns = m.measureColumns(max(0, nameRoom))
 	if m.cursor >= 0 && tableHeight > 0 {
 		f.top = min(max(0, f.top, m.cursor-tableHeight+1), m.cursor)
-		headings := m.tableHeadings()
 		for {
-			f.rows = tableViewport(f.top, tableHeight, headings, m.height >= 24)
+			f.rows = m.tableViewport(f.top, tableHeight)
 			if f.rows[len(f.rows)-1].index >= m.cursor {
 				break
 			}
@@ -153,6 +152,19 @@ func (m *model) tableHeadings() []bool {
 		headings[index] = index == 0 || m.tree[m.rows[index-1].Session.Ref.SessionRef()].heading != m.tree[row.Session.Ref.SessionRef()].heading
 	}
 	return headings
+}
+
+// On two lines a selected expanded parent and its first child take precedence
+// over a heading that would otherwise displace the child.
+func (m *model) tableViewport(first, height int) []tablePlacement {
+	headings := m.tableHeadings()
+	if height == 2 && first == m.cursor && m.cursor >= 0 {
+		id := m.rows[m.cursor].Session.Ref.SessionRef()
+		if m.expanded[id] && len(m.tree[id].children) > 0 {
+			headings[first] = false
+		}
+	}
+	return tableViewport(first, height, headings, m.height >= 24)
 }
 
 // tableViewport puts each heading on the line before the first session. The
@@ -292,11 +304,11 @@ func tail(text string, cells int) string {
 
 func (node *treeNode) name() string {
 	name := node.row.Session.Name
-	if node.row.Session.Parent != nil {
+	if node.row.Session.Parent != nil && (node.parent == nil || node.parent.row.Machine != node.row.Machine) {
 		name += " · " + node.row.Label
-		if node.context != "" {
-			name += " · " + node.context
-		}
+	}
+	if node.context != "" {
+		name += " · " + node.context
 	}
 	return name
 }
@@ -443,6 +455,16 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	}
 
 	statusEnd := len(caption)
+	node := m.tree[row.Session.Ref.SessionRef()]
+	if node.context != "" {
+		caption = append(caption, span{text: "   " + node.context, role: quietRole})
+	}
+	if m.view.kind == viewGroup && node.count > len(node.children) {
+		caption = append(caption, span{text: "   children in all", role: quietRole})
+	}
+	if m.view.kind == viewAll && node.parent != nil && node.heading != row.Session.Group {
+		caption = append(caption, span{text: "   group: " + attention.SingleLine(fleetview.GroupHeading(row.Session.Group)), role: quietRole})
+	}
 	for column, fact := range m.rowCells(*row) {
 		if f.columns.start[column] == 0 && (column != groupColumn || m.view.kind == viewNeedsInput) && fact != "" && fact != "—" {
 			caption = append(caption, span{text: "   " + fact, role: quietRole})

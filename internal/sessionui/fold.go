@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -18,9 +17,9 @@ type foldKind uint8
 
 const (
 	foldNone foldKind = iota
-	foldOpen
 	foldConfirm
 	foldBranch
+	foldParent
 	foldRename
 	foldGroup
 	foldDraft
@@ -45,9 +44,7 @@ func (f fold) metadata() bool {
 func (m *model) reconcileRowLoss(lostMachine string) {
 	if lostMachine != "" {
 		switch m.fold.kind {
-		case foldOpen:
-			m.fold = fold{}
-		case foldConfirm, foldRename, foldGroup:
+		case foldConfirm, foldRename, foldGroup, foldParent:
 			if m.fold.loss == "" {
 				m.fold.loss = "session no longer listed"
 				if m.peerIndex(lostMachine) < 0 {
@@ -81,9 +78,6 @@ func (f fold) capacity(body int) int {
 	if body < 2 {
 		return 0
 	}
-	if f.kind == foldOpen {
-		return max(1, (body-1)/2)
-	}
 	return max(1, min(16, (body-1)/2))
 }
 
@@ -99,6 +93,8 @@ func (m *model) foldRoom(f fold) string {
 		question, effect := f.confirmationText()
 		count = len(wrapped(question, width)) + len(wrapped(effect, width))
 		action = "to confirm interruption of " + subject
+	case foldParent:
+		count, cells, action = 2, 12, "to edit parent of "+subject
 	case foldRename:
 		count, cells, action = 1, len("name  ")+8, "to rename "+subject
 	case foldGroup:
@@ -117,48 +113,6 @@ func (m *model) foldRoom(f fold) string {
 		return ""
 	}
 	return "window too small " + action + "; nothing was sent."
-}
-
-func (m *model) openKeys() []key {
-	entries := []key{
-		{keys: []string{"r"}, show: "r", label: "rename", rank: 5,
-			can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
-		{keys: []string{"g"}, show: "g", label: "group", rank: 6,
-			can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
-		{keys: []string{"space", " "}, show: "space", label: "fold", keep: true,
-			act: (*model).toggleInfo},
-		{keys: []string{"esc", "q"}, show: "esc", label: "close info", act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
-	}
-	if row := m.selectedRow(); row != nil && row.Session.Parent != nil {
-		entries = append(entries, key{keys: []string{"p"}, show: "p", label: "make top-level", rank: 1, can: rowGuard("make top-level", false),
-			act: func(m *model) tea.Cmd {
-				row := m.selectedRow()
-				return m.execute(fleetclient.Request{Operation: "promote", Ref: row.Session.Ref.Reference, Parent: row.Session.Parent}, row.Session.Name+" on "+row.Label)
-			}})
-	}
-	for _, entry := range m.tableKeys() {
-		switch entry.keys[0] {
-		case "enter", "shift+tab", "u":
-		case "tab":
-			entry.rank = 2
-		case "ctrl+r":
-			entry.rank = 4
-		case "x":
-			entry.rank = 7
-		case "s":
-			entry.rank = 8
-		case "up", "down", "left", "right":
-			act := entry.act
-			entry.act = func(m *model) tea.Cmd {
-				m.fold = fold{}
-				return act(m)
-			}
-		default:
-			continue
-		}
-		entries = append(entries, entry)
-	}
-	return entries
 }
 
 func (m *model) confirmRefusal() string {
@@ -239,6 +193,8 @@ func (m *model) foldLines(capacity, columns int) []line {
 			if m.fold.kind == foldGroup {
 				field = "group"
 			}
+		} else if m.fold.kind == foldParent {
+			action, verdict = "parent", "save disabled"
 		} else {
 			action, verdict = "interrupt", "nothing sent"
 		}
@@ -263,27 +219,8 @@ func (m *model) foldLines(capacity, columns int) []line {
 		for _, part := range wrapped(effect, width) {
 			lines = append(lines, line{{text: part}})
 		}
-	case m.fold.kind == foldOpen:
-		row := m.selectedRow()
-		facts := m.details(row)
-		for index, fact := range facts {
-			label := fact[0]
-			if label != "" {
-				label += "  "
-			}
-			parts := wrapped(label+fact[1], width)
-			reserve := 0
-			if index+1 < len(facts) {
-				reserve = 1
-			}
-			if len(lines)+len(parts)+reserve > capacity {
-				lines = append(lines, line{{text: fmt.Sprintf("… %d more facts", len(facts)-index), role: quietRole}})
-				break
-			}
-			for _, part := range parts {
-				lines = append(lines, line{{text: part}})
-			}
-		}
+	case m.fold.kind == foldParent:
+		lines = m.parentLines(width)
 	case m.fold.metadata():
 		editor := m.metadata
 		notice := m.notice

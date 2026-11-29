@@ -25,6 +25,9 @@ func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused {
 		m.editMetadataText(m.metadata.draft + message.Content)
 	}
+	if m.fold.kind == foldParent && !m.parentEditor.saveFocused {
+		m.editParentQuery(m.parentEditor.query + message.Content)
+	}
 	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate {
 		return m.setDraftText(m.draftText() + message.Content)
 	}
@@ -79,6 +82,9 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
 		m.editMetadataText(m.metadata.draft + message.Text)
 	}
+	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && message.Text != "" {
+		m.editParentQuery(m.parentEditor.query + message.Text)
+	}
 	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate && message.Text != "" {
 		return m.setDraftText(m.draftText() + message.Text)
 	}
@@ -122,11 +128,12 @@ func (m *model) keys() []key {
 				if m.fold.metadata() {
 					m.metadata = nil
 				}
+				if m.fold.kind == foldParent {
+					m.parentEditor = nil
+				}
 				m.fold = fold{}
 				return nil
 			}}}
-	case m.fold.kind == foldOpen:
-		entries = m.openKeys()
 	case m.fold.kind == foldBranch:
 		entries = m.branchKeys()
 	case m.fold.kind == foldConfirm:
@@ -144,6 +151,8 @@ func (m *model) keys() []key {
 				act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 			m.usageKey(0),
 		}
+	case m.fold.kind == foldParent:
+		entries = m.parentKeys()
 	case m.fold.metadata():
 		entries = m.metadataKeys()
 	case m.fold.kind == foldDraft:
@@ -258,14 +267,9 @@ func (m *model) tableKeys() []key {
 				m.inform("opening terminal on " + row.Label + "…")
 				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label)
 			}},
-		{keys: []string{"space", " "}, show: "space", label: "open", group: "session", rank: 3,
-			can: func(m *model) string {
-				if m.selectedRow() == nil {
-					return "no session selected."
-				}
-				return ""
-			},
-			act: (*model).toggleInfo},
+		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
+		{keys: []string{"g"}, show: "g", label: "group…", group: "session", rank: 6, can: editGuard(foldGroup, "group"), act: func(m *model) tea.Cmd { m.openMetadata("group"); return nil }},
+		{keys: []string{"p"}, show: "p", label: "parent…", group: "session", rank: 7, can: editGuard(foldParent, "parent"), act: func(m *model) tea.Cmd { m.openParent(); return nil }},
 		{keys: []string{"tab"}, show: "tab", label: "next needing input", group: "session", rank: 4,
 			can: queuedGuard(1), act: queuedMove(1)},
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "previous", group: "session",
@@ -283,6 +287,13 @@ func (m *model) tableKeys() []key {
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
+	}
+	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && len(m.tree[row.Session.Ref.SessionRef()].children) > 0 {
+		label := "expand"
+		if m.expanded[row.Session.Ref.SessionRef()] {
+			label = "fold"
+		}
+		entries = append(entries, key{keys: []string{"space", " "}, show: "space", label: label, group: "session", rank: 3, act: (*model).toggleDisclosure})
 	}
 	if m.view.kind == viewSearch {
 		entries = append(entries, key{keys: []string{"esc"}, show: "esc", label: "cancel", group: "browser", keep: true,
@@ -436,12 +447,6 @@ func queuedGuard(direction int) func(*model) string {
 func queuedMove(direction int) func(*model) tea.Cmd {
 	return func(m *model) tea.Cmd {
 		m.selectRow(m.nextQueued(direction))
-		if m.fold.kind == foldOpen && m.view.kind != viewNeedsInput {
-			id := m.selectedRow().Session.Ref.SessionRef()
-			if len(m.tree[id].children) > 0 {
-				m.setExpanded(id, true)
-			}
-		}
 		return nil
 	}
 }
@@ -499,13 +504,6 @@ func (m *model) keyMap(width, capacity int) []line {
 		}
 		return span{text: entry.show + " " + entry.label, role: role}
 	}
-	var rowKeys []string
-	for _, entry := range m.openKeys() {
-		switch entry.show {
-		case "r", "g", "p":
-			rowKeys = append(rowKeys, entry.show+" "+entry.label)
-		}
-	}
 	var legend []line
 	var signs line
 	used := 0
@@ -545,9 +543,6 @@ func (m *model) keyMap(width, capacity int) []line {
 		for _, entry := range entries {
 			keyLines = append(keyLines, line{entrySpan(entry)})
 		}
-		for _, text := range rowKeys {
-			keyLines = append(keyLines, line{{text: text, role: quietRole}})
-		}
 		// The legend and note give way first; the cut line counts only keys.
 		if len(keyLines) >= capacity {
 			shown := max(0, capacity-2)
@@ -582,7 +577,7 @@ func (m *model) keyMap(width, capacity int) []line {
 	}
 	// The legend gives way before the open-row keys; the note goes first.
 	legend = legend[:min(len(legend), max(0, capacity-len(lines)-1))]
-	return slices.Concat(lines, legend, []line{{{text: strings.Join(rowKeys, "  "), role: quietRole}}, {{text: note, role: quietRole}}})
+	return slices.Concat(lines, legend, []line{{{text: note, role: quietRole}}})
 }
 
 func (m *model) rowAttachable(row fleetclient.Row) bool {

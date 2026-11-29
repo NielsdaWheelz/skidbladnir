@@ -217,7 +217,7 @@ func (m *model) sideLines() []line {
 	var parent, heading, children []line
 	if row != nil {
 		name, mode, label = attention.SingleLine(row.Session.Name), row.Session.NameMode, attention.SingleLine(row.Label)
-		// Parent and children are the facts fold's: whatever the view, whichever machine.
+		// Parent and children come from inventory, independent of the browser view.
 		if id := row.Session.Parent; id != nil {
 			parent = []line{quiet("parent unavailable")}
 			if node := m.tree[*id]; node != nil && m.rowAttachable(node.row) {

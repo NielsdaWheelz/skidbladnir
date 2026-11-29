@@ -183,9 +183,6 @@ func (m *model) navigateRow(index int) {
 	if index == m.cursor {
 		return
 	}
-	if m.fold.kind == foldOpen {
-		m.fold = fold{}
-	}
 	m.selectRow(index)
 }
 
@@ -316,22 +313,29 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	}
 }
 
-func (m *model) toggleInfo() tea.Cmd {
+func (m *model) toggleDisclosure() tea.Cmd {
 	row := m.selectedRow()
+	if row == nil || m.view.kind == viewNeedsInput || m.view.kind == viewSearch {
+		return nil
+	}
 	id := row.Session.Ref.SessionRef()
-	node := m.tree[id]
-	if m.view.kind != viewNeedsInput && len(node.children) > 0 && m.expanded[id] {
-		m.fold = fold{}
-		m.setExpanded(id, false)
+	if len(m.tree[id].children) == 0 {
 		return nil
 	}
-	if m.fold.kind == foldOpen {
-		m.fold = fold{}
-		return nil
-	}
-	m.fold = fold{kind: foldOpen}
-	if m.view.kind != viewNeedsInput && len(node.children) > 0 {
-		m.setExpanded(id, true)
+	opening := !m.expanded[id]
+	m.setExpanded(id, opening)
+	if opening {
+		// Keep the selected parent visible while revealing the first child.
+		f := m.frame()
+		if f.body-len(f.fold) > 1 {
+			for top := f.top; top <= m.cursor; top++ {
+				placements := m.tableViewport(top, f.body-len(f.fold))
+				if len(placements) > 0 && placements[len(placements)-1].index >= m.cursor+1 {
+					m.top = top
+					break
+				}
+			}
+		}
 	}
 	return nil
 }
