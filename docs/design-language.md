@@ -555,7 +555,8 @@ names are quiet.
 a sign takes its ink from §5, with `?` and `!` bold. the work line is a
 double frost underline on the sign's cell. the Fable underline is single or
 dotted beneath the weekly gauge's cells, gold while current and quiet when
-faded.
+faded. the control under the pointer carries a single underline in its text's
+colour.
 the cursor's lip in column 1 is gold `▌` while the browser has the keys and
 quiet `▏` while the session has them. every fold line carries gold `▌`.
 names and fold text begin in column 5. a parent puts `▸` or `▾` in column 3.
@@ -580,7 +581,8 @@ draft value reads `—` and an empty directory `~`; a key has one label at every
 width. Fit within
 78 cells or wrap whole. A narrower window wraps outcomes and cuts other
 lines to its width. Words and signs survive stripping every style. The
-work line, the Fable underline and usage readings' staleness are style-only.
+work line, the Fable underline, the pointer's underline and usage readings'
+staleness are style-only.
 The caption and facts can repeat `work continues` for the cursor row, and the
 Fable column keeps Fable's number. The signs are text glyphs.
 The browser has no boxes, fret, runes or icons. Its one motion is the usage

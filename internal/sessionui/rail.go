@@ -51,7 +51,7 @@ func (m *model) waitForCompositor() tea.Cmd {
 // Only a key handoff can be in flight. Read and discard any queued rail input
 // until its result has been reconciled against the compositor.
 func (m *model) moveKeys(change func() movementResult) tea.Cmd {
-	m.pressedPointer = pointerTarget{}
+	m.touch = touch{}
 	m.rail.moving = true
 	done := make(chan movementResult, 1)
 	m.rail.mutations.Go(func() { done <- change() })
@@ -104,7 +104,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	returned := state.Returns != m.rail.state.Returns
 	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {
-		m.pressedPointer = pointerTarget{}
+		m.touch = touch{}
+	} else if state.Focused != old.Focused {
+		// The click that focuses the terminal can be pressed before this read.
+		m.touch.hovered = pointerTarget{}
 	}
 	m.rail.state = state
 	m.width, m.height = state.Columns, state.Rows

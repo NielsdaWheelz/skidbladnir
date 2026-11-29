@@ -29,6 +29,7 @@ type State struct {
 	ExitStatus    int
 	StageKeys     bool
 	Returns       int
+	Focused       bool
 }
 
 type Client struct {
@@ -82,13 +83,13 @@ func (client *Client) Woken() <-chan struct{} { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_status}\t#{@skid_returns}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 8 {
+	if len(fields) != 9 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -98,7 +99,8 @@ func (client *Client) State() (State, error) {
 			return State{}, errors.New("invalid compositor state")
 		}
 	}
-	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" {
+	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" ||
+		fields[8] != "0" && fields[8] != "1" {
 		return State{}, errors.New("invalid compositor state")
 	}
 	switch fields[7] {
@@ -106,7 +108,7 @@ func (client *Client) State() (State, error) {
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.Live, state.StageKeys = fields[4] == "1", fields[5] == "1"
+	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
 	state.Visit, state.End = fields[6], fields[7]
 	return state, nil
 }

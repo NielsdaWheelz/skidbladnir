@@ -83,7 +83,7 @@ type model struct {
 	directorySelection    fieldSelection[string]
 	blurred               bool
 	paintedPointer        pointerHit
-	pressedPointer        pointerTarget
+	touch                 touch
 	notifications         attention.State
 	notificationFailed    bool
 	notificationQualified bool
@@ -222,7 +222,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.WindowSizeMsg:
 		if message.Width != m.width || message.Height != m.height {
-			m.pressedPointer = pointerTarget{}
+			m.touch = touch{}
 		}
 		if !m.rail.moving {
 			command = m.readRail(nil)
@@ -236,13 +236,19 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.finishMovement(message)
 	case tea.BlurMsg:
 		m.blurred = true
-		m.pressedPointer = pointerTarget{}
+		m.touch = touch{}
 		if m.searchState != directorySearchIdle {
 			m.clearDirectorySearch()
 		}
 	case tea.FocusMsg:
 		m.blurred = false
 	case tickMsg:
+		// The terminal never reports the pointer leaving: a hover ends once it
+		// has rested a whole tick.
+		if m.touch.rested {
+			m.touch.hovered = pointerTarget{}
+		}
+		m.touch.rested = true
 		command = tea.Batch(m.refresh(false), m.refreshUsage(false), tick())
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
@@ -273,10 +279,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case searchMsg:
 		command = m.onSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
-		m.pressedPointer = pointerTarget{}
+		m.touch = touch{}
 		command = m.browserInput(message, painted)
 	case tea.MouseMotionMsg:
-		m.pressedPointer = pointerTarget{}
+		// Motion acts on nothing, so it needs neither the keys nor a compositor read.
+		if !m.rail.moving {
+			command = m.pointerInput(message, painted)
+		}
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
