@@ -26,7 +26,8 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if !tmux.ValidID(t.TmuxID, '$') || t.IdentityToken == "" || (in.Kind != "phoneScreen" || t.PaneID != "") && !tmux.ValidID(t.PaneID, '%') {
 		return false
 	}
-	if (in.ScreenText != nil) != (in.Kind == "phoneScreen") || (in.File != nil) != (in.Kind == "diff") || (in.Worktree != "") != (in.Kind == "diff") {
+	phone := in.Kind == "phoneScreen"
+	if (in.ScreenText != nil) != phone || (in.ClippedBefore != nil) != phone || (in.ClippedAfter != nil) != phone || (in.File != nil) != (in.Kind == "diff") || (in.Worktree != "") != (in.Kind == "diff") {
 		return false
 	}
 	if in.Cursor != "" && !strings.HasPrefix(in.Cursor, ":") && (in.Kind != "conversation" || !strings.HasPrefix(in.Cursor, "provider:") || in.Cursor == "provider:") {
@@ -36,7 +37,18 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	case "terminal", "phoneScreen", "conversation":
 		return true
 	case "diff":
-		return filepath.IsAbs(in.Worktree) && in.File.Path != ""
+		file := in.File
+		if !filepath.IsAbs(in.Worktree) || !filepath.IsLocal(file.Path) {
+			return false
+		}
+		switch file.Code {
+		case "R":
+			return filepath.IsLocal(file.From)
+		case "M", "A", "D", "N", "U":
+			return file.From == ""
+		default:
+			return false
+		}
 	default:
 		return false
 	}
@@ -69,6 +81,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == "phoneScreen" {
 		page.TabLabel, page.WorkspaceLabel, err = g.sessions.SessionLabels(ctx, target.TmuxID, target.IdentityToken)
 		if err == nil {
+			page.ClippedBefore, page.ClippedAfter = *in.ClippedBefore, *in.ClippedAfter
 			page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "phoneScreen"}, VisibleText: *in.ScreenText}}
 		}
 	} else {
@@ -104,7 +117,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 			}
 			var cursor, expectedThread string
 			if in.Cursor != "" {
-				cursor, expectedThread, err = g.pages.ProviderCursor(in)
+				cursor, expectedThread, err = g.pages.ProviderCursor(in, actor)
 				if errors.Is(err, review.ErrMissing) {
 					writeError(w, errorReviewPageMissing)
 					return

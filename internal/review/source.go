@@ -2,7 +2,6 @@ package review
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -55,8 +54,6 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 	if request.File != nil {
 		c.file = *request.File
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	adjacent := request.AppendTo
 	if id, native := strings.CutPrefix(request.Cursor, "provider:"); native {
 		if adjacent != "" && adjacent != id {
@@ -65,6 +62,12 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 		adjacent = id
 		c.providerContinuation = true
 	}
+	out, err := c.window(0, 0)
+	if err != nil {
+		return api.ReviewPage{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if adjacent != "" {
 		parent, err := p.find(adjacent)
 		if err != nil {
@@ -75,10 +78,6 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 		}
 		c.after = adjacent
 	}
-	out, err := c.window(0, 0)
-	if err != nil {
-		return api.ReviewPage{}, err
-	}
 	if len(p.pages) == 32 {
 		p.pages = slices.Delete(p.pages, 0, 1)
 	}
@@ -87,7 +86,7 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 }
 
 // ProviderCursor resolves the native cursor and thread held by the source.
-func (p *Pages) ProviderCursor(in api.ReviewPageRequest) (string, string, error) {
+func (p *Pages) ProviderCursor(in api.ReviewPageRequest, actor api.ReviewTarget) (string, string, error) {
 	id := strings.TrimPrefix(in.Cursor, "provider:")
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -98,7 +97,11 @@ func (p *Pages) ProviderCursor(in api.ReviewPageRequest) (string, string, error)
 	if c.kind != "conversation" || c.target != in.Target || c.NextCursor == "" || c.origin == nil || c.origin.Target.Thread == "" {
 		return "", "", ErrStale
 	}
-	return c.NextCursor, c.origin.Target.Thread, nil
+	actor.Thread = c.origin.Target.Thread
+	if actor != c.origin.Target {
+		return "", "", ErrStale
+	}
+	return c.NextCursor, actor.Thread, nil
 }
 
 // A local cursor starts with a colon; the provider cursor is wrapped separately
@@ -122,7 +125,11 @@ func (p *Pages) Continue(in api.ReviewPageRequest) (api.ReviewPage, error) {
 	if c.target != in.Target || c.kind != in.Kind || c.worktree != in.Worktree || in.File != nil && c.file != *in.File {
 		return api.ReviewPage{}, ErrStale
 	}
-	if block >= len(c.Blocks) || offset >= len(c.Blocks[block].VisibleText) && offset != 0 || offset != 0 && !validRange(c.Blocks[block].VisibleText, 0, offset) {
+	if block >= len(c.Blocks) {
+		return api.ReviewPage{}, ErrInvalid
+	}
+	text := c.Blocks[block].VisibleText
+	if offset > 0 && (offset == len(text) || !validRange(text, 0, offset)) {
 		return api.ReviewPage{}, ErrInvalid
 	}
 	return c.window(block, offset)
@@ -133,8 +140,8 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 	out.Blocks = []api.ReviewBlock{}
 	out.ClippedBefore = out.ClippedBefore || index != 0 || offset != 0
 	out.NextCursor = ""
-	metadata, _ := json.Marshal(out)
-	// Reserve space for the longer of a host cursor and the final provider cursor.
+	metadata, _ := api.EncodeJSON(out)
+	// Leave room for the continuation field, its block and byte indices and the wire newline.
 	budget := (64 << 10) - len(metadata) - 96
 	for index < len(c.Blocks) {
 		block := c.Blocks[index]
@@ -142,9 +149,9 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 		block.VisibleText = block.VisibleText[offset:]
 		shape := block
 		shape.VisibleText = ""
-		frame, _ := json.Marshal(shape)
+		frame, _ := api.EncodeJSON(shape)
 		if len(block.VisibleText)+len(frame) < budget {
-			data, _ := json.Marshal(block)
+			data, _ := api.EncodeJSON(block)
 			if len(data) < budget {
 				out.Blocks = append(out.Blocks, block)
 				budget -= len(data) + 1
@@ -169,7 +176,7 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 			}
 		}
 		fit := sort.Search(len(stops), func(i int) bool {
-			encoded, _ := json.Marshal(block.VisibleText[:stops[i]])
+			encoded, _ := api.EncodeJSON(block.VisibleText[:stops[i]])
 			return len(encoded)-2 > room
 		})
 		if fit == 0 {
@@ -341,7 +348,7 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 		}
 		result.Parts = append(result.Parts, api.ReviewSnapshotPart{PageID: part.PageID, BlockID: block.ID, StartByte: part.StartByte, EndByte: part.EndByte, Source: selectionSource(block, part.StartByte, part.EndByte), WindowStart: start, WindowText: block.VisibleText[start:end], ClippedBefore: start > 0 || index == 1 && page.ClippedBefore, ClippedAfter: end < len(block.VisibleText) || index == len(page.Blocks) && page.ClippedAfter})
 	}
-	if data, _ := json.Marshal(result); len(data)+1 > 64<<10 {
+	if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
 		// Release context before refusing any selected byte.
 		for i := range result.Parts {
 			part := &result.Parts[i]
@@ -351,7 +358,7 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			part.WindowText = part.WindowText[start:end]
 			part.WindowStart = part.StartByte
 		}
-		if data, _ := json.Marshal(result); len(data)+1 > 64<<10 {
+		if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
 			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 	}

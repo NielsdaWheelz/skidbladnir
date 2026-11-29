@@ -53,7 +53,7 @@ func (target PaneTarget) refusal(marker string) string {
 // exact target guard. The gateway bounds maxBytes.
 func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxBytes int) (Capture, error) {
 	pane := commandToken(target.PaneID)
-	branch := "display-message -p -t " + pane + " '#{alternate_on} #{history_size}' ; " + commandText("if-shell", "-F", "-t", target.PaneID, "#{alternate_on}",
+	branch := "display-message -p -t " + pane + " '#{alternate_on} #{history_size} #{?history_collected,1,0}' ; " + commandText("if-shell", "-F", "-t", target.PaneID, "#{alternate_on}",
 		"capture-pane -p -J -t "+pane, "capture-pane -p -J -t "+pane+" -S -"+strconv.Itoa(maxBytes))
 	tail := captureTail{limit: maxBytes}
 	output := captureOutput{body: &tail}
@@ -65,16 +65,22 @@ func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxByte
 	if output.header == identityMismatchMarker {
 		return Capture{}, ErrTargetChanged
 	}
-	mode, rows, ok := strings.Cut(output.header, " ")
+	// The pane's retained row count cannot reveal prior ring eviction.
+	// tmux reports such eviction through its history_collected counter.
+	fields := strings.Fields(output.header)
+	if len(fields) != 3 {
+		return Capture{}, ErrUnavailable
+	}
+	mode, rows, discarded := fields[0], fields[1], fields[2]
 	historyRows, err := strconv.Atoi(rows)
-	if !ok || err != nil || historyRows < 0 || mode != "0" && mode != "1" {
+	if err != nil || historyRows < 0 || mode != "0" && mode != "1" || discarded != "0" && discarded != "1" {
 		return Capture{}, ErrUnavailable
 	}
 	text := strings.TrimSuffix(string(tail.bytes), "\n")
 	for len(text) > 0 && !utf8.RuneStart(text[0]) {
 		text = text[1:]
 	}
-	return Capture{Text: text, Alternate: mode == "1", Truncated: tail.truncated || mode == "0" && historyRows > maxBytes}, nil
+	return Capture{Text: text, Alternate: mode == "1", Truncated: tail.truncated || mode == "0" && (historyRows > maxBytes || discarded == "1")}, nil
 }
 
 // Paste stages a unique buffer before the caller's final foreground check.

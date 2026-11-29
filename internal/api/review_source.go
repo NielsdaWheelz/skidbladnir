@@ -10,13 +10,15 @@ type ReviewFile struct {
 }
 
 type ReviewPageRequest struct {
-	AppendTo   string      `json:"appendTo,omitempty"` // preceding capture in the displayed reading
-	Target     Target      `json:"target"`
-	Kind       string      `json:"kind"`
-	Worktree   string      `json:"worktree,omitempty"`
-	File       *ReviewFile `json:"file,omitempty"`
-	ScreenText *string     `json:"screenText,omitempty"`
-	Cursor     string      `json:"cursor,omitempty"`
+	AppendTo      string      `json:"appendTo,omitempty"` // preceding capture in the displayed reading
+	Target        Target      `json:"target"`
+	Kind          string      `json:"kind"`
+	Worktree      string      `json:"worktree,omitempty"`
+	File          *ReviewFile `json:"file,omitempty"`
+	ClippedBefore *bool       `json:"clippedBefore,omitempty"`
+	ClippedAfter  *bool       `json:"clippedAfter,omitempty"`
+	ScreenText    *string     `json:"screenText,omitempty"`
+	Cursor        string      `json:"cursor,omitempty"`
 }
 
 // A source describes the words as displayed. A stored copy supplies no fork or write authority.
