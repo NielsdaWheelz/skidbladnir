@@ -45,12 +45,19 @@ func (m *model) parentEditorChoices() []api.SessionRef {
 		sessions := slices.Clone(peer.Sessions)
 		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
 		for _, s := range sessions {
+			if s.ParentUnresolved {
+				continue
+			}
 			id := s.Ref.SessionRef()
 			// Follow observed relationships regardless of the current filter.
 			seen := map[api.SessionRef]bool{}
 			excluded := false
 			for node := m.tree[id]; node != nil; {
 				ref := node.row.Session.Ref.SessionRef()
+				if node.row.Session.ParentUnresolved {
+					excluded = true
+					break
+				}
 				if ref == e.ref.SessionRef() || seen[ref] {
 					excluded = true
 					break
@@ -114,6 +121,9 @@ func (m *model) parentRefusal() string {
 	}
 	if !m.rowAvailable(*row) {
 		return m.rowRefusal(*row, "save")
+	}
+	if row.Session.ParentUnresolved {
+		return "parent unresolved; save disabled"
 	}
 	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && !e.unconfirmed {
 		return "parent changed; review again"

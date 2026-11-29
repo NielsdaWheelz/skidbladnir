@@ -113,7 +113,7 @@ func (m *model) selectVisit(ref fleetclient.Reference) {
 }
 
 func (m *model) selectGuest(index int, row fleetclient.Row) bool {
-	if m.view.kind == viewNeedsInput && row.Session.Parent != nil {
+	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 		return false
 	}
 	if m.guest {
@@ -215,7 +215,7 @@ func (m *model) queue() []fleetclient.Row {
 }
 
 func (m *model) queued(row fleetclient.Row) bool {
-	return row.Session.Parent == nil && fleetview.QueueRank(m.statusView(row).Sign) >= 0
+	return !row.Session.ParentUnresolved && row.Session.Parent == nil && fleetview.QueueRank(m.statusView(row).Sign) >= 0
 }
 
 // A row keeps its own group. Its heading in all is the visible root's group.
@@ -270,6 +270,10 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	var roots []*treeNode
 	for _, node := range nodes {
 		p := node.row.Session.Parent
+		if node.row.Session.ParentUnresolved {
+			node.context = "parent unresolved"
+			p = nil
+		}
 		if p != nil {
 			parent := m.tree[*p]
 			if parent != nil {

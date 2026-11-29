@@ -174,6 +174,9 @@ func (m *model) parentChoices() []api.SessionRef {
 		sessions := slices.Clone(peer.Sessions)
 		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
 		for _, s := range sessions {
+			if s.ParentUnresolved {
+				continue
+			}
 			label := strings.ToLower(s.Name + " on " + peer.Label)
 			if !slices.ContainsFunc(query, func(word string) bool { return !strings.Contains(label, word) }) {
 				choices = append(choices, s.Ref.SessionRef())
@@ -185,7 +188,7 @@ func (m *model) parentChoices() []api.SessionRef {
 
 // parentRow is the available session a parent choice names, or nil.
 func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
-	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available {
+	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available && !node.row.Session.ParentUnresolved {
 		return &node.row
 	}
 	return nil
