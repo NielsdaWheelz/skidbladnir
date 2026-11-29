@@ -24,39 +24,42 @@ type ReviewAsideLaunch struct {
 }
 
 type ReviewAsideChild struct {
-	Ready   *ReviewTarget `json:"ready,omitempty"`
-	AsideID string        `json:"asideId"`
-	Digest  string        `json:"digest"`
-	State   string        `json:"state"`
-	Child   *Target       `json:"child,omitempty"`
-	Reason  string        `json:"reason,omitempty"`
+	Supervisor *SessionRef   `json:"supervisor,omitempty"`
+	Ready      *ReviewTarget `json:"ready,omitempty"`
+	AsideID    string        `json:"asideId"`
+	Digest     string        `json:"digest"`
+	State      string        `json:"state"`
+	Child      *Target       `json:"child,omitempty"`
+	Reason     string        `json:"reason,omitempty"`
 }
 
 type ReviewAsideBinding struct {
-	Acknowledged *ReviewAsideResult `json:"acknowledged,omitempty"`
-	Launch       ReviewAsideChild   `json:"launch"`
-	Target       *ReviewTarget      `json:"target,omitempty"`
+	AdmissionPending bool               `json:"admissionPending,omitempty"`
+	Acknowledged     *ReviewAsideResult `json:"acknowledged,omitempty"`
+	Launch           ReviewAsideChild   `json:"launch"`
+	Target           *ReviewTarget      `json:"target,omitempty"`
 }
 
 type ReviewAsideTurn struct {
-	Acknowledged   bool               `json:"acknowledged,omitempty"`
-	CleanupPending bool               `json:"cleanupPending,omitempty"`
-	AsideID        string             `json:"asideId"`
-	ActionID       string             `json:"actionId"`
-	Revision       uint64             `json:"revision"`
-	Mark           ReviewMarkRef      `json:"mark"`
-	Launch         ReviewAsideLaunch  `json:"launch"`
-	LaunchDigest   string             `json:"launchDigest"`
-	LaunchReceipt  *ReviewAsideChild  `json:"launchReceipt,omitempty"`
-	Child          *Target            `json:"child,omitempty"`
-	Question       string             `json:"question"`
-	Mode           string             `json:"mode"`
-	ObservedRoot   string             `json:"observedRoot,omitempty"`
-	Input          *ReviewInput       `json:"input,omitempty"`
-	InputDigest    string             `json:"inputDigest,omitempty"`
-	Receipt        *ReviewReceipt     `json:"receipt,omitempty"`
-	NextOffset     int                `json:"nextOffset"`
-	Result         *ReviewAsideResult `json:"result,omitempty"`
+	AdmissionPending bool               `json:"admissionPending,omitempty"`
+	Acknowledged     bool               `json:"acknowledged,omitempty"`
+	CleanupPending   bool               `json:"cleanupPending,omitempty"`
+	AsideID          string             `json:"asideId"`
+	ActionID         string             `json:"actionId"`
+	Revision         uint64             `json:"revision"`
+	Mark             ReviewMarkRef      `json:"mark"`
+	Launch           ReviewAsideLaunch  `json:"launch"`
+	LaunchDigest     string             `json:"launchDigest"`
+	LaunchReceipt    *ReviewAsideChild  `json:"launchReceipt,omitempty"`
+	Child            *Target            `json:"child,omitempty"`
+	Question         string             `json:"question"`
+	Mode             string             `json:"mode"`
+	ObservedRoot     string             `json:"observedRoot,omitempty"`
+	Input            *ReviewInput       `json:"input,omitempty"`
+	InputDigest      string             `json:"inputDigest,omitempty"`
+	Receipt          *ReviewReceipt     `json:"receipt,omitempty"`
+	NextOffset       int                `json:"nextOffset"`
+	Result           *ReviewAsideResult `json:"result,omitempty"`
 }
 
 type ReviewAsideStop struct {

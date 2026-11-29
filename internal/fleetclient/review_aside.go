@@ -98,7 +98,8 @@ func (client *Client) driveAside(ctx context.Context, home, path string, t api.R
 				return t, e
 			}
 			if current.Result != nil {
-				return current, nil
+				t = current
+				break
 			}
 		}
 		if err != nil {
@@ -134,11 +135,16 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 	setup := t.Launch.Setup
 	dest := "/v1/review-asides/" + url.PathEscape(t.AsideID)
 	admission := strings.ReplaceAll(t.AsideID, "-", "")
-	if r := t.LaunchReceipt; r != nil && (r.State == "refused" || r.State == "unknown") {
+	if r := t.LaunchReceipt; r != nil && (r.State == "refused" && !t.AdmissionPending || r.State == "unknown") {
 		return t, nil
 	}
 	var child api.ReviewAsideChild
-	err := client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
+	var err error
+	if t.AdmissionPending && t.LaunchReceipt != nil {
+		child = *t.LaunchReceipt
+	} else {
+		err = client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
+	}
 	if asideFailure(err, "ReviewNotFound") {
 		if !submit {
 			return t, nil
@@ -155,10 +161,12 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if !parent.OK {
 			return t, parent.Error
 		}
-		if parent.Value.(api.BranchReservation).Disposition != api.BranchReserved {
-			return t, Failed("BranchChanged", "not_sent").Error
+		if parent.Value.(api.BranchReservation).Disposition == api.BranchReserved {
+			err = client.Review(ctx, setup.Machine, http.MethodPut, dest, t.Launch, &child)
+		} else {
+			// Another client may have completed the birth after our missing GET.
+			err = client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
 		}
-		err = client.Review(ctx, setup.Machine, http.MethodPut, dest, t.Launch, &child)
 	}
 	if err != nil {
 		return t, err
@@ -180,7 +188,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		}
 		if f := client.completeAdmission(ctx, setup.Supervisor, admission, born); f != nil {
 			var out api.ReviewAsideTurn
-			if e := client.Review(ctx, home, http.MethodPut, path+"/binding", api.ReviewAsideBinding{Launch: child}, &out); e != nil {
+			if e := client.Review(ctx, home, http.MethodPut, path+"/binding", api.ReviewAsideBinding{Launch: child, AdmissionPending: true}, &out); e != nil {
 				return t, e
 			}
 			return out, f

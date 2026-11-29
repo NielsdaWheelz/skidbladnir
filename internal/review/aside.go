@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -22,20 +21,34 @@ import (
 )
 
 type homeAside struct {
-	Mark    api.ReviewMarkRef
-	Launch  api.ReviewAsideLaunch
-	Receipt *api.ReviewAsideChild
-	Target  *api.ReviewTarget
-	Turns   []asideTurn
+	AdmissionPending bool
+	Mark             api.ReviewMarkRef
+	Launch           api.ReviewAsideLaunch
+	Receipt          *api.ReviewAsideChild
+	Target           *api.ReviewTarget
+	Turns            []asideTurn
 }
 type asideTurn struct {
-	Acknowledged                                             bool
-	ID, RequestDigest, Question, Payload, Mode, ObservedRoot string
-	Sequence                                                 uint64
-	Receipt                                                  *api.ReviewReceipt
-	Transfer                                                 *api.ReviewAsideResult
-	NextOffset                                               int
-	Sealed                                                   bool
+	ID            string
+	RequestDigest string
+	Sequence      uint64
+	Question      string
+	Payload       string
+	Mode          string
+	ObservedRoot  string
+	WantResult    bool
+	Receipt       *api.ReviewReceipt
+	Transfer      *api.ReviewAsideResult
+	NextOffset    int
+	Sealed        bool
+	Acknowledged  bool
+}
+
+func (t *asideTurn) input(target api.ReviewTarget) api.ReviewInput {
+	return api.ReviewInput{
+		Target: target, Mode: t.Mode, ObservedRoot: t.ObservedRoot,
+		Payload: t.Payload, WantResult: t.WantResult,
+	}
 }
 
 func (a *homeAside) turn(id string) *asideTurn {
@@ -68,11 +81,14 @@ func (c *collection) asideRefs() []api.ReviewAsideTurnRef {
 
 func (c *collection) asideActive() bool {
 	for _, a := range c.Asides {
+		if a.AdmissionPending {
+			return true
+		}
 		if a.Receipt != nil && (a.Receipt.State == "refused" || a.Receipt.State == "unknown") {
 			continue
 		}
 		for _, t := range a.Turns {
-			if !t.Sealed && (t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown") {
+			if (!t.Sealed || !t.Acknowledged) && (t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown") {
 				return true
 			}
 		}
@@ -95,20 +111,26 @@ func (c *collection) retireAsides(d *document) {
 
 func (s *Store) removeAsideResults(handle string) error {
 	// Store.Delete admits only handles from the private document or a valid handle path.
-	if len(handle) != 18 || !strings.HasPrefix(handle, "t-") || strings.Trim(handle[2:], "0123456789abcdef") != "" {
+	if !api.ValidSessionHandle(handle) {
 		return ErrInvalid
 	}
 	return os.RemoveAll(filepath.Join(filepath.Dir(s.path), "review-results", handle))
 }
 
 func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsideTurn {
-	out := api.ReviewAsideTurn{Acknowledged: t.Acknowledged, AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark, Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt, NextOffset: t.NextOffset}
+	out := api.ReviewAsideTurn{
+		AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark,
+		Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
+		Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt,
+		NextOffset: t.NextOffset, Acknowledged: t.Acknowledged,
+	}
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child
 	}
 	if a.Target != nil {
-		out.Input = &api.ReviewInput{Target: *a.Target, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Payload: t.Payload}
-		out.InputDigest = digest(*out.Input)
+		input := t.input(*a.Target)
+		out.Input = &input
+		out.InputDigest = digest(input)
 	}
 	if t.Sealed {
 		out.Result = t.Transfer
@@ -150,7 +172,7 @@ func validateLaunch(l api.ReviewAsideLaunch) error {
 	default:
 		return ErrInvalid
 	}
-	b, _ := json.Marshal(l)
+	b, _ := api.EncodeJSON(l)
 	if len(b) > 64<<10 {
 		return ErrOversize
 	}
@@ -167,7 +189,9 @@ type AsideOrigin struct {
 
 func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
 	target, cwd, settingsDigest := origin.Target, origin.CWD, origin.SettingsDigest
-	if len(settingsDigest) != 64 || strings.Trim(settingsDigest, "0123456789abcdef") != "" || !historyScope(snap) || !validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine || target.Thread != snap.Parts[0].Source.Thread || !strings.EqualFold(target.Foreground.Provider, snap.Parts[0].Source.Provider) || !filepath.IsAbs(cwd) {
+	if len(settingsDigest) != 64 || strings.Trim(settingsDigest, "0123456789abcdef") != "" || !filepath.IsAbs(cwd) ||
+		!validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine ||
+		!historyScope(snap) || target.Thread != snap.Parts[0].Source.Thread || !strings.EqualFold(target.Foreground.Provider, snap.Parts[0].Source.Provider) {
 		return ErrInvalid
 	}
 
@@ -187,7 +211,8 @@ func (s *Store) AsideOrigin(l api.ReviewAsideLaunch) (origin AsideOrigin, err er
 	err = s.read(func(d *document) error {
 		var ok bool
 		origin, ok = d.AsideOrigins[l.SnapshotDigest]
-		if !ok || len(origin.SettingsDigest) != 64 || origin.Target.Profile != l.Setup.Profile || origin.CWD != l.Setup.CWD || l.Setup.Origin != nil && *l.Setup.Origin != origin.Target {
+		if !ok || len(origin.SettingsDigest) != 64 || origin.Target.Profile != l.Setup.Profile || origin.CWD != l.Setup.CWD ||
+			l.Setup.Origin != nil && *l.Setup.Origin != origin.Target {
 			return ErrStale
 		}
 		return nil
@@ -210,7 +235,7 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 			if prior.Digest != key {
 				return ErrStale
 			}
-			out = s.recoverLaunch(d, prior)
+			out = prior
 			return nil
 		}
 		if d.AsideLaunches == nil {
@@ -219,7 +244,7 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 		if s.launching == nil {
 			s.launching = make(map[string]bool)
 		}
-		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching"}
+		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor}
 		d.AsideLaunches[id] = out
 		s.launching[id] = true
 		owned = true
@@ -233,29 +258,32 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 	}
 	return
 }
-func (s *Store) recoverLaunch(d *document, child api.ReviewAsideChild) api.ReviewAsideChild {
-	if child.State == "launching" && !s.launching[child.AsideID] {
-		child.State, child.Reason = "unknown", "launch unknown. inspect the supervisor."
-		d.AsideLaunches[child.AsideID] = child
-	}
-	return child
-}
-func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, err error) {
-	// Recovery is the sole read that may have to seal a launch.
+func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool, err error) {
 	err = s.read(func(d *document) error {
 		var ok bool
 		out, ok = d.AsideLaunches[id]
 		if !ok {
 			return ErrMissing
 		}
-		if out.State == "launching" && !s.launching[id] {
-			return ErrStale
-		}
+		abandoned = out.State == "launching" && !s.launching[id]
 		return nil
 	})
-	if errors.Is(err, ErrStale) {
-		err = s.update(func(d *document) error { out = s.recoverLaunch(d, d.AsideLaunches[id]); return nil })
-	}
+	return
+}
+
+func (s *Store) RecoverAsideChild(id string, target *api.Target) (out api.ReviewAsideChild, err error) {
+	err = s.update(func(d *document) error {
+		out = d.AsideLaunches[id]
+		if out.State != "launching" || s.launching[id] {
+			return nil
+		}
+		out.State, out.Reason = "unknown", "launch unknown. inspect the supervisor."
+		if target != nil {
+			out.State, out.Reason, out.Child = "created", "", target
+		}
+		d.AsideLaunches[id] = out
+		return nil
+	})
 	return
 }
 func (s *Store) FinishAsideLaunch(child api.ReviewAsideChild) error {
@@ -273,11 +301,12 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 	if _, ok := api.JobIDBytes(id); !ok {
 		return out, ErrInvalid
 	}
-	if _, ok := api.JobIDBytes(action); !ok || id == action || (r.Mark == nil) != (r.Setup == nil) || (r.Mode != "direct" && r.Mode != "queue") || strings.TrimSpace(r.Question) == "" || strings.ContainsRune(r.Question, 0) || len(r.ObservedRoot) > 256 {
+	if _, ok := api.JobIDBytes(action); !ok || id == action || (r.Mark == nil) != (r.Setup == nil) ||
+		(r.Mode != "direct" && r.Mode != "queue") || strings.TrimSpace(r.Question) == "" || strings.ContainsRune(r.Question, 0) || len(r.ObservedRoot) > 256 {
 		return out, ErrInvalid
 	}
 	err = s.update(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
@@ -292,21 +321,8 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 				return nil
 			}
 		}
-		if _, ok := d.Retired[action]; ok {
+		if d.reserved(action) || a == nil && d.reserved(id) {
 			return ErrStale
-		}
-		if _, ok := d.Retired[id]; ok {
-			return ErrStale
-		}
-		for _, other := range d.Reviews {
-			if other.reservation(action) != nil || other.Asides[action] != nil || other != c && other.Asides[id] != nil {
-				return ErrStale
-			}
-			for _, existing := range other.Asides {
-				if existing.turn(action) != nil || existing.turn(id) != nil {
-					return ErrStale
-				}
-			}
 		}
 		payload := r.Question
 		if a == nil {
@@ -330,20 +346,26 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 				c.Asides = make(map[string]*homeAside)
 			}
 			c.Asides[id] = a
-			payload = "you are a separate agent answering the new question below. earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" + RenderMark(m) + "\n\nnew question:\n" + r.Question
+			payload = "you are a separate agent answering the new question below. " +
+				"earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
+				RenderMark(m) + "\n\nnew question:\n" + r.Question
 		} else if r.Mark != nil || a.Target == nil {
 			return ErrStale
 		}
 		if len(payload) > api.JobPageSize {
 			return ErrOversize
 		}
+		t := asideTurn{
+			ID: action, RequestDigest: key, Question: r.Question, Payload: payload,
+			Mode: r.Mode, ObservedRoot: r.ObservedRoot, WantResult: true,
+		}
 		if a.Target != nil {
-			if err := validateInput(api.ReviewInput{Target: *a.Target, Mode: r.Mode, ObservedRoot: r.ObservedRoot, Payload: payload}); err != nil {
+			if err := validateInput(t.input(*a.Target)); err != nil {
 				return err
 			}
 		}
 		d.changed(c)
-		t := asideTurn{ID: action, RequestDigest: key, Question: r.Question, Payload: payload, Mode: r.Mode, ObservedRoot: r.ObservedRoot, Sequence: c.Revision}
+		t.Sequence = c.Revision
 		a.Turns = append(a.Turns, t)
 		out = a.view(id, &t, c.Revision)
 		return nil
@@ -352,7 +374,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 }
 
 func (d *document) aside(handle, id, action string) (*collection, *homeAside, *asideTurn, error) {
-	c, err := d.collection(handle, nil)
+	c, err := d.collection(handle)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -384,6 +406,9 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 			return err
 		}
 		l := b.Launch
+		if b.AdmissionPending && (l.State != "refused" || b.Target != nil) {
+			return ErrInvalid
+		}
 		if l.AsideID != id || l.Digest != digest(a.Launch) || len(l.Reason) > 256 {
 			return ErrStale
 		}
@@ -410,10 +435,11 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				return ErrInvalid
 			}
 			if b.Target != nil {
-				if l.Ready == nil || *l.Ready != *b.Target || b.Target.Session != child || b.Target.PaneID != l.Child.PaneID || b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
+				if l.Ready == nil || *l.Ready != *b.Target || b.Target.Session != child || b.Target.PaneID != l.Child.PaneID ||
+					b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
 					return ErrStale
 				}
-				if err := validateInput(api.ReviewInput{Target: *b.Target, Mode: t.Mode, Payload: t.Payload, ObservedRoot: t.ObservedRoot}); err != nil {
+				if err := validateInput(t.input(*b.Target)); err != nil {
 					return err
 				}
 			}
@@ -433,7 +459,8 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				d.changed(c)
 			}
 		}
-		if a.Receipt == nil || a.Receipt.State != l.State || a.Target == nil && b.Target != nil {
+		if a.Receipt == nil || a.Receipt.State != l.State || a.Target == nil && b.Target != nil || a.AdmissionPending && !b.AdmissionPending {
+			a.AdmissionPending = b.AdmissionPending
 			a.Receipt = &l
 			if b.Target != nil {
 				a.Target = b.Target
@@ -473,7 +500,9 @@ func (s *Store) answerPath(handle, action string) string {
 	return filepath.Join(filepath.Dir(s.path), "review-results", handle, action)
 }
 func pageData(p api.ReviewAsidePage) ([]byte, error) {
-	if !p.State.Terminal() || p.ActualRoot == "" || len(p.Reason) > 256 || len(p.SHA256) != 64 || strings.Trim(p.SHA256, "0123456789abcdef") != "" || p.Length < 0 || p.Offset < 0 || p.Offset%api.JobPageSize != 0 || p.Offset > p.Length || p.Offset > 0 && p.Offset == p.Length {
+	if !p.State.Terminal() || p.ActualRoot == "" || len(p.Reason) > 256 ||
+		len(p.SHA256) != 64 || strings.Trim(p.SHA256, "0123456789abcdef") != "" ||
+		p.Length < 0 || p.Offset < 0 || p.Offset%api.JobPageSize != 0 || p.Offset > p.Length || p.Offset > 0 && p.Offset == p.Length {
 		return nil, ErrInvalid
 	}
 	if p.Length > api.JobAnswerLimit {
@@ -585,7 +614,10 @@ func (s *Store) AsidePage(handle, id, action string, offset int) (p api.ReviewAs
 		if err = errors.Join(err, f.Close()); err != nil {
 			return err
 		}
-		p = api.ReviewAsidePage{JobID: action, ActualRoot: m.ActualRoot, State: m.State, Reason: m.Reason, Length: m.Length, SHA256: m.SHA256, Offset: offset, Page: base64.StdEncoding.EncodeToString(data)}
+		p = api.ReviewAsidePage{
+			JobID: action, ActualRoot: m.ActualRoot, State: m.State, Reason: m.Reason,
+			Length: m.Length, SHA256: m.SHA256, Offset: offset, Page: base64.StdEncoding.EncodeToString(data),
+		}
 		return nil
 	})
 	return
@@ -600,7 +632,7 @@ func (s *Store) AsideAcknowledged(action string) (key string, err error) {
 func (s *Store) AckAsideResult(action string, m api.ReviewAsideResult) error {
 	return s.update(func(d *document) error {
 		claim, ok := d.Inputs[action]
-		if !ok || m.ActualRoot == "" || claim.Receipt.ActualRoot != m.ActualRoot {
+		if !ok || !claim.WantResult || m.ActualRoot == "" || claim.Receipt.ActualRoot != m.ActualRoot {
 			return ErrStale
 		}
 		key := digest(m)

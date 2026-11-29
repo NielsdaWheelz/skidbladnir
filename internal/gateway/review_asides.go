@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -119,9 +118,7 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var child api.ReviewAsideChild
 	var err error
-	if r.Method == http.MethodGet {
-		child, err = g.reviews.AsideChild(id)
-	} else {
+	if r.Method == http.MethodPut {
 		l, ok := decodeJSON[api.ReviewAsideLaunch](w, r)
 		if !ok {
 			return
@@ -138,10 +135,48 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if err == nil && (r.Method == http.MethodGet || child.State == "launching") {
+		var abandoned bool
+		child, abandoned, err = g.reviews.AsideChild(id)
+		if err == nil && abandoned {
+			child, err = g.recoverAsideChild(ctx, child)
+		}
+	}
 	if err == nil && child.Child != nil {
 		child, err = g.observeAsideChild(ctx, child)
 	}
 	reviewResult(w, child, err)
+}
+
+// A crash between tmux birth and its receipt is recoverable only when the
+// branch admission and its managed socket still identify the same worker.
+func (g *Gateway) recoverAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
+	inventory, err := g.sessions.List(ctx)
+	if err != nil {
+		return child, err
+	}
+	socket := managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID))
+	admission := strings.ReplaceAll(child.AsideID, "-", "")
+	var target *api.Target
+	for _, session := range inventory.Sessions {
+		if session.Agent == nil || session.Agent.WorkerSocket != socket || session.ParentUnresolved ||
+			session.ParentRevision != admission || child.Supervisor == nil || !api.SameParent(session.Parent, child.Supervisor) {
+			continue
+		}
+		node, err := g.sessions.Branch(ctx, session.TmuxID, api.BranchRequest{Protocol: api.BranchProtocol, Action: "inspect", IdentityToken: session.IdentityToken}, nil)
+		if err != nil {
+			return child, err
+		}
+		birth := node.(api.BranchNode)
+		if birth.BirthAdmission == admission && birth.Target.IdentityToken == session.IdentityToken && birth.Target.PaneID == session.ActivePaneID {
+			if target != nil {
+				target = nil
+				break
+			}
+			target = &birth.Target
+		}
+	}
+	return g.reviews.RecoverAsideChild(child.AsideID, target)
 }
 
 func asideWorkerKey(id string) []byte {
@@ -153,7 +188,11 @@ func (g *Gateway) evidencePath(id string) string {
 }
 func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
 	setup := l.Setup
-	input := sessions.CreateInput{Kind: sessions.LaunchAgent, Managed: true, WorkerKey: asideWorkerKey(child.AsideID), Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""), OptionalTmuxName: "aside-" + child.AsideID, Profile: setup.Profile, CWD: setup.CWD}
+	input := sessions.CreateInput{
+		Kind: sessions.LaunchAgent, Managed: true, Profile: setup.Profile, CWD: setup.CWD,
+		WorkerKey: asideWorkerKey(child.AsideID), OptionalTmuxName: "aside-" + child.AsideID,
+		Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""),
+	}
 	launch := func() error {
 		if setup.Scope == "through" {
 			origin, err := g.reviews.AsideOrigin(l)
@@ -174,7 +213,7 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 			input.Model, input.Effort, input.ForkSettings = origin.Model, origin.Effort, origin.SettingsDigest
 			last := l.Snapshot.Parts[len(l.Snapshot.Parts)-1].Source
 			input.ForkThread, input.ForkCutoff, input.ForkEvidence = last.Thread, last.Cutoff, g.evidencePath(child.AsideID)
-			b, err := json.Marshal(l.Snapshot)
+			b, err := api.EncodeJSON(l.Snapshot)
 			if err != nil {
 				return err
 			}
@@ -290,7 +329,7 @@ func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	id := r.PathValue("a")
-	receipt, err := g.currentReviewInput(ctx, id)
+	receipt, err := g.currentReviewInput(ctx, id, false)
 	if err != nil {
 		reviewError(w, err)
 		return
@@ -302,7 +341,11 @@ func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
 	t := receipt.Target
 	session, got, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID})
 	got.Thread = t.Thread
-	if err != nil || got != t || session.Agent == nil || session.Agent.WorkerSocket == "" {
+	if err != nil {
+		writeError(w, terminalFailure(err))
+		return
+	}
+	if got != t || session.Agent == nil || session.Agent.WorkerSocket == "" {
 		reviewError(w, review.ErrStale)
 		return
 	}
@@ -350,7 +393,7 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("a")
-	receipt, err := g.currentReviewInput(r.Context(), id)
+	receipt, err := g.currentReviewInput(r.Context(), id, true)
 	if err != nil {
 		reviewError(w, err)
 		return
@@ -418,7 +461,10 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 	for {
 		p, err := g.jobs.ReviewResult(receipt, int(offset))
 		if err == nil {
-			v := api.ReviewAsidePage{JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason, Length: p.Length, SHA256: p.SHA256, Offset: p.Offset, Page: base64.StdEncoding.EncodeToString(p.Page)}
+			v := api.ReviewAsidePage{
+				JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason,
+				Length: p.Length, SHA256: p.SHA256, Offset: p.Offset, Page: base64.StdEncoding.EncodeToString(p.Page),
+			}
 			reviewResult(w, v, nil)
 			return
 		}
