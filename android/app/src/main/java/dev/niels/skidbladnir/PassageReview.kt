@@ -80,6 +80,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     suspend fun readPage(kind: String, file: JsonObject? = null, cursor: String? = null, append: Boolean = false): ReviewPage {
         val owner = source ?: throw ReviewCallFailure(null, "choose a live source")
+        if (append && cursor == null && pages.lastOrNull()?.moreInCapture == true) {
+            throw ReviewCallFailure(null, "next page to finish this capture")
+        }
         val released = if (kind == "phoneScreen") requireNotNull(capture) else null
         if (released != null && released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES)
             throw ReviewCallFailure(413, "selection exceeds 32 kib")
