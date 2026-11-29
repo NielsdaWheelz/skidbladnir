@@ -1030,18 +1030,16 @@ internal class SkidbladnirController(
         }
     }
 
-    fun promote(target: SessionTarget) {
+    fun clearParent(target: SessionTarget) {
         val handle = target.machineHandle
         if (target.session.parent == null || !machines.canMutate(handle)) return
-        machines.mutate(handle, Reservation.Inventory, { branches.promote(target) }) { _, result ->
-            val message = when (result) {
+        machines.mutate(handle, Reservation.Inventory, { branches.clearParent(target) }) { _, result ->
+            val warning = when (result) {
                 is GatewayResult.Success -> result.value
                 is GatewayResult.Failure -> gatewayFailureMessage(result.failure)
             }
-            if (message != null) {
-                pendingDashboardNotice = message
-                android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
-            }
+            if (warning != null) pendingDashboardNotice = warning
+            android.widget.Toast.makeText(applicationContext, warning ?: "parent changed", android.widget.Toast.LENGTH_LONG).show()
             machines.refresh(handle)
         }
     }

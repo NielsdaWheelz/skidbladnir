@@ -159,12 +159,14 @@ internal fun DashboardScreen(
                     if (row == null) Text("session unavailable") else {
                         Text(row.machine.label.text)
                         Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
-                        if (row.target.session.parent != null) {
+                        if (row.target.session.parentUnresolved) Text("parent relationship unresolved")
+                        else if (row.target.session.parent != null) {
                             val parent = tree.parentOf(row.target.session)
                             Text(if (parent == null) "parent unavailable" else "parent: ${parent.target.session.tmuxName} on ${parent.machine.label.text}")
                         }
                         val count = tree.sessions.count { tree.parentOf(it.target.session)?.target?.lifetime == captured.lifetime }
-                        Text(if (count == 1) "1 child" else "$count children")
+                        if (tree.sessions.any { it.target.session.parentUnresolved }) Text("observed children: $count")
+                        else Text(if (count == 1) "1 child" else "$count children")
                     }
                 }
             },
@@ -172,7 +174,7 @@ internal fun DashboardScreen(
             dismissButton = {
                 if (row?.target?.session?.parent != null) TextButton(
                     enabled = machines.any { it.machine.handle == captured.machineHandle && it.canMutate },
-                    onClick = { inspecting = null; controller.promote(row.target) },
+                    onClick = { inspecting = null; controller.clearParent(row.target) },
                 ) { Text("make top-level") }
             },
             shape = NidavellirShapes.Card,
@@ -335,7 +337,7 @@ private fun DwarfCollection(
                                             controller.openGroupEditor(target)
                                         },
                                     ) + listOfNotNull(
-                                        target.session.parent?.let { MenuAction("make top-level", machine.canMutate, false) { controller.promote(target) } },
+                                        target.session.parent?.let { MenuAction("make top-level", machine.canMutate, false) { controller.clearParent(target) } },
                                     ) + terminalLifetimeActions(
                                         machine.canMutate && !state.terminalControlPending,
                                         onStop = { controller.stopTerminal(target) },

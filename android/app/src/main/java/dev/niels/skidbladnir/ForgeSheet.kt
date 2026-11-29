@@ -225,7 +225,7 @@ private fun ForgeFormContent(
             modifier = Modifier.focusRequester(groupFocus),
         )
         val choices = machines.filter { it.canMutate }.flatMap { machine ->
-            machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().map { session ->
+            machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
                 ParentChoice(SessionTarget(machine.machine.handle, session).lifetime, "${session.tmuxName} on ${machine.machine.label.text}")
             }
         }.sortedBy { it.label }

@@ -75,9 +75,10 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
     val group: String? = null,
     val parent: SessionLifetime? = null,
     val admission: String? = null,
+    val protocol: Int? = null,
 )
 @Serializable private data class DirectoryListingRequest(val directory: String)
-@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String? = null)
+@Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int)
 @Serializable private data class WireSessionNaming(val mode: NameMode, val name: String? = null)
 @Serializable private data class RenameSessionRequest(
     val identityToken: String,
@@ -93,7 +94,7 @@ private fun SessionNaming.toWire(): WireSessionNaming = when (this) {
 @Serializable private data class GroupRequest(val identityToken: String, val group: String)
 @Serializable private data class SessionIdentityRequest(val identityToken: String)
 @Serializable private data class WireDirectorySearchRequest(val terms: List<String>)
-@Serializable private data class TerminalControlRequest(val identityToken: String, val paneId: String, val closeId: String? = null)
+@Serializable private data class TerminalControlRequest(val identityToken: String, val paneId: String, val closeId: String? = null, val protocol: Int? = null)
 
 internal object GatewayClient {
     /**
@@ -149,7 +150,7 @@ internal object GatewayClient {
                 draft.optionalTmuxName.ifEmpty { null },
                 draft.objective.ifEmpty { null },
                 draft.group?.text,
-                draft.parent?.lifetime, admission,
+                draft.parent?.lifetime, admission, BRANCH_PROTOCOL.takeIf { draft.parent != null },
             ),
         ),
         201, ::decodeCreatedSession,
@@ -168,13 +169,13 @@ internal object GatewayClient {
 
     suspend fun interruptAndCloseTerminal(credential: MachineCredential, session: SessionLifetime, paneId: String, closeId: String): GatewayResult<TerminalCloseResult> = call(
         credential, "POST", listOf("v1", "sessions", session.tmuxId, "terminal", "close"),
-        productJson.encodeToString(TerminalControlRequest(session.identityToken, paneId, closeId)),
+        productJson.encodeToString(TerminalControlRequest(session.identityToken, paneId, closeId, BRANCH_PROTOCOL)),
         200, { productJson.decodeFromString<TerminalCloseResult>(it) }, AGENT_CALL_TIMEOUT_MILLIS,
     )
 
     suspend fun closeTerminal(credential: MachineCredential, session: SessionLifetime, closeId: String): GatewayResult<Unit> = call(
         credential, "DELETE", listOf("v1", "sessions", session.tmuxId),
-        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId)), 204, {},
+        productJson.encodeToString(CloseTerminalRequest(session.identityToken, closeId, BRANCH_PROTOCOL)), 204, {},
     )
 
     suspend fun renameSession(
