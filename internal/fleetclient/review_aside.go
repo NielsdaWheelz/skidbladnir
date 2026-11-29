@@ -18,36 +18,20 @@ func asideTurnPath(handle, id, action string) string {
 	return "/v1/reviews/" + url.PathEscape(handle) + "/asides/" + url.PathEscape(id) + "/turns/" + url.PathEscape(action)
 }
 
-func (client *Client) SubmitAside(ctx context.Context, home, handle, id, action string, req api.ReviewAsideTurnRequest) (t api.ReviewAsideTurn, err error) {
-	path := asideTurnPath(handle, id, action)
-	if err = client.Review(ctx, home, http.MethodPut, path, req, &t); err != nil {
-		return
+// ResumeAside requires the literal SHA-256 saved by the originator, or the
+// digest of the frozen home question another paired reader explicitly adopts.
+func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
+	if len(literalDigest) != sha256.Size*2 || strings.Trim(literalDigest, "0123456789abcdef") != "" {
+		return api.ReviewAsideTurn{}, Failed("ReviewStale", "not_sent").Error
 	}
-	return client.driveAside(ctx, home, path, t, true, nil)
-}
-
-func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
-	return client.readAside(ctx, home, asideTurnPath(handle, id, action), true, nil)
-}
-
-// ResumeAsideWithDigest binds a fresh input dispatch to the SHA-256 of the
-// literal payload the originating device saved before contacting the home.
-func (client *Client) ResumeAsideWithDigest(ctx context.Context, home, handle, id, action, payloadDigest string) (api.ReviewAsideTurn, error) {
-	return client.readAside(ctx, home, asideTurnPath(handle, id, action), true, &payloadDigest)
+	return client.reconcileAside(ctx, home, handle, id, action, literalDigest)
 }
 
 // ReadAside observes the original launch and input, settles their receipts
 // and copies available results. Only explicit submission or resume can create
 // a child or dispatch input that its owner has never seen.
 func (client *Client) ReadAside(ctx context.Context, home, handle, id, action string) (api.ReviewAsideTurn, error) {
-	return client.readAside(ctx, home, asideTurnPath(handle, id, action), false, nil)
-}
-
-func (client *Client) readAside(ctx context.Context, home, path string, submit bool, payloadDigest *string) (t api.ReviewAsideTurn, err error) {
-	if err = client.Review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
-		return
-	}
-	return client.driveAside(ctx, home, path, t, submit, payloadDigest)
+	return client.reconcileAside(ctx, home, handle, id, action, "")
 }
 
 func asideFailure(err error, code string) bool {
@@ -55,9 +39,18 @@ func asideFailure(err error, code string) bool {
 	return errors.As(err, &f) && f.Code == code
 }
 
-func (client *Client) driveAside(ctx context.Context, home, path string, t api.ReviewAsideTurn, submit bool, payloadDigest *string) (api.ReviewAsideTurn, error) {
+func (client *Client) reconcileAside(ctx context.Context, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	path := asideTurnPath(handle, id, action)
+	var t api.ReviewAsideTurn
+	if err := client.Review(ctx, home, http.MethodGet, path, nil, &t); err != nil {
+		return t, err
+	}
+	if t.AsideID != id || t.ActionID != action {
+		return t, Failed("ReviewStale", "not_sent").Error
+	}
+	submit := literalDigest != ""
 	host := t.Launch.Setup.Machine
 	if t.Input == nil {
 		if t.Receipt != nil && t.Receipt.State == "refused" {
@@ -77,7 +70,7 @@ func (client *Client) driveAside(ctx context.Context, home, path string, t api.R
 			if !submit || t.Receipt != nil {
 				return t, nil
 			}
-			if payloadDigest != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != *payloadDigest {
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != literalDigest {
 				return t, Failed("ReviewStale", "not_sent").Error
 			}
 			err = client.Review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
@@ -159,7 +152,7 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		err = client.Review(ctx, setup.Machine, http.MethodGet, dest, nil, &child)
 	}
 	if asideFailure(err, "ReviewNotFound") {
-		if !submit {
+		if !submit || t.LaunchReceipt != nil {
 			return t, nil
 		}
 		if failure := client.checkBranchWriter(ctx, setup.Supervisor.Machine); failure != nil {
