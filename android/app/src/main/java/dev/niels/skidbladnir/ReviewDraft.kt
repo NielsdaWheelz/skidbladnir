@@ -93,7 +93,7 @@ import kotlinx.serialization.json.JsonObject
     val payloadDigest: String? = null)
 
 @Serializable internal data class LocalAside(val id: String, val action: String, val mark: PassageMark,
-    val request: JsonObject, val execution: MachineHandle, val previous: String? = null, val questionRevision: Long? = null,
+    val request: JsonObject, val execution: MachineHandle, val questionRevision: Long? = null,
     val homeReserved: Boolean = false, val payloadDigest: String? = null)
 
 @Serializable internal data class ReviewNotebook(val session: SessionLifetime, val draft: ReviewDraft = ReviewDraft(),

@@ -6,6 +6,9 @@ import java.security.MessageDigest
 import kotlinx.serialization.json.*
 
 internal val LocalAside.turnPath get() = listOf("asides", id, "turns", action)
+// An opened home turn carries only the question. Every private send stores
+// its reservation request (including mode) and the originating editor revision.
+internal val LocalAside.sharedTurn get() = homeReserved && questionRevision == null && request.keys == setOf("question")
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
 internal suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<String>): JsonObject? =
@@ -16,7 +19,7 @@ internal suspend fun ReviewGateway.existing(machine: MachineHandle, path: List<S
 internal suspend fun PassageReview.checkAsideSwitch(next: AsideRef?) {
     val current = book.aside ?: return
     if (current.id == next?.asideId && current.action == next.actionId) return
-    if (current.homeReserved && current.questionRevision == null && current.payloadDigest == null && "mode" !in current.request) return
+    if (current.sharedTurn) return
     val cached = asideResponse?.takeIf { it.word("actionId") == current.action }
     fun settled(turn: JsonObject?) = turn?.objectAt("receipt")?.word("state") in setOf("accepted", "steered", "queued", "refused", "unknown") ||
         turn?.objectAt("launchReceipt")?.word("state") in setOf("refused", "unknown")
@@ -46,7 +49,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
             })
         }
     }
-    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, follow?.action, book.questionRevision, payloadDigest = reviewDigest(literal))
+    val action = LocalAside(follow?.id ?: reviewId(), reviewId(), mark, body, follow?.execution ?: execution, questionRevision = book.questionRevision, payloadDigest = reviewDigest(literal))
     save(book.copy(aside = action))
     asideResponse = null
     answer = ""
@@ -61,11 +64,19 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val inputPath = listOf("review-input", a.action)
     var turn = api.existing(home.machine, path) ?: if (resume && !a.homeReserved) api.reserve<JsonObject>(home.machine, path, a.request) {
         if (book.aside?.action == a.action) {
-            save(book.copy(aside = a.previous?.let { a.copy(action = it, previous = null, homeReserved = true, questionRevision = null, payloadDigest = null) }))
+            save(book.copy(aside = null))
             asideResponse = null
         }
     }
         else throw ReviewCallFailure(404, "aside has no home reservation · resume the same question")
+    require(turn.word("asideId") == a.id && turn.word("actionId") == a.action)
+    val expectedDigest = a.payloadDigest ?: turn.word("payloadDigest").takeIf { a.sharedTurn }
+    fun requireLiteral(payload: String? = null) {
+        if (expectedDigest == null || !expectedDigest.matches(Regex("[0-9a-f]{64}")) ||
+            turn.word("payloadDigest") != expectedDigest || payload != null && reviewDigest(payload) != expectedDigest) {
+            throw ReviewCallFailure(null, "frozen question digest differs · question was not sent")
+        }
+    }
     if (book.aside?.action == a.action) {
         if (book.aside?.homeReserved == false) save(book.copy(aside = a.copy(homeReserved = true)))
         asideResponse = turn
@@ -81,15 +92,16 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
         val admission = a.id.replace("-", "")
         val launchPath = listOf("review-asides", a.id)
         var receipt = if (pending) requireNotNull(retained) else api.existing(remote, launchPath)
-        if (receipt == null && resume) {
+        if (receipt == null) {
+            if (!resume || retained != null) return
+            requireLiteral()
             val reservation = api.read<JsonObject>(parent.machine, "POST", branch, buildJsonObject {
                 put("protocol", BRANCH_PROTOCOL); put("action", "reserve"); put("identityToken", parent.identityToken)
                 put("machine", remote.encoded); put("id", admission)
             })
-            receipt = if (reservation.word("disposition") == "reserved") api.read(remote, "PUT", launchPath, launch)
-                else api.read(remote, "GET", launchPath)
+            receipt = if (reservation.word("disposition") == "reserved") api.read<JsonObject>(remote, "PUT", launchPath, launch)
+                else api.read<JsonObject>(remote, "GET", launchPath)
         }
-        if (receipt == null) return
         suspend fun bind(observed: JsonObject, admissionPending: Boolean = false): JsonObject {
             val bound = api.read<JsonObject>(home.machine, "PUT", path + "binding", buildJsonObject {
                 put("launch", observed)
@@ -135,9 +147,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val input = turn.objectAt("input") ?: return
     val witnessed = turn.objectAt("receipt")
     val observed = api.reconcileInput(remote, a.action, input, witnessed, resume) {
-        if (a.payloadDigest != null && a.payloadDigest != reviewDigest(input.getValue("payload").jsonPrimitive.content)) {
-            throw ReviewCallFailure(null, "frozen question differs from the private send")
-        }
+        requireLiteral(input.getValue("payload").jsonPrimitive.content)
     } ?: return
     if (observed != witnessed) {
         turn = api.read(home.machine, "PUT", path + "receipt", observed)
