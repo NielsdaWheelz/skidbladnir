@@ -77,7 +77,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 }
 
 // admitsClick is the rule a control of either frame acts under: no write in
-// flight, no lost fold, and no fold but the facts.
+// flight, no lost fold, and no open fold.
 func (m *model) admitsClick() bool {
 	return !m.busy && m.fold.loss == "" && (m.fold.kind == foldNone)
 }

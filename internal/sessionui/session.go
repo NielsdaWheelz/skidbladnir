@@ -432,15 +432,24 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 	}
 	if operation == "set-parent" && failure.Code == "BranchChanged" && m.parentEditor != nil {
 		m.parentEditor.edit = nil
+		m.parentEditor.unconfirmed = false
 		m.parentEditor.saveFocused = false
 		m.fail(subject + ": parent changed; choose and review again")
 		return
 	}
-	if operation == "set-parent" && failure.Dispatch != "unknown" && m.parentEditor != nil {
-		m.parentEditor.edit = nil
-	}
 	if operation == "set-parent" && failure.Dispatch == "unknown" {
+		if m.parentEditor != nil {
+			m.parentEditor.unconfirmed = true
+		}
 		m.fail(subject + ": parent change unconfirmed")
+		return
+	}
+	if operation == "set-parent" && m.parentEditor != nil && (failure.Code == "ParentEditAborted" || failure.Code == "ParentEditConflict") {
+		m.parentEditor.edit = nil
+		m.parentEditor.unconfirmed = false
+	}
+	if operation == "set-parent" && m.parentEditor != nil && m.parentEditor.unconfirmed {
+		m.fail(subject + ": parent change unconfirmed · " + fleetview.ErrorMessage(*failure, m.pending))
 		return
 	}
 	text := subject + ": " + fleetview.ErrorMessage(*failure, m.pending)

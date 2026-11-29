@@ -10,7 +10,7 @@ import (
 )
 
 // A metadata editor owns its draft and exact target through post-write reads,
-// including when escape returns to the open row before reconciliation completes.
+// including when escape returns to the list before reconciliation completes.
 type metadataEditor struct {
 	request      fleetclient.Request
 	draft        string

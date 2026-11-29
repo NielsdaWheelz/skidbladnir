@@ -465,6 +465,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	if m.view.kind == viewAll && node.parent != nil && node.heading != row.Session.Group {
 		caption = append(caption, span{text: "   group: " + attention.SingleLine(fleetview.GroupHeading(row.Session.Group)), role: quietRole})
 	}
+	contextEnd := len(caption)
 	for column, fact := range m.rowCells(*row) {
 		if f.columns.start[column] == 0 && (column != groupColumn || m.view.kind == viewNeedsInput) && fact != "" && fact != "—" {
 			caption = append(caption, span{text: "   " + fact, role: quietRole})
@@ -492,7 +493,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	// The least important facts are at the tail. Shorten place once before
 	// giving up the fact, retaining the host and at least 12 cells with "in ".
 	width := caption.width()
-	for width > room && len(caption) > statusEnd {
+	for width > room && len(caption) > contextEnd {
 		last := len(caption) - 1
 		width -= ansi.StringWidth(caption[last].text)
 		if last == placeAt && room-width-3 >= 12 {
@@ -511,8 +512,20 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	if width <= room {
 		return caption
 	}
-	if nameRoom := room - width + ansi.StringWidth(name); nameRoom >= 6 {
+	if nameRoom := room - width + ansi.StringWidth(name); nameRoom >= 4 {
 		caption[0].text = ansi.Truncate(name, nameRoom, "…")
+		return caption
+	}
+	// The selected row already names the session. Preserve contextual facts
+	// over repeating that name in a narrow caption.
+	width -= ansi.StringWidth(caption[0].text) + ansi.StringWidth(caption[2].text)
+	caption[0].text, caption[2].text = "", ""
+	for width > room && len(caption) > statusEnd {
+		last := len(caption) - 1
+		width -= ansi.StringWidth(caption[last].text)
+		caption = caption[:last]
+	}
+	if width <= room {
 		return caption
 	}
 

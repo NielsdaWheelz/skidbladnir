@@ -18,6 +18,7 @@ type parentEditor struct {
 	choice      fieldSelection[api.SessionRef]
 	saveFocused bool
 	edit        *api.ParentEdit
+	unconfirmed bool
 	pending     *api.ParentGrant
 	settling    bool
 }
@@ -86,7 +87,7 @@ func (m *model) parentCandidate() {
 }
 func (m *model) editParentQuery(text string) {
 	e := m.parentEditor
-	e.query, e.edit = text, nil
+	e.query, e.edit, e.unconfirmed = text, nil, false
 	if text == "" {
 		e.parent = nil
 	}
@@ -114,7 +115,7 @@ func (m *model) parentRefusal() string {
 	if !m.rowAvailable(*row) {
 		return m.rowRefusal(*row, "save")
 	}
-	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && e.edit == nil {
+	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && !e.unconfirmed {
 		return "parent changed; review again"
 	}
 	width := max(0, m.chrome().rowWidth-rowNameStart)
@@ -163,7 +164,7 @@ func (m *model) parentKeys() []key {
 	}
 	entries = append(entries, save,
 		key{keys: []string{"enter", "tab"}, show: "enter", label: "choose", rank: 2, can: func(*model) string {
-			if e.query != "" && (e.choice.choice == nil || !slices.Contains(m.parentEditorChoices(), *e.choice.choice)) {
+			if e.query != "" && e.choice.choice == nil || e.choice.choice != nil && !slices.Contains(m.parentEditorChoices(), *e.choice.choice) {
 				return "choose a matching parent or clear the field"
 			}
 			if e.choice.choice != nil {
@@ -182,13 +183,15 @@ func (m *model) parentKeys() []key {
 				}
 				if !api.SameParent(e.parent, parent) {
 					e.edit = nil
+					e.unconfirmed = false
 				}
 				e.parent = parent
 			}
 			e.query = ""
-			if row := m.rowForReference(e.ref); row != nil && e.edit == nil {
+			if row := m.rowForReference(e.ref); row != nil && !e.unconfirmed {
 				current := api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}
 				if !current.Equal(e.expected) {
+					e.edit = nil
 					e.expected = current
 					m.inform("parent changed; review choice")
 				}
