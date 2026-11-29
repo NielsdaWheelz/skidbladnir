@@ -791,7 +791,10 @@ delayed reserve. the hub releases only on matching terminal receipts from both
 hosts. an explicit save can resume bookkeeping for the same operation. settling a
 different operation needs a separate decision. an unavailable participant may
 hold all nonblank assignments indefinitely. the former parent's exact registration
-can be cleaned up later and does not hold the slot.
+can be cleaned up later and does not hold the slot. if an exact unlink arrives
+while its reservation is pending, the destination remembers the retired
+generation through restore. completion still acknowledges the child decision
+and leaves that generation absent from the live children.
 
 the clients classify each registration by its child's authoritative relationship,
 after proven recovery mappings. matching parent and revision means live. a
@@ -1842,6 +1845,9 @@ the parent picker filters eligible lifetimes by name and host. arrows choose,
 enter or tab accepts, then enter saves. clearing the field chooses top-level.
 an untouched orphan keeps its edge. review shows the selected name and host.
 a vanished candidate, unresolved text or stale relationship requires review.
+an unconfirmed save keeps its original edit id and choices across escape and
+reopen. the user can reconcile that edit or separately review a predecessor.
+a durable abort releases the draft for editing again.
 
 when its subject disappears a confirmation or editor moves to
 a disabled foot fold naming the captured subject and reason. an unanswered
