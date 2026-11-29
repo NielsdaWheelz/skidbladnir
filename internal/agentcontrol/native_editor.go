@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"strings"
 	"time"
 	"unicode"
@@ -16,6 +17,9 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
+
+// ErrNativePasteUnverifiable is a pre-effect refusal of an opaque successor.
+var ErrNativePasteUnverifiable = errors.New("the native prompt cannot display this paste in full")
 
 // NativeReviewEditor returns a positive revision only for an ordinary stock
 // composer with a witnessed caret. A draft can hide Codex's idle indicator.
@@ -42,35 +46,38 @@ func (service *Service) NativeReviewInsert(ctx context.Context, session sessions
 		return sessions.ErrTerminalScreenChanged
 	}
 	// Only LF has a literal, verifiable presentation among terminal controls.
-	if text == "" || !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+	if text == "" || !utf8.ValidString(text) {
 		return ErrInvalidInput
+	}
+	if strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+		return ErrNativePasteUnverifiable
 	}
 	provider := session.Agent.Provider
 	var want editorText
 	var generation uint64
-	err := service.sessions.PasteTerminalEditor(ctx, session, text, func(frame tmuxclient.PaneObservation) bool {
+	err := service.sessions.PasteTerminalEditor(ctx, session, text, func(frame tmuxclient.PaneObservation) error {
 		_, draft, ok := nativeEditor(provider, frame)
 		if !ok || draft.revision() != revision {
-			return false
+			return sessions.ErrTerminalScreenChanged
 		}
 		generation = frame.Editor.Generation
 		want = editorText{before: draft.before + text, after: draft.after}
 		// Stock Codex and Claude fold these pastes into opaque references.
 		if provider == agentruntime.ProviderCodex && utf8.RuneCountInString(text) > 1000 ||
 			provider == agentruntime.ProviderClaude && strings.Count(text, "\n") >= 3 {
-			return false
+			return ErrNativePasteUnverifiable
 		}
 		// An extra wrap or a scrolled-out row hides a literal line boundary.
 		lines := strings.Split(want.before+want.after, "\n")
 		if len(lines) > frame.Height-3 || want.folded() {
-			return false
+			return ErrNativePasteUnverifiable
 		}
 		for _, line := range lines {
 			if ansi.StringWidth(line) >= frame.Width-2 {
-				return false
+				return ErrNativePasteUnverifiable
 			}
 		}
-		return true
+		return nil
 	})
 	if err != nil {
 		return err

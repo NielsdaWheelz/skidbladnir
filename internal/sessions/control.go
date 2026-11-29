@@ -174,7 +174,7 @@ func (manager *Manager) SendTerminal(ctx context.Context, target TerminalTarget,
 
 // PasteTerminalEditor reobserves the addressed stock foreground and its screen
 // after staging the buffer. match admits the editor revision and literal splice.
-func (manager *Manager) PasteTerminalEditor(ctx context.Context, session Session, text string, match func(tmuxclient.PaneObservation) bool) error {
+func (manager *Manager) PasteTerminalEditor(ctx context.Context, session Session, text string, match func(tmuxclient.PaneObservation) error) error {
 	target := TerminalTarget{TmuxID: session.TmuxID, IdentityToken: session.IdentityToken, PaneID: session.ActivePaneID}
 	return manager.tmux.PasteEditor(ctx, target.paneTarget(), text, func() (tmuxclient.EditorState, error) {
 		if err := manager.revalidateForeground(ctx, target, session, session.Agent); err != nil {
@@ -184,8 +184,11 @@ func (manager *Manager) PasteTerminalEditor(ctx context.Context, session Session
 		if err != nil {
 			return tmuxclient.EditorState{}, err
 		}
-		if observation.Editor == nil || !match(observation) {
+		if observation.Editor == nil {
 			return tmuxclient.EditorState{}, ErrTerminalScreenChanged
+		}
+		if err := match(observation); err != nil {
+			return tmuxclient.EditorState{}, err
 		}
 		return *observation.Editor, nil
 	})
