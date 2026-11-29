@@ -163,10 +163,10 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val path = base + listOf("asides", ref.asideId, "turns", ref.actionId)
         val turn = api.read<JsonObject>(home.machine, "GET", path)
         val launch = turn.getValue("launch").jsonObject
-        val snap = productJson.decodeFromJsonElement<ReviewSnapshot>(launch.getValue("snapshot"))
+        val snap = productJson.decodeFromJsonElement<ReviewSnapshot>(turn.objectAt("sourceSnapshot") ?: launch.getValue("snapshot"))
         val version = productJson.decodeFromJsonElement<MarkVersion>(turn.getValue("mark"))
         val kept = marks.find { it.id == version.id && it.revision == version.revision }
-            ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }
+            ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }?.copy(snapshot = snap)
             ?: PassageMark(version.id, rows.find { it.id == version.id }?.number ?: 0, version.revision, snap, "")
         val local = LocalAside(ref.asideId, ref.actionId, kept, buildJsonObject { put("question", turn.getValue("question")) },
             MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content), homeReserved = true)

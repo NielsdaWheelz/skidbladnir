@@ -80,7 +80,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
     }
 }
 
-private fun TextFieldValue.newline(): TextFieldValue =
+internal fun TextFieldValue.newline(): TextFieldValue =
     TextFieldValue(text.replaceRange(selection.min, selection.max, "\n"), TextRange(selection.min + 1))
 
 private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation {

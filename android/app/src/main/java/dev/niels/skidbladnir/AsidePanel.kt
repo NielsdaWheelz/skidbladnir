@@ -76,7 +76,7 @@ import kotlinx.serialization.json.*
             BasicTextField(TextFieldValue(w.answer, range), { range = it.selection }, readOnly = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
             TextButton(onClick = { act { w.quoteAnswer(a, range) } }) { Text("Quote answer") }
         }
-        var field by remember(a?.action) { mutableStateOf(TextFieldValue(w.book.question, TextRange(w.book.question.length))) }
+        var field by remember(mark.id) { mutableStateOf(TextFieldValue(w.book.question, TextRange(w.book.question.length))) }
         LaunchedEffect(w.book.question) { if (w.book.question != field.text) field = TextFieldValue(w.book.question) }
         val ready = !w.busy && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
         val submit: (String) -> Unit = { mode -> act {
@@ -84,13 +84,18 @@ import kotlinx.serialization.json.*
         } }
         val focus = LocalFocusManager.current
         val modes = childControls?.availableModes.orEmpty()
-        OutlinedTextField(field, { field = it; w.editLocal { w.save(w.book.copy(question = it.text, questionRevision = w.book.questionRevision + 1)) } },
+        fun editQuestion(value: TextFieldValue) {
+            field = value
+            w.editLocal { w.save(w.book.copy(question = value.text, questionRevision = w.book.questionRevision + 1)) }
+        }
+        OutlinedTextField(field, ::editQuestion,
             label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
                 { submit("direct") }.takeIf { ready && (a == null || "direct" in modes) }, { submit("queue") }.takeIf { ready && "queue" in modes }))
         ReviewBar {
             TextButton(enabled = ready && (a == null || "direct" in modes), onClick = { submit("direct") }) {
                 Text(if (follow == null) "Ask" else if (childControls?.currentRoot != null) "Steer aside" else "Follow up")
             }
+            TextButton(onClick = { editQuestion(field.newline()) }) { Text("Newline") }
             if ("queue" in modes) TextButton(enabled = ready, onClick = { submit("queue") }) { Text("Queue") }
             if (a != null && disposition == null && turn?.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown"))
                 TextButton(enabled = !w.busy, onClick = { act { w.advanceAside(a, resume = true) } }) { Text("Resume same question") }
