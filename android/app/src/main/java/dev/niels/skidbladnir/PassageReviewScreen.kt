@@ -26,6 +26,7 @@ import androidx.compose.ui.window.DialogProperties
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -284,25 +285,28 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
     var find by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val reveal = remember { BringIntoViewRequester() }
-    var match by remember { mutableStateOf<Int?>(null) }
+    val readerScope = rememberCoroutineScope()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(match, layout) {
-        val offset = match ?: return@LaunchedEffect
-        val result = layout ?: return@LaunchedEffect
-        if (result.layoutInput.text.text == text && offset in text.indices) {
-            reveal.bringIntoView(result.getBoundingBox(offset))
-            match = null
-        }
-    }
     if (text.isNotEmpty()) {
         TextButton(onClick = { find = !find }) { Text("Find in capture") }
         if (find) {
             OutlinedTextField(query, { query = it }, label = { Text("Find") }, singleLine = true)
-            TextButton(enabled = query.isNotEmpty() && !w.busy, onClick = { act { match = w.findNext(query) } }) { Text("Next match") }
+            TextButton(enabled = query.isNotEmpty() && !w.busy, onClick = { act {
+                val start = w.findNext(query) ?: return@act
+                val words = w.text
+                val selection = w.readingRange
+                readerScope.launch {
+                    // A continuation can append text before Compose has laid it out.
+                    snapshotFlow { layout?.layoutInput?.text?.text == words || w.text != words || w.readingRange != selection }.first { it }
+                    if (w.text == words && w.readingRange == selection) {
+                        layout?.let { reveal.bringIntoView(it.getBoundingBox(start)) }
+                    }
+                }
+            } }) { Text("Next match") }
         }
     }
     if (w.pages.firstOrNull()?.clippedBefore == true) Text("earlier output omitted", color = Muted)
-    BasicTextField(TextFieldValue(text, w.readingRange), { match = null; w.readingRange = it.selection }, readOnly = true,
+    BasicTextField(TextFieldValue(text, w.readingRange), { w.readingRange = it.selection }, readOnly = true,
         onTextLayout = { layout = it },
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = NidavellirType.Data, color = Bone),
         modifier = Modifier.fillMaxWidth().appendTextContextMenuComponents {
