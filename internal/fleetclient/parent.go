@@ -10,6 +10,7 @@ import (
 
 // A committed edit can outlive either destination settlement or former-parent cleanup.
 type ParentEditResult struct {
+	PendingGrant      *api.ParentGrant
 	CleanupFailure    *Failure
 	SettlementFailure *Failure
 }
@@ -254,17 +255,21 @@ func (client *Client) finishParentEdit(ctx context.Context, edit api.ParentEdit,
 			return Failed("BranchUnresolved", "unknown")
 		}
 		outcome.SettlementFailure = client.settleParentGrant(ctx, *receipt.Grant, receipt)
+		if outcome.SettlementFailure != nil {
+			outcome.PendingGrant = receipt.Grant
+		}
 	}
 	if receipt.Disposition == api.ParentEditAborted {
 		if outcome.SettlementFailure != nil {
-			return Result{Error: &Failure{Code: "ParentEditPending", Dispatch: "not_sent", PendingGrant: receipt.Grant, Message: "parent change aborted; settlement is pending."}}
+			return Result{Error: &Failure{Code: "ParentEditPending", Dispatch: "not_sent", ParentEditAborted: true, PendingGrant: receipt.Grant, Message: "parent change aborted; settlement is pending."}}
 		}
 		if cause != nil {
 			rejected := *cause
 			rejected.Dispatch = "not_sent"
+			rejected.ParentEditAborted = true
 			return Result{Error: &rejected}
 		}
-		return Failed("ParentEditAborted", "not_sent")
+		return Result{Error: &Failure{Code: "ParentEditAborted", Dispatch: "not_sent", ParentEditAborted: true}}
 	}
 	if edit.Expected.Parent != nil {
 		r := client.branch(ctx, edit.Child, api.BranchRequest{Action: "inspect"})

@@ -27,6 +27,7 @@ const (
 )
 
 type Failure struct {
+	ParentEditAborted    bool             `json:"-"` // the child returned a durable abort for this exact edit
 	PendingGrant         *api.ParentGrant `json:"-"`
 	TerminalInputMessage string           `json:"-"`
 	Message              string           `json:"-"`
