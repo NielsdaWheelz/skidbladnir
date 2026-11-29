@@ -1,24 +1,33 @@
 package compositor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 )
 
 // StageSize gives the pane size for a session entered at this window size.
 func StageSize(columns, rows int) (int, int) {
+	stage := columns
 	if columns >= SplitColumns {
-		columns -= RailColumns + 1
+		stage -= RailColumns + 1
 	}
-	return columns, rows
+	if columns >= WideColumns {
+		stage -= SideColumns + 1
+	}
+	return stage, rows
 }
 
 type State struct {
@@ -30,6 +39,9 @@ type State struct {
 	StageKeys     bool
 	Returns       int
 	Focused       bool
+	Side          bool
+	SideClicks    int
+	SideClick     [5]int // down x, down y, paint, up x, up y
 }
 
 type Client struct {
@@ -83,13 +95,14 @@ func (client *Client) Woken() <-chan struct{} { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_status}\t#{@skid_returns}\t" +
-		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}"
+		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
+		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 9 {
+	if len(fields) != 12 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -108,8 +121,29 @@ func (client *Client) State() (State, error) {
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
+	if fields[9] != "1" && fields[9] != "2" && fields[9] != "3" {
+		return State{}, errors.New("invalid compositor state")
+	}
+	state.SideClicks, err = strconv.Atoi(fields[10])
+	if err != nil {
+		return State{}, errors.New("invalid compositor state")
+	}
+	// The click is empty until the first one.
+	if fields[11] != "" || state.SideClicks != 0 {
+		click := strings.Split(fields[11], " ")
+		if len(click) != len(state.SideClick) {
+			return State{}, errors.New("invalid compositor state")
+		}
+		for index, text := range click {
+			state.SideClick[index], err = strconv.Atoi(text)
+			if err != nil {
+				return State{}, errors.New("invalid compositor state")
+			}
+		}
+	}
 	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
 	state.Visit, state.End = fields[6], fields[7]
+	state.Side = fields[9] == "3"
 	return state, nil
 }
 
@@ -120,7 +154,7 @@ func (client *Client) Visit(ref string) (string, error) {
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
 	args := []string{
 		"if-shell", "-F", "-t", "%0", "#{==:#{window_panes},1}",
-		"split-window -dhE -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
+		"split-window -dhE -t %0 ; new-window -dE", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "skid-select-stage",
 		";", "skid-visit-layout",
 		";", "respawn-pane", "-k", "-t", "%1", "--",
@@ -187,13 +221,56 @@ func (client *Client) Paint(gold, quiet string, dim bool) error {
 	return err
 }
 
+// Side paints the frame into the side pane, shown or parked, then publishes its
+// paint number: tmux runs that last command once display-message -I has read
+// the whole frame. Every row of the frame begins with a cursor address: a
+// parked pane keeps no wrapped row.
+func (client *Client) Side(frame string, paint int) error {
+	_, err := client.runInput(strings.NewReader(frame),
+		"set-option", "-p", "-t", "%2", "scroll-on-clear", "off",
+		";", "set-option", "-p", "-t", "%2", "window-style", "fg=terminal",
+		";", "display-message", "-I", "-t", "%2",
+		";", "set-option", "-s", "@skid_side_paint", strconv.Itoa(paint))
+	return err
+}
+
+// Popup runs argv in a popup over the whole window and returns when it closes.
+// Tmux exits with the program's status, which is not an error here.
+func (client *Client) Popup(ctx context.Context, argv ...string) error {
+	command := client.control(ctx, escapeSemicolons(append([]string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "--"}, argv...))...)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	err := command.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// The program's own output goes to the popup, so anything here is from tmux.
+	if line := attention.SingleLine(strings.TrimSpace(stderr.String())); line != "" {
+		return fmt.Errorf("open popup: tmux: %s", line)
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("open popup: %w", err)
+	}
+	return nil
+}
+
 func (client *Client) run(args ...string) (string, error) {
+	return client.runInput(nil, args...)
+}
+
+func (client *Client) runInput(input io.Reader, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	command := tmuxCommand(ctx, client.tmux, append([]string{"-N", "-u", "-S", filepath.Join(client.directory, "tmux")}, args...)...)
+	command := client.control(ctx, args...)
+	command.Stdin = input
 	output, err := command.Output()
 	if err != nil {
 		return "", fmt.Errorf("control compositor: %w", err)
 	}
 	return string(output), nil
+}
+
+func (client *Client) control(ctx context.Context, args ...string) *exec.Cmd {
+	return tmuxCommand(ctx, client.tmux, append([]string{"-N", "-u", "-S", filepath.Join(client.directory, "tmux")}, args...)...)
 }
