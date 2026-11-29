@@ -17,6 +17,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
@@ -189,8 +190,8 @@ func (g *Gateway) evidencePath(id string) string {
 func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
 	setup := l.Setup
 	input := sessions.CreateInput{
-		Kind: sessions.LaunchAgent, Managed: true, Profile: setup.Profile, CWD: setup.CWD,
-		WorkerKey: asideWorkerKey(child.AsideID), OptionalTmuxName: "aside-" + child.AsideID,
+		Kind: sessions.LaunchAgent, Profile: setup.Profile, CWD: setup.CWD,
+		Worker: &sessions.WorkerLaunch{Key: asideWorkerKey(child.AsideID)}, OptionalTmuxName: "aside-" + child.AsideID,
 		Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""),
 	}
 	launch := func() error {
@@ -210,14 +211,16 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 			if account != origin.Target.Account {
 				return review.ErrStale
 			}
-			input.Model, input.Effort, input.ForkSettings = origin.Model, origin.Effort, origin.SettingsDigest
+			input.Model, input.Effort = origin.Model, origin.Effort
 			last := l.Snapshot.Parts[len(l.Snapshot.Parts)-1].Source
-			input.ForkThread, input.ForkCutoff, input.ForkEvidence = last.Thread, last.Cutoff, g.evidencePath(child.AsideID)
+			input.Worker.Fork = &sessions.ReviewFork{
+				Thread: last.Thread, Cutoff: last.Cutoff, Evidence: g.evidencePath(child.AsideID), Settings: origin.SettingsDigest,
+			}
 			b, err := api.EncodeJSON(l.Snapshot)
 			if err != nil {
 				return err
 			}
-			if err := privatefile.WriteFile(input.ForkEvidence, b); err != nil {
+			if err := privatefile.WriteFile(input.Worker.Fork.Evidence, b); err != nil {
 				return err
 			}
 		}
@@ -241,9 +244,9 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 		default:
 			child.State, child.Reason = "refused", "child could not be started."
 		}
-		if input.ForkEvidence != "" && child.State == "refused" {
-			if _, e := os.Stat(input.ForkEvidence); e == nil {
-				if e = privatefile.Remove(input.ForkEvidence); e != nil {
+		if input.Worker.Fork != nil && child.State == "refused" {
+			if _, e := os.Stat(input.Worker.Fork.Evidence); e == nil {
+				if e = privatefile.Remove(input.Worker.Fork.Evidence); e != nil {
 					return child, errors.Join(g.reviews.FinishAsideLaunch(child), e)
 				}
 			} else if !errors.Is(e, os.ErrNotExist) {
@@ -338,18 +341,24 @@ func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	t := receipt.Target
-	session, got, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID})
-	got.Thread = t.Thread
+	claim, _, err := g.reviews.Input(id, false)
 	if err != nil {
-		writeError(w, terminalFailure(err))
+		reviewError(w, err)
 		return
 	}
-	if got != t || session.Agent == nil || session.Agent.WorkerSocket == "" {
+	t := receipt.Target
+	actor, err := process.Observe(process.PID(t.Foreground.PID))
+	if err != nil && !errors.Is(err, process.ErrProcessAbsent) {
+		reviewError(w, err)
+		return
+	}
+	if claim.Socket == "" || err != nil || string(actor.StartIdentity) != t.Foreground.StartIdentity {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	resp, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-stop", ActionID: id, Thread: t.Thread, ObservedRoot: req.ExpectedRoot})
+	// This action belongs to the accepting worker even if the user has since
+	// selected another pane. The worker guards the interrupt against rollover.
+	resp, err := managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-stop", ActionID: id, Thread: t.Thread, ObservedRoot: req.ExpectedRoot})
 	result := api.ReviewAsideStopped{State: "unknown", Reason: "stop unknown. inspect the child."}
 	if err == nil && (resp.State == "stopped" || resp.State == "refused" || resp.State == "unknown") {
 		result.State, result.Reason = resp.State, resp.Reason
