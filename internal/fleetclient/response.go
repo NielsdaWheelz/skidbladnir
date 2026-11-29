@@ -274,13 +274,13 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "branch_decide", "branch_status":
 		var value api.ParentEditReceipt
-		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{"unseen", "committed", "aborted", "unresolved"}, value.Disposition) {
+		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{api.ParentEditUnseen, api.ParentEditCommitted, api.ParentEditAborted, api.ParentEditUnresolved}, value.Disposition) {
 			return nil, false
 		}
 		return value, true
 	case "branch_reserve", "branch_complete_edit":
 		var value api.BranchReservation
-		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{"reserved", "completed", "canceled"}, value.Disposition) {
+		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{api.BranchReserved, api.BranchCompleted, api.BranchCanceled}, value.Disposition) {
 			return nil, false
 		}
 		return value, true

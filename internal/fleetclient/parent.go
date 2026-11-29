@@ -86,7 +86,7 @@ func (client *Client) editStatus(ctx context.Context, edit api.ParentEdit) (api.
 	if receipt.Edit != nil && !receipt.Edit.Equal(edit) {
 		return receipt, Failed("BranchChanged", "not_sent").Error
 	}
-	if receipt.Disposition == "unresolved" {
+	if receipt.Disposition == api.ParentEditUnresolved {
 		return receipt, Failed("BranchUnresolved", "unknown").Error
 	}
 	return receipt, nil
@@ -108,7 +108,7 @@ func (client *Client) setParent(ctx context.Context, edit api.ParentEdit) Result
 	if failure != nil {
 		return Result{Error: failure}
 	}
-	if receipt.Disposition != "unseen" {
+	if receipt.Disposition != api.ParentEditUnseen {
 		return client.finishParentEdit(ctx, edit, receipt, nil)
 	}
 	var grant *api.ParentGrant
@@ -132,7 +132,7 @@ func (client *Client) setParent(ctx context.Context, edit api.ParentEdit) Result
 				if readFailure != nil || current.Grant == nil || !current.Grant.Edit.Equal(edit) {
 					// A competing client can acquire and settle this very edit
 					// after our first status read but before this CAS.
-					if known, err := client.editStatus(ctx, edit); err == nil && known.Disposition != "unseen" {
+					if known, err := client.editStatus(ctx, edit); err == nil && known.Disposition != api.ParentEditUnseen {
 						return client.finishParentEdit(ctx, edit, known, nil)
 					}
 					if readFailure != nil || current.Grant == nil {
@@ -177,7 +177,7 @@ func (client *Client) abortParentEdit(ctx context.Context, edit api.ParentEdit, 
 		return client.finishParentEdit(ctx, edit, decided.Value.(api.ParentEditReceipt), cause)
 	}
 	receipt, failure := client.editStatus(ctx, edit)
-	if failure != nil || receipt.Disposition == "unseen" {
+	if failure != nil || receipt.Disposition == api.ParentEditUnseen {
 		return Failed("BranchUnresolved", "unknown")
 	}
 	return client.finishParentEdit(ctx, edit, receipt, cause)
@@ -202,7 +202,7 @@ func (client *Client) settlePredecessor(ctx context.Context, grant api.ParentGra
 		return Result{Error: failure}
 	}
 	var result Result
-	if receipt.Disposition == "unseen" {
+	if receipt.Disposition == api.ParentEditUnseen {
 		result = client.abortParentEdit(ctx, edit, &grant, nil)
 	} else {
 		result = client.finishParentEdit(ctx, edit, receipt, nil)
@@ -245,7 +245,7 @@ func (client *Client) settleParentGrant(ctx context.Context, grant api.ParentGra
 }
 
 func (client *Client) finishParentEdit(ctx context.Context, edit api.ParentEdit, receipt api.ParentEditReceipt, cause *Failure) Result {
-	if receipt.Edit == nil || !receipt.Edit.Equal(edit) || receipt.Disposition != "committed" && receipt.Disposition != "aborted" {
+	if receipt.Edit == nil || !receipt.Edit.Equal(edit) || receipt.Disposition != api.ParentEditCommitted && receipt.Disposition != api.ParentEditAborted {
 		return Failed("BranchUnresolved", "unknown")
 	}
 	var outcome ParentEditResult
@@ -255,7 +255,7 @@ func (client *Client) finishParentEdit(ctx context.Context, edit api.ParentEdit,
 		}
 		outcome.SettlementFailure = client.settleParentGrant(ctx, *receipt.Grant, receipt)
 	}
-	if receipt.Disposition == "aborted" {
+	if receipt.Disposition == api.ParentEditAborted {
 		if outcome.SettlementFailure != nil {
 			return Result{Error: &Failure{Code: "ParentEditPending", Dispatch: "not_sent", PendingGrant: receipt.Grant, Message: "parent change aborted; settlement is pending."}}
 		}
@@ -272,8 +272,13 @@ func (client *Client) finishParentEdit(ctx context.Context, edit api.ParentEdit,
 			outcome.CleanupFailure = r.Error
 		} else {
 			node := r.Value.(api.BranchNode)
-			node.Relationship = edit.Expected
-			outcome.CleanupFailure = client.unlinkFromParent(ctx, edit.Child, node)
+			current := api.SessionRef{Machine: edit.Child.Machine, TmuxID: node.Target.TmuxID, IdentityToken: node.Target.IdentityToken}
+			if current != edit.Child && !slices.Contains(node.Previous, edit.Child) {
+				outcome.CleanupFailure = Failed("BranchUnresolved", "not_sent").Error
+			} else {
+				node.Relationship = edit.Expected
+				outcome.CleanupFailure = client.unlinkFromParent(ctx, current, node)
+			}
 		}
 	}
 	return success(outcome)
