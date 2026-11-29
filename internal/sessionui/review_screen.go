@@ -14,6 +14,7 @@ import (
 )
 
 type reviewHit struct {
+	label   string
 	x, y, w int
 	kind    string
 	index   int
@@ -167,10 +168,14 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 		info := m.aside.contextLine()
 		lines[1] = ansi.Truncate(safe(info), w, "…")
 		bodyTop = 2
+		if m.aside.turn.Question != "" && h >= 6 {
+			lines[bodyTop] = ansi.Truncate(safe(m.aside.turn.Question), w, "…")
+			bodyTop++
+		}
 		if m.aside.answer != "" {
 			answer := reading{page: api.ReviewPage{Blocks: []api.ReviewBlock{{VisibleText: m.aside.answer}}}}
 			rows := answer.rows(w)
-			room := min(len(rows), max(1, (h-2)/2))
+			room := min(len(rows), max(1, (h-bodyTop)/2))
 			offset := min(m.aside.scroll, max(0, len(rows)-room))
 			for i := 0; i < room; i++ {
 				r := rows[offset+i]
@@ -251,7 +256,7 @@ func (m *reader) View() tea.View {
 		}
 		lines[1] = ansi.Truncate(safe(heading), w, "…")
 		room := h - 5
-		top := max(0, min(m.index, max(0, m.index-room+1)))
+		top := max(0, m.index-room+1)
 		if m.listTop <= m.index && m.index < m.listTop+room {
 			top = m.listTop
 		}
@@ -298,8 +303,15 @@ func (m *reader) View() tea.View {
 		copy(lines[2:], page)
 		if mw > 0 {
 			if w >= 100 {
-				margin := m.margin(mw, ph, pw+2, 2, &hits)
-				for i, s := range margin {
+				anchor := 0
+				if m.panel == "question" || m.panel == "note" {
+					rows := m.book.rows(max(1, pw-5))
+					start, _ := m.book.sorted()
+					anchor = max(0, min(max(0, ph-7), m.book.rowOf(rows, start)-m.book.top))
+				}
+				margin := m.margin(mw, ph-anchor, pw+2, 2+anchor, &hits)
+				for j, s := range margin {
+					i := j + anchor
 					lines[2+i] = page[i] + strings.Repeat(" ", max(0, pw-ansi.StringWidth(page[i]))) + gold("│ ") + s
 				}
 			} else {
@@ -317,7 +329,7 @@ func (m *reader) View() tea.View {
 		if used+size > w {
 			break
 		}
-		hits = append(hits, reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j})
+		hits = append(hits, reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j, label: actions[j].label})
 		if j == i && m.focus == "controls" {
 			s = inverse(s)
 		}
@@ -328,13 +340,9 @@ func (m *reader) View() tea.View {
 	switch m.focus {
 	case "controls":
 		help = "tab / shift-tab choose · enter activate · esc back"
-	case "draft", "question":
+	case "draft", "question", "note":
 		help = "esc controls · shift-enter newline"
-		modes := m.controls.AvailableModes
-		busy := m.controls.CurrentRoot != "" || m.controls.Activity == "working"
-		if m.focus == "question" {
-			modes, busy = m.aside.modes()
-		}
+		modes, busy := m.sendModes()
 		if slices.Contains(modes, "direct") {
 			if busy {
 				help += " · enter steer"
@@ -347,8 +355,6 @@ func (m *reader) View() tea.View {
 		}
 	case "choose", "fold":
 		help = "↑↓ choose · enter open · tab actions · esc back"
-	case "note":
-		help = "enter newline · ctrl-enter send just this · esc controls"
 	}
 	lines[h-2] = ansi.Truncate(help, w, "…")
 	status := cmp.Or(m.notice, m.local.Disposition)

@@ -54,7 +54,18 @@ func (m *reader) live(ref fleetclient.Reference) tea.Cmd {
 	}
 	return tea.Quit
 }
+func (m *reader) sendModes() ([]string, bool) {
+	if m.panel == "question" {
+		return m.aside.modes()
+	}
+	return m.controls.AvailableModes, m.controls.CurrentRoot != "" || m.controls.Activity == "working"
+}
 func (m *reader) focusedSend(mode string) tea.Cmd {
+	modes, _ := m.sendModes()
+	if !slices.Contains(modes, mode) {
+		m.notice = "this destination does not offer " + mode
+		return nil
+	}
 	switch m.panel {
 	case "note":
 		if m.mark == nil {
@@ -139,7 +150,13 @@ func (m *reader) actions() []readerAction {
 	case "fold":
 		if len(m.marks) > 0 {
 			add("open capture", func() tea.Cmd { m.openMark(m.marks[min(m.index, len(m.marks)-1)], false); return nil })
-			add("insert in draft", func() tea.Cmd { m.insertMarks(m.marks...); m.panel, m.focus = "draft", "draft"; return m.inspect() })
+			add("insert in draft", func() tea.Cmd {
+				if !m.insertMarks(m.marks...) {
+					return nil
+				}
+				m.panel, m.focus = "draft", "draft"
+				return m.inspect()
+			})
 		}
 		add("refresh passages", m.loadCollection)
 		add("deliveries", m.priorDeliveries)

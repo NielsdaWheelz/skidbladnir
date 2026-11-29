@@ -136,6 +136,7 @@ type pendingSend struct {
 	Request                        api.ReviewDeliveryRequest
 }
 type desktopDraft struct {
+	Home        reviewSession
 	Draft       api.ReviewDraft
 	Pending     []pendingSend
 	Disposition string
@@ -150,6 +151,7 @@ type reader struct {
 	home, source, dest      reviewSession
 	machines                []fleetclient.Machine
 	controls                api.ReviewControls
+	inspectID               uint64
 	local                   desktopDraft
 	book                    reading
 	returns                 []reading
@@ -172,6 +174,7 @@ type reader struct {
 	draftReturn             bool
 	aside                   asideEditor
 	hits                    []reviewHit
+	pressed                 string
 	fieldReturn             string
 }
 type reviewChoice struct {
@@ -215,9 +218,9 @@ func (m *reader) openDraft() error {
 		return fmt.Errorf("draft is already open or unavailable: %w", err)
 	}
 	var d desktopDraft
-	data, err := os.ReadFile(path)
+	file, err := privatefile.Open(path)
 	if err == nil {
-		err = json.Unmarshal(data, &d)
+		err = errors.Join(json.NewDecoder(file).Decode(&d), file.Close())
 	} else if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
@@ -232,6 +235,7 @@ func (m *reader) openDraft() error {
 	return nil
 }
 func (m *reader) save(d desktopDraft) bool {
+	d.Home = m.home
 	data, err := json.Marshal(d)
 	if err == nil {
 		err = privatefile.WriteFile(m.path, data)
@@ -253,17 +257,17 @@ func (m *reader) base() string { return "/v1/reviews/" + m.home.Ref.Handle() }
 func markRef(m api.ReviewMark) api.ReviewMarkRef {
 	return api.ReviewMarkRef{ID: m.ID, Revision: m.Revision}
 }
-func (m *reader) updateDraft(lo, hi int, segs ...api.ReviewSegment) {
+func (m *reader) updateDraft(lo, hi int, segs ...api.ReviewSegment) bool {
 	d := m.local
 	d.Draft = editSegments(d.Draft, lo, hi, segs...)
-	m.save(d)
+	return m.save(d)
 }
-func (m *reader) insertMarks(marks ...api.ReviewMark) {
+func (m *reader) insertMarks(marks ...api.ReviewMark) bool {
 	var segs []api.ReviewSegment
 	for _, mark := range marks {
 		segs = append(segs, api.ReviewSegment{Reference: &mark})
 	}
-	m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, segs...)
+	return m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, segs...)
 }
 func (m *reader) task(work func() (reviewReply, error)) tea.Cmd {
 	if m.loading {
@@ -338,6 +342,34 @@ func (m *reader) retainedList() tea.Cmd {
 	return m.task(func() (reviewReply, error) {
 		var choices []reviewChoice
 		var missing []string
+		seen := map[string]bool{}
+		add := func(row reviewSession, label string) {
+			handle := row.Ref.Handle()
+			if seen[handle] {
+				return
+			}
+			seen[handle] = true
+			row.Ref.PaneID = ""
+			for _, live := range m.opening.Sessions {
+				if row.Ref.SessionEqual(live.Ref) {
+					row = live
+					break
+				}
+			}
+			choices = append(choices, reviewChoice{row.label() + " · " + label, func() tea.Cmd {
+				prev := m.home
+				m.home = row
+				if err := m.openDraft(); err != nil {
+					m.home = prev
+					m.notice = reviewError(err)
+					return nil
+				}
+				m.source, m.dest, m.book, m.returns = row, row, reading{}, nil
+				m.mark = nil
+				m.panel, m.focus = "fold", "fold"
+				return m.loadCollection()
+			}})
+		}
 		for _, machine := range m.machines {
 			for path := "/v1/reviews"; path != ""; {
 				var page api.ReviewList
@@ -347,31 +379,35 @@ func (m *reader) retainedList() tea.Cmd {
 				}
 				for _, s := range page.Reviews {
 					ref := fleetclient.Reference{Machine: s.Session.Machine, TmuxID: s.Session.TmuxID, IdentityToken: s.Session.IdentityToken}
-					row := reviewSession{Ref: ref, Name: s.Handle, Host: machine.Label}
-					for _, live := range m.opening.Sessions {
-						if ref.SessionEqual(live.Ref) {
-							row = live
-							break
-						}
-					}
-					choices = append(choices, reviewChoice{fmt.Sprintf("%s · %d passages", row.label(), s.MarkCount), func() tea.Cmd {
-						prev := m.home
-						m.home = row
-						if err := m.openDraft(); err != nil {
-							m.home = prev
-							m.notice = reviewError(err)
-							return nil
-						}
-						m.source, m.dest, m.book, m.returns = row, row, reading{}, nil
-						m.mark = nil
-						m.panel, m.focus = "fold", "fold"
-						return m.loadCollection()
-					}})
+					add(reviewSession{Ref: ref, Name: s.Handle, Host: machine.Label}, fmt.Sprintf("%d passages", s.MarkCount))
 				}
 				path = ""
 				if page.Next != "" {
 					path = "/v1/reviews?cursor=" + url.QueryEscape(page.Next)
 				}
+			}
+		}
+		// A draft may have been saved before its first home reservation.
+		paths, err := filepath.Glob(filepath.Join(m.opening.StateDir, "desktop-drafts", "*.json"))
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			name := strings.TrimSuffix(filepath.Base(path), ".json")
+			if seen[name] {
+				continue
+			}
+			file, err := privatefile.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			var d desktopDraft
+			err = errors.Join(json.NewDecoder(file).Decode(&d), file.Close())
+			if err != nil {
+				return nil, err
+			}
+			if !d.Home.Ref.IsZero() && (len(d.Draft.Segments) > 0 || len(d.Pending) > 0 || d.Aside != nil) {
+				add(d.Home, "local draft")
 			}
 		}
 		return func(m *reader) tea.Cmd {

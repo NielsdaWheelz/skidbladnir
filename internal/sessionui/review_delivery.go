@@ -5,26 +5,38 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"net/url"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
 func (m *reader) inspect() tea.Cmd {
 	ref := m.dest.Ref
+	m.inspectID++
+	id := m.inspectID
 	m.controls = api.ReviewControls{}
 	if ref.PaneID == "" {
 		return nil
 	}
-	return m.task(func() (reviewReply, error) {
+	return func() tea.Msg {
 		controls, _, err := m.inspectRef(ref)
-		return func(m *reader) tea.Cmd { m.controls = controls; return nil }, err
-	})
+		return reviewReply(func(m *reader) tea.Cmd {
+			if id != m.inspectID || ref != m.dest.Ref {
+				return nil
+			}
+			if err != nil {
+				m.notice = reviewError(err)
+			} else {
+				m.controls = controls
+			}
+			return nil
+		})
+	}
 }
 func (m *reader) inspectRef(ref fleetclient.Reference) (api.ReviewControls, api.Interaction, error) {
 	var out api.Inspect
@@ -94,7 +106,9 @@ func (m *reader) keepMark(action string, mark api.ReviewMark, note string) tea.C
 func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 	switch action {
 	case "quote":
-		m.insertMarks(mark)
+		if !m.insertMarks(mark) {
+			return nil
+		}
 		m.panel, m.focus = "draft", "draft"
 		return m.inspect()
 	case "ask":
@@ -150,7 +164,7 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 		m.notice = "nothing selected to send"
 		return nil
 	}
-	encoded, _ := json.Marshal(req)
+	encoded, _ := api.EncodeJSON(req)
 	if len(encoded) > 64*1024 {
 		m.notice = "selection or draft exceeds the send limit"
 		return nil
@@ -367,7 +381,7 @@ func (m *reader) priorDeliveries() tea.Cmd {
 			}
 			m.choose("delivery "+id, []reviewChoice{{"inspect destination", func() tea.Cmd { return m.deliver(id, "observe") }}})
 			if state == "unknown" {
-				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd { return m.deliver(id, "discard") }})
+				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd { return m.archiveSend(id) }})
 			} else if state == "reserved" || state == "" {
 				m.choices = append(m.choices, reviewChoice{"resume identical submission", func() tea.Cmd { return m.deliver(id, "resume") }}, reviewChoice{"discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard") }})
 			}

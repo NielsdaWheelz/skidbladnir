@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,8 @@ type localAside struct {
 	Request    api.ReviewAsideTurnRequest
 }
 type asideEditor struct {
+	draft                               string
+	caret                               int
 	interaction                         api.Interaction
 	revision                            int
 	id, action, markID, through, answer string
@@ -35,7 +39,7 @@ type asideEditor struct {
 func (a asideEditor) has(mark string) bool { return a.markID == mark && a.id != "" }
 func (a asideEditor) heading() string {
 	if a.setup.Scope == "through" {
-		return "through turn " + a.through
+		return "through turn " + a.through + " · includes turn end"
 	}
 	return "excerpt only"
 }
@@ -57,6 +61,7 @@ func (a asideEditor) modes() ([]string, bool) {
 }
 func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
+		m.field, m.fieldCaret = m.aside.draft, m.aside.caret
 		m.panel, m.focus = "question", "question"
 		if m.aside.action != "" {
 			return m.observeAside(0)
@@ -184,7 +189,26 @@ func (m *reader) asideActions() []readerAction {
 		if a.approval() {
 			label = "needs approval · open aside"
 		}
-		actions = append(actions, readerAction{label, func() tea.Cmd { return m.live(childRef(a.turn)) }})
+		actions = append(actions, readerAction{label, func() tea.Cmd {
+			command, err := os.Executable()
+			if err != nil {
+				m.notice = reviewError(err)
+				return nil
+			}
+			// The ordinary terminal client owns approval input. Its detach chord
+			// returns to this same reading position and leaves the parent attached.
+			ref := childRef(a.turn)
+			cmd := exec.CommandContext(m.ctx, command, "enter", "--config", m.opening.StateDir, "--ref", ref.Encode())
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return reviewReply(func(m *reader) tea.Cmd {
+					if err != nil {
+						m.notice = "aside terminal closed with an error"
+						return nil
+					}
+					return m.observeAside(0)
+				})
+			})
+		}})
 	}
 	if r := a.turn.Receipt; r != nil && r.ActualRoot != "" && a.turn.Result == nil {
 		actions = append(actions, readerAction{"stop turn " + r.ActualRoot, func() tea.Cmd {
@@ -350,13 +374,17 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 		m.turns = append(m.turns, ref)
 	}
 	if a.markID == "" {
-		for _, mark := range m.marks {
-			if mark.ID == t.Mark.ID {
-				m.mark = &mark
-				a.markID, a.revision = mark.ID, mark.Revision
-				m.book = retained(mark)
-				break
+		a.markID, a.revision = t.Mark.ID, t.Mark.Revision
+		if m.panel == "question" {
+			mark := api.ReviewMark{ID: t.Mark.ID, Revision: t.Mark.Revision, Snapshot: t.Launch.Snapshot}
+			for _, kept := range m.marks {
+				if kept.ID == mark.ID {
+					mark.Number = kept.Number
+					break
+				}
 			}
+			m.mark = &mark
+			m.book = retained(mark)
 		}
 		if len(t.Launch.Snapshot.Parts) > 0 {
 			a.through = t.Launch.Snapshot.Parts[len(t.Launch.Snapshot.Parts)-1].Source.Turn

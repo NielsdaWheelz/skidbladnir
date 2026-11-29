@@ -1,12 +1,16 @@
 package sessionui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"slices"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.panel == "question" {
+		m.aside.draft, m.aside.caret = m.field, m.fieldCaret
+	}
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case reviewReply:
@@ -25,6 +29,10 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		w, _, _ := m.geometry()
 		m.book.top = m.book.rowOf(m.book.rows(max(1, w-5)), anchor)
 		m.drag = false
+		m.pressed = ""
+	case tea.BlurMsg:
+		m.drag = false
+		m.pressed = ""
 	case tea.KeyPressMsg:
 		cmd = m.key(msg)
 	case tea.PasteMsg:
@@ -35,6 +43,9 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseMsg:
 		cmd = m.mouse(msg)
+	}
+	if m.panel == "question" {
+		m.aside.draft, m.aside.caret = m.field, m.fieldCaret
 	}
 	return m, cmd
 }
@@ -114,25 +125,15 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if name == "enter" {
-			switch m.focus {
-			case "search":
+			if m.focus == "search" {
 				return m.find()
-			case "note":
-				m.typeText("\n")
-			default:
-				return m.focusedSend("direct")
 			}
-			return nil
+			return m.focusedSend("direct")
 		}
 		if name == "tab" || name == "shift+tab" {
-			queue := false
-			if m.focus == "draft" {
-				queue = draftSize(m.local.Draft.Segments) > 0 && m.controls.CurrentRoot != "" && slices.Contains(m.controls.AvailableModes, "queue")
-			}
-			if m.focus == "question" {
-				modes, busy := m.aside.modes()
-				queue = m.field != "" && busy && slices.Contains(modes, "queue")
-			}
+			modes, busy := m.sendModes()
+			nonempty := m.focus == "draft" && len(m.local.Draft.Segments) > 0 || m.focus == "question" && m.field != "" || m.focus == "note" && m.mark != nil
+			queue := nonempty && busy && slices.Contains(modes, "queue")
 			if name == "tab" && queue {
 				return m.focusedSend("queue")
 			}
@@ -283,6 +284,11 @@ func (m *reader) moveRead(name string, extend bool) {
 }
 func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 	e := msg.Mouse()
+	pressed := m.pressed
+	switch msg.(type) {
+	case tea.MouseClickMsg, tea.MouseReleaseMsg:
+		m.pressed = ""
+	}
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
 		direction := 1
 		if wheel.Button == tea.MouseWheelUp {
@@ -312,6 +318,10 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		switch msg.(type) {
 		case tea.MouseClickMsg:
 			if e.Button != tea.MouseLeft || m.loading {
+				return nil
+			}
+			if h.kind == "action" {
+				m.pressed = h.label
 				return nil
 			}
 			if h.kind == "page" {
@@ -346,9 +356,9 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 			if e.Button != tea.MouseLeft {
 				return nil
 			}
-			if h.kind == "action" && !m.loading && !m.drag {
+			if h.kind == "action" && !m.loading && !m.drag && pressed != "" && pressed == h.label {
 				a := m.actions()
-				if h.index < len(a) {
+				if h.index < len(a) && a[h.index].label == h.label {
 					m.control = h.index
 					return a[h.index].run()
 				}
