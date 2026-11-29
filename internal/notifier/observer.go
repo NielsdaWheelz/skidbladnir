@@ -137,9 +137,8 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 	wake(observer.send)
 }
 
-// A pre-cut observer file may contain a promotion bit; it cannot identify a
-// particular clear. Keep its acknowledgements and let the first observed clear
-// revision establish a baseline. recoverStore writes the converted file once.
+// Pre-cut records stored promotion as a bit. Recover the host's revision
+// for that particular lifetime so a subsequent clear remains distinguishable.
 func decodeObserverFile(data []byte, file *observerFile) error {
 	if err := strictjson.Decode(data, file); err == nil {
 		return nil
@@ -152,9 +151,14 @@ func decodeObserverFile(data []byte, file *observerFile) error {
 	if err := json.Unmarshal(old["records"], &rows); err != nil {
 		return err
 	}
-	for _, row := range rows {
+	var promoted []int
+	for i, row := range rows {
 		if bit, ok := row["promoted"]; ok {
-			if string(bit) != "true" && string(bit) != "false" {
+			switch string(bit) {
+			case "true":
+				promoted = append(promoted, i)
+			case "false":
+			default:
 				return errors.New("invalid saved promotion")
 			}
 			delete(row, "promoted")
@@ -162,7 +166,14 @@ func decodeObserverFile(data []byte, file *observerFile) error {
 	}
 	old["records"], _ = json.Marshal(rows)
 	converted, _ := json.Marshal(old)
-	return strictjson.Decode(converted, file)
+	if err := strictjson.Decode(converted, file); err != nil {
+		return err
+	}
+	for _, i := range promoted {
+		r := &file.Records[i]
+		r.ParentRevision = api.LegacyPromotionRevision(r.Key.Machine, r.Key.IdentityToken)
+	}
+	return nil
 }
 
 // reconcileConfiguration applies current desired settings to admitted state.

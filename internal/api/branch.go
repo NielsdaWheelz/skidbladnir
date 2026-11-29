@@ -1,5 +1,10 @@
 package api
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
 const (
 	BranchProtocol       = 2
 	BaseParentRevision   = "base"
@@ -11,6 +16,13 @@ const (
 	BranchCompleted      = "completed"
 	BranchCanceled       = "canceled"
 )
+
+// LegacyPromotionRevision names the pre-cut clear of an exact session lifetime.
+// The host and the notification observer convert separate files to this same revision.
+func LegacyPromotionRevision(machine, identityToken string) string {
+	digest := sha256.Sum256([]byte("skid legacy promotion " + machine + " " + identityToken))
+	return hex.EncodeToString(digest[:16])
+}
 
 // SessionRef identifies a session across devices and changes to its selected pane.
 type SessionRef struct {

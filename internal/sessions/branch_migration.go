@@ -2,9 +2,7 @@ package sessions
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"os"
 	"slices"
@@ -48,8 +46,7 @@ func decodeLegacyFamily(encoded string) (sessionFamily, bool, error) {
 
 func (manager *Manager) cutoverRelationship(token string, family sessionFamily, promoted bool) api.Relationship {
 	if promoted {
-		digest := sha256.Sum256([]byte("skid legacy promotion " + manager.recovery.machine.String() + " " + token))
-		return api.Relationship{Revision: hex.EncodeToString(digest[:16])}
+		return api.Relationship{Revision: api.LegacyPromotionRevision(manager.recovery.machine.String(), token)}
 	}
 	return api.Relationship{Parent: family.Parent, Revision: api.BaseParentRevision}
 }
