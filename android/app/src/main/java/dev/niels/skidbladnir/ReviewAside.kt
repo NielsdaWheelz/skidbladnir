@@ -46,7 +46,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val inputPath = listOf("review-input", a.action)
     var turn = api.existing(home.machine, path) ?: if (resume && !a.homeReserved) api.reserve<JsonObject>(home.machine, path, a.request) {
         if (book.aside?.action == a.action) {
-            save(book.copy(aside = a.previous?.let { a.copy(action = it, previous = null, homeReserved = true, questionRevision = null) }))
+            save(book.copy(aside = a.previous?.let { a.copy(action = it, previous = null, homeReserved = true, questionRevision = null, payloadDigest = null) }))
             asideResponse = null
         }
     }
@@ -58,6 +58,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
     val retained = turn.objectAt("launchReceipt")
     val pending = turn["admissionPending"]?.jsonPrimitive?.booleanOrNull == true
     if (turn.objectAt("input") == null) {
+        if (turn.objectAt("receipt")?.word("state") == "refused" && !pending) return
         if (retained?.word("state") == "unknown" || retained?.word("state") == "refused" && !pending) return
         val launch = turn.getValue("launch").jsonObject
         val parent = productJson.decodeFromJsonElement<SessionLifetime>(launch.getValue("setup").jsonObject.getValue("supervisor"))
@@ -102,7 +103,7 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
         }
         turn = bind(receipt)
         if (state != "created") return
-        if (turn.objectAt("input") == null && resume) {
+        if (turn.objectAt("input") == null && turn.objectAt("receipt") == null && resume) {
             val deadline = android.os.SystemClock.elapsedRealtime() + 12000
             while (android.os.SystemClock.elapsedRealtime() < deadline) {
                 kotlinx.coroutines.delay(350)
