@@ -294,6 +294,11 @@ func valueOf(value *string) string {
 }
 
 func sessionFailure(err error) apiError {
+	if errors.Is(err, sessions.ErrBranchWriteRefused) {
+		failure := errorInternal
+		failure.Dispatch = "not_sent"
+		return failure
+	}
 	var sessionError *sessions.Error
 	if !errors.As(err, &sessionError) {
 		return errorInternal

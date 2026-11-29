@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -125,11 +127,26 @@ func (manager *Manager) readBranches() (branchStore, error) {
 }
 
 func readBranchStore(path string) (branchStore, error) {
-	var store branchStore
-	data, err := privatefile.Read(path, 8<<20)
+	data, err := branchStoreBytes(path)
 	if err != nil {
 		return branchStore{}, errors.Join(branchUnresolved(), err)
 	}
+	return decodeBranchStore(data)
+}
+
+func branchStoreBytes(path string) ([]byte, error) {
+	file, err := privatefile.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// Exact dispositions cannot be expired. The protected local document grows
+	// with them, while the network requests that add them remain bounded.
+	data, err := io.ReadAll(file)
+	return data, errors.Join(err, file.Close())
+}
+
+func decodeBranchStore(data []byte) (branchStore, error) {
+	var store branchStore
 	if strictjson.Decode(data, &store) != nil || store.Nodes == nil {
 		return branchStore{}, branchUnresolved()
 	}
@@ -185,11 +202,17 @@ func (manager *Manager) saveBranches(store branchStore) error {
 		return errors.Join(err, syncErr)
 	}
 	expected, encodeErr := json.Marshal(store)
-	observed, readErr := privatefile.Read(path, 8<<20)
+	observed, readErr := branchStoreBytes(path)
 	if encodeErr == nil && readErr == nil {
-		manager.branchDirty = false
 		if bytes.Equal(expected, observed) {
+			manager.branchDirty = false
 			return nil
+		}
+		// The exclusive writer only replaces the file atomically. A different
+		// valid snapshot proves that the previous state survived the attempt.
+		if _, readErr = decodeBranchStore(observed); readErr == nil {
+			manager.branchDirty = false
+			return fmt.Errorf("%w: %v", ErrBranchWriteRefused, err)
 		}
 	}
 	return errors.Join(err, encodeErr, readErr)
@@ -204,9 +227,6 @@ func saveBranchStore(path string, store branchStore) error {
 	data, err := json.Marshal(store)
 	if err != nil {
 		return err
-	}
-	if len(data) > 8<<20 {
-		return branchUnresolved()
 	}
 	if err = privatefile.WriteFile(path, data); err != nil {
 		return errors.Join(ErrBranchWriteUnknown, err)
@@ -234,7 +254,10 @@ func (store branchStore) project(token, encoded string) (api.Relationship, sessi
 	return api.Relationship{Parent: family.Parent, Revision: revision}, family, nil
 }
 
-var ErrBranchWriteUnknown = errors.New("branch mutation completion is unknown")
+var (
+	ErrBranchWriteUnknown = errors.New("branch mutation completion is unknown")
+	ErrBranchWriteRefused = errors.New("branch mutation did not reach storage")
+)
 
 func (store branchStore) claims(token string) *branchClaims {
 	n := store.Nodes[token]
