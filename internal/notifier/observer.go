@@ -37,8 +37,11 @@ type Config struct {
 	Logger    *slog.Logger
 }
 
-// observerFile is the hub's only notification state; its name is its version.
+const observerFormat = 2
+
+// observerFile is the hub's notification state. Format records its completed branch cutover.
 type observerFile struct {
+	Format        int        `json:"format"`
 	FleetID       string     `json:"fleetId"`
 	Configuration string     `json:"configuration,omitempty"` // push options id; "" = push off
 	Revision      int64      `json:"revision"`                // allocation counter, never served
@@ -124,6 +127,7 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 	if file.FleetID != observer.fleetID {
 		file = observerFile{FleetID: observer.fleetID}
 	}
+	file.Format = observerFormat
 	file, _ = observer.reconcileConfiguration(file)
 	if observer.save(file) != nil {
 		return
@@ -140,7 +144,19 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 // Pre-cut records stored promotion as a bit. Recover the host's revision
 // for that particular lifetime so a subsequent clear remains distinguishable.
 func decodeObserverFile(data []byte, file *observerFile) error {
-	if err := strictjson.Decode(data, file); err == nil {
+	var header struct {
+		Format json.RawMessage `json:"format"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return err
+	}
+	if header.Format != nil {
+		if err := strictjson.Decode(data, file); err != nil {
+			return err
+		}
+		if file.Format != observerFormat {
+			return errors.New("unsupported observer format")
+		}
 		return nil
 	}
 	var old map[string]json.RawMessage
@@ -153,6 +169,9 @@ func decodeObserverFile(data []byte, file *observerFile) error {
 	}
 	var promoted []int
 	for i, row := range rows {
+		if _, ok := row["parentRevision"]; ok {
+			return errors.New("unmarked observer contains a parent revision")
+		}
 		if bit, ok := row["promoted"]; ok {
 			switch string(bit) {
 			case "true":
