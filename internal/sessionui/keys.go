@@ -131,8 +131,8 @@ func (m *model) keys() []key {
 				if m.fold.metadata() {
 					m.metadata = nil
 				}
-				if m.fold.kind == foldParent && !m.parentEditor.unconfirmed && !m.parentEditor.committed {
-					m.parentEditor = nil
+				if m.fold.kind == foldParent {
+					m.parkParentEditor()
 				}
 				m.fold = fold{}
 				return nil

@@ -25,19 +25,38 @@ type parentEditor struct {
 
 func (m *model) openParent() {
 	row := m.selectedRow()
-	if m.parentEditor == nil || (!m.parentEditor.unconfirmed && !m.parentEditor.committed) {
+	id := row.Session.Ref.SessionRef()
+	if editor := m.parkedParents[id]; editor != nil {
+		m.parentEditor = editor
+		delete(m.parkedParents, id)
+		if editor.unconfirmed {
+			editor.saveFocused = true
+			m.inform("parent change unconfirmed; reconcile or leave for later")
+		} else if editor.committed {
+			editor.saveFocused = true
+			m.inform("parent changed; settlement pending · ctrl-e review")
+		} else {
+			m.inform("previous parent change pending · ctrl-e review")
+		}
+	} else {
 		m.parentEditor = &parentEditor{ref: row.Session.Ref.Reference, expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}, parent: row.Session.Parent}
 		m.parentCandidate()
 		m.inform("")
-	} else {
-		m.parentEditor.saveFocused = true
-		if m.parentEditor.unconfirmed {
-			m.inform("parent change unconfirmed; reconcile or leave for later")
-		} else {
-			m.inform("parent changed; settlement pending · ctrl-e review")
-		}
 	}
 	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
+}
+
+// A parked draft belongs to its exact subject; it must not block independent
+// edits, including local clears that do not need the hub slot.
+func (m *model) parkParentEditor() {
+	e := m.parentEditor
+	if e != nil && (e.unconfirmed || e.committed || e.pending != nil) {
+		if m.parkedParents == nil {
+			m.parkedParents = make(map[api.SessionRef]*parentEditor)
+		}
+		m.parkedParents[e.ref.SessionRef()] = e
+	}
+	m.parentEditor = nil
 }
 
 // parentMoveExcluded follows observed relationships across all filters. A held
@@ -148,9 +167,10 @@ func (m *model) parentKeys() []key {
 			m.inform("parent change unconfirmed; reopen p to reconcile")
 		} else if e.committed {
 			m.inform("parent changed; settlement pending · reopen p to review")
-		} else {
-			m.parentEditor = nil
+		} else if e.pending != nil {
+			m.inform("previous parent change pending; reopen p to review")
 		}
+		m.parkParentEditor()
 		return nil
 	}}}
 	if e.pending != nil {

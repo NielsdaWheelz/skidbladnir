@@ -73,6 +73,7 @@ type model struct {
 	parentSelection       fieldSelection[api.SessionRef]
 	view                  selectedView
 	parentEditor          *parentEditor
+	parkedParents         map[api.SessionRef]*parentEditor
 	metadata              *metadataEditor
 	top                   int
 	searchRevision        int
