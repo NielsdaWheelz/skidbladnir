@@ -34,6 +34,8 @@ const (
 	screenChangedMarker = "SKIDBLADNIR_SCREEN_CHANGED"
 	// paneScreenFormat is read once and then required unchanged by the capture.
 	paneScreenFormat = "#{pane_width} #{pane_height} #{alternate_on}"
+	// The same stamp is read with the rows and compared in the paste queue.
+	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}"
 )
 
 type RegionKind string
@@ -68,6 +70,28 @@ type PaneObservation struct {
 	Height    int
 	Alternate bool
 	Regions   []PaneRegion
+	Editor    *EditorState // focused reads only, when tmux can guard a literal paste
+}
+
+type EditorState struct {
+	Generation uint64
+	X, Y       int
+	Visible    bool
+	stamp      string
+}
+
+func editorState(stamp string) *EditorState {
+	fields := strings.Split(stamp, " ")
+	if len(fields) != 11 || fields[7] != "1" || fields[8] != "0" || fields[9] != "0" || fields[10] != "0" {
+		return nil
+	}
+	generation, err := strconv.ParseUint(fields[3], 10, 64)
+	x, xErr := strconv.Atoi(fields[4])
+	y, yErr := strconv.Atoi(fields[5])
+	if err != nil || generation < 1 || xErr != nil || yErr != nil || (fields[6] != "0" && fields[6] != "1") {
+		return nil
+	}
+	return &EditorState{Generation: generation, X: x, Y: y, Visible: fields[6] == "1", stamp: stamp}
 }
 
 // ObservePane samples the exact target's visible rows under its lifetime and
@@ -102,12 +126,13 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 	condition := andFormatConditions([]string{target.condition(), "#{==:" + paneScreenFormat + "," + formatLiteral(screen) + "}"})
 	output := captureOutput{body: &rows}
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition,
-		"display-message -p -l '"+observedMarker+"'"+rows.commands(target.PaneID), target.refusal(screenChangedMarker))
+		commandText("display-message", "-p", "-t", target.PaneID, observedMarker+" "+editorFormat)+rows.commands(target.PaneID), target.refusal(screenChangedMarker))
 	command.Stdout = &output
 	if err := command.Run(); err != nil {
 		return PaneObservation{}, ErrUnavailable
 	}
-	switch output.header {
+	marker, stamp, _ := strings.Cut(output.header, " ")
+	switch marker {
 	case observedMarker:
 	case screenChangedMarker:
 		return PaneObservation{}, ErrScreenChanged
@@ -116,7 +141,9 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 	default:
 		return PaneObservation{}, ErrUnavailable
 	}
-	return rows.observation()
+	observation, err := rows.observation()
+	observation.Editor = editorState(stamp)
+	return observation, err
 }
 
 // ScreenTarget is an exact pane screen as an inventory row read it: the

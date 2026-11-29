@@ -129,6 +129,7 @@ func (stream *statusStream) take(field string) bool {
 				if len(value) < 7 {
 					return false
 				}
+				repository.baseOID = value
 				repository.Head = value[:7]
 			}
 		case "branch.head":
@@ -202,4 +203,18 @@ func (stream *statusStream) add(file File) {
 	}
 	stream.pathBytes += size
 	repository.Files = append(repository.Files, file)
+}
+
+// diffOutput retains a bounded prefix. Drain the pipe so git can distinguish
+// its own failure from the reader reaching a display limit.
+type diffOutput struct {
+	text    []byte
+	clipped bool
+}
+
+func (o *diffOutput) Write(p []byte) (int, error) {
+	n := min(len(p), (1<<20)-len(o.text)) // a frozen diff may span several 64 KiB wire pages
+	o.text = append(o.text, p[:n]...)
+	o.clipped = o.clipped || n < len(p)
+	return len(p), nil
 }

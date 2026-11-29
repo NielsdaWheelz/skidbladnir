@@ -49,15 +49,12 @@ provider and account when recognized, and its inferred status; create a terminal
 or a configured profile's agent, on an explicit machine and directory, or a
 terminal beside an existing session; create quiet child sessions under an exact
 parent on any enrolled machine, browse their tree, and transfer a running subtree or make it top-level; attach the same tmux client view the laptop
-sees; type, paste and dictate through Gboard; select and copy terminal text on the
-phone; detach without stopping anything; keep the browser's list beside an
+sees; type, paste and dictate through Gboard; freeze a reading page, keep and quote a passage, or ask a supervised agent about it; detach without stopping anything; keep the browser's list beside an
 attached terminal and act on any session from it; find a session in the desktop
 browser by typing; navigate the desktop browser with two-axis scrolling and
 clicks on session names, disclosures and views, each underlined beneath the
 pointer; see, beside an attached terminal in a window of 162 columns or more,
-what git holds in the session's folder and which sessions share it; for a
-session on this computer, open that folder in a configured editor and read a
-changed file's diff; interrupt or close an exact,
+what git holds in the session's folder and which sessions share it; read a changed file’s diff on its checkout host and open a local folder in a configured editor; interrupt or close an exact,
 confirmed session or a confirmed whole branch; read, write and wait on terminals
 from the CLI; exchange addressed
 peer messages; submit a profile-backed
@@ -550,9 +547,9 @@ version counts as qualified only after observation's
 9. One pane's failure or refusal never fails another pane or the inventory. Only
    required facts (the tmux snapshot, normalization, the lifetime proof, the
    budget) fail a host's inventory.
-10. No provider history or conversation ID enters inventory or live control; no
-    conversation route exists. Recovery alone stores selected IDs, profile/home
-    scope and evidence source privately. It reads bounded native metadata and
+10. inventory projects the live terminal. explicit passage review reads visible managed
+    provider items on request and binds input to the exact foreground and thread.
+    recovery stores selected ids, profile/home scope and evidence source privately. It reads bounded native metadata and
     invokes the owner's exact-ID shell command; it stores no titles or history.
     the only account operations are the read-only codex daemon read and the
     native claude usage read in [§9](#account-quota-and-usage).
@@ -1001,6 +998,45 @@ for their exact lifetime; workspace restore never resubmits an assignment.
 
 Accepted limits: terminal input is not atomic with consumption; remote panes get
 generic controls only.
+
+### passage review
+
+a session's lifetime handle names a collection. its home gateway owns stable mark
+numbers, revisions, outbound reservations and returned receipts in one private
+document. multiple machines can supply passages to one collection. the source
+gateway freezes a bounded terminal capture, provider page or checkout diff.
+android can also freeze visible screen text, including tmux borders and wraps.
+only a source that observed a pane or a provider item can identify it as such.
+
+a selection names half-open utf-8 byte ranges on displayed grapheme boundaries.
+keeping it copies its words, nearby lines and origin to the review home.
+a device keeps its draft segments and caret privately. a quote segment carries
+the revision it cites, so reopening it survives edits, mark deletion and an
+offline origin. the checkout host resolves the displayed worktree and row before
+reading a diff. the retained hunk records its paths and base at capture.
+
+before sending, the device saves its action id and originating draft revision.
+the home freezes the selected revisions and exact outbound request. the paired
+client carries it to the destination, which persists a claim before contacting
+the actor. another client can read both records using the same id. receipt
+custody, provider acceptance and ambiguous contact have different effects.
+queueing preserves the draft. provider acceptance clears only the exact
+submitted revision. a lost reply permits observation of the existing action.
+an explicit resume after a missing destination claim uses the original bytes.
+
+managed launch is opt-in for an eligible profile. the worker owns the prompt,
+its caret, approvals, queue and provider connection. direct input binds the
+actual receiving root. queueing reserves a separate root at the next idle
+boundary. an insert checks the editor revision and leaves the text in the
+prompt. a stock editor offers literal paste only when its foreground and
+composer can be verified.
+
+an aside is a separate supervised managed session. excerpt mode receives the
+selected evidence. history mode uses a completed provider cutoff and can see
+the rest of that turn. its tools see the live checkout. the client establishes
+branch membership before sending a question. the home retains sealed results
+from the execution host. stopping names the active root. folding an answer
+returns the reader to the passage while its worker remains discoverable.
 
 ## 8. Workspace recovery
 
@@ -1543,9 +1579,8 @@ checkout. the browser presents facts from those observations.
   process that the rail paints, waiting alone in a second window otherwise. Each
   frame carries a number, published once its bytes are in the pane. A click on
   the pane selects nothing; the server records its cells and that number in
-  options and wakes the rail. A popup over the whole window shows a diff and
-  takes every key, `ctrl-]` included, until its pager quits; the diff's git
-  takes no optional locks and refreshes no index. A failed control call, whether
+  options and wakes the rail. the passage reader opens in a popup over the window and keeps the
+  attached pane at its current dimensions. the checkout host supplies its diff. A failed control call, whether
   a paint of the rail, a frame of the right sidebar or a popup, ends the browser
   with its error.
 - **Editor**: `open in editor` runs `/bin/sh -c <editor> sh <folder>` once on
@@ -1725,9 +1760,8 @@ inventory supplies.
 an underlined verb is a button; a session or file name is a link, unmarked.
 `open in editor` runs the configured `editor` ([interfaces](#desktop-interfaces))
 for a row on this computer; with no setting, or on another machine, the row is
-a fact: `editor not set`, `no editor for other machines`. a file name opens that
-file's diff in `less`, in a popup over the window, for a row on this computer in
-a repository with a commit; otherwise a notice says why nothing opened.
+a fact: `editor not set`, `no editor for other machines`. a file name opens the captured diff from that checkout in the passage reader.
+an unborn checkout carries no base oid.
 
 **strip.** other group labels share a cap, from 24 to 7 cells. when that no
 longer fits, the farthest groups hide behind counted `←n` and `n→`. as the
@@ -2080,14 +2114,12 @@ for the palette.
   there would. With optional locks off the index is never refreshed, so a filter
   runs again on each read of a tracked file whose stat changed, until another
   git refreshes it.
-- Editor and diff act on this computer only. `editor` runs in a plain `/bin/sh`
+- the configured editor runs on this computer. `editor` runs in a plain `/bin/sh`
   with the browser's `PATH`, so a shell alias or function is not found. It opens
   the checkout's top folder, so a session deep in a monorepo opens the
   whole repository. While a launcher runs the button is dead, and quitting
   abandons the wait on it, against the letter of
-  [no detached goroutines](rules.md#concurrency-and-lifetimes). The diff ignores
-  the owner's pager and external diff, hides the session while open, and says
-  nothing if git fails before its pager starts. File names carry no mark.
+  [no detached goroutines](rules.md#concurrency-and-lifetimes). the checkout host reads the selected diff with its bounded git runner.
 - tmux alone decides a repeat press on the right sidebar, at a fixed 300 ms: two
   clicks that far apart are two clicks, a click on a second control sooner is
   dropped, and the fourth press of a fast burst acts again. Two clicks inside

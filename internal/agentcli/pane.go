@@ -73,6 +73,21 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 	if !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
 		return 2
 	}
+	if pane == "review-reader" {
+		config := ""
+		switch {
+		case len(args) == 0:
+		case len(args) == 2 && args[0] == "--config" && args[1] != "":
+			config = args[1]
+		default:
+			return 2
+		}
+		_, client, err := openFleet(config)
+		if err != nil || sessionui.RunReview(ctx, client, input, output) != nil {
+			return 1
+		}
+		return 0
+	}
 	first, second := "--compositor", "--tmux"
 	if pane == "stage" {
 		first, second = "--outcome", "--ref"

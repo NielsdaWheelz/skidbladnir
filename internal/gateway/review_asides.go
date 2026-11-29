@@ -1,0 +1,415 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+)
+
+func asideNumber(r *http.Request, key string) (uint64, error) {
+	if r.URL.RawQuery == "" {
+		return 0, nil
+	}
+	raw, ok := strings.CutPrefix(r.URL.RawQuery, key+"=")
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if !ok || err != nil || strconv.FormatUint(n, 10) != raw {
+		return 0, review.ErrInvalid
+	}
+	if key == "offset" && (n > api.JobAnswerLimit || n%api.JobPageSize != 0) {
+		return 0, review.ErrInvalid
+	}
+	return n, nil
+}
+
+func (g *Gateway) asideWait(w http.ResponseWriter, r *http.Request) (context.Context, func(), bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	live := g.register(ctx.Value(deviceContextKey{}).(string), "", "", cancel)
+	if live == nil {
+		cancel()
+		writeError(w, errorUnauthenticated)
+		return nil, nil, false
+	}
+	return ctx, func() { cancel(); g.unregister(live, nil) }, true
+}
+func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s", "a") {
+		return
+	}
+	h, id, action := r.PathValue("r"), r.PathValue("s"), r.PathValue("a")
+	if r.Method == http.MethodPut {
+		req, ok := decodeJSON[api.ReviewAsideTurnRequest](w, r)
+		if !ok {
+			return
+		}
+		v, err := g.reviews.ReserveAside(h, id, action, req)
+		reviewResult(w, v, err)
+		return
+	}
+	after, err := asideNumber(r, "after")
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	v, err := g.reviews.AsideTurn(h, id, action)
+	if err == nil && v.Revision == after {
+		ctx, done, ok := g.asideWait(w, r)
+		if !ok {
+			return
+		}
+		defer done()
+		// Only a held reader samples the private document, until change or its deadline.
+		ticks := time.NewTicker(350 * time.Millisecond)
+		defer ticks.Stop()
+		for err == nil && v.Revision == after && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-ticks.C:
+				v, err = g.reviews.AsideTurn(h, id, action)
+			}
+		}
+	}
+	reviewResult(w, v, err)
+}
+
+func (g *Gateway) reviewAsideBinding(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s", "a") {
+		return
+	}
+	req, ok := decodeJSON[api.ReviewAsideBinding](w, r)
+	if !ok {
+		return
+	}
+	v, err := g.reviews.BindAside(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), req)
+	reviewResult(w, v, err)
+}
+func (g *Gateway) reviewAsideReceipt(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s", "a") {
+		return
+	}
+	req, ok := decodeJSON[api.ReviewReceipt](w, r)
+	if !ok {
+		return
+	}
+	v, err := g.reviews.AsideReceipt(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), req)
+	reviewResult(w, v, err)
+}
+
+func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s") {
+		return
+	}
+	id := r.PathValue("s")
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	var child api.ReviewAsideChild
+	var err error
+	if r.Method == http.MethodGet {
+		child, err = g.reviews.AsideChild(id)
+	} else {
+		l, ok := decodeJSON[api.ReviewAsideLaunch](w, r)
+		if !ok {
+			return
+		}
+		var owns bool
+		child, owns, err = g.reviews.ClaimAsideLaunch(id, l)
+		if err == nil && owns {
+			// Finish this one claimed creation even if the caller disconnects.
+			createCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			child, err = g.createReviewAside(createCtx, child, l)
+			stop()
+			if err != nil {
+				w.(*trackedResponseWriter).dispatch = "unknown"
+			}
+		}
+	}
+	if err == nil && child.State == "created" {
+		child, err = g.observeAsideChild(ctx, child)
+	}
+	reviewResult(w, child, err)
+}
+
+func asideWorkerKey(id string) []byte {
+	sum := sha256.Sum256([]byte("review aside " + id))
+	return sum[:16]
+}
+func (g *Gateway) evidencePath(id string) string {
+	return filepath.Join(g.stateDir, "review-forks", id)
+}
+func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
+	setup := l.Setup
+	input := sessions.CreateInput{Kind: sessions.LaunchAgent, Managed: true, WorkerKey: asideWorkerKey(child.AsideID), Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""), OptionalTmuxName: "aside-" + child.AsideID, Profile: setup.Profile, CWD: setup.CWD}
+	launch := func() error {
+		if setup.Scope == "through" {
+			origin, err := g.reviews.AsideOrigin(l)
+			if err != nil {
+				return err
+			}
+			profile, ok := g.sessions.Profile(agentruntime.ProfileKey(setup.Profile))
+			if !ok || !profile.Managed || profile.Provider.String() != origin.Target.Foreground.Provider {
+				return review.ErrStale
+			}
+			account, err := agentruntime.AccountScope(profile)
+			if err != nil {
+				return err
+			}
+			if account != origin.Target.Account {
+				return review.ErrStale
+			}
+			input.Model, input.Effort, input.ForkSettings = origin.Model, origin.Effort, origin.SettingsDigest
+			last := l.Snapshot.Parts[len(l.Snapshot.Parts)-1].Source
+			input.ForkThread, input.ForkCutoff, input.ForkEvidence = last.Thread, last.Cutoff, g.evidencePath(child.AsideID)
+			b, err := json.Marshal(l.Snapshot)
+			if err != nil {
+				return err
+			}
+			if err := privatefile.WriteFile(input.ForkEvidence, b); err != nil {
+				return err
+			}
+		}
+		observed, err := g.sessions.Create(ctx, input)
+		if observed.Session.IdentityToken != "" {
+			s := observed.Session
+			child.Child = &api.Target{TmuxID: s.TmuxID, IdentityToken: s.IdentityToken, PaneID: s.ActivePaneID}
+			child.State = "created"
+		}
+		return err
+	}
+	if err := launch(); err != nil && child.Child == nil {
+		var sessionErr *sessions.Error
+		switch {
+		case errors.Is(err, sessions.ErrCreateDispatchUnknown):
+			child.State, child.Reason = "unknown", "launch unknown. inspect the supervisor."
+		case errors.As(err, &sessionErr):
+			child.State, child.Reason = "refused", sessionErr.Message
+		case errors.Is(err, review.ErrStale):
+			child.State, child.Reason = "refused", "historical source, profile or checkout changed. reopen the passage."
+		default:
+			child.State, child.Reason = "refused", "child could not be started."
+		}
+		if input.ForkEvidence != "" && child.State == "refused" {
+			if _, e := os.Stat(input.ForkEvidence); e == nil {
+				if e = privatefile.Remove(input.ForkEvidence); e != nil {
+					return child, errors.Join(g.reviews.FinishAsideLaunch(child), e)
+				}
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return child, errors.Join(g.reviews.FinishAsideLaunch(child), e)
+			}
+		}
+	}
+	return child, g.reviews.FinishAsideLaunch(child)
+}
+
+func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
+	if child.Ready == nil {
+		t := child.Child
+		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.TmuxID, IdentityToken: t.IdentityToken, PaneID: t.PaneID})
+		if err != nil || session.Agent == nil || session.Agent.WorkerSocket != managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID)) {
+			return child, nil
+		}
+		status, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
+		if err != nil || status.Thread == "" || status.State == "unavailable" {
+			return child, nil
+		}
+		target.Thread = status.Thread
+		child, err = g.reviews.ReadyAsideChild(child.AsideID, target)
+		if err != nil {
+			return child, err
+		}
+	}
+	// The fork and its visible-item checks precede worker readiness. Reopening
+	// also finishes cleanup after a crash between recording readiness and unlink.
+	path := g.evidencePath(child.AsideID)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return child, nil
+	} else if err != nil {
+		return child, err
+	}
+	return child, privatefile.Remove(path)
+}
+
+func (g *Gateway) reviewAsideStop(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s", "a") {
+		return
+	}
+	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
+	if !ok {
+		return
+	}
+	t, err := g.reviews.AsideTurn(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"))
+	if err == nil && (req.ExpectedRoot == "" || t.Receipt == nil || req.ExpectedRoot != t.Receipt.ActualRoot || t.Result != nil) {
+		err = review.ErrStale
+	}
+	reviewResult(w, t.Receipt, err)
+}
+
+func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "a") {
+		return
+	}
+	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	id := r.PathValue("a")
+	receipt, err := g.currentReviewInput(ctx, id)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	if req.ExpectedRoot == "" || req.ExpectedRoot != receipt.ActualRoot {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	t := receipt.Target
+	session, got, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID})
+	got.Thread = t.Thread
+	if err != nil || got != t || session.Agent == nil || session.Agent.WorkerSocket == "" {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	resp, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-stop", ActionID: id, Thread: t.Thread, ObservedRoot: req.ExpectedRoot})
+	result := api.ReviewAsideStopped{State: "unknown", Reason: "stop unknown. inspect the child."}
+	if err == nil && (resp.State == "stopped" || resp.State == "refused" || resp.State == "unknown") {
+		result.State, result.Reason = resp.State, resp.Reason
+	}
+	reviewResult(w, result, nil)
+}
+
+func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "s", "a") {
+		return
+	}
+	offset, err := asideNumber(r, "offset")
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	h, id, action := r.PathValue("r"), r.PathValue("s"), r.PathValue("a")
+	if r.Method == http.MethodPut {
+		req, ok := decodeJSON[api.ReviewAsidePage](w, r)
+		if !ok {
+			return
+		}
+		if int(offset) != req.Offset {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+		v, err := g.reviews.PutAsidePage(h, id, action, req)
+		reviewResult(w, v, err)
+		return
+	}
+	p, err := g.reviews.AsidePage(h, id, action, int(offset))
+	reviewResult(w, p, err)
+}
+func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
+	if !reviewPath(w, r, "a") {
+		return
+	}
+	offset, err := asideNumber(r, "offset")
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	id := r.PathValue("a")
+	receipt, err := g.currentReviewInput(r.Context(), id)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	if receipt.ActualRoot == "" {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	ack, err := g.reviews.AsideAcknowledged(id)
+	if err != nil {
+		reviewError(w, err)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		m, ok := decodeJSON[api.ReviewAsideResult](w, r)
+		if !ok {
+			return
+		}
+		if ack == "" {
+			p, err := g.jobs.ReviewResult(id, 0)
+			if err != nil {
+				// Concurrent acknowledgements may have already removed the file.
+				if !errors.Is(err, jobs.ErrPending) {
+					writeJobError(w, err)
+					return
+				}
+				ack, err = g.reviews.AsideAcknowledged(id)
+				if err != nil {
+					reviewError(w, err)
+					return
+				}
+				if ack == "" {
+					writeJobError(w, jobs.ErrPending)
+					return
+				}
+			} else if m.ActualRoot != receipt.ActualRoot || m.State != p.State || m.Reason != p.Reason || m.SHA256 != p.SHA256 || m.Length != p.Length {
+				reviewError(w, review.ErrStale)
+				return
+			}
+		}
+		if err := g.reviews.AckAsideResult(id, m); err != nil {
+			reviewError(w, err)
+			return
+		}
+		if err := g.jobs.RemoveReviewResult(id); err != nil {
+			reviewError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if ack != "" {
+		writeJobError(w, jobs.ErrAcknowledged)
+		return
+	}
+	ctx, done, ok := g.asideWait(w, r)
+	if !ok {
+		return
+	}
+	defer done()
+	// Workers publish a per-action immutable file by rename. Poll only for a
+	// held read, without registering a delegated job waiter or touching input.
+	ticks := time.NewTicker(350 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		p, err := g.jobs.ReviewResult(id, int(offset))
+		if err == nil {
+			v := api.ReviewAsidePage{JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason, Length: p.Length, SHA256: p.SHA256, Offset: p.Offset, Page: base64.StdEncoding.EncodeToString(p.Page)}
+			reviewResult(w, v, nil)
+			return
+		}
+		if !errors.Is(err, jobs.ErrPending) {
+			writeJobError(w, err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			writeJobError(w, jobs.ErrPending)
+			return
+		case <-ticks.C:
+		}
+	}
+}

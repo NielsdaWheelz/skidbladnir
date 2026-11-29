@@ -43,7 +43,7 @@ internal fun String.utf8ByteCountWithin(maximum: Int): Int? {
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val managed: Boolean = false) : LaunchChoice
     data object Terminal : LaunchChoice
 }
 

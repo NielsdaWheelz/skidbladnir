@@ -143,7 +143,9 @@ internal fun TerminalScreen(
             place = place,
             presence = presence,
             presenceColor = terminalPresenceColor(state.connection),
-            onDetach = onDetach,
+            onDetach = if (controller.asideReturn != null) controller::returnFromAside else onDetach,
+            detachLabel = if (controller.asideReturn != null) "Back to passage" else "Detach",
+            onRead = { controller.read(state.target) },
             onSession = { sessionSheet = true },
         )
 
@@ -189,6 +191,10 @@ internal fun TerminalScreen(
 
                                             override fun onViewportTooSmall() {
                                                 controller.viewportTooSmall(state.attempt)
+                                            }
+
+                                            override fun onPassage(action: PassageAction, capture: ScreenCapture) {
+                                                controller.read(state.target, action, capture)
                                             }
 
                                             override fun onModifiersChanged(newModifiers: TerminalModifiers) {
@@ -288,6 +294,8 @@ private fun TerminalRail(
     presence: String,
     presenceColor: Color,
     onDetach: () -> Unit,
+    detachLabel: String,
+    onRead: () -> Unit,
     onSession: () -> Unit,
 ) {
     Surface(color = DeepSurface, modifier = Modifier.fillMaxWidth()) {
@@ -308,8 +316,9 @@ private fun TerminalRail(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Detach", color = Gold, style = MaterialTheme.typography.labelLarge)
+                Text(detachLabel, color = Gold, style = MaterialTheme.typography.labelLarge)
             }
+            TextButton(onClick = onRead) { Text("Read") }
             Row(
                 modifier = Modifier
                     .weight(1f)

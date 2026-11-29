@@ -35,7 +35,7 @@ type side struct {
 	sent    string           // its text
 	lines   []line           // and its controls
 	editing bool             // the editor command is running
-	popup   bool             // a diff is open
+	popup   bool             // a reader is open or capturing
 }
 
 type checkoutMsg struct {
@@ -46,7 +46,6 @@ type editorMsg struct {
 	subject string
 	err     error
 }
-type diffMsg struct{ err error }
 
 const (
 	sideText        = compositor.SideColumns - 4 // one blank, the sign cell, one blank, the text, one blank
@@ -503,50 +502,7 @@ func (m *model) onEditor(message editorMsg) {
 	}
 }
 
-// openDiff shows one file's diff in a popup over the window until its pager
-// closes. Each word is one argument; git writes nothing.
+// The source host re-admits the row before reading its diff.
 func (m *model) openDiff(file checkout.File) tea.Cmd {
-	s := &m.side
-	if s.popup {
-		return nil
-	}
-	refusal := ""
-	switch _, err := exec.LookPath("git"); {
-	case s.visit.ref.Machine != m.client.Self():
-		refusal = "no diff for other machines"
-	case err != nil:
-		refusal = "git was not found"
-	case s.report.Repository.Head == "":
-		refusal = "nothing is committed yet"
-	case strings.HasSuffix(file.Path, "/"):
-		refusal = "a new folder has no diff"
-	}
-	if refusal != "" {
-		m.fail(s.visit.subject() + ": " + refusal + "; nothing was opened.")
-		return nil
-	}
-	// The pager is forced and kept open, whatever the user's git says of a short diff.
-	// Git is told the folder, so the popup's own does not matter.
-	args := []string{"env", "GIT_PAGER=less -R -+F -+X", "git", "-C", s.report.Folder, "--no-optional-locks", "--literal-pathspecs", "--paginate",
-		"-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "diff", "--no-ext-diff"}
-	switch file.Code {
-	case "R":
-		args = append(args, "HEAD", "-M", "--", file.From, file.Path)
-	case "N":
-		args = append(args, "--no-index", "--", "/dev/null", file.Path)
-	default:
-		args = append(args, "HEAD", "--", file.Path)
-	}
-	s.popup = true
-	ctx, client := m.ctx, m.rail.client
-	return func() tea.Msg { return diffMsg{client.Popup(ctx, args...)} }
-}
-
-func (m *model) onDiff(message diffMsg) tea.Cmd {
-	m.side.popup = false
-	if message.err != nil && m.observing() {
-		m.rail.err = message.err
-		return tea.Quit
-	}
-	return nil
+	return m.openReader(m.side.visit.ref, &api.ReviewFile{Code: file.Code, Path: file.Path, From: file.From})
 }

@@ -37,8 +37,12 @@ type CreateInput struct {
 	Model            *string
 	Effort           *string
 	OptionalTmuxName string
-	WorkerSocket     string // internal launch: the configured profile owns native setup
-	WorkerResults    string
+	Managed          bool
+	WorkerKey        []byte // delegated jobs address the same worker on follow-up
+	ForkThread       string
+	ForkCutoff       string
+	ForkEvidence     string
+	ForkSettings     string
 	Parent           *api.SessionRef
 	Admission        string
 	Objective        string

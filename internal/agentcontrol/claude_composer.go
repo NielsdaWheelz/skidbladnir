@@ -93,6 +93,9 @@ func claudeComposer(screen *claudeScreen, last int) (reading, bool) {
 		footer.classes&^claudeTolerated == 0 && (kind == claudeSlotNone || kind == claudeSlotOther) && !waiting
 
 	read := reading{activity: api.ActivityUnknown}
+	if !bash && ordinary && live && footer.kind == claudeFooterOrdinary && !footer.viewed {
+		read.inputFirst, read.inputEnd = chevron, bottom
+	}
 	if ordinary && footer.kind == claudeFooterOrdinary {
 		read.footer = claudeReadStatusline(screen, bottom, footer.mode)
 	}

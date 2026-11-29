@@ -1,0 +1,162 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+)
+
+var errorReviewPageMissing = apiError{api.Error{Code: "ReviewPageMissing", Message: "reopen source"}, http.StatusNotFound}
+
+// The source kind owns its request fields. A released phone selection can
+// outlive the pane that was active when the phone attached.
+func validPageRequest(in api.ReviewPageRequest) bool {
+	t := in.Target
+	if !tmux.ValidID(t.TmuxID, '$') || t.IdentityToken == "" || (in.Kind != "phoneScreen" || t.PaneID != "") && !tmux.ValidID(t.PaneID, '%') {
+		return false
+	}
+	if (in.ScreenText != nil) != (in.Kind == "phoneScreen") || (in.File != nil) != (in.Kind == "diff") || (in.Worktree != "") != (in.Kind == "diff") {
+		return false
+	}
+	if in.Cursor != "" && !strings.HasPrefix(in.Cursor, ":") && (in.Kind != "conversation" || !strings.HasPrefix(in.Cursor, "provider:") || in.Cursor == "provider:") {
+		return false
+	}
+	switch in.Kind {
+	case "terminal", "phoneScreen", "conversation":
+		return true
+	case "diff":
+		return filepath.IsAbs(in.Worktree) && in.File.Path != ""
+	default:
+		return false
+	}
+}
+
+func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeJSON[api.ReviewPageRequest](w, r)
+	if !ok {
+		return
+	}
+	if !validPageRequest(in) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	target := sessions.TerminalTarget{TmuxID: in.Target.TmuxID, IdentityToken: in.Target.IdentityToken, PaneID: in.Target.PaneID}
+	if strings.HasPrefix(in.Cursor, ":") {
+		page, err := g.pages.Continue(in)
+		if errors.Is(err, review.ErrMissing) {
+			writeError(w, errorReviewPageMissing)
+			return
+		}
+		reviewResult(w, page, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	page := api.ReviewPage{Capabilities: []string{"copy", "quote", "note", "ask"}, Session: api.SessionRef{Machine: g.machine.String(), TmuxID: target.TmuxID, IdentityToken: target.IdentityToken}}
+	var err error
+	var thread string
+	if in.Kind == "phoneScreen" {
+		page.TabLabel, page.WorkspaceLabel, err = g.sessions.SessionLabels(ctx, target.TmuxID, target.IdentityToken)
+		if err == nil {
+			page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "phoneScreen"}, VisibleText: *in.ScreenText}}
+		}
+	} else {
+		session, e := g.sessions.ResolveTerminal(ctx, target)
+		if e != nil {
+			writeError(w, terminalFailure(e))
+			return
+		}
+		page.TabLabel, page.WorkspaceLabel = session.TmuxName, session.Group.String()
+		if session.Agent != nil && session.Agent.WorkerSocket != "" {
+			page.Capabilities = append(page.Capabilities, "conversation")
+		}
+		switch in.Kind {
+		case "terminal":
+			value, e := g.agents.TerminalRead(ctx, target, 32<<10)
+			err = e
+			if e == nil {
+				page.ClippedBefore = value.Truncated
+				page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "terminal", PaneID: target.PaneID, Scope: value.Scope}, VisibleText: value.Text}}
+			}
+		case "diff":
+			page.Blocks, page.ClippedAfter, err = g.checkout.Diff(ctx, session.CWD, in.Worktree, *in.File)
+		case "conversation":
+			if session.Agent == nil || session.Agent.WorkerSocket == "" {
+				writeError(w, errorTerminalUnavailable)
+				return
+			}
+			var cursor, expectedThread string
+			if in.Cursor != "" {
+				cursor, expectedThread, err = g.pages.ProviderCursor(in)
+				if errors.Is(err, review.ErrMissing) {
+					writeError(w, errorReviewPageMissing)
+					return
+				}
+				if err != nil {
+					reviewError(w, err)
+					return
+				}
+			}
+			page.Blocks, page.NextCursor, page.ClippedBefore, thread, err = managedworker.ReviewPage(ctx, session.Agent.WorkerSocket, cursor, expectedThread)
+			page.Prepend = cursor != "" && session.Agent.Provider == agentruntime.ProviderCodex
+			if err == nil {
+				// Only the exact foreground worker can attest visible provider data.
+				current, e := g.sessions.ResolveTerminal(ctx, target)
+				err = e
+				if e == nil && (current.Agent == nil || *current.Agent != *session.Agent) {
+					err = sessions.ErrTerminalTargetChanged
+				}
+				page.ClippedAfter = page.NextCursor != "" && session.Agent.Provider == agentruntime.ProviderClaude || cursor != "" && session.Agent.Provider == agentruntime.ProviderCodex
+			}
+		default:
+			writeError(w, errorInvalidRequest)
+			return
+		}
+	}
+	switch {
+	case errors.Is(err, managedworker.ErrReviewThreadChanged):
+		writeError(w, errorTerminalTargetChanged)
+	case errors.Is(err, io.ErrShortBuffer):
+		writeError(w, errorRequestTooLarge)
+	case errors.Is(err, checkout.ErrRowChanged):
+		writeError(w, apiError{api.Error{Code: "CheckoutRowChanged", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, checkout.ErrGit), errors.Is(err, checkout.ErrFolder), errors.Is(err, checkout.ErrNoGit), errors.Is(err, checkout.ErrSlow):
+		failure := errorCheckoutUnavailable
+		failure.Message = err.Error()
+		writeError(w, failure)
+	case err != nil:
+		writeError(w, terminalFailure(err))
+	default:
+		page, err = g.pages.Freeze(page, in, thread)
+		if errors.Is(err, review.ErrMissing) {
+			writeError(w, errorReviewPageMissing)
+			return
+		}
+		reviewResult(w, page, err)
+	}
+}
+
+func (g *Gateway) exportReviewExcerpt(w http.ResponseWriter, r *http.Request) {
+	in, ok := decodeJSON[api.ReviewExcerptRequest](w, r)
+	if !ok {
+		return
+	}
+	snapshot, err := g.pages.Excerpt(r.PathValue("id"), in.Parts)
+	if errors.Is(err, review.ErrMissing) {
+		writeError(w, errorReviewPageMissing)
+		return
+	}
+	reviewResult(w, snapshot, err)
+}

@@ -2,16 +2,19 @@ package sessions
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
@@ -144,9 +147,28 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	// agent-exec decodes it for the initialized shell (one binary produces and
 	// consumes it).
 	launch := ""
-	if input.WorkerSocket != "" {
-		socket := quoteLaunchArgument(input.WorkerSocket)
-		results := quoteLaunchArgument(input.WorkerResults)
+	if input.Managed {
+		key := input.WorkerKey
+		if key == nil {
+			key = make([]byte, 16)
+			rand.Read(key)
+		}
+		stateDir := filepath.Dir(manager.recovery.path)
+		path := managedworker.SocketPath(stateDir, key)
+		if len(path) > 103 {
+			return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("managed worker socket path too long")
+		}
+		resultsDir := managedworker.ResultDirectory(stateDir)
+		for _, dir := range []string{filepath.Dir(path), resultsDir} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+			}
+		}
+		if input.ForkThread != "" {
+			command = "SKID_REVIEW_THREAD=" + quoteLaunchArgument(input.ForkThread) + " SKID_REVIEW_CUTOFF=" + quoteLaunchArgument(input.ForkCutoff) + " SKID_REVIEW_EVIDENCE=" + quoteLaunchArgument(input.ForkEvidence) + " SKID_REVIEW_SETTINGS=" + quoteLaunchArgument(input.ForkSettings) + " " + command
+		}
+		socket := quoteLaunchArgument(path)
+		results := quoteLaunchArgument(resultsDir)
 		// Evaluate the same profile command after shell startup so aliases,
 		// options, account setup and tool environment stay profile-owned.
 		command = "SKID_MANAGED_SOCKET=" + socket + " SKID_MANAGED_RESULTS=" + results + " " + command

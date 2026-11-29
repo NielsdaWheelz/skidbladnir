@@ -1,0 +1,46 @@
+package fleetclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+// Review exchanges one document with its named owner. Callers keep the exact
+// action id across a lost response and reconcile at the destination before resuming.
+func (client *Client) Review(ctx context.Context, machine, method, path string, in, out any) error {
+	target, ok := client.peerByMachine(machine)
+	if !ok {
+		return Failed("machine_unknown", "not_sent").Error
+	}
+	var body []byte
+	if in != nil {
+		var err error
+		body, err = json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		if len(body) > MaximumInputBytes {
+			return Failed("input_limit", "not_sent").Error
+		}
+	}
+	read := method == http.MethodGet || method == http.MethodPost && (strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect"))
+	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
+	if out == nil {
+		route.status = http.StatusNoContent
+	}
+	operation := "review"
+	if _, bounded := ctx.Deadline(); method == http.MethodGet && bounded {
+		operation = "review_held"
+	}
+	encoded, failure := client.exchange(ctx, target, operation, route, body, MaximumInventoryBytes)
+	if failure != nil {
+		return failure
+	}
+	if out != nil && (bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) || json.Unmarshal(encoded, out) != nil) {
+		return Failed("protocol_error", route.dispatch()).Error
+	}
+	return nil
+}

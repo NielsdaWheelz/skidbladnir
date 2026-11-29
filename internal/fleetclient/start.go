@@ -90,6 +90,7 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		Kind      LaunchKind      `json:"kind"`
 		CWD       string          `json:"cwd"`
 		Profile   string          `json:"profile,omitempty"`
+		Managed   bool            `json:"managed,omitempty"`
 		Name      string          `json:"optionalTmuxName,omitempty"`
 		Group     string          `json:"group,omitempty"`
 		Model     *string         `json:"model,omitempty"`
@@ -97,7 +98,7 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		Parent    *api.SessionRef `json:"parent,omitempty"`
 		Admission string          `json:"admission,omitempty"`
 		Protocol  int             `json:"protocol,omitempty"`
-	}{request.Kind, cwd, request.Profile, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
+	}{request.Kind, cwd, request.Profile, request.Managed, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()

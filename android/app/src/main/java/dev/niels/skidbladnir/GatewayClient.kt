@@ -31,7 +31,7 @@ internal enum class MutationDispatch { NotSent, Unknown }
 
 internal sealed interface GatewayFailure {
     /** A gateway error; [message] is the gateway's copy. [dispatch] is null where the gateway did not say. */
-    data class Api(val code: ApiErrorCode, val message: String, val dispatch: MutationDispatch? = null) : GatewayFailure
+    data class Api(val code: ApiErrorCode, val message: String, val dispatch: MutationDispatch? = null, val httpStatus: Int? = null) : GatewayFailure
     data object Transport : GatewayFailure
 }
 
@@ -60,7 +60,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
             else -> null
         }
         val code = ApiErrorCode.entries.firstOrNull { it.name == envelope.code } ?: ApiErrorCode.InternalError
-        GatewayFailure.Api(code, envelope.message, dispatch)
+        GatewayFailure.Api(code, envelope.message, dispatch, status)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
     }
@@ -76,6 +76,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
     val parent: SessionLifetime? = null,
     val admission: String? = null,
     val protocol: Int? = null,
+    val managed: Boolean? = null,
 )
 @Serializable private data class DirectoryListingRequest(val directory: String)
 @Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int)
@@ -151,6 +152,7 @@ internal object GatewayClient {
                 draft.objective.ifEmpty { null },
                 draft.group?.text,
                 draft.parent?.lifetime, admission, BRANCH_PROTOCOL.takeIf { draft.parent != null },
+                managed = true.takeIf { (draft.launch as? LaunchChoice.Agent)?.managed == true },
             ),
         ),
         201, ::decodeCreatedSession,
@@ -204,9 +206,9 @@ internal object GatewayClient {
      * A gateway that answers this origin with another installation's identity fails with
      * `409 MachineIdentityMismatch` before it discloses anything.
      */
-    internal fun authorizedRequest(credential: MachineCredential, segments: List<String>): Request.Builder {
+    internal fun authorizedRequest(credential: MachineCredential, segments: List<String>, query: Map<String, String> = emptyMap()): Request.Builder {
         val url = checkNotNull(credential.machine.origin).encoded.toHttpUrl().newBuilder()
-            .apply { segments.forEach(::addPathSegment) }
+            .apply { segments.forEach(::addPathSegment); query.forEach { (k, v) -> addQueryParameter(k, v) } }
             .build()
         return Request.Builder()
             .url(url)
@@ -224,11 +226,12 @@ internal object GatewayClient {
         method: String,
         segments: List<String>,
         body: String?,
-        expectedStatus: Int,
+        expectedStatus: Int?,
         decode: (String) -> Value,
         callTimeoutMillis: Long? = null,
+        query: Map<String, String> = emptyMap(),
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val call = http.newCall(authorizedRequest(credential, segments).method(method, body?.toRequestBody(jsonMediaType)).build())
+        val call = http.newCall(authorizedRequest(credential, segments, query).method(method, body?.toRequestBody(jsonMediaType)).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -243,7 +246,7 @@ internal object GatewayClient {
                         val bytes = it.body?.byteStream()?.readNBytes(MAXIMUM_HTTP_BODY_BYTES + 1) ?: ByteArray(0)
                         if (bytes.size > MAXIMUM_HTTP_BODY_BYTES) return@use GatewayResult.Failure(GatewayFailure.Transport)
                         val text = bytes.decodeToString(throwOnInvalidSequence = true)
-                        if (it.code == expectedStatus) GatewayResult.Success(decode(text))
+                        if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
                         else GatewayResult.Failure(decodeGatewayHttpFailure(it.code, text))
                     }
                 } catch (_: IOException) { // includes CharacterCodingException

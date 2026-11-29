@@ -1,0 +1,108 @@
+package dev.niels.skidbladnir
+
+import android.content.Context
+import android.icu.text.BreakIterator
+import android.util.AtomicFile
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import java.io.File
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+
+@Serializable internal data class DraftSegment(val text: String? = null, val reference: PassageMark? = null)
+@Serializable internal data class ReviewDraft(
+    val revision: Long = 1,
+    val segments: List<DraftSegment> = emptyList(),
+    val anchor: Int = 0,
+    val focus: Int = 0,
+) {
+    val text get() = segments.joinToString("") { it.text ?: "\uFFFC" }
+    val selection get() = TextRange(anchor, focus)
+    val caret: Int get() {
+        var remaining = focus
+        var graphemes = 0
+        for (segment in segments) {
+            if (remaining <= 0) break
+            if (segment.reference != null) {
+                graphemes++
+                remaining--
+            } else {
+                val words = segment.text.orEmpty().take(remaining)
+                val iterator = BreakIterator.getCharacterInstance().apply { setText(words) }
+                while (iterator.next() != BreakIterator.DONE) graphemes++
+                remaining -= words.length
+            }
+        }
+        return graphemes
+    }
+
+    private fun slice(start: Int, end: Int): List<DraftSegment> = buildList {
+        var offset = 0
+        for (segment in segments) {
+            val length = segment.text?.length ?: 1
+            val from = (start - offset).coerceIn(0, length)
+            val to = (end - offset).coerceIn(0, length)
+            if (from < to) add(if (segment.text == null) segment else DraftSegment(text = segment.text.substring(from, to)))
+            offset += length
+        }
+    }
+
+    private fun replace(start: Int, end: Int, insert: List<DraftSegment>, next: TextRange): ReviewDraft {
+        val joined = mutableListOf<DraftSegment>()
+        for (part in slice(0, start) + insert + slice(end, text.length)) {
+            val last = joined.lastOrNull()?.text
+            if (part.text == "") continue
+            if (last != null && part.text != null) joined[joined.lastIndex] = DraftSegment(last + part.text)
+            else joined += part
+        }
+        return copy(revision = revision + 1, segments = joined, anchor = next.start, focus = next.end)
+    }
+
+    fun edit(value: TextFieldValue): ReviewDraft {
+        val before = text
+        if (before == value.text) return copy(anchor = value.selection.start, focus = value.selection.end)
+        // IMEs report the new text and caret. Bound the common suffix by the
+        // new caret so deleting one of two adjacent references keeps the right one.
+        var oldEnd = before.length
+        var newEnd = value.text.length
+        while (newEnd > value.selection.max && oldEnd > 0 && before[oldEnd - 1] == value.text[newEnd - 1]) {
+            oldEnd--
+            newEnd--
+        }
+        var start = 0
+        while (start < minOf(oldEnd, newEnd) && before[start] == value.text[start]) start++
+        return replace(start, oldEnd, listOf(DraftSegment(text = value.text.substring(start, newEnd))), value.selection)
+    }
+
+    fun insert(marks: List<PassageMark>): ReviewDraft {
+        val at = selection.min + marks.size
+        return replace(selection.min, selection.max, marks.map { DraftSegment(reference = it) }, TextRange(at))
+    }
+}
+
+@Serializable internal data class PhoneDelivery(val id: String, val request: JsonObject,
+    val requestDigest: String, val destination: MachineHandle, val name: String,
+    val draftRevision: Long? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false)
+
+@Serializable internal data class LocalAside(val id: String, val action: String, val mark: PassageMark,
+    val request: JsonObject, val execution: MachineHandle, val previous: String? = null)
+
+@Serializable internal data class ReviewNotebook(val session: SessionLifetime, val draft: ReviewDraft = ReviewDraft(),
+    val deliveries: List<PhoneDelivery> = emptyList(), val aside: LocalAside? = null,
+    val editingMark: PassageMark? = null, val editingNote: String? = null, val question: String = "")
+
+internal class ReviewDraftFile(context: Context, private val home: SessionLifetime) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "review-${home.reviewHandle}.json"))
+    fun read(): ReviewNotebook {
+        val bytes = try { file.openRead().use { it.readBytes() } } catch (error: java.io.FileNotFoundException) {
+            if (file.baseFile.exists()) throw error
+            return ReviewNotebook(home)
+        }
+        return productJson.decodeFromString<ReviewNotebook>(bytes.decodeToString(throwOnInvalidSequence = true)).also {
+            require(it.session == home) { "private review identity differs" }
+        }
+    }
+
+    fun save(book: ReviewNotebook) = file.writeAtomically(productJson.encodeToString(book).encodeToByteArray())
+}

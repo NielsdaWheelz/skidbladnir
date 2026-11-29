@@ -1,0 +1,116 @@
+package dev.niels.skidbladnir
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.*
+
+@Composable internal fun AsidePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>,
+    controller: SkidbladnirController, act: ReviewAction) {
+    val mark = w.activeMark ?: return
+    val a = w.book.aside?.takeIf { it.mark.id == mark.id && it.mark.revision == mark.revision }
+    val turn = w.asideResponse?.takeIf { it.word("actionId") == a?.action }
+    val childRef = turn?.objectAt("child")
+    val child = live.find { it.machineHandle == a?.execution && it.session.tmuxId == childRef?.word("tmuxId") &&
+        it.session.identityToken == childRef.word("identityToken") && it.session.activePaneId == childRef.word("paneId") }
+    val scopeInfo = mark.snapshot.parts.map { it.source }
+    val through = scopeInfo.lastOrNull()?.takeIf {
+        scopeInfo.all { s -> s.word("kind") == "item" && s.word("thread") == it.word("thread") && !s.word("cutoff").isNullOrEmpty() }
+    }
+    var historical by remember(mark.id) { mutableStateOf(through != null) }
+    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home }) }
+    var machine by remember(mark.id, historical) { mutableStateOf(if (historical) mark.snapshot.session.machine else parent?.machineHandle ?: w.home.machine) }
+    val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.inventory?.profiles.orEmpty().filter { it.managed }
+    val origin = live.find { it.lifetime == mark.snapshot.session }
+    var profile by remember(machine, historical, mark.id) { mutableStateOf(origin?.session?.agent?.profile?.encoded.orEmpty()) }
+    var cwd by remember(machine, historical, mark.id) {
+        mutableStateOf((if (machine == origin?.machineHandle) origin.session.cwd else parent?.takeIf { it.machineHandle == machine }?.session?.cwd).orEmpty())
+    }
+    val receipt = turn?.objectAt("receipt")
+    val disposition = receipt?.word("state")
+    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") }
+    val root = receipt?.word("actualRoot")
+    var childControls by remember(a?.action) { mutableStateOf<ReviewControls?>(null) }
+    LaunchedEffect(a?.action) {
+        if (a == null) return@LaunchedEffect
+        while (true) {
+            if (!w.busy) {
+                w.busy = true
+                try { w.report { w.advanceAside(a, resume = false) } } finally { w.busy = false }
+            }
+            if (w.asideResponse?.objectAt("result") != null && w.answerAction == a.action ||
+                w.asideResponse?.objectAt("receipt")?.word("state") in setOf("unknown", "refused")) break
+            delay(1800)
+        }
+    }
+    LaunchedEffect(child, turn?.get("revision")) {
+        if (child != null) w.report {
+            val body = JsonObject(child.reviewPane().filterKeys { it != "tmuxId" } + ("review" to JsonPrimitive(true)))
+            val response = w.api.read<JsonObject>(child.machineHandle, "POST", listOf("sessions", child.session.tmuxId, "terminal", "inspect"), body)
+            childControls = response.objectAt("review")?.let { productJson.decodeFromJsonElement(it) }
+        }
+    }
+    Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(12.dp)) {
+        Text("aside [${mark.number}]", color = Gold, fontFamily = NidavellirType.Data)
+        if (a == null) {
+            if (through != null) Row {
+                TextButton(onClick = { historical = true }) { Text("Through turn ${through.word("turn")}") }
+                TextButton(onClick = { historical = false }) { Text("Excerpt only") }
+            }
+            if (!historical) ReviewBar {
+                machines.forEach { m -> FilterChip(selected = m.machine.handle == machine, onClick = { machine = m.machine.handle },
+                    label = { Text(m.machine.label.text) }) }
+            }
+            PickSession("Supervisor", parent, machines, live, !w.busy) { parent = it }
+            ReviewBar {
+                choices.forEach { p -> FilterChip(selected = p.key.encoded == profile, onClick = { profile = p.key.encoded }, label = { Text(p.label) }) }
+            }
+            OutlinedTextField(cwd, { cwd = it }, label = { Text("Working directory") }, singleLine = true)
+        }
+        val saved = turn?.objectAt("launch")?.objectAt("setup") ?: a?.request?.objectAt("setup")
+        val selectedScope = saved?.word("scope") ?: if (historical) "through" else "excerpt"
+        Text("${saved?.word("profile") ?: profile} · " + (if (selectedScope == "through") "through turn ${through?.word("turn")}" else "excerpt only") +
+            " · can act in ${saved?.word("cwd") ?: cwd}", color = Bone)
+        if (selectedScope == "through") Text("includes the completed turn and any summarized history", color = Muted)
+        if (a != null) Text(turn?.word("question") ?: a.request.word("question").orEmpty(), color = Bone)
+        if (a != null && w.answer.isNotEmpty() && w.answerAction == a.action) {
+            var range by remember(a.action) { mutableStateOf(TextRange.Zero) }
+            BasicTextField(TextFieldValue(w.answer, range), { range = it.selection }, readOnly = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
+            TextButton(onClick = { act { w.quoteAnswer(a, range) } }) { Text("Quote answer") }
+        }
+        var field by remember(a?.action) { mutableStateOf(TextFieldValue(w.book.question, TextRange(w.book.question.length))) }
+        LaunchedEffect(w.book.question) { if (w.book.question != field.text) field = TextFieldValue(w.book.question) }
+        val ready = !w.busy && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
+        val submit: (String) -> Unit = { mode -> act {
+            if (ready) w.ask(mark, machine, profile, cwd, parent?.lifetime ?: w.home, selectedScope, mode, follow, childControls?.currentRoot)
+        } }
+        val focus = LocalFocusManager.current
+        val modes = childControls?.availableModes.orEmpty()
+        OutlinedTextField(field, { field = it; w.editLocal { w.save(w.book.copy(question = it.text)) } },
+            label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
+                { submit("direct") }.takeIf { ready && (a == null || "direct" in modes) }, { submit("queue") }.takeIf { ready && "queue" in modes }))
+        ReviewBar {
+            TextButton(enabled = ready && (a == null || "direct" in modes), onClick = { submit("direct") }) {
+                Text(if (follow == null) "Ask" else if (childControls?.currentRoot != null) "Steer aside" else "Follow up")
+            }
+            if ("queue" in modes) TextButton(enabled = ready, onClick = { submit("queue") }) { Text("Queue") }
+            if (a != null && disposition == null && turn?.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown"))
+                TextButton(enabled = !w.busy, onClick = { act { w.advanceAside(a, resume = true) } }) { Text("Resume same question") }
+            if (child != null) TextButton(onClick = { controller.inspectAside(child) }) {
+                Text(if (childControls?.activity == "approval" || child.session.terminalStatus.interaction == TerminalInteraction.Permission) "Needs approval · open aside" else "Open aside terminal")
+            }
+            if (a != null && root != null && turn.objectAt("result") == null)
+                TextButton(onClick = { act { w.stopAside(a, root) } }) { Text("Stop this turn") }
+        }
+        val status = receipt ?: turn?.objectAt("launchReceipt")
+        status?.let { Text(it.word("reason") ?: it.word("state").orEmpty(), color = Muted) }
+    }
+}

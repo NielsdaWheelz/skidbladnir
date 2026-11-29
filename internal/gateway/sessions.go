@@ -19,6 +19,7 @@ import (
 // Request members decode null as absent. A pointer marks a member whose
 // absence answers differently from its empty value.
 type createSessionRequest struct {
+	Managed          bool                `json:"managed"`
 	Kind             sessions.LaunchKind `json:"kind"`
 	CWD              *string             `json:"cwd"`
 	Profile          *string             `json:"profile"`
@@ -124,7 +125,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 			return
 		}
 	case sessions.LaunchTerminal:
-		if input.Profile != nil || input.Model != nil || input.Effort != nil {
+		if input.Managed || input.Profile != nil || input.Model != nil || input.Effort != nil {
 			writeError(writer, errorInvalidRequest)
 			return
 		}
@@ -147,7 +148,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		return
 	}
 	created, err := gateway.sessions.Create(request.Context(), sessions.CreateInput{
-		Kind:   input.Kind,
+		Kind: input.Kind, Managed: input.Managed,
 		Parent: input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
 		Profile:          valueOf(input.Profile),
@@ -296,7 +297,7 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 }
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
-	wire := api.Profile{Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
+	wire := api.Profile{Managed: profile.Managed, Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
 	// An absent account home omits this profile's quota scope without hiding its terminal launch.
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope

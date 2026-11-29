@@ -1,7 +1,6 @@
 package compositor
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,8 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 )
 
 // StageSize gives the pane size for a session entered at this window size.
@@ -40,6 +37,8 @@ type State struct {
 	Returns       int
 	Focused       bool
 	Side          bool
+	ReviewVisit   string
+	Reviews       int
 	SideClicks    int
 	SideClick     [5]int // down x, down y, paint, up x, up y
 }
@@ -96,13 +95,13 @@ func (client *Client) Woken() <-chan struct{} { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_status}\t#{@skid_returns}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
-		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}"
+		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_reviews}\t#{@skid_review_visit}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 12 {
+	if len(fields) != 14 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -122,6 +121,11 @@ func (client *Client) State() (State, error) {
 		return State{}, errors.New("invalid compositor state")
 	}
 	if fields[9] != "1" && fields[9] != "2" && fields[9] != "3" {
+		return State{}, errors.New("invalid compositor state")
+	}
+	state.ReviewVisit = fields[13]
+	state.Reviews, err = strconv.Atoi(fields[12])
+	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
 	state.SideClicks, err = strconv.Atoi(fields[10])
@@ -234,25 +238,29 @@ func (client *Client) Side(frame string, paint int) error {
 	return err
 }
 
-// Popup runs argv in a popup over the whole window and returns when it closes.
-// Tmux exits with the program's status, which is not an error here.
-func (client *Client) Popup(ctx context.Context, argv ...string) error {
-	command := client.control(ctx, escapeSemicolons(append([]string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "--"}, argv...))...)
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	err := command.Run()
-	if ctx.Err() != nil {
-		return ctx.Err()
+// Review opens a private client overlay. Its PTY never participates in stage sizing.
+func (client *Client) Review(ctx context.Context, opening []byte) ([]byte, error) {
+	file, err := os.CreateTemp(client.directory, "review-")
+	if err != nil {
+		return nil, err
 	}
-	// The program's own output goes to the popup, so anything here is from tmux.
-	if line := attention.SingleLine(strings.TrimSpace(stderr.String())); line != "" {
-		return fmt.Errorf("open popup: tmux: %s", line)
+	path := file.Name()
+	defer os.Remove(path)
+	defer os.Remove(path + ".return")
+	_, err = file.Write(opening)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return nil, err
 	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("open popup: %w", err)
+	args := []string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "-e", "SKID_REVIEW_OPEN=" + path, "--"}
+	args = append(args, paneCommand(client.command, "review-reader", client.config)...)
+	if err := client.control(ctx, args...).Run(); err != nil {
+		return nil, fmt.Errorf("reader closed with an error: %w", err)
 	}
-	return nil
+	result, err := os.ReadFile(path + ".return")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return result, err
 }
 
 func (client *Client) run(args ...string) (string, error) {
@@ -274,3 +282,6 @@ func (client *Client) runInput(input io.Reader, args ...string) (string, error) 
 func (client *Client) control(ctx context.Context, args ...string) *exec.Cmd {
 	return tmuxCommand(ctx, client.tmux, append([]string{"-N", "-u", "-S", filepath.Join(client.directory, "tmux")}, args...)...)
 }
+
+// StateDirectory is the fleet directory chosen by the browser invocation.
+func (client *Client) StateDirectory() string { return client.config }
