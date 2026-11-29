@@ -74,6 +74,7 @@ type ReviewPage struct {
 	OmittedBefore  bool          `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
 	ClippedAfter   bool          `json:"clippedAfter"`
 	Blocks         []ReviewBlock `json:"blocks"`
+	MoreInCapture  bool          `json:"moreInCapture,omitempty"` // the cursor reads another window of these frozen bytes
 	NextCursor     string        `json:"nextCursor,omitempty"`
 }
 

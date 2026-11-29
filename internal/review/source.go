@@ -3,6 +3,7 @@ package review
 import (
 	"crypto/rand"
 	"fmt"
+	"math"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -143,9 +144,12 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 	out.ClippedBefore = out.ClippedBefore || index != 0 || offset != 0
 	out.OmittedBefore = out.OmittedBefore && index == 0 && offset == 0
 	out.NextCursor = ""
-	metadata, _ := api.EncodeJSON(out)
-	// Leave room for the continuation field, its block and byte indices and the wire newline.
-	budget := (64 << 10) - len(metadata) - 96
+	// Bound the largest possible continuation envelope before admitting whole blocks.
+	envelope := out
+	envelope.MoreInCapture, envelope.OmittedBefore = true, true
+	envelope.NextCursor = fmt.Sprintf(":%s:%d:%d", c.ID, len(c.Blocks), math.MaxInt)
+	metadata, _ := api.EncodeJSON(envelope)
+	budget := (64 << 10) - len(metadata) - 1
 	for index < len(c.Blocks) {
 		block := c.Blocks[index]
 		block.StartByte += offset
@@ -214,6 +218,7 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 
 func (c capture) withCursor(out api.ReviewPage, index, offset int) api.ReviewPage {
 	if index < len(c.Blocks) {
+		out.MoreInCapture = true
 		out.ClippedAfter = true
 		out.NextCursor = fmt.Sprintf(":%s:%d:%d", c.ID, index, offset)
 	} else if c.NextCursor != "" {
