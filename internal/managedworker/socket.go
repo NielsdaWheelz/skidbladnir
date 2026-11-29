@@ -13,6 +13,7 @@ import (
 )
 
 type Request struct {
+	WantResult     bool   `json:"want_result,omitempty"`
 	ActionID       string `json:"action_id,omitempty"`
 	Thread         string `json:"thread,omitempty"`
 	Mode           string `json:"mode,omitempty"`
