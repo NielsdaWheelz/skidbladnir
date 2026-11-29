@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // ReviewFile identifies one displayed checkout row. The host admits it again before reading git.
 type ReviewFile struct {
@@ -52,6 +55,14 @@ type ReviewBlock struct {
 	VisibleText string       `json:"visibleText"`
 }
 
+// Continues reports whether adjoining windows show consecutive bytes of the same native item.
+func (b ReviewBlock) Continues(previous ReviewBlock) bool {
+	p, s := previous.Source, b.Source
+	return b.StartByte > 0 && b.StartByte == previous.StartByte+len(previous.VisibleText) &&
+		s.Kind == "item" && p.Kind == "item" && s.Provider == p.Provider && s.Thread == p.Thread &&
+		s.Turn == p.Turn && s.Item == p.Item && s.ItemKind == p.ItemKind
+}
+
 type ReviewPage struct {
 	Capabilities   []string      `json:"capabilities"`
 	ID             string        `json:"id"`
@@ -90,8 +101,41 @@ type ReviewSnapshotPart struct {
 
 // ReviewSnapshot retains each selection's exact byte occurrence in its original block.
 type ReviewSnapshot struct {
-	Session        SessionRef           `json:"session"`
-	WorkspaceLabel string               `json:"workspaceLabel,omitempty"`
-	TabLabel       string               `json:"tabLabel"`
-	Parts          []ReviewSnapshotPart `json:"parts"`
+	Session        SessionRef            `json:"session"`
+	WorkspaceLabel string                `json:"workspaceLabel,omitempty"`
+	TabLabel       string                `json:"tabLabel"`
+	History        *ReviewHistoryContext `json:"history,omitempty"`
+	Parts          []ReviewSnapshotPart  `json:"parts"`
+}
+
+// ReviewHistoryContext records capture-time labels for the historical confirmation.
+type ReviewHistoryContext struct {
+	Profile string `json:"profile"`
+	Account string `json:"account"`
+	CWD     string `json:"cwd"`
+}
+
+// SelectionOnly removes optional context from a validated snapshot without changing the original.
+func (s ReviewSnapshot) SelectionOnly() ReviewSnapshot {
+	s.Parts = slices.Clone(s.Parts)
+	for i := range s.Parts {
+		p := &s.Parts[i]
+		start, end := p.StartByte-p.WindowStart, p.EndByte-p.WindowStart
+		p.ClippedBefore = p.ClippedBefore || start != 0
+		p.ClippedAfter = p.ClippedAfter || end != len(p.WindowText)
+		p.WindowText = p.WindowText[start:end]
+		p.WindowStart = p.StartByte
+	}
+	return s
+}
+
+// FitContext accounts for the actual first-keep envelope, including its home session and note.
+func (edit ReviewMarkEdit) FitContext() ReviewMarkEdit {
+	if edit.Snapshot != nil {
+		if data, _ := EncodeJSON(edit); len(data) > 64<<10 {
+			snapshot := edit.Snapshot.SelectionOnly()
+			edit.Snapshot = &snapshot
+		}
+	}
+	return edit
 }

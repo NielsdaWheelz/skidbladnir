@@ -3,6 +3,7 @@ package review
 import (
 	"crypto/rand"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -145,7 +146,7 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 	budget := (64 << 10) - len(metadata) - 96
 	for index < len(c.Blocks) {
 		block := c.Blocks[index]
-		block.StartByte = offset
+		block.StartByte += offset
 		block.VisibleText = block.VisibleText[offset:]
 		shape := block
 		shape.VisibleText = ""
@@ -183,7 +184,8 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 			return api.ReviewPage{}, ErrOversize
 		}
 		end = stops[fit-1]
-		out.Blocks = append(out.Blocks, api.ReviewBlock{ID: block.ID, StartByte: offset, Source: block.Source, VisibleText: block.VisibleText[:end]})
+		block.VisibleText = block.VisibleText[:end]
+		out.Blocks = append(out.Blocks, block)
 		offset += end
 		if offset == len(c.Blocks[index].VisibleText) {
 			index++
@@ -284,7 +286,7 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 	var previous *capture
 	var origin *AsideOrigin
 	lastBlock, lastEnd := 0, 0
-	size := len(parts) - 1 // a line feed between blocks
+	size := 0
 	for _, part := range parts {
 		page, err := p.find(part.PageID)
 		if err != nil {
@@ -295,14 +297,17 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			return api.ReviewSnapshot{}, nil, ErrInvalid
 		}
 		block := page.Blocks[index-1]
-		if block.ID != part.BlockID || !validRange(block.VisibleText, part.StartByte, part.EndByte) {
+		start, end := part.StartByte-block.StartByte, part.EndByte-block.StartByte
+		if block.ID != part.BlockID || !validRange(block.VisibleText, start, end) {
 			return api.ReviewSnapshot{}, nil, ErrInvalid
 		}
+		continues := false
 		if previous == nil {
 			result = api.ReviewSnapshot{Session: page.Session, WorkspaceLabel: page.WorkspaceLabel, TabLabel: page.TabLabel}
 			origin = page.origin
 		} else {
-			if page.Session != previous.Session || lastEnd != len(previous.Blocks[lastBlock-1].VisibleText) || part.StartByte != 0 {
+			prev := previous.Blocks[lastBlock-1]
+			if page.Session != previous.Session || lastEnd != prev.StartByte+len(prev.VisibleText) || start != 0 {
 				return api.ReviewSnapshot{}, nil, ErrInvalid
 			}
 			if page == previous {
@@ -312,18 +317,29 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			} else if lastBlock != len(previous.Blocks) || index != 1 || page.after != previous.ID {
 				return api.ReviewSnapshot{}, nil, ErrInvalid
 			}
+			if block.StartByte > 0 && (page == previous || page.providerContinuation) {
+				if !block.Continues(prev) {
+					return api.ReviewSnapshot{}, nil, ErrStale
+				}
+				continues = true
+				if block.Source.Cutoff != prev.Source.Cutoff {
+					origin = nil
+				}
+			} else {
+				size++ // one displayed line feed between independent blocks
+			}
 			if origin != nil && page != previous && (!page.providerContinuation || !reflect.DeepEqual(origin, page.origin)) {
 				origin = nil
 			}
 		}
 		previous, lastBlock, lastEnd = page, index, part.EndByte
-		size += part.EndByte - part.StartByte
+		size += end - start
 		if size > 32<<10 {
 			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 		// Include the unselected part of the endpoint lines and two adjacent
 		// lines on each side. An end at a newline already closes the last line.
-		start, end := part.StartByte, part.EndByte
+		source := selectionSource(block, start, end)
 		for n := 0; n < 3; n++ {
 			cut := strings.LastIndexByte(block.VisibleText[:start], '\n')
 			if cut < 0 {
@@ -346,28 +362,33 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 			}
 			end += cut + 1
 		}
-		result.Parts = append(result.Parts, api.ReviewSnapshotPart{PageID: part.PageID, BlockID: block.ID, StartByte: part.StartByte, EndByte: part.EndByte, Source: selectionSource(block, part.StartByte, part.EndByte), WindowStart: start, WindowText: block.VisibleText[start:end], ClippedBefore: start > 0 || index == 1 && page.ClippedBefore, ClippedAfter: end < len(block.VisibleText) || index == len(page.Blocks) && page.ClippedAfter})
-	}
-	if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
-		// Release context before refusing any selected byte.
-		for i := range result.Parts {
-			part := &result.Parts[i]
-			start, end := part.StartByte-part.WindowStart, part.EndByte-part.WindowStart
-			part.ClippedBefore = part.ClippedBefore || start != 0
-			part.ClippedAfter = part.ClippedAfter || end != len(part.WindowText)
-			part.WindowText = part.WindowText[start:end]
-			part.WindowStart = part.StartByte
-		}
-		if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
-			return api.ReviewSnapshot{}, nil, ErrOversize
+		clippedAfter := end < len(block.VisibleText) || index == len(page.Blocks) && page.ClippedAfter
+		if continues {
+			last := &result.Parts[len(result.Parts)-1]
+			last.WindowText += block.VisibleText[:end]
+			last.EndByte, last.ClippedAfter = part.EndByte, clippedAfter
+		} else {
+			result.Parts = append(result.Parts, api.ReviewSnapshotPart{
+				PageID: part.PageID, BlockID: block.ID, StartByte: part.StartByte, EndByte: part.EndByte,
+				Source: source, WindowStart: block.StartByte + start, WindowText: block.VisibleText[start:end],
+				ClippedBefore: block.StartByte+start > 0 || index == 1 && page.ClippedBefore, ClippedAfter: clippedAfter,
+			})
 		}
 	}
-	if origin == nil || origin.SettingsDigest == "" || !historyScope(result) {
+	if origin != nil && origin.SettingsDigest != "" && historyScope(result) {
+		result.History = &api.ReviewHistoryContext{Profile: origin.Target.Profile, Account: origin.Target.Account, CWD: origin.CWD}
+	} else {
 		origin = nil
 		// Individually completed items can still be a mixed or unproved scope.
 		// The exported capture alone determines the historical affordance.
 		for i := range result.Parts {
 			result.Parts[i].Source.Cutoff = ""
+		}
+	}
+	if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
+		result = result.SelectionOnly()
+		if data, _ := api.EncodeJSON(result); len(data)+1 > 64<<10 {
+			return api.ReviewSnapshot{}, nil, ErrOversize
 		}
 	}
 	return result, origin, nil
@@ -377,6 +398,9 @@ func (p *Pages) Excerpt(pageID string, parts []api.ReviewPart) (api.ReviewSnapsh
 // source label in this document proves access to a live provider conversation.
 func ValidateSnapshot(s api.ReviewSnapshot) error {
 	if !sessions.ValidSessionRef(s.Session) || s.TabLabel == "" || len(s.Parts) == 0 {
+		return ErrInvalid
+	}
+	if h := s.History; h != nil && (h.Profile == "" || h.Account == "" || !filepath.IsAbs(h.CWD) || !historyScope(s)) {
 		return ErrInvalid
 	}
 	size := len(s.Parts) - 1
