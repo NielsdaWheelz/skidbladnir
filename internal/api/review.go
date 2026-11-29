@@ -64,6 +64,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	WantResult     bool         `json:"wantResult,omitempty"`
 	Target         ReviewTarget `json:"target"`
 	Mode           string       `json:"mode"`
 	ObservedRoot   string       `json:"observedRoot,omitempty"`

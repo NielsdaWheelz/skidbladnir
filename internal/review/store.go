@@ -66,9 +66,11 @@ type collection struct {
 	Deliveries []reservation
 }
 
-type inputClaim struct {
-	Mode    string
-	Receipt api.ReviewReceipt
+type InputClaim struct {
+	Socket     string `json:",omitempty"`
+	WantResult bool   `json:",omitempty"`
+	Mode       string
+	Receipt    api.ReviewReceipt
 }
 
 type document struct {
@@ -76,14 +78,14 @@ type document struct {
 	AsideLaunches map[string]api.ReviewAsideChild
 	Revision      uint64
 	Reviews       map[string]*collection
-	Inputs        map[string]inputClaim
+	Inputs        map[string]InputClaim
 	Retired       map[string]string
 }
 
 func (s *Store) load() (document, error) {
 	file, err := privatefile.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return document{Reviews: map[string]*collection{}, Inputs: map[string]inputClaim{}, Retired: map[string]string{}}, nil
+		return document{Reviews: map[string]*collection{}, Inputs: map[string]InputClaim{}, Retired: map[string]string{}}, nil
 	}
 	if err != nil {
 		return document{}, err
@@ -135,21 +137,32 @@ func (d *document) changed(c *collection) {
 	c.Revision = d.Revision
 }
 
-func (d *document) collection(handle string, ref *api.SessionRef) (*collection, error) {
-	if ref != nil && (!sessions.ValidSessionRef(*ref) || ref.Handle() != handle) {
+func (d *document) collection(handle string) (*collection, error) {
+	c := d.Reviews[handle]
+	if c == nil {
+		return nil, ErrMissing
+	}
+	return c, nil
+}
+
+// The home session belongs to this host. A mark's historical source can be remote.
+func (s *Store) openCollection(d *document, handle string, ref *api.SessionRef) (*collection, error) {
+	if ref == nil {
+		return d.collection(handle)
+	}
+	if !sessions.ValidSessionRef(*ref) || ref.Handle() != handle {
 		return nil, ErrInvalid
 	}
-	c := d.Reviews[handle]
-	if c != nil {
-		if ref != nil && c.Session != *ref {
+	if ref.Machine != s.machine {
+		return nil, ErrStale
+	}
+	if c := d.Reviews[handle]; c != nil {
+		if c.Session != *ref {
 			return nil, ErrStale
 		}
 		return c, nil
 	}
-	if ref == nil {
-		return nil, ErrMissing
-	}
-	c = &collection{Session: *ref}
+	c := &collection{Session: *ref}
 	d.Reviews[handle] = c
 	return c, nil
 }
@@ -199,7 +212,7 @@ func (s *Store) List(cursor string) (out api.ReviewList, err error) {
 
 func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) {
 	err = s.read(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
@@ -227,7 +240,7 @@ func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) 
 
 func (s *Store) Delete(handle string) error {
 	return s.read(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if errors.Is(err, ErrMissing) {
 			// A previous delete may have committed before answer cleanup.
 			if cleanup := s.removeAsideResults(handle); cleanup != nil {
@@ -269,7 +282,7 @@ func (c *collection) markIndex(id string) int {
 
 func (s *Store) Mark(handle, id string) (out api.ReviewMark, err error) {
 	err = s.read(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
@@ -293,7 +306,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 		}
 	}
 	err = s.update(func(d *document) error {
-		c, err := d.collection(handle, edit.Session)
+		c, err := s.openCollection(d, handle, edit.Session)
 		if err != nil {
 			return err
 		}
@@ -344,7 +357,7 @@ func (s *Store) DeleteMark(handle, id string, expected int) error {
 		return ErrInvalid
 	}
 	return s.update(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}

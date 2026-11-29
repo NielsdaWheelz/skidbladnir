@@ -88,8 +88,20 @@ func validateExactValue(encoded json.RawMessage, targetType reflect.Type) error 
 			}
 		}
 		for name, field := range fields {
-			if field.Tag.Get("required") == "true" && object[name] == nil {
+			if field.Tag.Get("required") != "true" {
+				continue
+			}
+			value := object[name]
+			if value == nil {
 				return errors.New("a required JSON object member is missing")
+			}
+			if bytes.Equal(value, []byte("null")) && !reflect.PointerTo(field.Type).Implements(jsonUnmarshalerType) {
+				switch field.Type.Kind() {
+				case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+					// These types can represent an explicitly supplied null.
+				default:
+					return errors.New("a required JSON object member is null")
+				}
 			}
 		}
 	case reflect.Slice, reflect.Array:

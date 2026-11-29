@@ -21,7 +21,7 @@ func validateInput(input api.ReviewInput) error {
 	}
 	switch input.Mode {
 	case "insert":
-		if input.ObservedRoot != "" || input.EditorRevision <= 0 {
+		if input.WantResult || input.ObservedRoot != "" || input.EditorRevision <= 0 {
 			return ErrInvalid
 		}
 	case "direct", "queue":
@@ -67,13 +67,31 @@ func (c *collection) reservation(id string) *reservation {
 	return nil
 }
 
+// One action UUID can name one home reservation, including after review deletion.
+func (d *document) reserved(id string) bool {
+	if _, ok := d.Retired[id]; ok {
+		return true
+	}
+	for _, c := range d.Reviews {
+		if c.reservation(id) != nil || c.Asides[id] != nil {
+			return true
+		}
+		for _, a := range c.Asides {
+			if a.turn(id) != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Reserve freezes exactly the shown revisions and their destination in one durable edit.
 func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
 	if _, ok := api.JobIDBytes(id); !ok || (len(req.Marks) > 0) == (req.Draft != nil) {
 		return out, ErrInvalid
 	}
 	err = s.update(func(d *document) error {
-		c, err := d.collection(handle, req.Session)
+		c, err := s.openCollection(d, handle, req.Session)
 		if err != nil {
 			return err
 		}
@@ -85,13 +103,8 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 			out = r.Delivery
 			return nil
 		}
-		if _, found := d.Retired[id]; found {
+		if d.reserved(id) {
 			return ErrStale
-		}
-		for other, coll := range d.Reviews {
-			if other != handle && coll.reservation(id) != nil {
-				return ErrStale
-			}
 		}
 		var draftKey string
 		var payload string
@@ -160,7 +173,7 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 
 func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) {
 	err = s.read(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
@@ -209,7 +222,7 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 
 func (s *Store) Receipt(handle, id string, next api.ReviewReceipt) error {
 	return s.update(func(d *document) error {
-		c, err := d.collection(handle, nil)
+		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
@@ -270,7 +283,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 			owned = true
 			s.dispatching[id] = true
 		}
-		d.Inputs[id] = inputClaim{Mode: input.Mode, Receipt: out}
+		d.Inputs[id] = InputClaim{Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
 		return nil
 	})
 	if err != nil && owned {
@@ -281,15 +294,28 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 	return out, owned && err == nil, err
 }
 
-// Input reports whether an original claimant still owns the provider call.
-func (s *Store) Input(id string) (out api.ReviewReceipt, dispatching bool, err error) {
+// BindWorker records where to observe the worker before it can receive input.
+// A changed tmux selection cannot retarget an observation of that action.
+func (s *Store) BindWorker(id, socket string) error {
+	return s.update(func(d *document) error {
+		claim, ok := d.Inputs[id]
+		if !ok || !s.dispatching[id] {
+			return ErrStale
+		}
+		claim.Socket = socket
+		d.Inputs[id] = claim
+		return nil
+	})
+}
+
+// Input returns the original claim and whether its dispatcher still owns the call.
+func (s *Store) Input(id string, requireResult bool) (out InputClaim, active bool, err error) {
 	err = s.read(func(d *document) error {
-		r, ok := d.Inputs[id]
-		if !ok {
+		claim, ok := d.Inputs[id]
+		if !ok || requireResult && !claim.WantResult {
 			return ErrMissing
 		}
-		out = r.Receipt
-		dispatching = s.dispatching[id]
+		out, active = claim, s.dispatching[id]
 		return nil
 	})
 	return
