@@ -183,36 +183,43 @@ func (c capture) window(index, offset int) (api.ReviewPage, error) {
 			return len(encoded)-2 > room
 		})
 		if fit == 0 {
-			if room <= 0 || len(block.VisibleText) == 0 {
-				return api.ReviewPage{}, ErrOversize
-			}
-			// A single grapheme cannot straddle wire pages. Keep later occurrences reachable.
-			first, _ := ansi.FirstGraphemeCluster(block.VisibleText, ansi.GraphemeWidth)
-			offset += len(first)
-			if offset == len(c.Blocks[index].VisibleText) {
-				index++
-				offset = 0
-			}
-			out.OmittedBefore, out.ClippedBefore = true, true
-			continue
+			// The fast budget reserves cursor space. Before omitting a grapheme, try its exact envelope.
+			grapheme, _ := ansi.FirstGraphemeCluster(block.VisibleText, ansi.GraphemeWidth)
+			end = len(grapheme)
+		} else {
+			end = stops[fit-1]
 		}
-		end = stops[fit-1]
 		block.VisibleText = block.VisibleText[:end]
-		out.Blocks = append(out.Blocks, block)
 		offset += end
 		if offset == len(c.Blocks[index].VisibleText) {
 			index++
 			offset = 0
 		}
-		break
+		candidate := out
+		candidate.Blocks = []api.ReviewBlock{block}
+		candidate = c.withCursor(candidate, index, offset)
+		if fit != 0 {
+			return candidate, nil
+		}
+		if data, _ := api.EncodeJSON(candidate); len(data)+1 <= 64<<10 {
+			return candidate, nil
+		}
+		if room <= 0 || end == 0 {
+			return api.ReviewPage{}, ErrOversize
+		}
+		out.OmittedBefore, out.ClippedBefore = true, true
 	}
+	return c.withCursor(out, index, offset), nil
+}
+
+func (c capture) withCursor(out api.ReviewPage, index, offset int) api.ReviewPage {
 	if index < len(c.Blocks) {
 		out.ClippedAfter = true
 		out.NextCursor = fmt.Sprintf(":%s:%d:%d", c.ID, index, offset)
 	} else if c.NextCursor != "" {
 		out.NextCursor = "provider:" + c.ID
 	}
-	return out, nil
+	return out
 }
 
 // validRange walks whole extended grapheme clusters. UTF-8 validity alone
