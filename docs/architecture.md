@@ -3426,9 +3426,10 @@ fresh installation remains `bash install`, then `skid`.
 Host, desktop and phone ship from one release and consumers decode tolerantly,
 so an additive wire change needs no install order. Removing or retyping a field
 a consumer reads, adding an enum value it branches on, or changing a durable
-format is a lockstep cutover with no converter or old reader. Each such release
-records its cross-repo operator steps as an issue, deleted once the fleet runs
-it.
+format is a lockstep cutover. branch protocol 2 converts the running workspace
+once before publishing its format marker. its live routes admit only the
+current protocol. each lockstep release records its cross-repo operator steps
+as an issue until the fleet runs it.
 
 ### Fleet operations
 
