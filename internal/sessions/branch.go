@@ -184,11 +184,7 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 			request.CloseID != "" && (fence == nil || fence.ID != request.CloseID || fence.Dispatching || fence.PreCut) {
 			return nil, branchChanged()
 		}
-		if i := slices.Index(claims.Children, *request.Registration); i >= 0 {
-			claims.Children = slices.Delete(claims.Children, i, i+1)
-			return nil, manager.saveBranches(store)
-		}
-		return nil, nil
+		return nil, manager.retireBranchRegistration(store, claims, *request.Registration)
 	}
 
 	node, err := manager.inspectBranch(ctx, self, store, request.Action == "inspect")

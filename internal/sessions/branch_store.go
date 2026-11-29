@@ -70,6 +70,7 @@ type closeFence struct {
 type branchClaims struct {
 	Canceled     []string                         `json:"canceled,omitempty"`
 	Children     []api.BranchRegistration         `json:"children,omitempty"`
+	Retiring     []api.BranchRegistration         `json:"retiring,omitempty"`
 	Reservations map[string]api.BranchReservation `json:"reservations,omitempty"`
 	Fence        *closeFence                      `json:"fence,omitempty"`
 	Relationship *api.Relationship                `json:"relationship,omitempty"`
@@ -161,9 +162,11 @@ func decodeBranchStore(data []byte) (branchStore, error) {
 		if token == "" || node == nil {
 			return branchStore{}, branchUnresolved()
 		}
-		for _, edge := range node.Children {
-			if !ValidBranchRegistration(edge) {
-				return branchStore{}, branchUnresolved()
+		for _, edges := range [][]api.BranchRegistration{node.Children, node.Retiring} {
+			for _, edge := range edges {
+				if !ValidBranchRegistration(edge) {
+					return branchStore{}, branchUnresolved()
+				}
 			}
 		}
 		for id, reservation := range node.Reservations {
@@ -220,7 +223,8 @@ func (manager *Manager) saveBranches(store branchStore) error {
 
 func saveBranchStore(path string, store branchStore) error {
 	for key, n := range store.Nodes {
-		if len(n.Canceled) == 0 && n.Fence == nil && len(n.Reservations) == 0 && len(n.Children) == 0 && n.Relationship == nil && len(n.Edits) == 0 && !n.Unresolved {
+		if len(n.Canceled) == 0 && n.Fence == nil && len(n.Reservations) == 0 && len(n.Children) == 0 && len(n.Retiring) == 0 &&
+			n.Relationship == nil && len(n.Edits) == 0 && !n.Unresolved {
 			delete(store.Nodes, key)
 		}
 	}
@@ -301,12 +305,9 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 		}
 	}
 	for _, claims := range store.Nodes {
-		for index, edge := range claims.Children {
-			child := edge.Child
-			if child.Machine == local {
-				if current, found := store.Restored[child.IdentityToken]; found {
-					claims.Children[index].Child = current
-				}
+		for _, edges := range [][]api.BranchRegistration{claims.Children, claims.Retiring} {
+			for index, edge := range edges {
+				edges[index].Child = store.current(edge.Child)
 			}
 		}
 		if relation := claims.Relationship; relation != nil && relation.Parent != nil && relation.Parent.Machine == local {

@@ -203,10 +203,13 @@ func (manager *Manager) completeBranch(store branchStore, claims *branchClaims, 
 		claims.Reservations[request.ID] = reservation
 		if edge != nil {
 			current := api.BranchRegistration{Child: store.current(edge.Child), Revision: edge.Revision}
-			if !slices.Contains(claims.Children, current) {
+			if !slices.Contains(claims.Retiring, current) && !slices.Contains(claims.Children, current) {
 				claims.Children = append(claims.Children, current)
 			}
 		}
+		claims.Retiring = slices.DeleteFunc(claims.Retiring, func(edge api.BranchRegistration) bool {
+			return !canRegister(store, claims, edge)
+		})
 		if err := manager.saveBranches(store); err != nil {
 			return nil, err
 		}
@@ -215,4 +218,39 @@ func (manager *Manager) completeBranch(store branchStore, claims *branchClaims, 
 		return reservation, nil
 	}
 	return nil, nil
+}
+
+func (manager *Manager) retireBranchRegistration(store branchStore, claims *branchClaims, generation api.BranchRegistration) error {
+	index := slices.Index(claims.Children, generation)
+	if index >= 0 {
+		claims.Children = slices.Delete(claims.Children, index, index+1)
+	}
+	// A child can clear a committed edge before the destination has recorded
+	// completion. Remember this exact retirement until that reservation settles.
+	generation.Child = store.current(generation.Child)
+	pending := canRegister(store, claims, generation) && !slices.Contains(claims.Retiring, generation)
+	if pending {
+		claims.Retiring = append(claims.Retiring, generation)
+	}
+	if index >= 0 || pending {
+		return manager.saveBranches(store)
+	}
+	return nil
+}
+
+func canRegister(store branchStore, claims *branchClaims, generation api.BranchRegistration) bool {
+	for _, reservation := range claims.Reservations {
+		if reservation.Disposition != api.BranchReserved || reservation.Machine != generation.Child.Machine {
+			continue
+		}
+		revision := reservation.ID
+		if reservation.BirthRevision != "" {
+			revision = reservation.BirthRevision
+		}
+		if revision == generation.Revision &&
+			(reservation.Grant == nil || store.current(reservation.Grant.Edit.Child) == generation.Child) {
+			return true
+		}
+	}
+	return false
 }
