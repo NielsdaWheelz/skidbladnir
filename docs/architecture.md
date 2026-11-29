@@ -326,7 +326,9 @@ joining again.
 
 the hub keeps the slot in its private authority. a write first persists
 `parent-edit.json` with the next slot and the digest of its predecessor.
-after a restart the hub can finish that exact publication. missing or
+after a restart the hub can finish that exact publication. recovery on the existing hub carries the same epoch,
+generation and outstanding grant into its new fleet. a new hub's reduced
+roster cannot establish what happened on its former peers. missing or
 discontinuous history returns `503 ParentJournalUnresolved` on assignment.
 there is no expiry. treat a whole-machine rollback as journal loss before
 serving the restored hub. the two local files cannot witness their own joint
@@ -766,8 +768,9 @@ duplicate key.
 tmux records birth membership, creation admission and proven previous lifetimes.
 the child host owns the current relationship. it resolves the live tmux lifetime
 and overlays the committed `{parent, revision}` from its branch store. inventory
-loads one store snapshot. an initialized store that disappears makes the host's
-membership unavailable. a recipe can restore a lifetime, but cannot roll back an
+loads one store snapshot. a held row carries `parentUnresolved` and remains
+browsable and attachable. if the store itself is unreadable, inventory marks
+every relation on that host unresolved. root creation remains available. a recipe can restore a lifetime, but cannot roll back an
 edit. creation uses an exact reservation on the parent. a lost creation outcome
 leaves the reservation pending. an untouched root has revision `base`.
 
@@ -1884,9 +1887,8 @@ unavailable and is refused.
 
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
-then a sign legend, the open-row keys and the colour path. under 72 it is one
-column without headings: a visit's two keys, the table's in table order, the
-open-row keys, the legend and the colour path, and its key lines beyond the
+then a sign legend and the colour path. under 72 cells the keys share one
+column, followed by the legend and colour path. key lines beyond the
 fold's capacity end with `… n more keys`. in three columns the colour path
 and then the legend give way before the session keys. unavailable entries are
 quiet. an admitted table key closes the map and acts, and `ctrl-d` keeps it.
