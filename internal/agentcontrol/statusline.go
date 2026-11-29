@@ -12,7 +12,7 @@ import (
 // The screen grammars admit literal model/effort phrases for both providers
 // and displayed quota windows for Codex. None affect terminal classification.
 const (
-	claudePercent        = `(?:0|[1-9][0-9]?|100)%`
+	claudePercent        = `(?:0|[1-9][0-9]?|100)%(?: \([1-9][0-9]{0,2}[hdy] old\))?`
 	claudeGeneralWindows = `(?:5h ` + claudePercent + `(?: · 7d ` + claudePercent + `)?|7d ` + claudePercent + `)`
 	claudeFableWindow    = `fable ` + claudePercent
 )

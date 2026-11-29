@@ -2233,6 +2233,22 @@ X{n} repeats X; ⍽ is NBSP; ⟩ pads so the rest of the row ends at column w-2.
 07|  «f2»dummy │ model │ ctx -- │ fable 25% · 7d 34%«/f»
 08|  «f»⏵⏵ bypass permissions on«/f»
 
+=== U37_independent_quota_ages w=100 h=10 alt=1 full expect=idle/none/none empty reason=recognized rules=claude.layout.composer,claude.activity.idle,claude.composer.empty footer="model"
+02|⏺ Dummy reply.
+04|«f»─{100}«/f»
+05|❯⍽«i» «/»
+06|«f»─{100}«/f»
+07|  «f2»dummy │ model │ ctx -- │ 5h 0% (2h old) · 7d 43% · fable 25% (3d old)«/f»
+08|  «f»⏵⏵ bypass permissions on«/f»
+
+=== U38_noncanonical_quota_age w=80 h=10 alt=1 full expect=idle/none/none empty reason=recognized rules=claude.layout.composer,claude.activity.idle,claude.composer.empty footer=null
+02|⏺ Dummy reply.
+04|«f»─{80}«/f»
+05|❯⍽«i» «/»
+06|«f»─{80}«/f»
+07|  «f2»dummy │ model │ ctx -- │ 5h 2% (03d old)«/f»
+08|  «f»⏵⏵ bypass permissions on«/f»
+
 ; complete managed model/effort phrases
 
 === L01_phrase_no_effort_no_quota w=100 h=12 alt=1 full expect=idle/none/none empty reason=recognized rules=claude.layout.composer,claude.activity.idle,claude.composer.empty footer="Alias-Q"

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -47,7 +46,6 @@ type Observer struct {
 	logger   *slog.Logger
 	ctx      context.Context
 	cancel   context.CancelFunc
-	blocked  atomic.Bool // a detected dispatch could not be blocked on disk
 
 	mu      sync.Mutex
 	pending sync.WaitGroup
@@ -152,13 +150,13 @@ func (observer *Observer) demand(observed Observation, revision uint64) {
 	}
 	fresh := make(map[string]bool)
 	byAccount := make(map[string][]Usage)
+	now := time.Now()
 	for _, usage := range observed.Profiles {
 		account := usage.Claude.Reading.Account
 		if account == "" {
 			continue
 		}
-		fetchedAt := usage.Claude.FetchedAt
-		if age := observed.ObservedAt.Sub(fetchedAt); age >= 0 && age < time.Minute {
+		if usage.Claude.freshAt(now) {
 			fresh[account] = true
 		}
 		if !ambiguous[usage.Profile.Home] {
@@ -167,10 +165,9 @@ func (observer *Observer) demand(observed Observation, revision uint64) {
 	}
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
-	if observer.ctx.Err() != nil || observer.blocked.Load() {
+	if observer.ctx.Err() != nil {
 		return
 	}
-	now := time.Now()
 	for account, candidates := range byAccount {
 		next, seen := observer.next[account]
 		if fresh[account] || seen && (next.IsZero() || now.Before(next)) {
@@ -193,17 +190,14 @@ func (observer *Observer) refresh(account string, candidates []Usage, revision u
 		}
 	}()
 	current := func() bool {
-		return observer.ctx.Err() == nil && !observer.blocked.Load() && observer.manager.SettingsRevision() == revision
+		return observer.ctx.Err() == nil && observer.manager.SettingsRevision() == revision
 	}
 	authFailed := false
 	for _, usage := range candidates {
 		if !current() {
 			return
 		}
-		started, fresh, err := refreshClaude(observer.ctx, observer.stateDir, usage.Profile, usage.Claude, current)
-		if errors.Is(err, errClaudeBlock) {
-			observer.blocked.Store(true)
-		}
+		started, fresh, err := refreshClaude(observer.ctx, usage.Profile, usage.Claude, current)
 		if err != nil && observer.ctx.Err() == nil {
 			observer.logger.Warn("Quota.ClaudeRefreshFailed", "reason", err.Error())
 		}
@@ -218,7 +212,7 @@ func (observer *Observer) refresh(account string, candidates []Usage, revision u
 			next = time.Now().Add(claudeFailureBackoff)
 			return
 		}
-		next = started.Add(time.Minute)
+		next = started.Add(claudeFreshFor)
 		// The ordinary snapshot reads the current login and publishes its cache.
 		return
 	}

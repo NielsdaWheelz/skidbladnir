@@ -396,8 +396,8 @@ var routes = map[string]struct {
 	status       int
 }{
 	"list":             {http.MethodGet, "/v1/sessions", false, http.StatusOK},
-	"profile_usage":    {http.MethodGet, "/v1/profile-usage", false, http.StatusOK},
-	"claude_usage":     {http.MethodGet, "/v1/claude-usage", false, http.StatusOK},
+	"profile_usage":    {http.MethodGet, api.ProfileUsagePath, false, http.StatusOK},
+	"claude_usage":     {http.MethodGet, api.ClaudeUsagePath, false, http.StatusOK},
 	"terminal_context": {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
 	"directory_search": {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
 	"terminal_inspect": {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},

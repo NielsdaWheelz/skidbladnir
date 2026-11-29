@@ -31,6 +31,7 @@ func writeClaudeUsage(out, diagnostics io.Writer) error {
 	if historyErr != nil {
 		fmt.Fprintln(diagnostics, "claude usage history unavailable")
 	}
+	now := time.Now()
 	var parts []string
 	for _, item := range []struct {
 		label  string
@@ -41,7 +42,11 @@ func writeClaudeUsage(out, diagnostics io.Writer) error {
 		{"fable", report.FableSevenDay},
 	} {
 		if amount := item.window.Usage; amount != nil {
-			parts = append(parts, item.label+" "+strconv.Itoa(int(amount.UsedPercent))+"%")
+			label := item.label + " " + strconv.Itoa(int(amount.UsedPercent)) + "%"
+			if age := claudeusage.StaleAge(now.Sub(amount.FetchedAt)); age != "" {
+				label += " (" + age + " old)"
+			}
+			parts = append(parts, label)
 		}
 	}
 	if len(parts) == 0 {

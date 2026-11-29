@@ -1,18 +1,16 @@
 # claude quota fleet cutover
 
-the [quota contract](../architecture.md#account-quota-and-usage) changes both
-usage routes and starts a new private `state/claude-quota/` tree. old skid-only
-history is discarded at cutover. a reading held only there can stay absent
-until claude supplies it again. provider files remain in place.
+the release changes the two [quota routes](../architecture.md#account-quota-and-usage)
+and the private store to `state/quota/claude/`. the prior binaries cannot
+represent a cleared deadline. a mixed fleet skips quota exchange between
+releases. each release reads its own store. the old files stay available for
+rollback, and skid-only history in them is absent from the new displays until
+a provider or a current peer supplies a reading.
 
-with owner approval, install the same release on all enrolled gateways and
-desktop clients before checking fleet usage. the phone and jarvis use neither
-quota route. the managed dev-server formatter still calls the same
-`skid claude-usage` entry with the same output.
+install the same release on the enrolled gateways and desktop clients when
+the rollout is approved. the managed formatter uses the local
+`skid claude-usage` helper. the phone and jarvis use neither route.
 
-resolved when the installed desktop requests usage from every reachable
-gateway, each serves the new array, and the footer reads from the new tree.
-check that a stale eligible native cache advances and a second gateway's
-reading survives source loss. builds without native qualification still
-contribute their existing caches. rollback restores the previous release
-lockstep. each release reads its own quota tree.
+resolved when desktop demand advances an eligible account's native measurement,
+a second gateway retains that reading after the source disconnects, and the
+installed desktop shows a blank 5h reset after claude reports a clear.

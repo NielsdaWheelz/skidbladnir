@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -137,10 +138,11 @@ type usageRow struct {
 
 // quotaWindow is a window as the band draws it.
 type quotaWindow struct {
-	left     int            // printed percent left; -1 unknown
-	estimate bool           // read from a terminal: printed with ~
-	until    *time.Duration // to its reset; ≤ 0 passed; nil: none
-	faded    bool
+	left                int            // printed percent left; -1 unknown
+	estimate            bool           // read from a terminal: printed with ~
+	until               *time.Duration // to its reset; ≤ 0 passed; nil: none
+	faded               bool
+	amountAge, resetAge time.Duration // Claude measures the two fields independently.
 }
 
 func (w quotaWindow) percent() string {
@@ -161,16 +163,6 @@ func (row usageRow) windows() (some, unfaded bool) {
 		}
 	}
 	return some, unfaded
-}
-
-func (row usageRow) weeklyResetSource() *quotaWindow {
-	if row.week != nil && row.week.until != nil {
-		return row.week
-	}
-	if row.fable != nil && row.fable.until != nil {
-		return row.fable
-	}
-	return nil
 }
 
 // A used percent can exceed 100; left saturates at 0.
@@ -467,6 +459,14 @@ func (m *model) weeklyQuota(room int) line {
 			one = item
 		case row.week != nil && row.week.left >= 0:
 			one = append(one, span{text: " left", role: name.role})
+			if age := claudeusage.StaleAge(row.week.amountAge); age != "" {
+				label := span{text: " (" + age + " old)", role: quietRole}
+				item = append(item, label)
+				one = append(one, label)
+				if one.width() > room {
+					one = line{{text: "7d "}, amount, {text: " left", role: name.role}, label}
+				}
+			}
 		}
 		all = append(append(all, span{text: "  "}), item...)
 		if row.profile.Key == selectedProfile {
@@ -559,8 +559,8 @@ func (m *model) usageBand(limit, width int) []line {
 			if fableColumn {
 				entry = append(entry, percentCell(row.fable, usageFable), span{text: "  "})
 			}
-			entry = append(entry, m.countdownCell(row.weeklyResetSource(), row.week), span{text: "   "},
-				percentCell(row.five, usagePercent), span{text: "  "}, m.countdownCell(row.five, row.five))
+			entry = append(entry, m.countdownCell(row.week), span{text: "   "},
+				percentCell(row.five, usagePercent), span{text: "  "}, m.countdownCell(row.five))
 			lines = append(lines, entry)
 		}
 	}
@@ -581,12 +581,11 @@ func percentCell(window *quotaWindow, width int) span {
 	return span{text: fmt.Sprintf("%*s", width, window.percent()), role: role}
 }
 
-// source may be fable's window; only the period's general window can ink it.
-func (m *model) countdownCell(source, general *quotaWindow) span {
+func (m *model) countdownCell(window *quotaWindow) span {
 	text, role := "", quietRole
-	if source != nil && source.until != nil {
-		text = countdown(*source.until, m.now)
-		if general != nil && general.left == 0 && !general.faded && !source.faded {
+	if window != nil && window.until != nil {
+		text = countdown(*window.until, m.now)
+		if window.left == 0 && !window.faded {
 			role = inkRole
 		}
 	}
@@ -603,6 +602,18 @@ func scaled(left, cells int) int {
 }
 
 func (m *model) weekGauge(row usageRow, frame int) line {
+	var oldest time.Duration
+	for _, window := range []*quotaWindow{row.week, row.five} {
+		if window != nil {
+			oldest = max(oldest, window.amountAge, window.resetAge)
+		}
+	}
+	if row.fable != nil {
+		oldest = max(oldest, row.fable.amountAge)
+	}
+	if age := claudeusage.StaleAge(oldest); age != "" {
+		return line{{text: cell("oldest sample "+age+" ago", usageGauge), role: quietRole}}
+	}
 	heavy, heavyStem, scale := "━", "┷", 2*usageGauge
 	if m.ground.raise == nil {
 		heavy, heavyStem, scale = "═", "╧", usageGauge
@@ -628,9 +639,9 @@ func (m *model) weekGauge(row usageRow, frame int) line {
 	}
 
 	stem := -1
-	if reset := row.weeklyResetSource(); reset != nil && *reset.until > 0 {
+	if row.week != nil && row.week.until != nil && *row.week.until > 0 {
 		// For until > 0, (until − 1) / cell is ⌈until / cell⌉ − 1.
-		stem = min(int((*reset.until-1)/(7*24*time.Hour/usageGauge)), usageGauge-1)
+		stem = min(int((*row.week.until-1)/(7*24*time.Hour/usageGauge)), usageGauge-1)
 	}
 	chomper := -1
 	if known && frame >= 0 {

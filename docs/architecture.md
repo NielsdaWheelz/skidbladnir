@@ -66,8 +66,8 @@ private checkpoint, using current configured commands.
 
 skid remembers the most recent 5h, general 7d and Fable readings from the
 enrolled machines for each Claude account. on desktop usage reads, a gateway
-can request one read-only native `/usage` under an existing login on a qualified
-build. the desktop shows remaining percentages and reset countdowns offline.
+can request native account usage through claude's `get_usage` control under an
+existing login. the desktop shows remaining percentages and reset countdowns offline.
 the managed claude footer shows used percentages from the same saved readings.
 see [account quota](#account-quota-and-usage) and [desktop usage](#desktop-usage).
 
@@ -531,7 +531,7 @@ version counts as qualified only after observation's
     scope and evidence source privately. It reads bounded native metadata and
     invokes the owner's exact-ID shell command; it stores no titles or history.
     the only account operations are the read-only codex daemon read and the
-    qualified native claude usage read in [§9](#account-quota-and-usage).
+    native claude usage read in [§9](#account-quota-and-usage).
 
 ### Inventory
 
@@ -1019,7 +1019,7 @@ failure vocabulary. The contract:
 
 ### Account quota and usage
 
-1. `GET /v1/profile-usage` reads the configured codex and claude profiles in
+1. `GET /v1/quota/profiles` reads the configured codex and claude profiles in
    configuration order with the ordinary 5 s read budget. codex reads run
    concurrently. each opens a websocket over
    `<home>/app-server-control/app-server-control.sock`, then `initialize` (client
@@ -1047,18 +1047,19 @@ failure vocabulary. The contract:
    `CLAUDE_CONFIG_DIR` and reads the file claude selected.
    `cachedUsageUtilization.accountUuid` must match `oauthAccount.accountUuid`
    in the same file. a matching cache with a positive, nonfuture `fetchedAtMs`
-   independently dates every supplied amount and reset. unique unscoped
-   `session` and `weekly_all` rows supply general fields, using `five_hour` or
-   `seven_day` for fields those rows leave empty. one model-only
-   `weekly_scoped` fable row supplies its own amount and reset. ambiguous rows
-   supply no typed fields for that meter.
+   independently dates the facts in `utilization.limits`. unique unscoped
+   `session` and `weekly_all` rows supply general fields. one model-only
+   `weekly_scoped` fable row supplies its own fields. duplicate rows supply
+   no facts for that meter. a percentage of zero is a measurement.
+   `resets_at: null` clears the deadline. an omitted or malformed field
+   leaves its last observation intact.
    [profile file location](https://code.claude.com/docs/en/claude-directory) ·
    [model-scoped usage rows](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
 4. `accountScope` is lowercase hex `sha256(provider NUL canonical home)`: local
    configuration scope, not a verified account; omitted when the home cannot be
    resolved.
 5. each running gateway reads the enrolled machines at startup and once a
-   minute using authenticated `GET /v1/claude-usage`. this route reads the
+   minute using authenticated `GET /v1/quota/claude-accounts`. this route reads the
    answering machine's configured claude caches and includes saved accounts
    without a current profile. the plain profile route includes its bound accounts.
    the passive route and `skid claude-usage` start no native process. the
@@ -1067,35 +1068,36 @@ failure vocabulary. The contract:
    login, `no_login` for a readable absent/null login, or `unavailable` for a
    failed read. an account id is lowercase hex SHA-256 of `claude-account`,
    a NUL byte and the native id. both routes carry its readings once in
-   `claudeAccounts` and keep each fact's original fetch time. a missing/null
-   array imports neither claude facts nor bindings. each machine retains
-   account records and machine bindings under private `state/claude-quota/`.
+   `claudeAccounts` and keep each fact's original fetch time. an observed
+   reset carries `fetchedAt` and a required `resetsAt`, either an instant
+   or null. a window with no reset observation omits `reset`. each machine
+   retains account records and machine bindings under private `state/quota/claude/`.
    sign-out clears that home's binding. unreadable data preserves a binding
    only for the same profile key and home. the desktop chooses a verified
    local login, then agreeing verified peers, then an unambiguous remembered
    login. distinct accounts never merge.
-7. a matching native measurement under 60 s old, including an empty one, is
-   sufficient. otherwise a full usage read may start one attempt per account
+7. a matching native cache under 60 s old with at least one admitted fact
+   satisfies demand. otherwise a full usage read may start one attempt per account
    and host in configured home order. starts are at least one minute apart.
    failure or an unchanged measurement holds that account for five minutes
    from completion. all retries require new desktop demand. one attempt has a
    separate 30 s process budget. its gateway owns cancellation, group cleanup
-   and join. stdout is bounded at 1 mib and discarded after checking the
-   result. a build without live qualification or a home without verifiable
-   policy eligibility stays cache-only.
-8. the gateway runs the qualified native target directly with safe mode,
-   restricted tools, no session persistence and the matching native config
-   directory. it excludes host and hybrid managed policy. `auth status`
-   verifies the selected first-party pro, max or team login and its expiry.
-   claude applies the team's own server-managed policy, which may run
-   organization-configured hooks. personal logins with a remote policy
-   artifact stay cache-only. the child inherits neither alternate auth nor
-   routing overrides. the gateway accepts only
-   structured builtin completion with zero model use and a valid first or
-   strictly newer cache measurement for the same login and settings. unexpected
-   dispatch blocks that build across restarts. failure to write the block
-   stops further native work in the running gateway and requires operator repair.
-   diagnostics carry no terminal or account content.
+   and join. each process has a 1 mib output limit.
+8. the gateway resolves the native install under `~/.local/share/claude/versions`.
+   `auth status` verifies the existing first-party pro, max or team login,
+   config directory, organization and expiry. host and hybrid managed policy
+   preclude a read. claude applies the team's own server-managed policy, which
+   may run organization hooks. a personal remote-policy artifact precludes a read.
+   the control process runs in safe, restricted mode with strict mcp configuration,
+   empty tools, disabled session persistence and a clean environment.
+9. the gateway sends two stream-json control requests. a successful `initialize`
+   reply admits the experimental `get_usage` with `skip_behaviors: true`. each
+   reply must match its request id. the second must report account limits for
+   the verified plan, zero model cost and api time, and empty model accounting.
+   skid sends no user message. a successful read requires clean process exit
+   and a newer measurement under 60 s old for the same login and settings. an
+   unsupported control or stale cache takes the ordinary failure backoff.
+   diagnostics contain no account content.
 
 ### Pressure
 
@@ -1162,7 +1164,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `POST /v1/sessions/{tmuxId}/terminal/{op}`, `DELETE /v1/sessions/{tmuxId}` | [Terminal control](#terminal-control) |
 | `GET /v1/terminal-contexts/{connectionId}` | [Remote context](#remote-context) |
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
-| `GET /v1/profile-usage`, `GET /v1/claude-usage` | [account quota](#account-quota-and-usage) |
+| `GET /v1/quota/profiles`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
 | `/v1/notifications/*` | [Notifications](#notification-interfaces) |
@@ -1783,7 +1785,8 @@ for the palette.
 - Claude remembers six independent facts per account. The amount and absolute
   reset time for 5h, general 7d and Fable 7d each take their newest measured
   value across machines, ordered by Claude's fetch timestamp. If fetch times
-  tie, the larger percentage or later deadline wins. A partial reading updates
+  tie, a reset clear wins over a deadline. otherwise the larger percentage or
+  later deadline wins. a partial reading updates
   only the supplied facts. An old cache, disconnect or restart keeps the last
   reading. A newly measured zero is a value. Each reset counts down against the
   desktop's wall clock, and only another measurement can change an amount or
@@ -1822,7 +1825,7 @@ for the palette.
   half cells, at least 1 above 0 and at most 47 below 100: heavy `━`, `╾` where
   it ends mid-cell, light `─` for spent. The plain path fills
   `round(left × 24 / 100)` whole cells, at least 1 above 0 and at most 23 below
-  100, heavy as `═`. The weekly reset is the general window's, else Fable's.
+  100, heavy as `═`. the weekly stem and countdown use the general 7d deadline.
   While it is ahead, its stem sits in cell `clamp(⌈time left × 24⌉ − 1, 0, 23)`,
   time left being the share of a seven-day window still to run: `┷` on heavy,
   `┵` on the half cell, `┴` on light, `╧` on plain heavy. An unknown general
@@ -1844,8 +1847,8 @@ for the palette.
   `2d 4h`, `3h 12m`, `41m`, `<1m`. A passed deadline shows its age: `<1m ago`,
   `12m ago`, `3h ago`, `2d ago`, `5w ago`, else the year and month. A countdown
   wider than seven cells is cut. The weekly column prints one countdown, the
-  weekly reset's. Countdowns are quiet. One turns ink when its period's general
-  window is at 0% and neither that window nor the countdown's source has faded.
+  general weekly reset's. countdowns are quiet. one turns ink when its own
+  window is at 0% left with a future deadline.
 - `checking` and `unavailable` print as italic muted words at column 13, the
   rest of the row blank. A profile with neither a state nor a window prints a
   quiet `—` there. The selected row's profile is bold. With no profile the band
@@ -1855,6 +1858,10 @@ for the palette.
   row without a 7d amount reads `name —`, or `name 7d —` alone, and a state
   keeps its word. Its roles are the band's: an unknown `—` is quiet, a state's
   word italic muted, and a faded week's item quiet.
+- once a displayed claude fact is an hour old, the expanded row uses its
+  gauge cells for the oldest displayed sample's age. the collapsed weekly
+  amount and each used percentage in the managed footer carry their own age,
+  rounded down to hours, days or years. a poll keeps the provider's fetch time.
 - The band redraws when a sample changes a drawn value and when the clock
   changes a countdown, a stem's cell, an age or a fade. Nothing else moves in it
   but the reveal.
@@ -1973,12 +1980,9 @@ for the palette.
   all 78 cells, so a wider column needs a new layout. The selected profile's
   bold is its only link to the table, and it vanishes under `NO_COLOR` with
   every fade.
-- Staleness is only a fade: under `NO_COLOR` a stale or lapsed reading looks
-  current, though a lapsed one still shows its age. While a reading is kept, a
-  failed usage read shows only as that fade for Codex; a kept Claude reading
-  shows no sign of it.
-- Fable's own reset prints only when general has none, so a diverging one is
-  hidden.
+- under `NO_COLOR` a stale codex reading loses its fade. a lapsed deadline
+  still shows its age. claude's age labels also work on the plain path.
+- fable's deadline controls the fade of its own window. only its amount is printed.
 - The stem sets quota left against time left, an even-spending norm for work
   that comes in bursts: a fresh window reads behind after one burst. It
   resolves about 4.2 points and states no rate or forecast, though the eye will
@@ -2072,9 +2076,8 @@ for the palette.
   working, and a fold is the one fold open, takes the keys and locks the
   table. the band is the rule's quota opened out, so it hangs under the rule.
 - The band is a fixed grid. A column is one quantity and a missing window is
-  blank, so providers differ only in which cells are empty. A reset belongs to
-  its period: Fable's weekly reset has matched the general one, so it prints
-  once.
+  blank, so providers differ only in which cells are empty. the general weekly
+  deadline owns its column even when a model-specific deadline differs.
 - Only the week has a gauge. A 5h percentage measures a different allowance
   from the week's, so a shared track would invite a comparison it cannot
   support, and a five-hour window is spent in bursts rather than rationed.

@@ -1027,7 +1027,9 @@ picker and other non-ordinary branches omit the phrase.
 
 `integer` is `0|[1-9][0-9]*`. the optional quota field contains one or more
 of `5h P%`, `7d P%` and `fable P%`, in that order, separated by ` · `.
-each `P` is a canonical integer in 0–100. these labels delimit the managed
+each `P` is a canonical integer in 0–100. a measurement at least one hour old
+carries its age on the same item, for example `7d 43% (3d old)`. the age uses
+a positive integer of up to three digits and `h`, `d` or `y`. these labels delimit the managed
 format. the host reads claude’s percentages and reset dates separately.
 [profile usage](architecture.md#account-quota-and-usage)
 

@@ -201,7 +201,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return ObservedSession{Label: target.Label, Machine: target.Machine, ObservedAt: value.ObservedAt.Format(time.RFC3339Nano), Session: row}, true
 	case "profile_usage", "claude_usage":
 		var value api.ProfileUsageReport
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine {
+		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.Profiles == nil || value.ClaudeAccounts == nil {
 			return nil, false
 		}
 		observed := ProfileUsagePeer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: make([]ProfileUsage, len(value.Profiles)), ClaudeAccounts: value.ClaudeAccounts}

@@ -20,10 +20,17 @@ import (
 type ClaudeSample struct {
 	Reading      api.ClaudeUsage
 	ReadState    string
-	FetchedAt    time.Time // valid even when Claude supplied no meter values
+	FetchedAt    time.Time // zero unless the cache supplied an admitted quota fact
 	path         string    // selected native config; an atomic replacement keeps its path
 	organization string
 	plan         claudePlan
+}
+
+const claudeFreshFor = time.Minute
+
+func (s ClaudeSample) freshAt(now time.Time) bool {
+	age := now.Sub(s.FetchedAt)
+	return age >= 0 && age < claudeFreshFor
 }
 
 type claudePlan uint8
@@ -154,29 +161,26 @@ func readClaudeCache(configDir string, gatewayDefault bool) ClaudeSample {
 	var cache struct {
 		AccountUUID string `json:"accountUuid"`
 		FetchedAtMS int64  `json:"fetchedAtMs"`
-		Utilization *struct {
-			FiveHour json.RawMessage `json:"five_hour"`
-			SevenDay json.RawMessage `json:"seven_day"`
-			Limits   json.RawMessage `json:"limits"`
+		Utilization struct {
+			Limits []json.RawMessage `json:"limits"`
 		} `json:"utilization"`
 	}
 	if json.Unmarshal(config.Cache, &cache) != nil || cache.AccountUUID != config.Account.UUID ||
-		cache.Utilization == nil || cache.FetchedAtMS <= 0 || cache.FetchedAtMS > time.Now().UnixMilli() {
+		cache.FetchedAtMS <= 0 || cache.FetchedAtMS > time.Now().UnixMilli() {
 		return sample
 	}
-	sample.FetchedAt = time.UnixMilli(cache.FetchedAtMS).UTC()
-	rows := claudeMeterRows(cache.Utilization.Limits, sample.FetchedAt)
-	sample.Reading.FiveHour = withNamedFields(rows["session"], cache.Utilization.FiveHour, sample.FetchedAt)
-	sample.Reading.SevenDay = withNamedFields(rows["weekly_all"], cache.Utilization.SevenDay, sample.FetchedAt)
+	fetchedAt := time.UnixMilli(cache.FetchedAtMS).UTC()
+	rows := claudeMeterRows(cache.Utilization.Limits, fetchedAt)
+	sample.Reading.FiveHour = rows["session"]
+	sample.Reading.SevenDay = rows["weekly_all"]
 	sample.Reading.FableSevenDay = rows["weekly_scoped"]
+	if sample.Reading.HasReading() {
+		sample.FetchedAt = fetchedAt
+	}
 	return sample
 }
 
-func claudeMeterRows(raw json.RawMessage, fetchedAt time.Time) map[string]api.ClaudeWindow {
-	var rows []json.RawMessage
-	if json.Unmarshal(raw, &rows) != nil {
-		return nil
-	}
+func claudeMeterRows(rows []json.RawMessage, fetchedAt time.Time) map[string]api.ClaudeWindow {
 	windows := make(map[string]api.ClaudeWindow)
 	for _, raw := range rows {
 		var row struct {
@@ -217,24 +221,6 @@ func claudeMeterRows(raw json.RawMessage, fetchedAt time.Time) map[string]api.Cl
 	return windows
 }
 
-func withNamedFields(row api.ClaudeWindow, raw json.RawMessage, fetchedAt time.Time) api.ClaudeWindow {
-	var named struct {
-		Used  json.RawMessage `json:"utilization"`
-		Reset json.RawMessage `json:"resets_at"`
-	}
-	if json.Unmarshal(raw, &named) != nil {
-		return row
-	}
-	fallback := claudeWindow(named.Used, named.Reset, fetchedAt)
-	if row.Usage == nil {
-		row.Usage = fallback.Usage
-	}
-	if row.Reset == nil {
-		row.Reset = fallback.Reset
-	}
-	return row
-}
-
 // Claude identifies the family by its display name, including version labels.
 var fableModel = regexp.MustCompile(`(?i)^fable\b`)
 
@@ -244,11 +230,15 @@ func claudeWindow(percent, reset json.RawMessage, fetchedAt time.Time) api.Claud
 	if json.Unmarshal(percent, &used) == nil && used != nil && *used >= 0 && *used <= 100 {
 		window.Usage = &api.ClaudeAmount{UsedPercent: *used, FetchedAt: fetchedAt}
 	}
+	if string(reset) == "null" {
+		window.Reset = &api.ClaudeReset{FetchedAt: fetchedAt}
+		return window
+	}
 	var date time.Time
 	if json.Unmarshal(reset, &date) == nil && !date.IsZero() {
 		utc := date.UTC()
 		if utc.Year() >= 1 && utc.Year() <= 9999 {
-			window.Reset = &api.ClaudeReset{ResetsAt: utc, FetchedAt: fetchedAt}
+			window.Reset = &api.ClaudeReset{ResetsAt: &utc, FetchedAt: fetchedAt}
 		}
 	}
 	return window
