@@ -181,9 +181,9 @@ internal class SkidbladnirController(
         if (fitted != null && fitted != current.viewport) resizeTerminal(current.attempt, fitted.columns, fitted.rows)
     }
 
-    fun inspectAside(child: SessionTarget) {
+    fun inspectAside(child: SessionTarget, passage: PassageMark) {
         if (machines[child.machineHandle]?.canMutate != true) return
-        asideReturn = review?.copy(action = null, capture = null)
+        asideReturn = review?.copy(action = null, capture = null, retained = passage)
         closeReview()
         openTerminal(child)
     }

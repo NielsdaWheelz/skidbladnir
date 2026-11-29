@@ -35,7 +35,7 @@ internal data class ScreenCapture(
     }
 }
 
-// The native half of the page-owned selection: one floating Copy toolbar over
+// The native half of the page-owned selection: a floating action toolbar over
 // the page's released selection. Closing it by Copy, Back or a framework
 // dismissal calls onDismissed so the page drops its highlight; hide() closes it
 // quietly because the page already dropped the selection or is being reset.

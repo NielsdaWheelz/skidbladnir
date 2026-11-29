@@ -11,7 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 
 internal data class ReviewOpening(val home: SessionLifetime, val source: SessionTarget?,
-    val action: PassageAction? = null, val capture: ScreenCapture? = null) {
+    val action: PassageAction? = null, val capture: ScreenCapture? = null, val retained: PassageMark? = null) {
     var captureConsumed = false
 }
 

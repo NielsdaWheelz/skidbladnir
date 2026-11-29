@@ -28,7 +28,7 @@ import kotlinx.serialization.json.*
         scopeInfo.all { s -> s.word("kind") == "item" && s.word("thread") == it.word("thread") && !s.word("cutoff").isNullOrEmpty() }
     }
     var historical by remember(mark.id) { mutableStateOf(through != null) }
-    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home } ?: live.singleOrNull()) }
+    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home }) }
     var machine by remember(mark.id, historical) { mutableStateOf(if (historical) mark.snapshot.session.machine else parent?.machineHandle ?: w.home.machine) }
     val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.inventory?.profiles.orEmpty().filter { it.managed }
     val origin = live.find { it.lifetime == mark.snapshot.session }
@@ -94,7 +94,7 @@ import kotlinx.serialization.json.*
             if ("queue" in modes) TextButton(enabled = ready, onClick = { submit("queue") }) { Text("Queue") }
             if (a != null && disposition == null && turn?.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown"))
                 TextButton(enabled = !w.busy, onClick = { act { w.advanceAside(a, resume = true) } }) { Text("Resume same question") }
-            if (child != null) TextButton(onClick = { controller.inspectAside(child) }) {
+            if (child != null) TextButton(onClick = { controller.inspectAside(child, mark) }) {
                 Text(if (childControls?.activity == "approval" || child.session.terminalStatus.interaction == TerminalInteraction.Permission) "Needs approval · open aside" else "Open aside terminal")
             }
             if (a != null && root != null && turn.objectAt("result") == null)

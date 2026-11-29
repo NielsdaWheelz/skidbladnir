@@ -103,7 +103,10 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                 work.report { work.relay(action.id, resume = false) }
             }
             work.report { work.inspect(opening.source) }
-            if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
+            if (opening.retained != null) {
+                work.open(opening.retained)
+                work.view = ReviewView.Reading
+            } else if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
                 work.readPage("phoneScreen")
                 val capture = requireNotNull(work.capture)
                 while (work.continuation != null && work.pages.last().blocks.last().let { it.startByte + it.visibleText.encodeToByteArray().size < capture.endByte }) {
