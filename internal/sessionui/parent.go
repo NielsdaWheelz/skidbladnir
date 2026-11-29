@@ -152,7 +152,7 @@ func (m *model) parentKeys() []key {
 	}
 	save := key{keys: []string{"ctrl+s"}, show: "ctrl-s", label: "save", rank: 1, can: (*model).parentRefusal, act: func(m *model) tea.Cmd {
 		if e.edit == nil {
-			e.edit = &api.ParentEdit{ID: fleetclient.NewParentEditID(), Child: e.ref.SessionRef(), Expected: e.expected, Parent: e.parent}
+			e.edit = &api.ParentEdit{ID: fleetclient.NewBranchID(), Child: e.ref.SessionRef(), Expected: e.expected, Parent: e.parent}
 		}
 		return m.execute(fleetclient.Request{Operation: "set-parent", Ref: e.ref, ParentEdit: e.edit}, m.fold.name+" on "+m.fold.machine)
 	}}
