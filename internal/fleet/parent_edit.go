@@ -206,7 +206,7 @@ func (s *Service) parentSlot(method string, acquire api.ParentGrant, settle api.
 			return slot, nil
 		}
 		if slot.Grant == nil || !slot.Grant.Equal(settle.Grant) {
-			return api.ParentSlot{}, conflict("matching child and destination decisions are required to settle this grant.")
+			return api.ParentSlot{}, conflict("parent edit slot changed. review its current operation.")
 		}
 		slot.Grant = nil
 		slot.Generation++
@@ -228,6 +228,6 @@ func terminalParentReceipts(settle api.ParentSettlement) bool {
 		child.Grant == nil || !child.Grant.Equal(g) || dest.Grant == nil || !dest.Grant.Equal(g) {
 		return false
 	}
-	return child.Disposition == "committed" && dest.Disposition == "completed" ||
-		child.Disposition == "aborted" && dest.Disposition == "canceled"
+	return child.Disposition == api.ParentEditCommitted && dest.Disposition == api.BranchCompleted ||
+		child.Disposition == api.ParentEditAborted && dest.Disposition == api.BranchCanceled
 }
