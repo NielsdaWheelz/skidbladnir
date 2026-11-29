@@ -390,5 +390,17 @@ func (client *Client) unlinkFromParent(ctx context.Context, child api.SessionRef
 			return client.branch(ctx, current, api.BranchRequest{Action: "unlink", Registration: &edge}).Error
 		}
 	}
+	// A second edit can remove the child before its first destination receives
+	// completion. Retire that pending generation for each proven child lifetime;
+	// the parent may still hold the original reference across a child restore.
+	if parent.Pending {
+		for _, lifetime := range slices.Concat([]api.SessionRef{child}, node.Previous) {
+			edge := api.BranchRegistration{Child: lifetime, Revision: node.Relationship.Revision}
+			result := client.branch(ctx, current, api.BranchRequest{Action: "unlink", Registration: &edge})
+			if !result.OK {
+				return result.Error
+			}
+		}
+	}
 	return nil
 }
