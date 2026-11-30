@@ -113,17 +113,29 @@ type workspaceRecovery struct {
 // first reconcile before returning. Call it once, after listening and before
 // serving requests; call the returned cleanup once to cancel and join recovery
 // before releasing this process's writer lock.
-func (manager *Manager) StartRecovery(parent context.Context, observe func(RecoveryChange)) func() error {
+func (manager *Manager) StartRecovery(parent context.Context, observe func(RecoveryChange)) (func() error, error) {
 	ctx, cancel := context.WithCancel(parent)
 	if err := manager.acquire(ctx); err != nil {
 		cancel()
-		return func() error { return nil }
+		return func() error { return nil }, nil
 	}
 	manager.recovery.owner = ctx
 	manager.recovery.observe = observe
 	lock, failure := manager.acquireRecoveryLock()
 	if failure == nil {
 		manager.recovery.lock = lock
+		if err := manager.ensureBranchFormat(ctx); err != nil {
+			if errors.Is(err, errBranchUpgrade) {
+				cancel()
+				manager.recovery.lock = nil
+				err = errors.Join(err, lock.Close())
+				manager.release()
+				return nil, err
+			}
+			failure = osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
+		}
+	}
+	if failure == nil {
 		var recipe *checkpoint
 		recipe, failure = manager.readCheckpoint()
 		if recipe != nil {
@@ -132,7 +144,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			manager.recovery.fact.SavedAt = &savedAt
 		}
 		if failure == nil {
-			if err := manager.initializeBranches(ctx); err != nil {
+			if err := manager.confirmBranchStore(); err != nil {
 				failure = osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
 			} else {
 				// A previous gateway can exit after the rename and before the
@@ -183,7 +195,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			return errors.New("workspace recovery ownership could not be released")
 		}
 		return nil
-	}
+	}, nil
 }
 
 func (manager *Manager) publishRecovery(fact api.Recovery, failure *recoveryFailure) {
@@ -614,7 +626,7 @@ func (manager *Manager) captureCheckpoint(ctx context.Context, server tmuxclient
 	if err != nil {
 		return checkpoint{}, tmuxFailure(ctx, api.RecoveryPhaseCapture, "graph_capture", err)
 	}
-	if !manager.restorable(workspace, false) {
+	if !manager.restorable(workspace) {
 		return checkpoint{}, &recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseInvalid, operation: "validate"}
 	}
 	boot, err := processinfo.BootIdentity()
@@ -632,15 +644,9 @@ func (manager *Manager) captureCheckpoint(ctx context.Context, server tmuxclient
 // tmux.ValidateWorkspace: catalogue characters, skid group labels and parseable
 // local cwds. tmux reports any option text and the file holds any decodable
 // value; restore must never build what verification will refuse.
-func (manager *Manager) restorable(workspace tmuxclient.Workspace, preCutover bool) bool {
+func (manager *Manager) restorable(workspace tmuxclient.Workspace) bool {
 	for _, session := range workspace.Sessions {
-		var err error
-		if preCutover {
-			_, _, err = decodeLegacyFamily(session.Family)
-		} else {
-			_, err = decodeFamily(session.Family)
-		}
-		if err != nil {
+		if _, err := decodeFamily(session.Family); err != nil {
 			return false
 		}
 		if _, found := catalog.Character(session.Character); !found {
