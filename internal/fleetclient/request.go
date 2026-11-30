@@ -100,4 +100,4 @@ func (ref Reference) IsZero() bool { return ref == Reference{} }
 // --ref accepts. Reference's own json is the notifier's persisted record key.
 type Ref struct{ Reference }
 
-func (ref Ref) MarshalJSON() ([]byte, error) { return json.Marshal(ref.Encode()) }
+func (ref Ref) MarshalText() ([]byte, error) { return []byte(ref.Encode()), nil }

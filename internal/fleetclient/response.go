@@ -46,48 +46,35 @@ type Session struct {
 	Agent            *Agent              `json:"agent,omitempty"`
 	Connection       *api.Connection     `json:"connection,omitempty"`
 	Execution        *ExecutionContext   `json:"execution,omitempty"`
-	Group            group.Label         `json:"-"`
-}
-
-func (s Session) MarshalJSON() ([]byte, error) {
-	type plain Session
-	return json.Marshal(struct {
-		plain
-		Group string `json:"group,omitempty"`
-	}{plain(s), s.Group.String()})
+	Group            group.Label         `json:"group,omitzero"`
 }
 
 type Peer struct {
 	Label      string        `json:"label"`
 	Machine    string        `json:"machine"`
 	OK         bool          `json:"ok"`
-	ObservedAt time.Time     `json:"observedAt,omitempty"`
+	ObservedAt time.Time     `json:"observedAt"`
 	ReceivedAt time.Time     `json:"-"`
-	Profiles   []api.Profile `json:"profiles,omitempty"`
-	Sessions   []Session     `json:"sessions,omitempty"` // stable numeric tmux id order
-	Recovery   *api.Recovery `json:"recovery,omitempty"`
+	Profiles   []api.Profile `json:"profiles"`
+	Sessions   []Session     `json:"sessions"` // stable numeric tmux id order
+	Recovery   *api.Recovery `json:"recovery"`
 	Error      *Failure      `json:"error,omitempty"`
 }
 
-// MarshalJSON preserves required empty arrays for a successfully observed peer.
+// A failed peer can retain a stale desktop snapshot. Only an accepted
+// observation publishes its time, profiles, sessions and recovery.
 func (p Peer) MarshalJSON() ([]byte, error) {
-	if !p.OK {
-		return json.Marshal(struct {
-			Label   string   `json:"label"`
-			Machine string   `json:"machine"`
-			OK      bool     `json:"ok"`
-			Error   *Failure `json:"error"`
-		}{p.Label, p.Machine, false, p.Error})
+	if p.OK {
+		type observed Peer
+		p.Error = nil
+		return json.Marshal(observed(p))
 	}
 	return json.Marshal(struct {
-		Label      string        `json:"label"`
-		Machine    string        `json:"machine"`
-		OK         bool          `json:"ok"`
-		ObservedAt time.Time     `json:"observedAt"`
-		Profiles   []api.Profile `json:"profiles"`
-		Sessions   []Session     `json:"sessions"`
-		Recovery   *api.Recovery `json:"recovery"`
-	}{p.Label, p.Machine, true, p.ObservedAt, p.Profiles, p.Sessions, p.Recovery})
+		Label   string   `json:"label"`
+		Machine string   `json:"machine"`
+		OK      bool     `json:"ok"`
+		Error   *Failure `json:"error"`
+	}{p.Label, p.Machine, false, p.Error})
 }
 
 type Inventory struct {

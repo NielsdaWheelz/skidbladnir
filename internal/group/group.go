@@ -57,8 +57,9 @@ func ParseDraft(text string) (Label, error) {
 	return Parse(nfc.Normalize(text))
 }
 
-func (label Label) String() string     { return label.text }
-func (label Label) IsUnassigned() bool { return label.text == "" }
+func (label Label) MarshalText() ([]byte, error) { return []byte(label.text), nil }
+func (label Label) String() string               { return label.text }
+func (label Label) IsUnassigned() bool           { return label.text == "" }
 
 func Compare(left, right Label) int {
 	if left.IsUnassigned() && !right.IsUnassigned() {
