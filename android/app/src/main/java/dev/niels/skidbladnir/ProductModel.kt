@@ -98,99 +98,88 @@ internal fun closeActionLabel(label: MachineLabel, target: SessionTarget, termin
 internal fun closeConfirmationTitle(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean = false): String =
     closeActionLabel(label, target, terminalOnly) + "?"
 
-/**
- * Single classifier for what a machine can currently do. Every machine-state message, colour,
- * and Forge affordance reads this one derivation, so a new access or inventory variant breaks the
- * build in exactly one place.
- */
-internal sealed interface MachineAvailability {
-    data object Ready : MachineAvailability
-    data object Refreshing : MachineAvailability
-    data object AuthRequired : MachineAvailability
-    data object IdentityChanged : MachineAvailability
-    data object Reading : MachineAvailability
-    data class Stale(val cause: GatewayFailure) : MachineAvailability
-    data class Unavailable(val cause: GatewayFailure) : MachineAvailability
+/** Every restriction has copy for the inventory and forge. Only loss of trust uses the failure tone. */
+internal sealed class MachineRestriction(
+    val word: String,
+    val inventoryWait: String,
+    val forgeWarning: String,
+    val tone: NoticeTone = NoticeTone.Degraded,
+) {
+    data object Refreshing : MachineRestriction(
+        "REFRESHING", "confirming the latest tmux inventory.",
+        "is confirming its latest tmux inventory. Draft fields and Create are disabled.",
+    )
+    data object AuthRequired : MachineRestriction(
+        "AUTH REQUIRED", "authentication required; its sessions may be out of date.",
+        "needs the fleet reconnected. Draft fields and Create are disabled.", NoticeTone.Failure,
+    )
+    data object IdentityChanged : MachineRestriction(
+        "IDENTITY CHANGED", "identity changed; fleet reset is required.",
+        "identity changed. Fleet reset is required; draft fields and Create are disabled.", NoticeTone.Failure,
+    )
+    data object Reading : MachineRestriction(
+        "READING", "reading tmux sessions.",
+        "is reading tmux sessions. Draft fields and Create are disabled until the inventory is fresh.",
+    )
+    data class Stale(val cause: GatewayFailure) : MachineRestriction(
+        "STALE", "showing its last inventory; it is STALE and actions are disabled.",
+        "inventory is STALE. Draft fields and Create are disabled until a fresh read succeeds.",
+    )
+    data class Unavailable(val cause: GatewayFailure) : MachineRestriction(
+        "UNAVAILABLE", "unavailable; its sessions cannot be read.",
+        "is unavailable. Draft fields and Create are disabled until it reconnects.",
+    )
 }
 
-internal fun machineAvailability(machine: MachineState): MachineAvailability = when (machine.access) {
-    MachineAccess.AuthRequired -> MachineAvailability.AuthRequired
-    MachineAccess.IdentityChanged -> MachineAvailability.IdentityChanged
+internal fun machineRestriction(machine: MachineState): MachineRestriction? = when (machine.access) {
+    MachineAccess.AuthRequired -> MachineRestriction.AuthRequired
+    MachineAccess.IdentityChanged -> MachineRestriction.IdentityChanged
     MachineAccess.Ready -> when (val inventory = machine.inventory) {
-        InventoryState.Reading -> MachineAvailability.Reading
-        is InventoryState.Fresh -> MachineAvailability.Ready
-        is InventoryState.Superseded -> MachineAvailability.Refreshing
-        is InventoryState.Stale -> MachineAvailability.Stale(inventory.cause)
-        is InventoryState.Unreachable -> MachineAvailability.Unavailable(inventory.cause)
+        InventoryState.Reading -> MachineRestriction.Reading
+        is InventoryState.Fresh -> null
+        is InventoryState.Superseded -> MachineRestriction.Refreshing
+        is InventoryState.Stale -> MachineRestriction.Stale(inventory.cause)
+        is InventoryState.Unreachable -> MachineRestriction.Unavailable(inventory.cause)
     }
 }
 
 internal data class MachineNotice(val message: String, val tone: NoticeTone)
-
-internal data class SessionAvailabilityContent(val label: String, val tone: NoticeTone)
-
-/**
- * Single owner of the availability tone. Trust events are its only failures: a broken bearer
- * or a changed identity means we no longer know who we are talking to. Everything else is absent or
- * ageing knowledge, and architecture.md treats one host being out as normal federated operation, so
- * an outage withdraws the alarm colour while its message still names it literally.
- */
-internal fun availabilityTone(availability: MachineAvailability): NoticeTone = when (availability) {
-    MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged -> NoticeTone.Failure
-    MachineAvailability.Ready,
-    MachineAvailability.Refreshing,
-    MachineAvailability.Reading,
-    is MachineAvailability.Stale,
-    is MachineAvailability.Unavailable,
-    -> NoticeTone.Degraded
-}
-
-/** The one word that names a machine's availability beside a card or a Forge machine choice. */
-internal fun availabilityWord(availability: MachineAvailability): String? = when (availability) {
-    MachineAvailability.Ready -> null
-    MachineAvailability.Refreshing -> "REFRESHING"
-    MachineAvailability.AuthRequired -> "AUTH REQUIRED"
-    MachineAvailability.IdentityChanged -> "IDENTITY CHANGED"
-    MachineAvailability.Reading -> "READING"
-    is MachineAvailability.Stale -> "STALE"
-    is MachineAvailability.Unavailable -> "UNAVAILABLE"
-}
 
 /**
  * Single owner of the retained-card availability marker. A card can remain visible while actions
  * are fenced, but the marker must name the actual reason instead of collapsing every fence into
  * staleness. Reading and unavailable inventories have no retained card to annotate.
  */
-internal fun sessionAvailabilityContent(machine: MachineState): SessionAvailabilityContent? {
-    val availability = machineAvailability(machine)
-    if (availability == MachineAvailability.Reading || availability is MachineAvailability.Unavailable) return null
-    return availabilityWord(availability)?.let { SessionAvailabilityContent("$it · actions disabled", availabilityTone(availability)) }
+internal fun sessionAvailabilityContent(machine: MachineState): MachineNotice? {
+    val restriction = machineRestriction(machine) ?: return null
+    if (restriction == MachineRestriction.Reading || restriction is MachineRestriction.Unavailable) return null
+    return MachineNotice("${restriction.word} · actions disabled", restriction.tone)
 }
 
 /**
- * Single owner of availability/pressure prose and severity: one `when` over [MachineAvailability] yields
+ * Single owner of availability/pressure prose and severity: one `when` over [MachineRestriction] yields
  * both, so a message and a tone read at different granularities stop being representable.
  */
 internal fun machineNotice(machine: MachineState): MachineNotice? {
     val label = machine.machine.label.text
-    val availability = machineAvailability(machine)
-    val tone = availabilityTone(availability)
+    val availability = machineRestriction(machine)
+    val tone = availability?.tone ?: NoticeTone.Degraded
     return when (availability) {
-        MachineAvailability.AuthRequired ->
+        MachineRestriction.AuthRequired ->
             MachineNotice("$label: authentication required. Actions disabled.", tone)
-        MachineAvailability.IdentityChanged ->
+        MachineRestriction.IdentityChanged ->
             MachineNotice("$label: identity changed. Fleet reset is required.", tone)
-        MachineAvailability.Refreshing ->
+        MachineRestriction.Refreshing ->
             MachineNotice("$label: confirming the latest tmux inventory. Actions disabled.", tone)
-        MachineAvailability.Reading -> MachineNotice("$label: reading tmux sessions.", tone)
-        is MachineAvailability.Stale -> MachineNotice(
+        MachineRestriction.Reading -> MachineNotice("$label: reading tmux sessions.", tone)
+        is MachineRestriction.Stale -> MachineNotice(
             "$label: ${gatewayFailureMessage(availability.cause)} Prior sessions are STALE; actions disabled. " +
                 "Pull down to check again.",
             tone,
         )
-        is MachineAvailability.Unavailable ->
+        is MachineRestriction.Unavailable ->
             MachineNotice("$label: ${gatewayFailureMessage(availability.cause)} Pull down to check again.", tone)
-        MachineAvailability.Ready -> when (machine.pressure) {
+        null -> when (machine.pressure) {
             is PressureState.Stale ->
                 MachineNotice("$label: pressure is STALE. Sessions remain current.", tone)
             is PressureState.Unavailable ->
@@ -273,10 +262,10 @@ internal fun sessionStatusContent(
 ): SessionStatusContent {
     val session = target.session
     val status = session.status
-    val held = when (machineAvailability(machine)) {
-        MachineAvailability.Ready, MachineAvailability.Refreshing -> true
-        MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged, MachineAvailability.Reading,
-        is MachineAvailability.Stale, is MachineAvailability.Unavailable -> false
+    val held = when (machineRestriction(machine)) {
+        null, MachineRestriction.Refreshing -> true
+        MachineRestriction.AuthRequired, MachineRestriction.IdentityChanged, MachineRestriction.Reading,
+        is MachineRestriction.Stale, is MachineRestriction.Unavailable -> false
     }
     val ready = session.isTopLevel && held && status.sign == SessionSign.Idle &&
         observedPane != null && notifications.hasPendingReady(NotificationKey(target), observedPane)

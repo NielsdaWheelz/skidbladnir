@@ -138,7 +138,7 @@ internal fun SessionCard(
                 }
                 parentNotice?.let { CardFact(it, Muted) }
                 if (contextOnly) CardFact("parent of a session in this view", Muted)
-                availability?.let { CardFact(it.label, noticeToneColor(it.tone)) }
+                availability?.let { CardFact(it.message, noticeToneColor(it.tone)) }
                 status.secondary?.let { CardFact(it, Muted) }
                 session.objective?.let {
                     Text(

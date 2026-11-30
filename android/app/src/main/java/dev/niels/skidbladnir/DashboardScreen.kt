@@ -787,19 +787,9 @@ private fun forgeRecoveryMessage(
 private fun dashboardInventoryWaitCopy(machines: List<MachineState>): MachineNotice? {
     val waiting = machines.mapNotNull { machine ->
         val label = machine.machine.label.text
-        val availability = machineAvailability(machine)
-        when (availability) {
-            MachineAvailability.Ready -> null
-            MachineAvailability.Refreshing -> "$label: confirming the latest tmux inventory."
-            MachineAvailability.AuthRequired -> "$label: authentication required; its sessions may be out of date."
-            MachineAvailability.IdentityChanged -> "$label: identity changed; fleet reset is required."
-            MachineAvailability.Reading -> "$label: reading tmux sessions."
-            is MachineAvailability.Stale ->
-                "$label: showing its last inventory; it is STALE and actions are disabled."
-            is MachineAvailability.Unavailable -> "$label: unavailable; its sessions cannot be read."
-        }?.let { it to availabilityTone(availability) }
+        machineRestriction(machine)?.let { MachineNotice("$label: ${it.inventoryWait}", it.tone) }
     }
     if (waiting.isEmpty()) return null
-    val tone = if (waiting.any { it.second == NoticeTone.Failure }) NoticeTone.Failure else NoticeTone.Degraded
-    return MachineNotice(waiting.joinToString(" ") { it.first }, tone)
+    val tone = if (waiting.any { it.tone == NoticeTone.Failure }) NoticeTone.Failure else NoticeTone.Degraded
+    return MachineNotice(waiting.joinToString(" ") { it.message }, tone)
 }
