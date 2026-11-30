@@ -396,7 +396,7 @@ private fun TerminalSessionSheet(
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
     val sheetFree = state.close == null && state.rename == null
     val renameEnabled = sheetFree && actionAdmissible
-    val actionsEnabled = !state.terminalControlPending && sheetFree && actionAdmissible
+    val actionsEnabled = state.stop == null && sheetFree && actionAdmissible
     val shellEnabled = !state.shellPending && sheetFree && actionAdmissible
     val textSize = state.textSize
     val context = when (execution) {

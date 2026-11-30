@@ -365,7 +365,7 @@ private fun DwarfCollection(
                                     ) + listOfNotNull(
                                         target.session.parent?.let { MenuAction("make top-level", machine.canMutate, false) { controller.clearParent(target) } },
                                     ) + terminalLifetimeActions(
-                                        machine.canMutate && !state.terminalControlPending,
+                                        machine.canMutate && state.stop == null,
                                         closePending = controller.closeActions.pending,
                                         onStop = { controller.stopTerminal(target) },
                                         onTerminalClose = { controller.requestTerminalClose(target) },

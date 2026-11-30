@@ -87,7 +87,19 @@ internal fun MachineState.executionContext(session: TmuxSession): ExecutionConte
 
 /** Same bearer to the same origin: machine state, forge drafts and the open terminal survive a fleet change. */
 internal fun sameAuthority(a: MachineCredential?, b: MachineCredential?): Boolean =
-    a != null && b != null && a.bearer == b.bearer && a.machine.origin == b.machine.origin
+    a != null && b != null && a.machine.handle == b.machine.handle && a.bearer == b.bearer && a.machine.origin == b.machine.origin
+
+/** The installed roster is keyed by handle. A repeated handle in the incoming view cannot retain approval. */
+internal fun authorityChanges(before: Collection<MachineCredential>, after: List<MachineCredential>): Set<MachineHandle> {
+    val remaining = before.associateByTo(mutableMapOf()) { it.machine.handle }
+    return buildSet {
+        for (credential in after) {
+            val handle = credential.machine.handle
+            if (!sameAuthority(remaining.remove(handle), credential)) add(handle)
+        }
+        addAll(remaining.keys)
+    }
+}
 
 /** What a mutation reserves at submit: nothing (ordered only), a fresh inventory, or that plus a metadata fence. */
 internal enum class Reservation { None, Inventory, Metadata }
@@ -188,21 +200,19 @@ internal class Machines(
     }
 
     /** Unchanged authority keeps its state; a changed credential restarts its poll. */
-    fun install(stored: List<MachineCredential>) {
+    fun install(stored: List<MachineCredential>, changed: Set<MachineHandle> = authorityChanges(credentials.values, stored)) {
         val next = stored.sortedBy { it.machine.label.text.lowercase(Locale.ROOT) }.associate { credential ->
             val handle = credential.machine.handle
             val current = states[handle]
             handle to when {
-                current != null && sameAuthority(credentials[handle], credential) -> current.copy(machine = credential.machine)
+                current != null && handle !in changed -> current.copy(machine = credential.machine)
                 // Shown, never reachable: no request is ever made without an origin.
                 credential.machine.origin == null -> MachineState(credential.machine, MachineAccess.Ready,
                     InventoryState.Unreachable(GatewayFailure.Transport), PressureState.Unavailable(GatewayFailure.Transport))
                 else -> MachineState(credential.machine, MachineAccess.Ready, InventoryState.Reading, PressureState.Reading)
             }
         }
-        for ((handle, poll) in polls.toList()) {
-            if (stored.none { it == poll.credential }) stopPoll(handle)
-        }
+        changed.forEach(::stopPoll)
         credentials.clear()
         stored.forEach { credentials[it.machine.handle] = it }
         states.clear()
