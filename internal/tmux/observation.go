@@ -38,26 +38,17 @@ const (
 	editorFormat = paneScreenFormat + " #{pane_output_generation} #{cursor_x} #{cursor_y} #{cursor_flag} #{bracket_paste_flag} #{pane_in_mode} #{pane_input_off} #{pane_synchronized}"
 )
 
-type RegionKind string
-
-const (
-	RegionTop    RegionKind = "top"
-	RegionBottom RegionKind = "bottom"
-)
-
 // PaneRegion is a contiguous run of physical visible rows: Rows covers rows
 // FirstRow through FirstRow+len(Rows)-1, zero-based. Every row is
 // self-contained: parsed from the default terminal state, its escape sequences
 // (SGR, OSC 8 hyperlinks carrying their URI, SO/SI charset shifts) reproduce its
 // styling, and no state carries to the next row. Rows are complete UTF-8,
-// contain no newline, and are never joined. A clipped region may hold no rows
+// contain no newline, and are never joined. A region may hold no rows
 // when its anchored row alone exceeds the byte limit; the bottom region then
 // has FirstRow == Height.
 type PaneRegion struct {
-	Kind     RegionKind
 	FirstRow int
 	Rows     []string
-	Clipped  bool // rows of the region were dropped at its byte or row limit
 }
 
 // PaneObservation is one bounded sample of the visible screen: the bottom rows
@@ -66,11 +57,10 @@ type PaneRegion struct {
 // It is not an atomic snapshot of the program drawing it, and it never
 // includes scrollback.
 type PaneObservation struct {
-	Width     int
-	Height    int
-	Alternate bool
-	Regions   []PaneRegion
-	Editor    *EditorState // focused reads only, when tmux can guard a literal paste
+	Width   int
+	Height  int
+	Regions []PaneRegion
+	Editor  *EditorState // focused reads only, when tmux can guard a literal paste
 }
 
 type EditorState struct {
@@ -120,7 +110,7 @@ func (client Client) ObservePane(ctx context.Context, target PaneTarget) (PaneOb
 	if fields[2] != "0" && fields[2] != "1" {
 		return PaneObservation{}, ErrUnavailable
 	}
-	rows := newObservedRows(width, height, fields[2] == "1")
+	rows := newObservedRows(width, height)
 	// The capture runs only while the target and the screen read above are
 	// unchanged; the refusal distinguishes a changed screen from a stale target.
 	condition := andFormatConditions([]string{target.condition(), "#{==:" + paneScreenFormat + "," + formatLiteral(screen) + "}"})
@@ -180,7 +170,7 @@ func (client Client) CapturePanes(ctx context.Context, targets []ScreenTarget) (
 			captures[index].Err = ErrUnavailable
 			continue
 		}
-		rows[index] = newObservedRows(target.Width, target.Height, target.Alternate)
+		rows[index] = newObservedRows(target.Width, target.Height)
 		alternate := "0"
 		if target.Alternate {
 			alternate = "1"
@@ -246,8 +236,6 @@ func (client Client) CapturePanes(ctx context.Context, targets []ScreenTarget) (
 // the two limits.
 type observedRows struct {
 	width, height int
-	alternate     bool
-	above         int // rows above the bottom region
 	topCount      int // leading rows that belong to the top region
 	expected      int
 	received      int
@@ -262,11 +250,10 @@ type observedRegion struct {
 	clipped   bool
 }
 
-func newObservedRows(width, height int, alternate bool) observedRows {
-	above := max(0, height-bottomRegionRows)
-	top := min(topRegionRows, above)
+func newObservedRows(width, height int) observedRows {
+	top := min(topRegionRows, max(0, height-bottomRegionRows))
 	return observedRows{
-		width: width, height: height, alternate: alternate, above: above, topCount: top, expected: top + min(bottomRegionRows, height),
+		width: width, height: height, topCount: top, expected: top + min(bottomRegionRows, height),
 		top: observedRegion{remaining: topRegionBytes}, bottom: observedRegion{remaining: bottomRegionBytes},
 	}
 }
@@ -328,13 +315,13 @@ func (output *observedRows) observation() (PaneObservation, error) {
 	if output.received != output.expected {
 		return PaneObservation{}, ErrUnavailable
 	}
-	observation := PaneObservation{Width: output.width, Height: output.height, Alternate: output.alternate}
+	observation := PaneObservation{Width: output.width, Height: output.height}
 	if output.topCount > 0 {
-		observation.Regions = append(observation.Regions, PaneRegion{Kind: RegionTop, Rows: output.top.rows, Clipped: output.top.clipped || output.topCount < output.above})
+		observation.Regions = append(observation.Regions, PaneRegion{Rows: output.top.rows})
 	}
 	slices.Reverse(output.bottom.rows)
 	observation.Regions = append(observation.Regions, PaneRegion{
-		Kind: RegionBottom, FirstRow: output.height - len(output.bottom.rows), Rows: output.bottom.rows, Clipped: output.bottom.clipped,
+		FirstRow: output.height - len(output.bottom.rows), Rows: output.bottom.rows,
 	})
 	return observation, nil
 }

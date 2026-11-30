@@ -29,13 +29,10 @@ func TestFrames(t *testing.T) {
 	scanner.Buffer(make([]byte, 0, 1<<20), 1<<24)
 	for scanner.Scan() {
 		var frame struct {
-			ID        string                  `json:"id"`
-			Provider  string                  `json:"provider"`
-			Width     int                     `json:"width"`
-			Height    int                     `json:"height"`
-			Alternate bool                    `json:"alternate"`
-			Regions   []tmuxclient.PaneRegion `json:"regions"`
-			Expect    struct {
+			tmuxclient.PaneObservation
+			ID       string `json:"id"`
+			Provider string `json:"provider"`
+			Expect   struct {
 				Activity, Interaction, Notice, Composer, Reason string
 				Rules                                           []string
 				Usage                                           *api.TerminalUsage
@@ -49,7 +46,7 @@ func TestFrames(t *testing.T) {
 		if provider != agentruntime.ProviderCodex && provider != agentruntime.ProviderClaude {
 			t.Fatalf("%s: unknown provider", frame.ID)
 		}
-		got := detect(provider, tmuxclient.PaneObservation{Width: frame.Width, Height: frame.Height, Alternate: frame.Alternate, Regions: frame.Regions})
+		got := detect(provider, frame.PaneObservation)
 		composer := string(got.composer)
 		if got.composer == composerUnknown {
 			composer = "unknown"
