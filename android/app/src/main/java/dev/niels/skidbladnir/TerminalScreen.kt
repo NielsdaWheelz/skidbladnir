@@ -464,10 +464,7 @@ private fun TerminalSessionSheet(
             listOfNotNull(
                 context,
                 directory,
-                session.parent?.let {
-                    val parent = SessionTree(state.machines).parentOf(session)
-                    if (parent == null) "parent unavailable" else "parent: ${parent.target.session.tmuxName} on ${parent.machine.label.text}"
-                },
+                if (session.parent != null || session.parentUnresolved) SessionTree(state.machines).parentDescription(state.target) else null,
                 status.secondary,
             ).forEach { line ->
                 Text(line, color = Muted, style = MaterialTheme.typography.labelMedium, fontFamily = NidavellirType.Data,
