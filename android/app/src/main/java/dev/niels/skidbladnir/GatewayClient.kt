@@ -127,7 +127,7 @@ internal object GatewayClient {
 
     suspend fun listDirectory(credential: MachineCredential, directory: HomeDirectory): GatewayResult<DirectoryListing> = call(
         credential, "POST", listOf("v1", "directory-listings"),
-        productJson.encodeToString(DirectoryListingRequest(directory.encoded)), 200, ::decodeDirectoryListing,
+        productJson.encodeToString(DirectoryListingRequest(directory.encoded)), 200, { productJson.decodeFromString<DirectoryListing>(it) },
     )
 
     suspend fun searchDirectories(credential: MachineCredential, terms: List<String>): GatewayResult<DirectorySearchResult> = call(

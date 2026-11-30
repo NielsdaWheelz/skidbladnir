@@ -2948,7 +2948,6 @@ dashboard at the top of the same view with that machine's notice.
 - An invalid group label costs one round trip. A lone surrogate in a group
   draft leaves `GatewayClient`'s UTF-8 encoding as `?`, and the host stores that.
 - Open: [sheet uniformity](issues/sheet-uniformity.md),
-  [picker nullables](issues/picker-model-nullables.md),
   [interaction redesign](issues/phone-interaction-redesign.md),
   [visual redesign](issues/visual-redesign.md),
   [invisible label characters](issues/group-label-invisible-characters.md) and

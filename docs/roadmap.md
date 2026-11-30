@@ -70,8 +70,7 @@ Each removes a second owner or a needless hop:
 [notification member auth](issues/notification-member-auth.md),
 [terminal error copy](issues/terminal-error-copy.md),
 [attention helpers](issues/attention-shared-helpers.md),
-[inventory snapshot](issues/inventory-snapshot-wrapper.md),
-[picker nullables](issues/picker-model-nullables.md).
+[inventory snapshot](issues/inventory-snapshot-wrapper.md).
 
 ## Deferred by the owner
 

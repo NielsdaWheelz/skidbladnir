@@ -204,7 +204,6 @@ internal class SkidbladnirController(
     /** The machine a dashboard stop is in flight on: that machine's access loss drops the stop's completion. */
     private var dashboardStop: MachineHandle? = null
     private var nextAttempt = 1
-    private var nextPickerInstance = 1L
     private var directorySearch: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
@@ -473,30 +472,23 @@ internal class SkidbladnirController(
     }
 
     fun browseWorkingDirectoryHome() {
-        val current = state as? SkidbladnirUiState.Dashboard ?: return
-        val forge = current.forge ?: return
-        val machine = forge.form.machineHandle?.let { machines[it] } ?: return
-        if (foreground == null) return
-        val start = browseWorkingDirectoryHome(forge, machine, nextPickerInstance) ?: return
-        nextPickerInstance += 1
-        cancelDirectorySearch()
-        state = current.copy(forge = forge.copy(directorySearch = DirectorySearchState.Idle))
-        startWorkingDirectoryRequest(start)
+        val forge = (state as? SkidbladnirUiState.Dashboard)?.forge ?: return
+        if (forge.surface == ForgeSurface.Form) requestDirectory(HomeDirectory.Home)
     }
 
     fun openWorkingDirectoryChild(directory: HomeDirectory) {
-        val picker = activeWorkingDirectoryPicker() ?: return
-        startWorkingDirectoryRequest(openWorkingDirectoryChild(picker, directory) ?: return)
+        val view = activeWorkingDirectoryPicker()?.actionableDirectoryView() ?: return
+        if (view.listing.children.any { it.directory == directory }) requestDirectory(directory, view)
     }
 
     fun openWorkingDirectoryParent() {
-        val picker = activeWorkingDirectoryPicker() ?: return
-        startWorkingDirectoryRequest(openWorkingDirectoryParent(picker) ?: return)
+        val view = activeWorkingDirectoryPicker()?.actionableDirectoryView() ?: return
+        requestDirectory(view.listing.parentDirectory ?: return, view)
     }
 
     fun retryWorkingDirectory() {
-        val picker = activeWorkingDirectoryPicker() ?: return
-        startWorkingDirectoryRequest(retryWorkingDirectory(picker) ?: return)
+        val failed = activeWorkingDirectoryPicker()?.load as? DirectoryLoad.Failed ?: return
+        requestDirectory(failed.candidate, failed.retained)
     }
 
     fun updateWorkingDirectoryFilter(filter: String) {
@@ -612,20 +604,23 @@ internal class SkidbladnirController(
         return (dashboard.forge?.surface as? ForgeSurface.DirectoryPicker)?.picker
     }
 
-    private fun startWorkingDirectoryRequest(start: WorkingDirectoryRequestStart) {
+    private fun requestDirectory(directory: HomeDirectory, retained: DirectoryView? = null) {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val forge = current.forge ?: return
-        val handle = start.picker.machine.handle
-        val active = forge.surface as? ForgeSurface.DirectoryPicker
-        if (foreground == null || forge.pending || forge.form.machineHandle != handle || !machines.canMutate(handle) ||
-            active != null && active.picker.instance != start.request.pickerInstance) return
-        state = current.copy(forge = forge.copy(surface = ForgeSurface.DirectoryPicker(start.picker)))
-        machines.request(handle, { GatewayClient.listDirectory(it, start.request.directory) }) { result ->
-            val dashboard = state as? SkidbladnirUiState.Dashboard ?: return@request
-            val currentForge = dashboard.forge ?: return@request
-            val surface = currentForge.surface as? ForgeSurface.DirectoryPicker ?: return@request
-            val picker = completeWorkingDirectoryRequest(surface.picker, start.request, result) ?: return@request
-            state = dashboard.copy(forge = currentForge.copy(surface = surface.copy(picker = picker)))
+        val handle = forge.form.machineHandle ?: return
+        if (foreground == null || forge.pending || !machines.canMutate(handle)) return
+        val active = (forge.surface as? ForgeSurface.DirectoryPicker)?.picker
+        val machine = active?.machine ?: machines[handle]?.machine ?: return
+        val request = DirectoryRequest(directory)
+        val picker = WorkingDirectoryPickerState(
+            machine, DirectoryLoad.Loading(request, retained), active?.history.orEmpty(),
+        )
+        cancelDirectorySearch()
+        state = current.copy(forge = forge.copy(
+            surface = ForgeSurface.DirectoryPicker(picker), directorySearch = DirectorySearchState.Idle,
+        ))
+        machines.request(handle, { GatewayClient.listDirectory(it, directory) }) { result ->
+            updateWorkingDirectoryPicker { it.complete(request, result) }
         }
     }
 

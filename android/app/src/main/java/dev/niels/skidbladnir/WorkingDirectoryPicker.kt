@@ -16,11 +16,9 @@ internal sealed interface ForgeSurface {
 }
 
 internal data class WorkingDirectoryPickerState(
-    val instance: Long,
     val machine: PairedMachine,
     val load: DirectoryLoad,
     val history: List<DirectoryView>,
-    val nextSequence: Long,
 )
 
 internal data class DirectoryView(
@@ -32,91 +30,27 @@ internal data class DirectoryView(
 )
 
 internal sealed interface DirectoryLoad {
-    data class Loading(val sequence: Long, val candidate: HomeDirectory, val retained: DirectoryView?) : DirectoryLoad
+    data class Loading(val request: DirectoryRequest, val retained: DirectoryView?) : DirectoryLoad
     data class Loaded(val view: DirectoryView) : DirectoryLoad
     data class Failed(val candidate: HomeDirectory, val retained: DirectoryView?, val failure: DirectoryBrowseFailure) : DirectoryLoad
 }
 
 internal enum class DirectoryBrowseFailure { Transport, Unavailable, TooLarge, Internal }
 
-internal data class WorkingDirectoryRequest(
-    val pickerInstance: Long,
-    val sequence: Long,
-    val directory: HomeDirectory,
-)
+/** Each read has a new identity, including retries of the same directory. */
+internal class DirectoryRequest(val directory: HomeDirectory)
 
-internal data class WorkingDirectoryRequestStart(
-    val picker: WorkingDirectoryPickerState,
-    val request: WorkingDirectoryRequest,
-)
-
-internal fun browseWorkingDirectoryHome(
-    forge: ForgeState,
-    machine: MachineState,
-    pickerInstance: Long,
-): WorkingDirectoryRequestStart? {
-    if (forge.pending || forge.surface != ForgeSurface.Form || !machine.canMutate ||
-        forge.form.machineHandle != machine.machine.handle) return null
-    return WorkingDirectoryRequestStart(
-        picker = WorkingDirectoryPickerState(
-            instance = pickerInstance,
-            machine = machine.machine,
-            load = DirectoryLoad.Loading(1, HomeDirectory.Home, null),
-            history = emptyList(),
-            nextSequence = 2,
-        ),
-        request = WorkingDirectoryRequest(pickerInstance, sequence = 1, directory = HomeDirectory.Home),
-    )
-}
-
-internal fun openWorkingDirectoryChild(
-    picker: WorkingDirectoryPickerState,
-    directory: HomeDirectory,
-): WorkingDirectoryRequestStart? {
-    val view = picker.actionableDirectoryView() ?: return null
-    if (view.listing.children.none { entry -> entry.directory == directory }) return null
-    return beginWorkingDirectoryRequest(picker, directory, view)
-}
-
-internal fun openWorkingDirectoryParent(picker: WorkingDirectoryPickerState): WorkingDirectoryRequestStart? {
-    val view = picker.actionableDirectoryView() ?: return null
-    val parent = view.listing.parent as? ParentDirectory.Available ?: return null
-    return beginWorkingDirectoryRequest(picker, parent.directory, view)
-}
-
-internal fun retryWorkingDirectory(picker: WorkingDirectoryPickerState): WorkingDirectoryRequestStart? {
-    val failed = picker.load as? DirectoryLoad.Failed ?: return null
-    return beginWorkingDirectoryRequest(picker, failed.candidate, failed.retained)
-}
-
-private fun beginWorkingDirectoryRequest(
-    picker: WorkingDirectoryPickerState,
-    directory: HomeDirectory,
-    retained: DirectoryView?,
-): WorkingDirectoryRequestStart {
-    val sequence = picker.nextSequence
-    return WorkingDirectoryRequestStart(
-        picker = picker.copy(
-            load = DirectoryLoad.Loading(sequence, directory, retained),
-            nextSequence = sequence + 1,
-        ),
-        request = WorkingDirectoryRequest(picker.instance, sequence, directory),
-    )
-}
-
-/** null: the reply is stale (another request or picker instance owns the load). */
-internal fun completeWorkingDirectoryRequest(
-    picker: WorkingDirectoryPickerState,
-    request: WorkingDirectoryRequest,
+internal fun WorkingDirectoryPickerState.complete(
+    request: DirectoryRequest,
     result: GatewayResult<DirectoryListing>,
-): WorkingDirectoryPickerState? {
-    val loading = picker.load as? DirectoryLoad.Loading ?: return null
-    if (picker.instance != request.pickerInstance || loading.sequence != request.sequence) return null
+): WorkingDirectoryPickerState {
+    val loading = load as? DirectoryLoad.Loading ?: return this
+    if (loading.request !== request) return this
     return when (result) {
-        is GatewayResult.Success -> picker.copy(
+        is GatewayResult.Success -> copy(
             load = DirectoryLoad.Loaded(DirectoryView(result.value)),
-            history = loading.retained?.let { (picker.history + it).takeLast(MAXIMUM_WORKING_DIRECTORY_HISTORY) }
-                ?: picker.history,
+            history = loading.retained?.let { (history + it).takeLast(MAXIMUM_WORKING_DIRECTORY_HISTORY) }
+                ?: history,
         )
         is GatewayResult.Failure -> {
             val browse = when (val failure = result.failure) {
@@ -127,7 +61,7 @@ internal fun completeWorkingDirectoryRequest(
                     else -> DirectoryBrowseFailure.Internal
                 }
             }
-            picker.copy(load = DirectoryLoad.Failed(loading.candidate, loading.retained, browse))
+            copy(load = DirectoryLoad.Failed(request.directory, loading.retained, browse))
         }
     }
 }
@@ -238,7 +172,7 @@ internal fun updateForgeState(forge: ForgeState, proposed: ForgeForm): ForgeStat
     )
 }
 
-private fun WorkingDirectoryPickerState.actionableDirectoryView(): DirectoryView? = when (val load = load) {
+internal fun WorkingDirectoryPickerState.actionableDirectoryView(): DirectoryView? = when (val load = load) {
     is DirectoryLoad.Loading -> null
     is DirectoryLoad.Loaded -> load.view
     is DirectoryLoad.Failed -> load.retained

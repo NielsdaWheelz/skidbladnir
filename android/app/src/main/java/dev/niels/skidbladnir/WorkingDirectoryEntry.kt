@@ -30,39 +30,17 @@ internal class WorkingDirectoryPath private constructor(val encoded: String) {
     }
 }
 
-internal sealed interface ParentDirectory {
-    data object Absent : ParentDirectory
-    data class Available(val directory: HomeDirectory) : ParentDirectory
-}
-internal enum class DirectoryOmissions { None, Present }
 @Serializable internal data class DirectoryEntry(val directory: HomeDirectory)
-internal data class DirectoryListing(
-    val directory: HomeDirectory,
-    val parent: ParentDirectory,
-    val children: List<DirectoryEntry>,
-    val omissions: DirectoryOmissions,
-)
-
-internal data class DirectorySearchResult(val directories: List<WorkingDirectoryPath>, val omitted: Boolean)
-
-@Serializable private data class WireDirectoryListing(
+@Serializable internal data class DirectoryListing(
     val directory: HomeDirectory,
     val parentDirectory: HomeDirectory? = null,
     val children: List<DirectoryEntry>,
     val omitted: Boolean,
 )
 
-@Serializable private data class WireDirectorySearch(val directories: List<String>, val omitted: Boolean)
+internal data class DirectorySearchResult(val directories: List<WorkingDirectoryPath>, val omitted: Boolean)
 
-internal fun decodeDirectoryListing(encoded: String): DirectoryListing {
-    val wire = productJson.decodeFromString<WireDirectoryListing>(encoded)
-    return DirectoryListing(
-        wire.directory,
-        wire.parentDirectory?.let(ParentDirectory::Available) ?: ParentDirectory.Absent,
-        wire.children,
-        if (wire.omitted) DirectoryOmissions.Present else DirectoryOmissions.None,
-    )
-}
+@Serializable private data class WireDirectorySearch(val directories: List<String>, val omitted: Boolean)
 
 /** A result the forge could not submit as typed is dropped, not shown. */
 internal fun decodeDirectorySearch(encoded: String): DirectorySearchResult {
