@@ -12,7 +12,7 @@ internal sealed interface TerminalUiStatus {
     data class ReconnectRequired(val message: String = "Reconnect required.") : TerminalUiStatus
 }
 
-/** The page's last fitted grid, retained independently of the connection. */
+/** The effective viewport, tracked independently of the connection. */
 internal sealed interface TerminalViewport {
     data object Pending : TerminalViewport
     data class Fitted(val columns: Int, val rows: Int) : TerminalViewport
@@ -66,6 +66,7 @@ internal class TerminalAttachment(
             heldFit = next
             return
         }
+        if (next == TerminalViewport.TooSmall) heldFit = null
         viewport = next
         if (next is TerminalViewport.Fitted) {
             val socket = connection
