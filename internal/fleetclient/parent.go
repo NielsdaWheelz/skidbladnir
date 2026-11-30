@@ -32,7 +32,10 @@ func (client *Client) checkBranchWriter(ctx context.Context, machine string) *Fa
 
 func (client *Client) parentSlot(ctx context.Context, operation string, body any) (api.ParentSlot, *Failure) {
 	hub := client.hubTarget()
-	data, _ := json.Marshal(body)
+	var data []byte
+	if body != nil {
+		data, _ = json.Marshal(body)
+	}
 	result := client.call(ctx, peer{Target: hub}, operation, "", data)
 	if !result.OK {
 		return api.ParentSlot{}, result.Error
