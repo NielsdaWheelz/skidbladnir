@@ -388,23 +388,24 @@ func (m *model) sideLines() []line {
 			}
 			lines = append(lines, block...)
 		}
-		switch height := m.rail.state.Rows; {
-		case len(lines) <= height:
+		// Each removal before the last frees at most one row; the first can add an ellipsis.
+		switch excess := len(lines) - m.rail.state.Rows; {
+		case excess <= 0:
 			return lines
 		case shownFiles > 0:
-			shownFiles--
+			shownFiles = max(0, shownFiles-excess)
 		case shownChildren > 1:
-			shownChildren--
+			shownChildren = max(1, shownChildren-excess)
 		case lineage:
 			lineage = false
 		case blanks:
 			blanks = false
 		case shownSharers > 0:
-			shownSharers--
+			shownSharers = max(0, shownSharers-excess)
 		case len(yielding) > 0:
 			*yielding[0], yielding = nil, yielding[1:]
 		default:
-			return lines[:height]
+			return lines[:m.rail.state.Rows]
 		}
 	}
 }
