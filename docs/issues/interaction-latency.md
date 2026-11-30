@@ -51,6 +51,22 @@ exit status and the set of gateway requests. json, pipelines and redirected
 streams keep their original bytes. peer response and scheduling still determine
 completion time. native phone, attachment and provider journeys remain open.
 
+## desktop group navigation
+
+on 2026-11-29 the macbook ran a private gateway with 1,024 sessions, each in
+a different group. its inventory was 340,889 bytes of the 1,048,576 bytes
+allowed per machine. in a 120-column terminal, stepping from all to the first
+group took 586–814 ms across four runs before the change. the tab strip
+remeasured every remaining label each time it hid one. measuring their widths
+once and subtracting each hidden tab took 38–42 ms across two runs. times
+start at the keypress and end at the first matching private tmux frame.
+
+at 110 available cells, the strip alone took 2.04–2.38 s for the middle group
+of 1,024 and 0.27–0.32 ms after the change. each layout allocates one integer
+per tab for its widths. at four groups the new strip took 5–10 µs. the native
+runs also exercised a second-cell click on a wide character, an 18-column
+window and the banked usage detail with a private zero-balance fixture.
+
 ## known source facts and existing issues
 
 - the desktop dashboard already reads/publishes each peer independently in
