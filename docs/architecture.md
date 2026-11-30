@@ -2504,9 +2504,8 @@ replies, history or replay, Linux popups.
 | `POST /v1/notifications/handled` | Strict JSON at most 4 KiB; 204 |
 | `PUT /v1/notifications/receivers/me` | Phones only, else 403; [Android push](#android-push), item 3 |
 
-Requests pass gateway admission, then the notifier authenticates again to learn
-the device kind ([issue](issues/notification-member-auth.md)); responses are
-`no-store`. A member answers 503 `NotificationsUnavailable` `notification hub
+The gateway authenticates the device. For a phone it passes the enrolled device
+id to the notifier for receiver access. Responses are `no-store`. A member answers 503 `NotificationsUnavailable` `notification hub
 unavailable; check skid status and service logs`.
 
 Mac app: the signed `Skid.app` in the Mac archive, one instance per state

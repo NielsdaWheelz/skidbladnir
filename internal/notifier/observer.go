@@ -30,7 +30,6 @@ type Config struct {
 	FleetID   string
 	Client    *fleetclient.Client
 	StatePath string
-	Fleet     *fleet.Service
 	Sender    *fcmpush.Client
 	Push      *hostconfig.AndroidPush
 	Members   []fleet.Member
@@ -52,7 +51,6 @@ type observerFile struct {
 type Observer struct {
 	mutex         sync.Mutex
 	client        *fleetclient.Client
-	fleet         *fleet.Service // learns the member kind; the gateway already admitted the request
 	fleetID       string
 	path          string
 	logger        *slog.Logger
@@ -91,7 +89,7 @@ type seen struct {
 // process can write it once more. Run retries failed admission.
 func New(config Config) *Observer {
 	observer := &Observer{
-		client: config.Client, fleet: config.Fleet, fleetID: config.FleetID,
+		client: config.Client, fleetID: config.FleetID,
 		path: config.StatePath, logger: config.Logger, members: slices.Clone(config.Members),
 		send: make(chan struct{}, 1), failureWake: make(chan struct{}, 1),
 		streams: map[chan struct{}]struct{}{},
