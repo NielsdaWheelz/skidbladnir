@@ -56,6 +56,7 @@ func success(value any) Result {
 type Client struct {
 	claudeHistory  claudeHistory
 	peers          []peer
+	firstByMachine map[string]int
 	defaultMachine Machine
 	editor         string
 	hub, self      fleet.Target
@@ -390,12 +391,13 @@ func (client *Client) peerByLabel(label string) (peer, bool) {
 	return peer{}, false
 }
 func (client *Client) peerByMachine(machine string) (peer, bool) {
-	for _, p := range client.peerSnapshot() {
-		if p.Machine == machine {
-			return p, true
-		}
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	index, ok := client.firstByMachine[machine]
+	if !ok {
+		return peer{}, false
 	}
-	return peer{}, false
+	return client.peers[index], true
 }
 
 // {id} is a captured tmux, action or connection id.
