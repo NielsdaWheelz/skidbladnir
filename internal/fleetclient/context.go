@@ -18,7 +18,7 @@ func (session Session) Current(peer Peer) ExecutionContext {
 	}
 	result := ExecutionContext{Kind: "local", Machine: peer.Machine, Label: peer.Label, CWD: session.CWD}
 	if session.Agent != nil {
-		result.Agent = &ExecutionAgent{Provider: session.Agent.Provider, Profile: session.Agent.Profile, Label: session.Agent.Label}
+		result.Agent = &api.ContextAgent{Provider: session.Agent.Provider, Profile: session.Agent.Profile, Label: session.Agent.Label}
 	}
 	return result
 }
@@ -66,12 +66,12 @@ func (client *Client) EnrichContexts(parent context.Context, source Peer, peers 
 					continue
 				}
 				execution = ExecutionContext{Kind: "remote", Machine: target.Machine, Label: target.Label, CWD: remote.CWD}
-				if agent := remote.Agent; agent != nil {
-					label := agent.Label
-					if label == "" {
-						label = agent.Profile
+				if remote.Agent != nil {
+					agent := *remote.Agent
+					if agent.Label == "" {
+						agent.Label = agent.Profile
 					}
-					execution.Agent = &ExecutionAgent{Provider: agent.Provider, Profile: agent.Profile, Label: label}
+					execution.Agent = &agent
 				}
 				return
 			}
