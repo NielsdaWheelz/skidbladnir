@@ -97,7 +97,8 @@ internal fun DashboardScreen(
     var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
-    val tree = remember(machines) { SessionTree(machines) }
+    val notifications = controller.notificationView
+    val tree = remember(machines, notifications.rows) { SessionTree(machines, notifications) }
     val branch = entry.branch
     val items = tree.items(view, branch?.lifetime)
     val backFromChildren = {
@@ -131,8 +132,8 @@ internal fun DashboardScreen(
                     machineNotice(machine)?.let { MachineNoticeText(it, Modifier.padding(horizontal = 28.dp, vertical = 2.dp)) }
                 }
             }
-            if (controller.notificationHealth !in setOf(NotificationHealth.Ready, NotificationHealth.Disabled)) NoticePanel(
-                tone = NoticeTone.Degraded, body = notificationHealthMessage(controller.notificationHealth),
+            if (notifications.health !in setOf(NotificationHealth.Ready, NotificationHealth.Disabled)) NoticePanel(
+                tone = NoticeTone.Degraded, body = notificationHealthMessage(notifications.health),
                 actions = {
                     TextButton(onClick = { setupDialog = onNotificationSetup() }) { Text("set up notifications") }
                 },

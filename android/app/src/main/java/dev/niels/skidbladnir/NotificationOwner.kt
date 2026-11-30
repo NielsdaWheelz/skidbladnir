@@ -42,16 +42,16 @@ internal fun notificationHealthMessage(health: NotificationHealth): String = whe
     NotificationHealth.PermissionBlocked -> "notifications are blocked in system settings."
     NotificationHealth.DeliveryUnavailable -> "notification delivery unavailable."
 }
-internal data class NotificationPresentation(val pendingReady: Boolean = false, val unavailable: Boolean = false)
 
 /** The last hub state this process read (null: the read failed) and the health line. */
 internal data class NotificationView(val state: HubNotifications?, val health: NotificationHealth) {
-    val rows: Map<NotificationKey, NotificationRow> = state?.machines.orEmpty().flatMap { it.sessions }
-        .mapNotNull { row -> notificationReference(row.ref)?.let { it to row } }.toMap()
+    val rows = state?.let { hub ->
+        hub.machines.flatMap { it.sessions }.mapNotNull { row -> notificationReference(row.ref)?.let { it to row } }.toMap()
+    }
 
     /** Matches the hub's pending ready to the current pane and local foreground. */
     fun hasPendingReady(key: NotificationKey, session: TmuxSession): Boolean {
-        val row = rows[key] ?: return false
+        val row = rows?.get(key) ?: return false
         return row.readyGeneration != 0L && session.connection == null &&
             row.foreground == session.agent?.let(::NotificationForeground)
     }
@@ -158,7 +158,7 @@ internal class NotificationOwner(private val context: Context) {
     /** The capture at entry: this pane's row from a fresh read, concurrent with dialing. */
     fun beginVisit(key: NotificationKey): Deferred<NotificationRow?> = scope.async {
         refreshAndPresent()
-        current.value.rows[key]
+        current.value.rows?.get(key)
     }
 
     /** The visit's first output acknowledges what the capture saw: its action episode and pending ready. */
