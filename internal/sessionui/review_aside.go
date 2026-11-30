@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -199,10 +198,13 @@ func (asideExchange) changedNotice() string { return "aside changed, choose agai
 
 type questionSend struct {
 	asideExchange
-	mark                        api.ReviewMarkRef
-	revision                    int
-	mode, question, root, setup string
-	target                      api.ReviewTarget
+	mark                 api.ReviewMarkRef
+	revision             int
+	mode, question, root string
+	target               api.ReviewTarget
+	setup                api.ReviewAsideSetup
+	origin               api.ReviewTarget
+	hasOrigin            bool
 }
 
 func (m *reader) asideActions() []readerAction {
@@ -283,12 +285,16 @@ func (m *reader) asideActions() []readerAction {
 			label = "queue follow-up"
 		}
 		req := m.questionRequest(mode)
-		offer := questionSend{asideExchange: exchange, mark: editor.mark, revision: m.local.Questions[editor.key].Revision,
+		offer := questionSend{asideExchange: exchange, revision: m.local.Questions[editor.key].Revision,
 			mode: mode, question: req.Question, root: req.ObservedRoot, target: a.controls.Target}
+		if m.mark != nil {
+			offer.mark = markRef(*m.mark)
+		}
 		if req.Setup != nil {
-			// Encode only the bounded launch settings, including any origin by value.
-			setup, _ := json.Marshal(req.Setup)
-			offer.setup = string(setup)
+			offer.setup = *req.Setup
+			if req.Setup.Origin != nil {
+				offer.origin, offer.hasOrigin, offer.setup.Origin = *req.Setup.Origin, true, nil
+			}
 		}
 		add(label, func() tea.Cmd { return m.ask(req) }).operand = offer
 	}
