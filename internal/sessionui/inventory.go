@@ -80,16 +80,18 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 				usage = m.refreshUsage(false)
 			}
 			previous := m.peers[index]
-			for i, session := range received.Sessions {
+			for i := range received.Sessions {
+				session := &received.Sessions[i]
 				if session.Connection == nil {
 					continue
 				}
 				owner.contextRead.trailing = true
-				previousIndex := slices.IndexFunc(previous.Sessions, func(old fleetclient.Session) bool {
-					return old.Ref == session.Ref && old.Connection != nil && old.Connection.ID == session.Connection.ID
-				})
-				if previousIndex >= 0 {
-					received.Sessions[i].Execution = previous.Sessions[previousIndex].Execution
+				for j := range previous.Sessions {
+					old := &previous.Sessions[j]
+					if old.Ref == session.Ref && old.Connection != nil && old.Connection.ID == session.Connection.ID {
+						session.Execution = old.Execution
+						break
+					}
 				}
 			}
 			m.checkoutAfterInventory(previous, received)
