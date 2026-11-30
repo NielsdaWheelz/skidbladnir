@@ -164,18 +164,24 @@ type Local struct {
 }
 type Target struct{ Origin, Machine, Bearer string }
 
-// Target is the one routing rule: self -> LocalOrigin + local bearer; any other
-// machine -> its origin (possibly "") + this host's fleet bearer.
+// Target resolves the first matching roster entry. An unknown remote has no origin.
 func (l Local) Target(handle string) Target {
-	if handle == l.Machine {
-		return Target{LocalOrigin, handle, l.LocalBearer}
-	}
-	for _, m := range l.Machines {
-		if m.Machine == handle {
-			return Target{m.Origin, handle, l.Bearer}
+	if handle != l.Machine {
+		for _, m := range l.Machines {
+			if m.Machine == handle {
+				return l.Route(m)
+			}
 		}
 	}
-	return Target{"", handle, l.Bearer}
+	return l.Route(Machine{Machine: handle})
+}
+
+// Route selects local loopback and its bearer for self, or this remote's origin and fleet bearer.
+func (l Local) Route(m Machine) Target {
+	if m.Machine == l.Machine {
+		return Target{LocalOrigin, m.Machine, l.LocalBearer}
+	}
+	return Target{m.Origin, m.Machine, l.Bearer}
 }
 
 // ReadLocal decodes fleet.json tolerantly. serve is its only writer.
