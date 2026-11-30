@@ -181,21 +181,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return ObservedSession{Label: target.Label, Machine: target.Machine, ObservedAt: value.ObservedAt.Format(time.RFC3339Nano), Session: row}, true
-	case "profile_usage", "claude_usage":
-		var value api.ProfileUsageReport
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.Profiles == nil || value.ClaudeAccounts == nil {
-			return nil, false
-		}
-		for i := range value.Profiles {
-			profile := &value.Profiles[i]
-			signedOut := profile.Provider == "Claude" && profile.ReadState == "no_login"
-			if !knownProfileProvider(profile.Provider) || profile.ReadState != "ok" && profile.ReadState != "unavailable" && !signedOut {
-				return nil, false
-			}
-			// Only a detail read can supply hydrated account identity.
-			profile.AccountLabel, profile.WorkspaceLabel, profile.Plan = "", "", ""
-		}
-		return ProfileUsagePeer{Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, ClaudeAccounts: value.ClaudeAccounts}, true
 	case "usage_detail":
 		var value api.UsageDetail
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.ObservedAt.IsZero() {
