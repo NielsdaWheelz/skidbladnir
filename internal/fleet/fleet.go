@@ -59,7 +59,7 @@ type Invitation struct {
 type ApplyStatus struct {
 	DesiredConfigRevision uint64 `json:"desiredConfigRevision"`
 	AppliedConfigRevision uint64 `json:"appliedConfigRevision"`
-	Status                string `json:"status"` // applied | invalid_host | pending_offline
+	Status                string `json:"status"` // applied | invalid_host | pending_offline; status displays unknown when no report is available
 	Reason                string `json:"reason,omitempty"`
 }
 type SelfReport struct {

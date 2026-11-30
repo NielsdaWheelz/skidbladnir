@@ -247,8 +247,12 @@ func (s *Service) authenticate(r *http.Request) (Member, error) {
 	return Member{}, &Error{Code: "Unauthenticated", Message: "authentication required", Status: 401}
 }
 
-// status presents membership and each computer's last report; the hub alone holds
-// reports, so a member shows the other computers as pending_offline.
+// selfReport describes the running service. The caller holds mu.
+func (s *Service) selfReport() SelfReport {
+	return SelfReport{Origin: s.origin, Version: s.options.Version, ApplyStatus: s.doc.Applied.ApplyStatus}
+}
+
+// status uses this installation's observation or the hub's last report for the enrolled device.
 func (s *Service) status() Status {
 	current := s.doc.Fleet.State
 	result := Status{Version: s.options.Version, FleetID: current.FleetID, Hub: current.Hub, StateRevision: current.StateRevision, ConfigRevision: current.ConfigRevision, Members: []Member{}, Applications: []Application{}}
@@ -263,14 +267,13 @@ func (s *Service) status() Status {
 				name = entry.Name
 			}
 		}
-		report := SelfReport{ApplyStatus: ApplyStatus{DesiredConfigRevision: current.ConfigRevision, Status: "pending_offline"}}
-		if s.doc.Authority != nil {
+		report := SelfReport{ApplyStatus: ApplyStatus{DesiredConfigRevision: current.ConfigRevision, Status: "unknown"}}
+		if m.DeviceID == s.doc.Fleet.DeviceID && m.Machine == s.doc.Machine {
+			report = s.selfReport()
+		} else if s.doc.Authority != nil {
 			if stored, ok := s.doc.Authority.Reports[m.DeviceID]; ok {
 				report = stored
 			}
-		}
-		if m.Machine == s.machine.String() {
-			report.ApplyStatus = s.doc.Applied.ApplyStatus
 		}
 		result.Applications = append(result.Applications, Application{m.DeviceID, name, report})
 	}
