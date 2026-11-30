@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -107,27 +108,22 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if err != nil {
 		return fmt.Errorf("listen on gateway loopback: %w", err)
 	}
-	workers := make(chan error, 5)
-	go func() { monitor.Run(ctx); workers <- nil }()
-	go func() { control.Run(ctx); workers <- nil }()
-	go func() { client.RunClaudeUsage(ctx); workers <- nil }()
-	go func() {
-		if observer != nil {
-			observer.Run(ctx)
-		}
-		workers <- nil
-	}()
+	var workers sync.WaitGroup
+	workers.Go(func() { monitor.Run(ctx) })
+	workers.Go(func() { control.Run(ctx) })
+	workers.Go(func() { client.RunClaudeUsage(ctx) })
+	if observer != nil {
+		workers.Go(func() { observer.Run(ctx) })
+	}
 	// Every committed fleet change reaches the process here, as one snapshot.
-	go func() {
+	workers.Go(func() {
 		previous := local
 		for {
 			select {
 			case <-ctx.Done():
-				workers <- nil
 				return
 			case <-control.Done():
 				cancel()
-				workers <- nil
 				return
 			case <-changed:
 			}
@@ -139,13 +135,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 				}
 			}
 			profiles := agentruntime.ResolveProfiles(next.Settings, home)
-			err := manager.ApplySettings(ctx, profiles, next.Settings.Shell)
-			if err != nil {
-				if ctx.Err() != nil {
-					err = nil // shutdown interrupted the apply; nothing failed
-				}
-				cancel()
-				workers <- err
+			if !manager.ApplySettings(ctx, profiles, next.Settings.Shell) {
 				return
 			}
 			client.Adopt(next)
@@ -155,12 +145,10 @@ func serveStandalone(stdout io.Writer) (result error) {
 			}
 			previous = next
 		}
-	}()
+	})
 	result = gateway.Serve(ctx, listener, gatewayHandler)
 	cancel()
-	for range 5 {
-		result = errors.Join(result, <-workers)
-	}
+	workers.Wait()
 	return errors.Join(result, control.Err())
 }
 
