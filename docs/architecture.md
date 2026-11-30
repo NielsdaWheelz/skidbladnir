@@ -121,7 +121,7 @@ navigation copy (`Dwarves`, `Create dwarf`, `New dwarf`, `Back to Dwarves`);
 **agent** means the foreground provider program. Lifecycle, recovery, error and
 destructive copy is literal and names the tmux session and machine. Hlíðskjálf is
 the grid's motif, the forge the creation sheet, and the Dvergatal the append-only
-catalogue of named dwarves (`internal/catalog/characters.json`, at least 100
+catalogue of named dwarves (`internal/catalog/characters.csv`, at least 100
 entries; [curation](design-language.md#18-dvergatal-curation)). Every session
 carries one catalogue key; the key seeds its seal and never its tmux name.
 
