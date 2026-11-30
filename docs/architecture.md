@@ -3376,7 +3376,11 @@ zoom (column reflow, and it competes with selection).
 
 ### Page and files
 
-- `filesDir/datastore/terminal-text-size`, replaced through `AtomicFile`:
+- `filesDir/datastore/terminal-text-size` uses the same private file replacement as
+  the fleet credential, push registration and review notebook. writes sync the staged
+  contents, atomically rename them and sync the directory before reporting success.
+  after a lost directory-sync confirmation, a fresh read confirms the selected file
+  before returning it. a failed write keeps the prior size on screen. the file holds
   exactly two ASCII digits, 12..24. Absent means 16; anything else is a read
   failure. The size loads before the page exists.
 - `assets/terminal/` (`index.html`, `terminal.css`, `terminal.js`, `vendor/`)

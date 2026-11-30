@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
-import android.util.AtomicFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -17,10 +16,10 @@ internal data class PushAttempt(val target: PushTarget, val generationFloor: Lon
 
 /** One atomic push-only record preserves the generation floor across disable, options and pairing changes. */
 internal class PushStore(context: Context) {
-    private val file = AtomicFile(java.io.File(context.filesDir, "push-v3.json"))
+    private val file = PrivateFile(java.io.File(context.filesDir, "push-v3.json"))
     private fun state(): PushState =
-        if (!file.baseFile.exists()) PushState() else productJson.decodeFromString(file.readFully().decodeToString())
-    private fun write(value: PushState) = file.writeAtomically(productJson.encodeToString(value).encodeToByteArray())
+        file.read()?.let { productJson.decodeFromString<PushState>(it.decodeToString()) } ?: PushState()
+    private fun write(value: PushState) = file.write(productJson.encodeToString(value).encodeToByteArray())
     fun read(): PushRegistration? = synchronized(lock) { state().registration }
     fun reconcile(target: PushTarget?) = synchronized(lock) {
         val old = state()
