@@ -711,7 +711,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func render(command command, result fleetclient.Result, stdout, stderr io.Writer) int {
 	operation := command.request.Operation
 	encoded, err := result.Encode(operation)
-	if err != nil && operation != "list" { // a result over 64 KiB: report that in either mode
+	if err != nil {
 		dispatch := "not_sent"
 		switch operation {
 		case "send", "text", "keys", "stop", "close", "shell", "group":
@@ -721,7 +721,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		encoded, err = result.Encode(operation)
 	}
 	if command.json {
-		// An enriched list over 1 MiB prints nothing: docs/issues/list-json-output-limit.md.
 		if err != nil {
 			return 1
 		}
