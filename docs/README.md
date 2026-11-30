@@ -10,9 +10,9 @@ for configuration, [§3](architecture.md#3-topology-and-trust) for trust.
 
 - [Install](install.md): installing skid on macOS and Linux, joining computers into
   one fleet, configuring the fleet, updating, uninstalling and troubleshooting.
-- [Phone](phone.md): checking the Android app's signer, installing it by sideloading
-  or through Obtainium, pairing it, updating it and setting up optional push
-  notifications.
+- [Phone](architecture.md#fleet-operations): installing and pairing the Android
+  app. The [archived phone guide][phone archive] covers checking the signer,
+  sideloading, Obtainium, updates and optional push notifications.
 - `skid --help`: every command, the session browser's keys, and the automation
   guide's targets, output and exit codes; `skid help COMMAND` explains one command.
 - [Configuration](architecture.md#5-configuration): `config.yaml` on the hub, its
@@ -28,21 +28,25 @@ for configuration, [§3](architecture.md#3-topology-and-trust) for trust.
   shaped the system, each with its constraint and the cost accepted.
 - [Design language](design-language.md): Niðavellir, the visual identity: color,
   shape, ornament, type, motion, and a primary source for every motif.
-- [Rules](rules.md): how code is written and proven: trust boundaries, errors,
-  identities, retries, concurrency, timing, code shape and testing.
-- [Terminal observation](terminal-observation.md): what a terminal's status means
-  and how it is inferred from the screen, with the
-  [Codex](terminal-observation-codex.md) and
-  [Claude Code](terminal-observation-claude.md) screen grammars.
-- [Workspace recovery](session-recovery.md): how a computer rebuilds lost tmux
-  sessions from a private checkpoint and requests native conversation resumes.
-- [tmux exec budget](tmux-exec-budget.md): the bound on tmux commands per inventory,
-  and the service's scheduling priority on macOS.
-- [Publishing the site](../deployment/site/README.md): how `site/` reaches
+- [Terminal observation](architecture.md#terminal-observation): what a terminal's
+  status means and how it is inferred from the screen. The detailed
+  [Codex grammar][codex grammar archive] and
+  [Claude Code grammar][claude grammar archive] are archived.
+- [Workspace recovery](architecture.md#8-workspace-recovery): how a computer
+  rebuilds lost tmux sessions from a private checkpoint and requests native
+  conversation resumes.
+- [Archived tmux exec budget][tmux budget archive]: the bound on tmux commands
+  per inventory and the service's scheduling priority on macOS.
+- [Archived site publishing guide][site publishing archive]: how `site/` reaches
   skid.nielseriknandal.com from dev-server, and how to roll it back.
-- [Roadmap](roadmap.md): what is next and what is deferred.
 - [Issues](issues): open problems, one per file, each with its evidence and what
   proves it resolved.
 
-Vulnerabilities go to the [security policy](../SECURITY.md); issues and the
-pull request policy are in [contributing](../CONTRIBUTING.md).
+Report vulnerabilities through the repository's [private reporting form](https://github.com/NielsdaWheelz/skidbladnir/security/advisories/new).
+Use [GitHub issues](https://github.com/NielsdaWheelz/skidbladnir/issues) for other reports.
+
+[phone archive]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/phone.md
+[codex grammar archive]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md
+[claude grammar archive]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-claude.md
+[tmux budget archive]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/tmux-exec-budget.md
+[site publishing archive]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/deployment/site/README.md

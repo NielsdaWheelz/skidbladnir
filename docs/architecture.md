@@ -34,13 +34,13 @@ semantics, topology and trust. Most mechanisms below follow from five constraint
 5. One owner, one trust domain: the tailnet plus one bearer per device
    ([trust](#trust-invariants)).
 
-Specs keep what the code cannot show: [terminal observation](terminal-observation.md)
-with its [Codex](terminal-observation-codex.md) and
-[Claude](terminal-observation-claude.md) grammars, [workspace recovery](session-recovery.md),
-the [tmux exec budget](tmux-exec-budget.md),
-[agent delegation](agent-delegation.md), and the [design language](design-language.md). [Rules](rules.md) bind implementation, the
-[codebase map](codebase-map.md) locates code, [issues](issues) hold open problems
-one per file, and the [roadmap](roadmap.md) holds what is next.
+This document covers [terminal observation](#terminal-observation) and
+[workspace recovery](#8-workspace-recovery). The archived [Codex grammar](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md),
+[Claude grammar](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-claude.md) and [tmux exec budget](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/tmux-exec-budget.md)
+record the screen examples and measurements. [Agent delegation](agent-delegation.md)
+and the [design language](design-language.md) have their own specs.
+The [codebase map](codebase-map.md) locates code and [issues](issues) hold open problems, one per file.
+The former [implementation rules](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/rules.md) and [roadmap](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/roadmap.md) are archived.
 
 ## 1. Scope
 
@@ -168,7 +168,7 @@ carries one catalogue key; the key seeds its seal and never its tmux name.
   each agent's terminal status. A sample, not an atomic snapshot.
 - **Terminal status**: independent activity, interaction and notice facts with a
   source and a closed reason, inferred from the current screen
-  ([observation §2](terminal-observation.md#2-capability-and-wire-contract)).
+  ([terminal status](../internal/api/status.go)).
 - **Dwarf**: a session's catalogue key in `@skid_character`
   ([dwarves](#dwarves)). **Group**: an optional label in `@skid_space_b64`
   ([groups](#groups)). **View**: one of needs input, all, a named group or
@@ -264,7 +264,7 @@ machines hub first, then in join order. Phones get the public view: machines and
 | State `fleet.json` | Fleet, serve only | The hub's is the fleet; a member's is a replaceable copy |
 | State `authority.lock` | Fleet | flock for serve's lifetime |
 | State `notification-observer-v2.json` | Hub notifier | Attention, acknowledgements, receivers |
-| State `workspace.json`, `workspace.lock` | Sessions | [Workspace recovery](session-recovery.md) |
+| State `workspace.json`, `workspace.lock` | Sessions | [Workspace recovery](#8-workspace-recovery) |
 | State `session-branches-<machine>.json` | Sessions | relationship overrides, edit receipts, admissions, close fences and recovery mappings |
 | State `serve.log`, `serve.log.1` | Logging | Mac only |
 | State `install.lock` | Installer | |
@@ -497,8 +497,8 @@ homes do not isolate privacy state. accounting separation alone saves no energy.
 
 Observed on Linux tmux 3.4 and Darwin tmux 3.7b through 3.8; the behaviour binds,
 the versions do not. Hosts run their package channel's latest stable tmux; a new
-version counts as qualified only after observation's
-[requalification](terminal-observation.md#7-requalification).
+version counts as qualified only after requalification. See the
+[archived observation procedure](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation.md#7-requalification).
 
 - Concurrent tmux clients of one session share its current window and active pane;
   navigation in either is visible to the other. skid targets a session and never
@@ -580,7 +580,7 @@ partial answer.
    reading local options per session. Fields are `#{q:}`-quoted with an unescaped
    `|` terminator and decoded before record boundaries; duplicate IDs and bad
    required fields are rejected; a transcript is bounded at 8 MiB, and overflow
-   fails rather than truncates ([exec budget a1](tmux-exec-budget.md#a1-inventory-in-one-exec)).
+   fails rather than truncates ([inventory parser](../internal/tmux/inventory.go)).
 2. admission: inspect and prove native management for each new server lifetime,
    including an empty server, before stamping its epoch and reading it again. the
    remembered lifetime is a hint; the brackets are the proof. a managed empty server
@@ -593,7 +593,7 @@ partial answer.
    profile, connection); then enrichment under one shared 2 s deadline: screenless
    statuses and reused detections, one capture batch for every remaining agent
    pane, and per-pane observation for each refused block
-   ([exec budget a2, a3](tmux-exec-budget.md#a2-all-captures-in-one-exec)). A batch
+   ([capture batching and reuse](../internal/agentcontrol/enrich.go)). A batch
    without a bracketed transcript falls back per pane and re-proves the lifetime
    once.
 5. Envelope `{machine:{handle, platform}, observedAt, recovery, profiles,
@@ -605,7 +605,7 @@ character{key,displayName}, attachedClients, terminalStatus, status` plus option
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
 connection{transport,id?}, objective, group, cwd, activeCommand, terminalUsage,
 terminalFooter`. `status` is the host-rendered presentation
-([observation §6](terminal-observation.md#6-content-attention-and-filtering)). A
+([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane, so one session is one card;
 addressing other panes would need its own pane-level discovery. A connection row
 has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profile
@@ -764,7 +764,7 @@ duplicate key.
    whitespace; interior spaces kept. `group.Parse` is the only grammar, and
    metadata and responses carry only canonical text. A write is a draft: the
    gateway canonicalizes it to NFC, then parses (`group.ParseDraft`), so clients
-   send drafts as typed ([draft rule](rules.md#copy-and-drafts)).
+   send drafts as typed ([group parser](../internal/group/group.go)).
    Order: ASCII-case-folded bytes, then exact bytes; unassigned last. Invisible
    code points are admitted ([issue](issues/group-label-invisible-characters.md)).
 3. NFC is plain UAX #15: x/text's whole-string normalizer inserts CGJ after 30
@@ -912,8 +912,9 @@ events: `Session.Created`, `Session.Killed`, `Terminal.ObservationFailed`,
 
 ### Terminal observation
 
-[Observation](terminal-observation.md) owns the status meaning, screen regions,
-grammars, send admission and wait states. Around it:
+The [status model](../internal/api/status.go) defines the status meaning.
+The [observer](../internal/agentcontrol) classifies screen regions and gates sends.
+The [wait predicates](../internal/fleetclient/wait.go) match the resulting status.
 
 1. Recognition: an executable whose base name is `codex` or `claude`, or a direct
    child of the canonical `~/.local/share/claude/versions` (resolved per call;
@@ -937,7 +938,7 @@ grammars, send admission and wait states. Around it:
 4. The classifier is pure; a classifier defect panics, confined to its request,
    and is never reported as unavailable.
 5. `api.PresentStatus` is the one presentation
-   ([observation §6](terminal-observation.md#6-content-attention-and-filtering)):
+   ([status presentation](../internal/api/status.go)):
    the gateway sends it as each row's `status` and Go clients call it.
 6. a successful local sample can supply `terminalFooter` (1–1,024 bytes, no
    `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a codex sample can also
@@ -946,9 +947,10 @@ grammars, send admission and wait states. Around it:
    each sample replaces these displayed facts. a failed or changed capture
    withdraws them. display extraction is independent of status, composer,
    rules and clipping. claude account usage travels on the profile-usage route.
-   the grammars specify the admitted text
-   ([Codex §8](terminal-observation-codex.md#8-displayed-statusline-items),
-   [Claude §7](terminal-observation-claude.md#7-displayed-statusline-suffix)).
+   the [statusline parser](../internal/agentcontrol/statusline.go) specifies the
+   admitted text. examples appear in the archived grammars
+   ([Codex §8](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md#8-displayed-statusline-items),
+   [Claude §7](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-claude.md#7-displayed-statusline-suffix)).
    `terminal/inspect` carries status only.
 7. Every unavailable observation logs `Terminal.ObservationFailed` with its reason
    and duration.
@@ -966,7 +968,7 @@ uncertainty never disables stop or close.
 | inspect | `explain?` | `{terminalStatus, diagnostics?:{rules}}` | Fresh resolve, one sample, 2 s; `rules` present iff explain, possibly empty; a failure after admission is `200` unavailable |
 | read | `maxBytes?` 1–32,768, default 16,384 | `{text, source:"terminal", scope:"terminal_history"\|"visible", truncated}` | The visible screen under an alternate screen, else the retained tail; a foreground change across the read is `TerminalUnavailable`; the newest text fitting one response |
 | address | `foreground?` | `{sender,digest}` | Resolve a named pane and its recognized foreground; a launch stamp must match the current process |
-| send | `text`, `initialProfile?` | `{method:"terminal", outcome:"written"\|"unknown"}` | Paste and Enter only if the sample admits it ([observation §5](terminal-observation.md#5-controls-and-diagnostic-api)); `initialProfile` also needs that observed profile, idle and no notice, else `initial_not_ready` |
+| send | `text`, `initialProfile?` | `{method:"terminal", outcome:"written"\|"unknown"}` | Paste and Enter only if the sample admits it ([send admission](../internal/agentcontrol/terminal.go)); `initialProfile` also needs that observed profile, idle and no notice, else `initial_not_ready` |
 | text | `text` | Write receipt | Deliberate paste and Enter |
 | keys | 1–16 of `enter escape ctrl-c up down left right tab backspace page-up page-down` | Write receipt | Deliberate keys |
 | stop | None | Write receipt | One key, never repeated or escalated: escape to local Codex, ctrl-c otherwise |
@@ -996,9 +998,8 @@ the guarantee is the exactness of the target, not semantic safety.
    before deletion and `unknown` means possibly deleted. Closure proves nothing about
    shared-window, background or remote work.
 4. wait is a client loop over inspect: capture the target once, sample at once and
-   every 5 s, 60 s by default, at most 1 h, matching the states
-   [observation §5](terminal-observation.md#5-controls-and-diagnostic-api)
-   defines. An unavailable sample fails the wait; `TerminalTargetChanged`,
+   every 5 s, 60 s by default, at most 1 h, checking the
+   [wait predicates](../internal/fleetclient/wait.go). An unavailable sample fails the wait; `TerminalTargetChanged`,
    `SessionNotFound` or `SessionIdentityMismatch` end it `target_changed`. Provider
    exit or restart in the same pane is the same target.
 
@@ -1100,8 +1101,8 @@ returns to the passage and leaves the child available in the terminal list.
 
 ## 8. Workspace recovery
 
-[The spec](session-recovery.md) owns the recipe, the restore algorithm and the
-failure vocabulary. The contract:
+The [recovery implementation](../internal/sessions/recovery.go) owns the recipe,
+the restore algorithm and the failure vocabulary. The contract:
 
 1. The recipe is never inventory, status or authority; tmux stays the store. A
    gateway or client restart while the server survives only re-lists it.
@@ -1368,8 +1369,8 @@ own; `/v1/notifications/*` go to the hub's notifier.
    duplicate or unknown members, invalid UTF-8 and trailing data are 400, oversize
    413. an object request rejects a `null` body before dispatch. nullable fields
    may hold `null`, including an explicit null parent. responses are same-release data decoded
-   tolerantly ([rules](rules.md#trust-boundaries)): an undecodable response is a
-   lost one, so an observation shows that machine unavailable and a possibly
+   tolerantly. An undecodable response is a lost one, so an observation
+   shows that machine unavailable and a possibly
    dispatched mutation is `unknown`.
 2. Each JSON document is declared once in Go: `internal/api` holds the inventory,
    session, terminal-operation, profile-usage and error documents and the vocabulary
@@ -2242,8 +2243,8 @@ computer, with the fixed provider url also visible in the terminal.
   with the browser's `PATH`, so a shell alias or function is not found. It opens
   the checkout's top folder, so a session deep in a monorepo opens the
   whole repository. While a launcher runs the button is dead, and quitting
-  abandons the wait on it, against the letter of
-  [no detached goroutines](rules.md#concurrency-and-lifetimes). the checkout host reads the selected diff with its bounded git runner.
+  abandons the wait, contrary to the
+  [archived concurrency rule](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/rules.md#concurrency-and-lifetimes) against detached goroutines. the checkout host reads the selected diff with its bounded git runner.
 - tmux alone decides a repeat press on the right sidebar, at a fixed 300 ms: two
   clicks that far apart are two clicks, a click on a second control sooner is
   dropped, and the fourth press of a fast burst acts again. Two clicks inside
@@ -3042,7 +3043,7 @@ dashboard at the top of the same view with that machine's notice.
   [interaction redesign](issues/phone-interaction-redesign.md),
   [visual redesign](issues/visual-redesign.md),
   [invisible label characters](issues/group-label-invisible-characters.md) and
-  the phone lines of [unrun acceptance](issues/unrun-acceptance.md).
+  the phone checks in the [archived acceptance record](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/issues/unrun-acceptance.md).
 
 ## 14. Phone terminal
 
@@ -3070,7 +3071,7 @@ replayed; terminal content stays transient.
   page and held natively apart from connection status.
 - **Text size**: one phone-wide nominal size, 12..24 sp in steps of 1,
   default 16. The bounds are product choices, not optima, and the default
-  awaits the owner's readability check ([unrun acceptance](issues/unrun-acceptance.md)).
+  awaits the owner's readability check ([archived sizing acceptance](https://github.com/NielsdaWheelz/skidbladnir/blob/ba60841d3eeefde94eda0aea623f81f4133e88e2/docs/terminal-readable-sizing.md#red--green--refactor-and-acceptance)).
 
 ### Phone terminal owners
 
@@ -3153,7 +3154,7 @@ and `Skidbladnir-Session-Identity: <identityToken>`.
   then `Presence{attachedClients}` and binary output of at most 64 KiB, and at
   most one final `Error{error{code,message}}`.
 - The phone decodes each text frame once, tolerantly
-  ([rules](rules.md#trust-boundaries)), and reads only `kind`, `attachedClients`
+  ([wire invariants](#gateway-wire-invariants)), and reads only `kind`, `attachedClients`
   and an error's `code` and `message`. `Hello` and `Presence` both report the count.
   A gateway error frame or refused upgrade with a gateway error envelope keeps
   its code and message. Authentication and identity failures enter machine
@@ -3592,7 +3593,7 @@ fresh installation remains `bash install`, then `skid`.
 8. Hosted CI runs `scripts/check verify` on each pull request and main push,
    scoped by changed paths (`.github/workflows/verify.yml`); docs, `AGENTS.md`
    and `release-pin.json` build nothing. Release integrity and engineering
-   checks are not behavioral acceptance ([testing](rules.md#testing)).
+   checks are not behavioral acceptance ([archived testing criteria](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/rules.md#testing)).
 
 ### Lockstep cutovers
 
@@ -3698,19 +3699,18 @@ Mac serve stderr is discarded ([issue](issues/macos-serve-stderr-discarded.md)).
 
 ## 16. Cross-cutting invariants
 
-Beside the five constraints at the top, these hold across every section; each
-link names the rule that owns it.
+Beside the five constraints at the top, these hold across every section.
 
 1. Identities are distinct and never substitute for each other: machine handle,
    device ID, server lifetime, session lifetime, pane ID, foreground start
    identity. Names, labels, dwarves, groups and positions describe; they never
-   select or authorize ([rules](rules.md#identities-and-exact-targets)).
+   select or authorize ([identities](#2-concepts)).
 2. Validate once, at ingress: human YAML and arguments, OS, tmux and provider
    output, gateway requests. Same-release peers decode tolerantly, and an
-   undecodable answer is a lost answer ([rules](rules.md#trust-boundaries)).
+   undecodable answer is a lost answer ([wire invariants](#gateway-wire-invariants)).
 3. Producers render copy. The host renders status, recovery notices and errors;
-   clients add only what they alone know ([rules](rules.md#copy-and-drafts)).
+   clients add only what they alone know ([wire invariants](#gateway-wire-invariants)).
 4. Operational ages run on local monotonic time from receipt, and transmitted
-   instants are UTC ([rules](rules.md#timing-and-polling)). Claude quota facts
+   instants are UTC. Claude quota facts
    order by their original fetch instants. Clock skew can misorder close
    measurements ([quota](#account-quota-and-usage)).

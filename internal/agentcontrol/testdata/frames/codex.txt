@@ -1,6 +1,6 @@
 ; codex authored frames (dummy content, no real screens), codex-cli 0.159.2 shapes. `paint.py codex.txt <id>` paints one;
-; `capture.py` regenerates observations.jsonl from both corpora; frames_test.go replays it. grammar:
-; docs/terminal-observation-codex.md. frames ending -default-footer or n12/n60 have no run-state word (idle from the screen).
+; `capture.py` regenerates observations.jsonl from both corpora; frames_test.go replays it.
+; archived grammar: `git show d1733a890:docs/terminal-observation-codex.md`. frames ending -default-footer or n12/n60 have no run-state word (idle from the screen).
 ; header: #frame <id> <W>x<H> alt=<0|1> [obs=bottom.first=<row>,clipped] expect=<activity>/<interaction>/<notice>/<composer>
 ;         reason=<reason> rules=<id>,...|none (the classifier's decision order).
 ;         optional final footer=<JSON string|null> asserts the recognized model/effort phrase or its absence; omission leaves it unchecked.

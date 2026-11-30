@@ -38,8 +38,8 @@ var (
 	codexResumeRule = regexp.MustCompile(`^─+ (\d+ ?/ ?\d+…? · )?\d+% ─$`)
 )
 
-// detectCodex reads the codex 0.159.2 screen grammar of
-// docs/terminal-observation-codex.md, sections 2-4. E (end) is the last
+// detectCodex follows sections 2–4 of the archived codex 0.159.2 screen grammar
+// (git show d1733a890:docs/terminal-observation-codex.md). E (end) is the last
 // non-blank row; every surface is anchored on it and tried in the grammar's
 // order, and the first that matches decides. Rows are pane rows, so a read
 // above the bottom region continues into the top region by index. A row that

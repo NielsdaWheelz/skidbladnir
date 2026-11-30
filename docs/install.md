@@ -5,7 +5,7 @@
 > [troubleshooting](#troubleshooting) does not list, please open an issue.
 
 This page installs skid on macOS and Linux computers and joins them into one
-fleet. The Android app has its own page: [phone](phone.md).
+fleet. For the Android app, see the [archived phone setup guide][phone setup].
 
 ## Requirements
 
@@ -15,7 +15,7 @@ fleet. The Android app has its own page: [phone](phone.md).
 | Linux | amd64 with systemd user services, running Ubuntu 24.04 or later or an Arch-family distribution (`ID=arch`, or `arch` in `ID_LIKE` in `/etc/os-release`). Ubuntu derivatives and Debian are refused |
 | Every computer | curl; bash or zsh as your login shell, or a `shell:` set in [configuration](#configuration) |
 | Session browser (`skid`) | tmux 3.8 or later ([after installing](#after-installing)) |
-| Phone | Android 13 or later with Google Play services ([phone](phone.md)) |
+| Phone | Android 13 or later with Google Play services ([archived setup guide][phone setup]) |
 
 The installer installs tmux and Tailscale when they are missing: through Homebrew
 (`tmux` and the `tailscale-app` cask), through apt and Tailscale's own install
@@ -203,7 +203,7 @@ handler on port 8443, and records this computer's address, such as
 when the output is a terminal, then one `skid://connect/...` line. The invitation
 works once and expires in five minutes; run `skid connect` again for another.
 
-To pair your phone, scan the QR code: see [phone](phone.md#pair).
+To pair your phone, scan the QR code. See the [archived pairing steps][phone pairing].
 
 On macOS, `skid notifications setup` sets up desktop notifications.
 
@@ -235,7 +235,7 @@ Joining replaces the new computer's own fleet of one. Its tmux sessions and
 identity survive. Its `config.yaml` stays on disk but is unused while it is a
 member, so copy any profiles you want into the hub's. A phone paired to its
 former fleet loses access to it; to reach the new fleet, clear Skíðblaðnir's
-storage on the phone and pair it again ([phone](phone.md#pair)).
+storage on the phone and pair it again ([archived pairing steps][phone pairing]).
 
 Every device in a fleet can open a shell on every computer in it. To revoke one,
 run `skid remove DEVICE_ID` on a computer; `skid status` lists device IDs. The
@@ -273,7 +273,7 @@ Nothing updates itself. For each computer, then the phone:
 
 1. Run `skid update`, or `skid update --version vX.Y.Z`. Alternatively, download
    the new `install` and run `bash install` as above.
-2. Update the phone to the same release ([phone](phone.md#update)).
+2. Update the phone to the same release ([archived update steps][phone update]).
 
 `skid update` runs the installed release's installer, so changes to the
 installer itself take effect from the following update; running the new release's
@@ -402,3 +402,7 @@ Linux, `launchctl kickstart -k gui/$(id -u)/dev.niels.skidbladnir` on macOS.
 | `FleetConflict: machine name already enrolled; choose an explicit new name` | Another computer in the fleet has this name: join with `--name NAME`. If that entry is this computer from before its identity was deleted, remove the stale entry instead, as for `origin already enrolled` |
 | `FleetConflict: this computer is the hub` | This computer already leads that fleet; it cannot join it |
 | `FleetConflict: origin already enrolled` (join); `FleetConflict: origin already belongs to another computer` (connect) | The fleet holds a stale entry with this computer's Tailscale address, usually this computer from before its identity was deleted. On a computer in the fleet, find the old device ID with `skid status`, run `skid remove DEVICE_ID`, then join or connect again |
+
+[phone setup]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/phone.md
+[phone pairing]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/phone.md#pair
+[phone update]: https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/phone.md#update

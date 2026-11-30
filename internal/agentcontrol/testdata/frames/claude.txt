@@ -1,6 +1,6 @@
 claude authored frames (dummy content, no real screens), claude 2.1.286 shapes; F21d and F21e are 2.1.284's numbered
 theme picker. `paint.py claude.txt <id>` paints one; `capture.py` regenerates observations.jsonl; frames_test.go
-replays it. grammar: docs/terminal-observation-claude.md. frames marked _source follow the source; their placement
+replays it. archived grammar: `git show d1733a890:docs/terminal-observation-claude.md`. frames marked _source follow the source; their placement
 was not observed live.
 header: === <id> w=<W> h=<H> alt=<0|1> <renderer> [bclip=<row>] [tclip=<row>] expect=<activity>/<interaction>/<notice>
         <composer> reason=<reason> rules=<id>,...|none (decision order).
