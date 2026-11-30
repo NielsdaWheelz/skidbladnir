@@ -43,9 +43,9 @@ or explain an earlier activity-monitor peak.
 
 remaining mechanisms: the hub inventories every 5 s; clients add inventory
 requests; each attached web terminal polls presence every 2 s. recovery runs
-every 30 s and after mutations. its steady path now has five tmux execs (two
-server inspections, inventory, and two workspace captures); the budget now records
-both captures because the final one validates changes during provider discovery.
+every 30 s and after mutations. a steady checkpoint uses four tmux clients for one server
+inspection, one inventory and two workspace captures. the final capture validates
+changes during provider discovery.
 recovery also reads provider metadata within a shared 2 s discovery deadline;
 codex scans its index and matching session files, and claude can fall back from
 its pid registry to scanning project metadata. their individual cost is unmeasured.
