@@ -2,16 +2,19 @@ package sessions
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
@@ -144,12 +147,11 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	// agent-exec decodes it for the initialized shell (one binary produces and
 	// consumes it).
 	launch := ""
-	if input.WorkerSocket != "" {
-		socket := quoteLaunchArgument(input.WorkerSocket)
-		results := quoteLaunchArgument(input.WorkerResults)
-		// Evaluate the same profile command after shell startup so aliases,
-		// options, account setup and tool environment stay profile-owned.
-		command = "SKID_MANAGED_SOCKET=" + socket + " SKID_MANAGED_RESULTS=" + results + " " + command
+	if input.Worker != nil {
+		command, err = input.Worker.command(filepath.Dir(manager.recovery.path), command)
+		if err != nil {
+			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		}
 	}
 	if input.Kind == LaunchAgent {
 		launch = base64.RawURLEncoding.EncodeToString([]byte(command))
@@ -264,4 +266,37 @@ func generatedTmuxName(names map[string]struct{}, profile string) string {
 		}
 	}
 	panic("unreachable generated session namespace exhaustion")
+}
+
+// Run the configured command after shell initialization so aliases, account
+// selection and tool configuration remain the profile's responsibility.
+func (launch *WorkerLaunch) command(stateDir, profileCommand string) (string, error) {
+	key := launch.Key
+	if key == nil {
+		key = make([]byte, 16)
+		rand.Read(key)
+	}
+	socket := managedworker.SocketPath(stateDir, key)
+	if len(socket) > 103 {
+		return "", managedworker.ErrSocketUnavailable
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+		return "", errors.Join(managedworker.ErrSocketUnavailable, err)
+	}
+	results := managedworker.ResultDirectory(stateDir)
+	if err := os.MkdirAll(results, 0700); err != nil {
+		return "", err
+	}
+	assignments := []string{
+		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
+		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),
+	}
+	if f := launch.Fork; f != nil {
+		assignments = append(assignments,
+			"SKID_REVIEW_THREAD="+quoteLaunchArgument(f.Thread),
+			"SKID_REVIEW_CUTOFF="+quoteLaunchArgument(f.Cutoff),
+			"SKID_REVIEW_EVIDENCE="+quoteLaunchArgument(f.Evidence),
+			"SKID_REVIEW_SETTINGS="+quoteLaunchArgument(f.Settings))
+	}
+	return strings.Join(append(assignments, profileCommand), " "), nil
 }

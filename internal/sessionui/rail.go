@@ -101,6 +101,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.rail.err = err
 		return tea.Quit
 	}
+	read := state.Reviews != m.rail.state.Reviews
 	returned := state.Returns != m.rail.state.Returns
 	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {
@@ -128,6 +129,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.inform("")
 		m.endSearch()
 		m.selectVisit(current.ref)
+	}
+	if read && state.Live && current != nil && state.ReviewVisit == current.id {
+		return m.openReader(current.ref, nil)
 	}
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {

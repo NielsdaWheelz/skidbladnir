@@ -1,10 +1,7 @@
 package fleetclient
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -38,6 +35,7 @@ type Request struct {
 	PeerSource     PeerSource // automatic return destination
 	ReplyAddress   ReplyAddress
 	Kind           LaunchKind
+	Managed        bool
 	Profile        string
 	Model          *string
 	Effort         *string
@@ -85,15 +83,7 @@ func (ref Reference) valid() bool {
 	return err == nil && tmux.ValidID(ref.TmuxID, '$') && ref.IdentityToken != "" && tmux.ValidID(ref.PaneID, '%')
 }
 
-// Handle names the session lifetime, independently of the selected pane.
-func (ref Reference) Handle() string {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode([]string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken})
-	digest := sha256.Sum256(bytes.TrimSuffix(encoded.Bytes(), []byte{'\n'}))
-	return "t-" + hex.EncodeToString(digest[:8])
-}
+func (ref Reference) Handle() string { return ref.SessionRef().Handle() }
 
 func (ref Reference) SessionRef() api.SessionRef {
 	return api.SessionRef{Machine: ref.Machine, TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken}

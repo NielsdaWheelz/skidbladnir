@@ -14,7 +14,7 @@ import kotlinx.serialization.encoding.Encoder
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable internal enum class AgentProvider { Codex, Claude }
-@Serializable internal data class ProfileChoice(val key: ProfileKey, val label: String, val provider: AgentProvider? = null)
+@Serializable internal data class ProfileChoice(val key: ProfileKey, val label: String, val provider: AgentProvider? = null, val managed: Boolean = false)
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
 

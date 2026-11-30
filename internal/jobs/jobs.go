@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,7 +36,7 @@ var (
 type Store struct {
 	sessions *sessions.Manager
 	dir      string
-	sockets  string
+	stateDir string
 
 	mu          sync.Mutex // serializes durable receipt transitions only
 	changed     chan struct{}
@@ -47,8 +46,8 @@ type Store struct {
 func New(stateDir string, manager *sessions.Manager) *Store {
 	return &Store{
 		sessions:    manager,
-		dir:         filepath.Join(stateDir, "jobs"),
-		sockets:     filepath.Join(stateDir, "j"),
+		dir:         managedworker.ResultDirectory(stateDir),
+		stateDir:    stateDir,
 		changed:     make(chan struct{}),
 		dispatching: make(map[string]struct{}),
 	}
@@ -102,7 +101,7 @@ func Validate(id string, request api.JobRequest) error {
 
 func (store *Store) socket(id string) string {
 	data, _ := api.JobIDBytes(id) // request and receipt owners admit canonical job IDs
-	return filepath.Join(store.sockets, base64.RawURLEncoding.EncodeToString(data))
+	return managedworker.SocketPath(store.stateDir, data)
 }
 
 func (store *Store) read(id string) (record, error) {
@@ -197,12 +196,10 @@ func (store *Store) Submit(ctx context.Context, id string, request api.JobReques
 func (store *Store) dispatch(ctx context.Context, value *record, request api.JobRequest) (api.JobState, string) {
 	if request.After == "" {
 		socket := store.socket(value.Worker)
-		if len(socket) > 103 || os.MkdirAll(store.sockets, 0700) != nil {
-			return api.JobFailed, "worker_socket_unavailable"
-		}
+		key, _ := api.JobIDBytes(value.Worker)
 		created, err := store.sessions.Create(ctx, sessions.CreateInput{
 			Kind: sessions.LaunchAgent, CWD: request.CWD, Profile: request.Profile,
-			Model: request.Model, Effort: request.Effort, WorkerSocket: socket, WorkerResults: store.dir,
+			Model: request.Model, Effort: request.Effort, Worker: &sessions.WorkerLaunch{Key: key},
 		})
 		if created.Session.TmuxID != "" {
 			value.Terminal = &api.JobTerminal{
@@ -211,6 +208,8 @@ func (store *Store) dispatch(ctx context.Context, value *record, request api.Job
 		}
 		var refused *sessions.Error
 		switch {
+		case errors.Is(err, managedworker.ErrSocketUnavailable):
+			return api.JobFailed, "worker_socket_unavailable"
 		case errors.Is(err, sessions.ErrCreateDispatchUnknown):
 			return api.JobFailed, "launch_unknown"
 		case errors.As(err, &refused):
@@ -275,7 +274,11 @@ func (store *Store) sealed(value record) (outcome, bool, error) {
 		empty := sha256.Sum256(nil)
 		return outcome{State: value.State, Reason: value.Reason, SHA256: hex.EncodeToString(empty[:])}, true, nil
 	}
-	file, err := privatefile.Open(filepath.Join(store.dir, value.JobID+".result"))
+	return readOutcome(filepath.Join(store.dir, value.JobID+".result"))
+}
+
+func readOutcome(path string) (outcome, bool, error) {
+	file, err := privatefile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return outcome{}, false, nil
 	}
@@ -293,6 +296,13 @@ func (store *Store) sealed(value record) (outcome, bool, error) {
 	}
 	if !result.State.Terminal() || result.Length < 0 || result.Length > api.JobAnswerLimit {
 		return outcome{}, false, errors.Join(errors.New("invalid worker result"), file.Close())
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return outcome{}, false, errors.Join(err, file.Close())
+	}
+	if info.Size() != int64(len(header)+result.Length) || len(result.SHA256) != 64 || strings.Trim(result.SHA256, "0123456789abcdef") != "" {
+		return outcome{}, false, errors.Join(errors.New("invalid sealed result length or digest"), file.Close())
 	}
 	result.file, result.body = file, int64(len(header))
 	return result, true, nil
@@ -323,20 +333,7 @@ func (store *Store) Result(ctx context.Context, id string, offset int) (api.JobR
 		}
 		if sealed {
 			defer result.close()
-			if offset < 0 || offset > result.Length || offset%api.JobPageSize != 0 {
-				return api.JobResult{}, ErrInvalid
-			}
-			page := make([]byte, min(api.JobPageSize, result.Length-offset))
-			if len(page) != 0 {
-				if _, err := result.file.ReadAt(page, result.body+int64(offset)); err != nil {
-					return api.JobResult{}, err
-				}
-			}
-			value.State, value.Reason = result.State, result.Reason
-			return api.JobResult{
-				JobReceipt: value.JobReceipt, Length: result.Length, SHA256: result.SHA256,
-				Offset: offset, Page: page,
-			}, nil
+			return result.page(value.JobReceipt, offset)
 		}
 		if changed != nil {
 			select {
@@ -430,4 +427,54 @@ func (store *Store) Ack(id string) error {
 		}
 	}
 	return privatefile.Remove(filepath.Join(store.dir, id+".result"))
+}
+
+func (result outcome) page(receipt api.JobReceipt, offset int) (api.JobResult, error) {
+	if offset < 0 || offset > result.Length || offset%api.JobPageSize != 0 {
+		return api.JobResult{}, ErrInvalid
+	}
+	page := make([]byte, min(api.JobPageSize, result.Length-offset))
+	if len(page) != 0 {
+		if _, err := result.file.ReadAt(page, result.body+int64(offset)); err != nil {
+			return api.JobResult{}, err
+		}
+	}
+	receipt.State, receipt.Reason = result.State, result.Reason
+	return api.JobResult{
+		JobReceipt: receipt, Length: result.Length, SHA256: result.SHA256,
+		Offset: offset, Page: page,
+	}, nil
+}
+
+// ReviewResult reads the same sealed format as a delegated job. Each review
+// action owns its own file, including steers that share one provider root.
+func (store *Store) ReviewResult(receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
+	path := filepath.Join(store.dir, "review-"+receipt.ActionID+".result")
+	result, ok, err := readOutcome(path)
+	if err != nil {
+		return api.JobResult{}, err
+	}
+	if !ok {
+		// The accepting managed process is the sole publisher. A lost socket
+		// or a changed selected pane says nothing about that process.
+		f := receipt.Target.Foreground
+		owner, err := process.Observe(process.PID(f.PID))
+		if !errors.Is(err, process.ErrProcessAbsent) && (err != nil || string(owner.StartIdentity) == f.StartIdentity) {
+			return api.JobResult{}, ErrPending
+		}
+		// The worker could have renamed its answer immediately before exit.
+		result, ok, err = readOutcome(path)
+		if err != nil {
+			return api.JobResult{}, err
+		}
+		if !ok {
+			sum := sha256.Sum256(nil)
+			result = outcome{State: api.JobUnknown, Reason: "worker_exited_before_result", SHA256: hex.EncodeToString(sum[:])}
+		}
+	}
+	defer result.close()
+	return result.page(api.JobReceipt{JobID: receipt.ActionID}, offset)
+}
+func (store *Store) RemoveReviewResult(action string) error {
+	return privatefile.Remove(filepath.Join(store.dir, "review-"+action+".result"))
 }

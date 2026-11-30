@@ -77,6 +77,7 @@ internal interface TerminalPageListener {
     fun onInput(bytes: ByteArray)
     fun onResize(columns: Int, rows: Int)
     fun onViewportTooSmall()
+    fun onPassage(action: PassageAction, capture: ScreenCapture)
     fun onModifiersChanged(modifiers: TerminalModifiers)
     fun onUnavailable()
 }
@@ -100,7 +101,7 @@ internal class LockedTerminalWebView(
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
     private val main = Handler(Looper.getMainLooper())
-    private val selectionToolbar = TerminalSelectionToolbar(this) {
+    private val selectionToolbar = TerminalSelectionToolbar(this, listener::onPassage) {
         postCommand(JSONObject().put("kind", "ClearSelection"))
     }
     private var pagePort: WebMessagePortCompat? = null
@@ -384,9 +385,15 @@ internal class LockedTerminalWebView(
                         "SelectionAvailable" -> {
                             val anchorX = (decoded.opt("anchorX") as? Number)?.toDouble() ?: return markUnavailable()
                             val anchorY = (decoded.opt("anchorY") as? Number)?.toDouble() ?: return markUnavailable()
-                            val text = decoded.opt("text") as? String ?: return markUnavailable()
+                            val capture = try {
+                                productJson.decodeFromString<ScreenCapture>(decoded.getJSONObject("capture").toString())
+                            } catch (_: IllegalArgumentException) {
+                                return markUnavailable()
+                            } catch (_: JSONException) {
+                                return markUnavailable()
+                            }
                             if (isEnabled && hasWindowFocus()) {
-                                selectionToolbar.show(text, anchorX, anchorY)
+                                selectionToolbar.show(capture, anchorX, anchorY)
                             } else {
                                 postCommand(JSONObject().put("kind", "ClearSelection"))
                             }

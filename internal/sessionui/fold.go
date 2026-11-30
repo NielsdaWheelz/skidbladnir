@@ -331,8 +331,15 @@ func (m *model) draftLines(capacity, width int) []line {
 		title = []line{{{text: "new session", bold: true}}}
 		capacity--
 	}
-	names := [...]string{"machine", "launch", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine, m.form.launch.label(), m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	managed := "[ ]"
+	if m.form.managed {
+		managed = "[x]"
+	}
+	if !m.managedAvailable() {
+		managed += " unavailable"
+	}
+	names := [...]string{"machine", "launch", "managed", "name", "directory", "group", "parent"}
+	values := [...]string{m.form.machine, m.form.launch.label(), managed, m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""

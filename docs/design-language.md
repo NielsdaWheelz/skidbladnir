@@ -606,6 +606,19 @@ band's reveal, a gold chomper that crosses each weekly gauge's spent part once
 when `u` shows the band. This exception applies to §1.4, §1.6, §12, §14, §15
 and gold's row. See the [usage band](architecture.md#desktop-usage).
 
+### passage review
+
+the selected words are the visual anchor. use gold and inverse video for the
+active selection and stable gutter numbers for older marks. place an answer
+beside its passage when both fit and below it on narrower screens. an incoming
+answer leaves focus and the draft caret where the reader put them.
+
+name the payload and its destination at the action. show queue custody, the
+actual receiving turn, a refusal, or uncertainty in the language of the receipt.
+back to passage returns to the frozen occurrence. live terminal returns to the
+current screen. on android, back first dismisses the ime, then folds the aside,
+then exits the reader.
+
 ## 18. Dvergatal curation
 
 `internal/catalog/characters.json` is itself the inventory: every entry carries

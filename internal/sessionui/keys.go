@@ -203,6 +203,9 @@ func (m *model) keys() []key {
 func (m *model) tableKeys() []key {
 	defaultIndex := m.peerIndex(m.client.DefaultMachine().Handle)
 	entries := []key{
+		{keys: []string{"R", "f6"}, show: "R", label: "read", group: "session", rank: 4,
+			can: rowGuard("read", false), act: func(m *model) tea.Cmd { return m.openReader(m.selectedRef(), nil) }},
+		{keys: []string{"P"}, show: "P", label: "retained passages", group: "browser", act: func(m *model) tea.Cmd { return m.openReader(fleetclient.Reference{}, nil) }},
 		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
 			can: rowGuard("attach", true), act: (*model).attach},
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
@@ -456,7 +459,7 @@ func queuedMove(direction int) func(*model) tea.Cmd {
 
 func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
-		return appendHint(nil, key{show: "ctrl-]", label: "browse"})
+		return appendHint(appendHint(nil, key{show: "ctrl-]", label: "browse"}), key{show: "F6", label: "read"})
 	}
 	if m.busy {
 		return nil

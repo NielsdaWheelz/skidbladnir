@@ -604,6 +604,9 @@ func codexComposer(screen screen, end int) (reading, bool) {
 	band.main, band.side = showing("Ask Codex to do anything"), showing("Ask a follow-up question")
 
 	read := reading{composer: codexComposerState(band)}
+	if glyph.text == "›" && band.enabled && !band.images && !band.side && !band.editor && !band.disconnected {
+		read.inputFirst, read.inputEnd = inputRow, padding
+	}
 	if !band.side && !band.editor && !band.disconnected && screen.rows[footerFirst].presence == rowParsed {
 		read.usage, read.footer = codexReadStatusline(screen.rows[footerFirst], screen.width)
 	}

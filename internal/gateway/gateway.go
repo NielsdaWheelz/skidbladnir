@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,12 +22,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
 	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
-const MaximumBodyBytes int64 = 64 * 1024
+const MaximumBodyBytes int64 = api.RequestBodyLimit
 
 type Config struct {
 	Agents        *agentcontrol.Service
@@ -49,6 +49,8 @@ type Gateway struct {
 	workdir       *workdir.Service
 	checkout      *checkout.Service
 	jobs          *jobs.Store
+	pages         review.Pages
+	reviews       *review.Store
 	pressure      *pressure.Monitor
 	fleet         *fleet.Service
 	notifications http.Handler
@@ -73,6 +75,7 @@ func New(config Config) *Gateway {
 		workdir:       config.Workdir,
 		checkout:      config.Checkout,
 		jobs:          jobs.New(config.StateDir, config.Sessions),
+		reviews:       review.New(config.StateDir, config.Machine.String()),
 		pressure:      config.Pressure,
 		fleet:         config.Fleet,
 		notifications: config.Notifications,
@@ -105,6 +108,32 @@ func New(config Config) *Gateway {
 	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
 	gateway.routes.HandleFunc("GET /v1/jobs/{id}", gateway.resultJob)
 	gateway.routes.HandleFunc("DELETE /v1/jobs/{id}", gateway.ackJob)
+	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
+	gateway.routes.HandleFunc("POST /v1/review-pages/{id}/excerpt", gateway.exportReviewExcerpt)
+	gateway.routes.HandleFunc("GET /v1/reviews", gateway.listReviews)
+	gateway.routes.HandleFunc("GET /v1/reviews/{r}", gateway.reviewDetail)
+	mutation("DELETE /v1/reviews/{r}", gateway.reviewDetail)
+	gateway.routes.HandleFunc("GET /v1/reviews/{r}/marks/{m}", gateway.reviewMark)
+	mutation("PUT /v1/reviews/{r}/marks/{m}", gateway.reviewMark)
+	mutation("DELETE /v1/reviews/{r}/marks/{m}", gateway.reviewMark)
+	gateway.routes.HandleFunc("GET /v1/reviews/{r}/deliveries/{a}", gateway.reviewDelivery)
+	mutation("PUT /v1/reviews/{r}/deliveries/{a}", gateway.reviewDelivery)
+	mutation("PUT /v1/reviews/{r}/receipts/{a}", gateway.reviewReceipt)
+	gateway.routes.HandleFunc("GET /v1/review-input/{a}", gateway.reviewInput)
+	mutation("PUT /v1/review-input/{a}", gateway.reviewInput)
+	mutation("PUT /v1/review-input/{a}/discard", gateway.discardReviewInput)
+	gateway.routes.HandleFunc("GET /v1/review-asides/{s}", gateway.reviewAsideLaunch)
+	mutation("PUT /v1/review-asides/{s}", gateway.reviewAsideLaunch)
+	gateway.routes.HandleFunc("GET /v1/reviews/{r}/asides/{s}/turns/{a}", gateway.reviewAsideTurn)
+	mutation("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", gateway.reviewAsideTurn)
+	mutation("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", gateway.reviewAsideBinding)
+	mutation("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", gateway.reviewAsideReceipt)
+	mutation("POST /v1/reviews/{r}/asides/{s}/turns/{a}/stop", gateway.reviewAsideStop)
+	mutation("POST /v1/review-input/{a}/stop", gateway.reviewInputStop)
+	gateway.routes.HandleFunc("GET /v1/review-input/{a}/result", gateway.reviewInputResult)
+	mutation("DELETE /v1/review-input/{a}/result", gateway.reviewInputResult)
+	gateway.routes.HandleFunc("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", gateway.reviewAsideResult)
+	mutation("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/result", gateway.reviewAsideResult)
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
@@ -175,9 +204,22 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorMachineIdentityMismatch)
 		return
 	}
-	if request.URL.RawQuery != "" && !(request.Method == http.MethodGet && route == "/v1/jobs/{id}") {
-		writeError(tracked, errorInvalidRequest)
-		return
+	if request.URL.RawQuery != "" {
+		switch route {
+		case "/v1/reviews/{r}/asides/{s}/turns/{a}/result":
+			if request.Method != http.MethodGet && request.Method != http.MethodPut {
+				writeError(tracked, errorInvalidRequest)
+				return
+			}
+		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/reviews/{r}/asides/{s}/turns/{a}", "/v1/review-input/{a}/result":
+			if request.Method != http.MethodGet {
+				writeError(tracked, errorInvalidRequest)
+				return
+			}
+		default:
+			writeError(tracked, errorInvalidRequest)
+			return
+		}
 	}
 	if request.ContentLength > MaximumBodyBytes {
 		writeError(tracked, errorRequestTooLarge)
@@ -333,19 +375,21 @@ func sessionFailure(err error) apiError {
 	}
 }
 
-// writeJSON writes value and a newline. A non-nil tooLarge bounds the whole response to
-// MaximumBodyBytes, answering *tooLarge instead, and marks it no-store; unbounded responses
-// carry no cache header. The bounded routes are exactly the no-store ones, so one parameter
-// carries both facts.
+// Routes with a size failure use the ordinary gateway response limit.
 func writeJSON(writer http.ResponseWriter, status int, value any, tooLarge *apiError) {
-	payload, err := json.Marshal(value)
+	writeJSONWithin(writer, status, value, int(MaximumBodyBytes), tooLarge)
+}
+
+// A bounded response is private. Its limit includes the framing newline.
+func writeJSONWithin(writer http.ResponseWriter, status int, value any, limit int, tooLarge *apiError) {
+	payload, err := api.EncodeJSON(value)
 	if err != nil {
 		writeError(writer, errorInternal)
 		return
 	}
 	payload = append(payload, '\n')
 	if tooLarge != nil {
-		if len(payload) > int(MaximumBodyBytes) {
+		if len(payload) > limit {
 			writeError(writer, *tooLarge)
 			return
 		}

@@ -1,0 +1,527 @@
+package sessionui
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+)
+
+type reviewSession struct {
+	Ref                      fleetclient.Reference
+	Name, Host, CWD, Profile string
+}
+
+func (s reviewSession) label() string { return s.Name + " on " + s.Host }
+
+type reviewOpening struct {
+	Session                  reviewSession
+	Sessions                 []reviewSession
+	Profiles                 map[string][]string
+	Page                     api.ReviewPage
+	Kind, StateDir, Worktree string
+	File                     *api.ReviewFile
+	ReadFailure              string
+}
+type reviewClosed struct {
+	ref fleetclient.Reference
+	err error
+}
+
+func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, cursor string) api.ReviewPageRequest {
+	return api.ReviewPageRequest{Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}, Kind: kind, File: file, Cursor: cursor}
+}
+func (m *model) openReader(ref fleetclient.Reference, file *api.ReviewFile) tea.Cmd {
+	if m.side.popup {
+		return nil
+	}
+	opening := reviewOpening{Kind: "terminal", File: file, StateDir: m.rail.client.StateDirectory(), Profiles: make(map[string][]string)}
+	if file != nil {
+		opening.Kind = "diff"
+		opening.Worktree = m.side.report.Folder
+	}
+	for _, peer := range m.peers {
+		if !peer.OK {
+			continue
+		}
+		for _, p := range peer.Profiles {
+			if p.Managed {
+				opening.Profiles[peer.Machine] = append(opening.Profiles[peer.Machine], p.Key)
+			}
+		}
+		for _, s := range peer.Sessions {
+			row := reviewSession{Ref: s.Ref.Reference, Name: s.Name, Host: peer.Label, CWD: s.CWD, Profile: s.LaunchProfile}
+			if s.Agent != nil && s.Agent.Profile != "" {
+				row.Profile = s.Agent.Profile
+			}
+			opening.Sessions = append(opening.Sessions, row)
+			if row.Ref == ref {
+				opening.Session = row
+			}
+		}
+	}
+	if !ref.IsZero() && opening.Session.Ref.IsZero() {
+		m.fail("this pane is no longer listed.")
+		return nil
+	}
+	m.side.popup = true
+	ctx, client, comp := m.ctx, m.client, m.rail.client
+	return func() tea.Msg {
+		if !ref.IsZero() {
+			// Freeze before display-popup takes keyboard focus.
+			req := pageRequest(ref, opening.Kind, file, "")
+			req.Worktree = opening.Worktree
+			err := client.Review(ctx, ref.Machine, "POST", "/v1/review-pages", req, &opening.Page)
+			if err != nil {
+				opening.ReadFailure = reviewError(err)
+			}
+		}
+		data, err := json.Marshal(opening)
+		if err != nil {
+			return reviewClosed{err: err}
+		}
+		result, err := comp.Review(ctx, data)
+		var dest fleetclient.Reference
+		if err == nil && len(result) > 0 {
+			dest, err = fleetclient.DecodeReference(string(result))
+		}
+		return reviewClosed{dest, err}
+	}
+}
+func (m *model) readerClosed(done reviewClosed) tea.Cmd {
+	m.side.popup = false
+	if done.err != nil {
+		m.fail("could not open or finish passage review.")
+		return nil
+	}
+	if done.ref.IsZero() {
+		return nil
+	}
+	if v := m.rail.visit; v != nil && v.ref == done.ref {
+		return m.returnStageKeys(v.id)
+	}
+	return m.enter(done.ref)
+}
+func reviewError(err error) string {
+	var f *fleetclient.Failure
+	if errors.As(err, &f) && f.Message != "" {
+		return f.Message
+	}
+	return err.Error()
+}
+func reviewID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	id[6] = id[6]&15 | 64
+	id[8] = id[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+type pendingSend struct {
+	ID, Digest, PayloadKind, State string
+	Revision                       int
+	Request                        api.ReviewDeliveryRequest
+}
+type desktopDraft struct {
+	Home        reviewSession
+	Draft       api.ReviewDraft
+	Pending     []pendingSend
+	Disposition string
+	Asides      []*localAside
+	Questions   map[string]questionDraft
+}
+type reader struct {
+	ctx                     context.Context
+	client                  *fleetclient.Client
+	opening                 reviewOpening
+	handoff, path           string
+	lock                    *os.File
+	home, source, dest      reviewSession
+	machines                []fleetclient.Machine
+	controls                api.ReviewControls
+	inspectID               uint64
+	local                   desktopDraft
+	book                    reading
+	returns                 []reading
+	marks                   []api.ReviewMark
+	states                  map[api.ReviewMarkRef]string
+	deliveries              []api.ReviewDeliverySummary
+	turns                   []api.ReviewAsideTurnRef
+	width, height           int
+	panel, focus            string
+	control, index, listTop int
+	choices                 []reviewChoice
+	notice, field, search   string
+	fieldCaret              int
+	mark                    *api.ReviewMark
+	kind, worktree          string
+	file                    *api.ReviewFile
+	reconcile               []string
+	loading, drag           bool
+	dragStart               bookPos
+	draftReturn             bool
+	aside                   asideEditor
+	sharedTurn              *api.ReviewAsideTurn
+	hits                    []reviewHit
+	pressed                 string
+	fieldReturn             string
+}
+type reviewChoice struct {
+	label    string
+	selectIt func() tea.Cmd
+}
+type reviewReply func(*reader) tea.Cmd
+
+func RunReview(ctx context.Context, client *fleetclient.Client, input, output *os.File) error {
+	path := os.Getenv("SKID_REVIEW_OPEN")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var opening reviewOpening
+	if err = json.Unmarshal(data, &opening); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, panel: "page", focus: "page", notice: opening.ReadFailure}
+	if !m.home.Ref.IsZero() {
+		if err := m.openDraft(); err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if m.lock != nil {
+			m.lock.Close()
+		}
+	}()
+	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output)).Run()
+	return err
+}
+func (m *reader) openDraft() error {
+	path := filepath.Join(m.opening.StateDir, "desktop-drafts", m.home.Ref.Handle()+".json")
+	ctx, cancel := context.WithTimeout(m.ctx, 150*time.Millisecond)
+	defer cancel()
+	lock, err := privatefile.Lock(ctx, path+".lock")
+	if err != nil {
+		return fmt.Errorf("draft is already open or unavailable: %w", err)
+	}
+	var d desktopDraft
+	file, err := privatefile.Open(path)
+	if err == nil {
+		err = errors.Join(json.NewDecoder(file).Decode(&d), file.Close())
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		lock.Close()
+		return err
+	}
+	if m.lock != nil {
+		m.lock.Close()
+	}
+	m.lock, m.path, m.local = lock, path, d
+	return nil
+}
+func (m *reader) save(d desktopDraft) bool {
+	d.Home = m.home
+	data, err := json.Marshal(d)
+	if err == nil {
+		err = privatefile.WriteFile(m.path, data)
+	}
+	if err != nil {
+		m.notice = "could not save the local draft"
+		return false
+	}
+	m.local = d
+	return true
+}
+func (m *reader) Init() tea.Cmd {
+	if m.home.Ref.IsZero() {
+		return m.retainedList()
+	}
+	return m.loadCollection()
+}
+func (m *reader) base() string { return "/v1/reviews/" + m.home.Ref.Handle() }
+func markRef(m api.ReviewMark) api.ReviewMarkRef {
+	return api.ReviewMarkRef{ID: m.ID, Revision: m.Revision}
+}
+func (m *reader) updateDraft(lo, hi int, segs ...api.ReviewSegment) bool {
+	d := m.local
+	d.Draft = editSegments(d.Draft, lo, hi, segs...)
+	return m.save(d)
+}
+func (m *reader) insertMarks(marks ...api.ReviewMark) bool {
+	var segs []api.ReviewSegment
+	for _, mark := range marks {
+		segs = append(segs, api.ReviewSegment{Reference: &mark})
+	}
+	return m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, segs...)
+}
+func (m *reader) task(work func() (reviewReply, error)) tea.Cmd {
+	if m.loading {
+		return nil
+	}
+	m.loading = true
+	return func() tea.Msg {
+		apply, err := work()
+		return reviewReply(func(m *reader) tea.Cmd {
+			m.loading = false
+			if err != nil {
+				m.notice = reviewError(err)
+			} else if apply != nil {
+				if next := apply(m); next != nil {
+					return next
+				}
+			}
+			if len(m.reconcile) > 0 {
+				id := m.reconcile[0]
+				m.reconcile = m.reconcile[1:]
+				return m.deliver(id, "observe")
+			}
+			return nil
+		})
+	}
+}
+func (m *reader) loadCollection() tea.Cmd {
+	machine, base := m.home.Ref.Machine, m.base()
+	return m.task(func() (reviewReply, error) {
+		var marks []api.ReviewMark
+		states := map[api.ReviewMarkRef]string{}
+		var deliveries []api.ReviewDeliverySummary
+		var turns []api.ReviewAsideTurnRef
+		for path := base; path != ""; {
+			var detail api.ReviewDetail
+			if err := m.client.Review(m.ctx, machine, "GET", path, nil, &detail); err != nil {
+				if missingReview(err) {
+					break
+				}
+				return nil, err
+			}
+			for _, s := range detail.Marks {
+				var mark api.ReviewMark
+				if err := m.client.Review(m.ctx, machine, "GET", base+"/marks/"+url.PathEscape(s.ID), nil, &mark); err != nil {
+					return nil, err
+				}
+				marks = append(marks, mark)
+				states[api.ReviewMarkRef{ID: s.ID, Revision: s.Revision}] = s.State
+			}
+			turns = append(turns, detail.Asides...)
+			deliveries = append(deliveries, detail.Deliveries...)
+			path = ""
+			if detail.Next != "" {
+				path = base + "?cursor=" + url.QueryEscape(detail.Next)
+			}
+		}
+		return func(m *reader) tea.Cmd {
+			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
+			m.reconcile = nil
+			for _, p := range m.local.Pending {
+				m.reconcile = append(m.reconcile, p.ID)
+			}
+			return nil
+		}, nil
+	})
+}
+func missingReview(err error) bool {
+	var f *fleetclient.Failure
+	return errors.As(err, &f) && f.Code == "ReviewNotFound"
+}
+func (m *reader) retainedList() tea.Cmd {
+	return m.task(func() (reviewReply, error) {
+		var choices []reviewChoice
+		var missing []string
+		seen := map[string]bool{}
+		add := func(row reviewSession, label string) {
+			handle := row.Ref.Handle()
+			if seen[handle] {
+				return
+			}
+			seen[handle] = true
+			row.Ref.PaneID = ""
+			for _, live := range m.opening.Sessions {
+				if row.Ref.SessionEqual(live.Ref) {
+					row = live
+					break
+				}
+			}
+			choices = append(choices, reviewChoice{row.label() + " · " + label, func() tea.Cmd {
+				prev := m.home
+				m.home = row
+				if err := m.openDraft(); err != nil {
+					m.home = prev
+					m.notice = reviewError(err)
+					return nil
+				}
+				m.source, m.dest, m.book, m.returns = row, row, reading{}, nil
+				m.mark = nil
+				m.panel, m.focus = "fold", "fold"
+				return m.loadCollection()
+			}})
+		}
+		for _, machine := range m.machines {
+			for path := "/v1/reviews"; path != ""; {
+				var page api.ReviewList
+				if err := m.client.Review(m.ctx, machine.Handle, "GET", path, nil, &page); err != nil {
+					missing = append(missing, machine.Label)
+					break
+				}
+				for _, s := range page.Reviews {
+					ref := fleetclient.Reference{Machine: s.Session.Machine, TmuxID: s.Session.TmuxID, IdentityToken: s.Session.IdentityToken}
+					add(reviewSession{Ref: ref, Name: s.Handle, Host: machine.Label}, passageCount(s.MarkCount))
+				}
+				path = ""
+				if page.Next != "" {
+					path = "/v1/reviews?cursor=" + url.QueryEscape(page.Next)
+				}
+			}
+		}
+		// A draft may have been saved before its first home reservation.
+		paths, err := filepath.Glob(filepath.Join(m.opening.StateDir, "desktop-drafts", "*.json"))
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			name := strings.TrimSuffix(filepath.Base(path), ".json")
+			if seen[name] {
+				continue
+			}
+			file, err := privatefile.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			var d desktopDraft
+			err = errors.Join(json.NewDecoder(file).Decode(&d), file.Close())
+			if err != nil {
+				return nil, err
+			}
+			if !d.Home.Ref.IsZero() && (len(d.Draft.Segments) > 0 || len(d.Pending) > 0 || len(d.Asides) > 0 || len(d.Questions) > 0) {
+				add(d.Home, "local draft")
+			}
+		}
+		return func(m *reader) tea.Cmd {
+			m.choose("retained reviews", choices)
+			if len(missing) > 0 {
+				m.notice = "unavailable: " + strings.Join(missing, ", ")
+			}
+			return nil
+		}, nil
+	})
+}
+func (m *reader) continuation() api.ReviewPageRequest {
+	req := pageRequest(m.source.Ref, m.kind, m.file, m.book.page.NextCursor)
+	req.Worktree = m.worktree
+	return req
+}
+
+func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
+	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (req.Cursor != "" || m.kind != req.Kind || req.File != nil)
+	if adjoining && req.Cursor == "" {
+		if m.book.page.MoreInCapture {
+			m.panel, m.focus = "page", "page"
+			m.notice = "next page to finish this capture"
+			return nil
+		}
+		parts := m.book.addresses(len(m.book.page.Blocks) - 1)
+		req.AppendTo = parts[len(parts)-1].PageID
+	}
+	return m.task(func() (reviewReply, error) {
+		var page api.ReviewPage
+		err := m.client.Review(m.ctx, row.Ref.Machine, "POST", "/v1/review-pages", req, &page)
+		return func(m *reader) tea.Cmd {
+			if adjoining && !page.OmittedBefore {
+				start := len(m.book.page.Blocks)
+				m.book.appendPage(page)
+				if req.Cursor == "" && m.book.anchor == m.book.caret && start < len(m.book.page.Blocks) {
+					m.book.anchor = bookPos{block: start}
+					m.book.caret = m.book.anchor
+				}
+			} else {
+				m.book = capturedPage(page)
+			}
+			m.source, m.kind, m.file, m.worktree = row, req.Kind, req.File, req.Worktree
+			m.returns = nil
+			m.mark = nil
+			m.notice = ""
+			m.panel, m.focus = "page", "page"
+			if req.Cursor == "" {
+				m.revealCaret()
+			}
+			return nil
+		}, err
+	})
+}
+func (m *reader) choose(title string, c []reviewChoice) {
+	m.panel, m.focus, m.index, m.listTop = "choose", "choose", 0, 0
+	m.choices = c
+	m.fieldReturn = title
+}
+func (m *reader) terminals(dest bool) tea.Cmd {
+	panel := m.panel
+	var choices []reviewChoice
+	for _, row := range m.opening.Sessions {
+		choices = append(choices, reviewChoice{row.label(), func() tea.Cmd {
+			if dest {
+				m.dest = row
+				m.panel, m.focus = panel, "controls"
+				return m.inspect()
+			}
+			return m.capture(row, pageRequest(row.Ref, "terminal", nil, ""))
+		}})
+	}
+	m.choose(map[bool]string{true: "send to", false: "read from"}[dest], choices)
+	return nil
+}
+func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
+	if m.book.mark == nil {
+		m.returns = append(m.returns, m.book)
+	}
+	m.book = retained(mark)
+	m.mark = &mark
+	m.panel, m.focus = "page", "page"
+	m.draftReturn = fromDraft
+}
+func (m *reader) remember(mark api.ReviewMark) {
+	i := slices.IndexFunc(m.marks, func(v api.ReviewMark) bool { return v.ID == mark.ID })
+	if i < 0 {
+		m.marks = append(m.marks, mark)
+	} else {
+		m.marks[i] = mark
+	}
+	m.mark = &mark
+}
+
+func (m *reader) diffChoices() tea.Cmd {
+	source := m.source
+	return m.task(func() (reviewReply, error) {
+		result := m.client.Checkout(m.ctx, source.Ref)
+		if !result.OK {
+			return nil, result.Error
+		}
+		report := result.Value.(checkout.Report)
+		var opts []reviewChoice
+		if report.Repository != nil {
+			for _, f := range report.Repository.Files {
+				opts = append(opts, reviewChoice{f.Code + " " + f.Path, func() tea.Cmd {
+					req := pageRequest(source.Ref, "diff", &f, "")
+					req.Worktree = report.Folder
+					return m.capture(source, req)
+				}})
+			}
+		}
+		return func(m *reader) tea.Cmd { m.choose("changed files · "+report.Folder, opts); return nil }, nil
+	})
+}

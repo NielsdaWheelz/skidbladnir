@@ -148,7 +148,7 @@ internal fun SkidbladnirApp(
     BackHandler(
         enabled = state is SkidbladnirUiState.FleetConnect && fleetReconnectCanCancel(state),
     ) { controller.cancelFleetReconnect() }
-    BackHandler(enabled = state is SkidbladnirUiState.Terminal, onBack = controller::detachToSessions)
+    BackHandler(enabled = state is SkidbladnirUiState.Terminal, onBack = if (controller.asideReturn != null) controller::returnFromAside else controller::detachToSessions)
     if (state is SkidbladnirUiState.FleetConnect && state.phase == FleetConnectPhase.Scanning) {
         LaunchedEffect(state) {
             scanner.scan(
@@ -185,4 +185,14 @@ internal fun SkidbladnirApp(
             onDetach = controller::detachToSessions,
         )
     }
+    val machines = when (state) {
+        is SkidbladnirUiState.Dashboard -> state.machines
+        is SkidbladnirUiState.Terminal -> state.machines
+        else -> emptyList()
+    }
+    if (controller.reviewHistory) ReviewHistory(machines, controller)
+    controller.review?.takeIf { opening -> machines.any { it.machine.handle == opening.home.machine } }?.let { opening ->
+        androidx.compose.runtime.key(opening) { PassageReviewScreen(opening, machines, controller) }
+    }
+
 }

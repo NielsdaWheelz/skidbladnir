@@ -91,6 +91,7 @@ internal fun DashboardScreen(
     Box(modifier = Modifier.fillMaxSize().background(Ink).systemBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
             DashboardTopBar(
+                onReviews = { controller.reviewHistory = true },
                 onMachines = { machineSelection = DashboardMachineSelection.Machines },
                 onNotificationSettings = openNotificationSettings,
             )
@@ -332,6 +333,7 @@ private fun DwarfCollection(
                                     contextOnly = item.context,
                                     onChildren = { entry.openChildren(visible) },
                                     actions = listOf(
+                                        MenuAction("Read", true, false) { controller.read(target) },
                                         MenuAction("session details", true, false) { onInspect(target) },
                                         MenuAction("change group", machine.canMutate, destructive = false) {
                                             controller.openGroupEditor(target)
@@ -378,6 +380,7 @@ private fun DwarfCollection(
 
 @Composable
 private fun DashboardTopBar(
+    onReviews: () -> Unit,
     onMachines: () -> Unit,
     onNotificationSettings: () -> Unit,
 ) {
@@ -401,6 +404,7 @@ private fun DashboardTopBar(
         ActionMenuButton(
             description = "dashboard options",
             actions = listOf(
+                MenuAction("Passage reviews", true, false, onReviews),
                 MenuAction("machines", enabled = true, destructive = false, onMachines),
                 MenuAction("notification settings", enabled = true, destructive = false, onNotificationSettings),
             ),

@@ -157,6 +157,46 @@ internal class SkidbladnirController(
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     })
+    val reviewGateway = ReviewGateway(machines::credential)
+    var review by mutableStateOf<ReviewOpening?>(null)
+        private set
+    var reviewHistory by mutableStateOf(false)
+    var asideReturn by mutableStateOf<ReviewOpening?>(null)
+        private set
+    private var reviewViewport: TerminalViewport.Fitted? = null
+
+    fun read(target: SessionTarget, action: PassageAction? = null, capture: ScreenCapture? = null) =
+        openReview(ReviewOpening(target.lifetime, target, action, capture))
+
+    fun openReview(opening: ReviewOpening) {
+        reviewHistory = false
+        review = opening
+    }
+
+    fun closeReview() {
+        review = null
+        val fitted = reviewViewport
+        reviewViewport = null
+        val current = state as? SkidbladnirUiState.Terminal ?: return
+        if (fitted != null && fitted != current.viewport) resizeTerminal(current.attempt, fitted.columns, fitted.rows)
+    }
+
+    fun inspectAside(child: SessionTarget, passage: PassageMark) {
+        if (machines[child.machineHandle]?.canMutate != true) return
+        asideReturn = review?.copy(action = null, capture = null, retained = passage)
+        closeReview()
+        openTerminal(child)
+    }
+
+    fun returnFromAside() {
+        val opening = asideReturn ?: return
+        asideReturn = null
+        val parent = opening.source
+        if (parent != null && machines[parent.machineHandle]?.inventory?.observedSession(parent.session) != null) openTerminal(parent)
+        else detachToSessions()
+        openReview(opening)
+    }
+
     private val branches = Branches(machines)
     private var closing = false
     var closeReport by mutableStateOf<BranchOutcome?>(null)
@@ -854,6 +894,10 @@ internal class SkidbladnirController(
     fun resizeTerminal(attempt: Int, columns: Int, rows: Int) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.attempt != attempt) return
+        if (review != null) {
+            reviewViewport = TerminalViewport.Fitted(columns, rows)
+            return
+        }
         state = current.copy(viewport = TerminalViewport.Fitted(columns, rows))
         val connection = attachment?.connection
         if (connection == null) connectTerminalIfReady() else connection.resize(columns, rows)

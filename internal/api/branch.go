@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 )
 
 const (
@@ -31,6 +32,18 @@ type SessionRef struct {
 	IdentityToken string `json:"identityToken"`
 }
 
+// Handle names the session lifetime, independently of the selected pane.
+func (ref SessionRef) Handle() string {
+	encoded, _ := EncodeJSON([]string{"skid-terminal-handle", ref.Machine, ref.TmuxID, ref.IdentityToken})
+	digest := sha256.Sum256(encoded)
+	return "t-" + hex.EncodeToString(digest[:8])
+}
+
+func ValidSessionHandle(handle string) bool {
+	return len(handle) == 18 && strings.HasPrefix(handle, "t-") && strings.Trim(handle[2:], "0123456789abcdef") == ""
+}
+
+// validText bounds terminal text from argv or stdin: 1-32768 bytes of utf-8 without NUL.
 type Relationship struct {
 	Parent   *SessionRef `json:"parent" required:"true"`
 	Revision string      `json:"revision"`

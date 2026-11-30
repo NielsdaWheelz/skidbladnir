@@ -1,0 +1,405 @@
+package sessionui
+
+import (
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case reviewReply:
+		cmd = msg(m)
+	case asideUpdate:
+		cmd = m.acceptAside(msg)
+	case tea.WindowSizeMsg:
+		oldW, _, _ := m.geometry()
+		rows := m.book.rows(max(1, oldW-5))
+		anchor := bookPos{}
+		if len(rows) > 0 {
+			r := rows[min(m.book.top, len(rows)-1)]
+			anchor = bookPos{r.block, r.start}
+		}
+		m.width, m.height = msg.Width, msg.Height
+		w, _, _ := m.geometry()
+		m.book.top = m.book.rowOf(m.book.rows(max(1, w-5)), anchor)
+		m.drag = false
+		m.pressed = ""
+	case tea.BlurMsg:
+		m.drag = false
+		m.pressed = ""
+	case tea.KeyPressMsg:
+		cmd = m.key(msg)
+	case tea.PasteMsg:
+		if !m.loading || m.focus == "draft" || m.focus == "question" {
+			if m.focus == m.panel {
+				m.typeText(msg.Content)
+			}
+		}
+	case tea.MouseMsg:
+		cmd = m.mouse(msg)
+	}
+	return m, cmd
+}
+func (m *reader) typeText(s string) {
+	switch m.panel {
+	case "draft":
+		m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, textSegment(s))
+	case "note", "question", "search":
+		m.editField(m.field[:m.fieldCaret]+s+m.field[m.fieldCaret:], m.fieldCaret+len(s))
+	}
+}
+func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
+	name := k.String()
+	if name == "ctrl+c" {
+		return tea.Quit
+	}
+	editable := m.focus == "draft" || m.focus == "question"
+	newline := name == "shift+enter" || name == "alt+enter"
+	if m.loading && (!editable || strings.Contains(name, "enter") && !newline || strings.Contains(name, "tab") || strings.Contains(name, "esc")) {
+		return nil
+	}
+	if m.focus == "controls" {
+		a := m.actions()
+		if len(a) == 0 {
+			return nil
+		}
+		m.control = min(m.control, len(a)-1)
+		switch name {
+		case "tab", "right", "down":
+			m.control = (m.control + 1) % len(a)
+		case "shift+tab", "left", "up":
+			m.control = (m.control + len(a) - 1) % len(a)
+		case "enter":
+			return a[m.control].run()
+		case "esc":
+			m.focus = m.panel
+			m.control = 0
+		case "q":
+			return tea.Quit
+		}
+		return nil
+	}
+	if name == "esc" {
+		m.focus = "controls"
+		m.control = 0
+		return nil
+	}
+	switch m.focus {
+	case "resume":
+		switch name {
+		case "up", "k":
+			m.scrollResume(-1)
+		case "down", "j":
+			m.scrollResume(1)
+		case "pgup":
+			m.scrollResume(-max(1, m.height-5))
+		case "pgdown":
+			m.scrollResume(max(1, m.height-5))
+		case "tab", "shift+tab":
+			m.focus, m.control = "controls", 0
+		case "q", "backspace":
+			return m.back()
+		}
+	case "choose", "fold":
+		n := len(m.choices)
+		if m.panel == "fold" {
+			n = len(m.marks)
+		}
+		switch name {
+		case "up", "k":
+			m.index = max(0, m.index-1)
+		case "down", "j":
+			m.index = min(max(0, n-1), m.index+1)
+		case "enter":
+			if n > 0 {
+				if m.panel == "choose" {
+					return m.choices[m.index].selectIt()
+				}
+				m.openMark(m.marks[m.index], false)
+			}
+		case "tab", "shift+tab":
+			m.focus = "controls"
+			m.control = 0
+		case "backspace":
+			return m.back()
+		}
+	case "draft", "note", "question", "search":
+		if name == "ctrl+enter" || name == "super+enter" {
+			return m.focusedSend("direct")
+		}
+		if name == "shift+enter" || name == "alt+enter" {
+			m.typeText("\n")
+			return nil
+		}
+		if name == "enter" {
+			if m.focus == "search" {
+				return m.find()
+			}
+			return m.focusedSend("direct")
+		}
+		if name == "tab" || name == "shift+tab" {
+			modes, busy := m.sendModes()
+			nonempty := m.focus == "draft" && len(m.local.Draft.Segments) > 0 || m.focus == "question" && m.field != "" || m.focus == "note" && m.mark != nil
+			queue := nonempty && busy && slices.Contains(modes, "queue")
+			if name == "tab" && queue {
+				return m.focusedSend("queue")
+			}
+			m.focus, m.control = "controls", 0
+			return nil
+		}
+		if m.focus == "draft" {
+			d := m.local
+			p := d.Draft.Caret
+			length := draftSize(d.Draft.Segments)
+			switch name {
+			case "left":
+				d.Draft.Caret = max(0, p-1)
+			case "right":
+				d.Draft.Caret = min(length, p+1)
+			case "home":
+				d.Draft.Caret = 0
+			case "end":
+				d.Draft.Caret = length
+			case "backspace":
+				if p > 0 {
+					m.updateDraft(p-1, p)
+				}
+				return nil
+			case "delete":
+				if p < length {
+					m.updateDraft(p, p+1)
+				}
+				return nil
+			default:
+				if k.Text != "" {
+					m.typeText(k.Text)
+				}
+				return nil
+			}
+			m.save(d)
+			return nil
+		}
+		p := m.fieldCaret
+		switch name {
+		case "left":
+			m.editField(m.field, prevByte(m.field, p))
+		case "right":
+			m.editField(m.field, nextByte(m.field, p))
+		case "home":
+			m.editField(m.field, 0)
+		case "end":
+			m.editField(m.field, len(m.field))
+		case "backspace":
+			start := prevByte(m.field, p)
+			m.editField(m.field[:start]+m.field[p:], start)
+		case "delete":
+			m.editField(m.field[:p]+m.field[nextByte(m.field, p):], p)
+		default:
+			if k.Text != "" {
+				m.typeText(k.Text)
+			}
+		}
+	case "page":
+		b := &m.book
+		switch name {
+		case "tab", "shift+tab":
+			m.focus, m.control = "controls", 0
+			return nil
+		case "q", "backspace":
+			return m.back()
+		case "c":
+			return tea.SetClipboard(b.selectedText())
+		case "Q":
+			return m.beginPassage("quote")
+		case "n":
+			return m.beginPassage("note")
+		case "a":
+			return m.beginPassage("ask")
+		case "d":
+			m.panel, m.focus = "draft", "draft"
+			return m.inspect()
+		case "f":
+			m.panel, m.focus, m.index = "fold", "fold", 0
+			return m.inspect()
+		case "/":
+			m.panel, m.focus, m.field, m.fieldCaret = "search", "search", "", 0
+			return nil
+		case "N":
+			m.field = m.search
+			return m.find()
+		}
+		extend := strings.HasPrefix(name, "shift+")
+		m.moveRead(strings.TrimPrefix(name, "shift+"), extend)
+	}
+	return nil
+}
+func (m *reader) moveRead(name string, extend bool) {
+	b := &m.book
+	if len(b.page.Blocks) == 0 {
+		return
+	}
+	p := b.caret
+	s := b.page.Blocks[p.block].VisibleText
+	w, h, _ := m.geometry()
+	rows := b.rows(max(1, w-5))
+	i := b.rowOf(rows, p)
+	switch name {
+	case "left", "h":
+		if p.offset > 0 {
+			p.offset = prevByte(s, p.offset)
+		} else if p.block > 0 {
+			p.block--
+			p.offset = len(b.page.Blocks[p.block].VisibleText)
+		}
+	case "right", "l":
+		if p.offset < len(s) {
+			p.offset = nextByte(s, p.offset)
+		} else if p.block+1 < len(b.page.Blocks) {
+			p.block++
+			p.offset = 0
+		}
+	case "home":
+		p.offset = rows[i].start
+	case "end":
+		p.offset = rows[i].end
+	case "up", "k", "down", "j", "pgup", "pgdown":
+		step := 1
+		if name == "pgup" || name == "pgdown" {
+			step = h
+		}
+		if name == "up" || name == "k" || name == "pgup" {
+			step = -step
+		}
+		r := rows[i]
+		x := 0
+		for n := r.start; n < p.offset; {
+			j := nextByte(s, n)
+			_, width := displayCluster(s[n:j], x)
+			x += width
+			n = j
+		}
+		p = b.atX(rows[max(0, min(len(rows)-1, i+step))], x)
+	default:
+		return
+	}
+	b.caret = p
+	if !extend {
+		b.anchor = p
+	}
+	m.mark = nil
+	m.revealCaret()
+}
+func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
+	e := msg.Mouse()
+	pressed := m.pressed
+	switch msg.(type) {
+	case tea.MouseClickMsg, tea.MouseReleaseMsg:
+		m.pressed = ""
+	}
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+		direction := 1
+		if wheel.Button == tea.MouseWheelUp {
+			direction = -1
+		}
+		if m.panel == "resume" {
+			m.scrollResume(direction * 3)
+			return nil
+		}
+		if m.panel == "choose" || m.panel == "fold" {
+			n := len(m.choices)
+			if m.panel == "fold" {
+				n = len(m.marks)
+			}
+			m.index = max(0, min(n-1, m.index+direction*3))
+			return nil
+		}
+		w, h, margin := m.geometry()
+		if margin > 0 && m.panel == "question" && (m.width >= 100 && e.X > w || m.width < 100 && e.Y >= 2+h) {
+			m.aside.scroll = max(0, m.aside.scroll+direction*3)
+			return nil
+		}
+		rows := m.book.rows(max(1, w-5))
+		m.book.top = max(0, min(max(0, len(rows)-h), m.book.top+direction*3))
+		return nil
+	}
+	for _, h := range m.hits {
+		if e.Y != h.y || e.X < h.x || e.X >= h.x+h.w {
+			continue
+		}
+		switch msg.(type) {
+		case tea.MouseClickMsg:
+			if e.Button != tea.MouseLeft || m.loading && (h.kind != "editor" || m.panel != "question") {
+				return nil
+			}
+			if h.kind == "action" {
+				m.pressed = h.label
+				return nil
+			}
+			if h.kind == "page" {
+				m.focus, m.panel = "page", "page"
+				p := m.book.atX(h.row, e.X-h.x)
+				m.book.anchor, m.book.caret, m.dragStart = p, p, p
+				m.drag = true
+				m.mark = nil
+			}
+			if h.kind == "editor" {
+				m.focus = m.panel
+				if m.panel == "draft" {
+					if h.mark != nil {
+						m.openMark(*h.mark, true)
+					} else {
+						d := m.local
+						d.Draft.Caret = h.index
+						m.save(d)
+					}
+				} else {
+					m.editField(m.field, h.index)
+				}
+			}
+			if h.kind == "list" {
+				m.index = h.index
+				if m.panel == "choose" {
+					return m.choices[h.index].selectIt()
+				}
+				m.openMark(m.marks[h.index], false)
+			}
+		case tea.MouseReleaseMsg:
+			if e.Button != tea.MouseLeft {
+				return nil
+			}
+			if h.kind == "action" && !m.loading && !m.drag && pressed != "" && pressed == h.label {
+				a := m.actions()
+				if h.index < len(a) && a[h.index].label == h.label {
+					m.control = h.index
+					return a[h.index].run()
+				}
+			}
+			if m.drag && h.kind == "page" {
+				m.dragTo(h, e.X)
+			}
+			m.drag = false
+		case tea.MouseMotionMsg:
+			if m.drag && h.kind == "page" {
+				m.dragTo(h, e.X)
+			}
+		}
+		return nil
+	}
+	if _, ok := msg.(tea.MouseReleaseMsg); ok {
+		m.drag = false
+	}
+	return nil
+}
+func (m *reader) dragTo(h reviewHit, x int) {
+	p := m.book.atX(h.row, x-h.x)
+	a, z := m.dragStart, p
+	if comparePos(a, z) <= 0 {
+		z.offset = nextByte(m.book.page.Blocks[z.block].VisibleText, z.offset)
+	} else {
+		a.offset = nextByte(m.book.page.Blocks[a.block].VisibleText, a.offset)
+	}
+	m.book.anchor, m.book.caret = a, z
+}

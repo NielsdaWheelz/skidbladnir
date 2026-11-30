@@ -155,7 +155,7 @@ private fun ForgeFormContent(
             ) {
                 inventory?.profiles.orEmpty().forEach { profile ->
                     FilterChip(
-                        selected = forge.form.launch == LaunchChoice.Agent(profile.key),
+                        selected = (forge.form.launch as? LaunchChoice.Agent)?.profile == profile.key,
                         onClick = { controller.updateForgeDraft { it.copy(launch = LaunchChoice.Agent(profile.key)) } },
                         enabled = fieldsEnabled,
                         label = { Text(profile.label, fontFamily = NidavellirType.Data) },
@@ -167,6 +167,19 @@ private fun ForgeFormContent(
                     enabled = fieldsEnabled,
                     label = { Text("Terminal", fontFamily = NidavellirType.Data) },
                 )
+            }
+            val agent = forge.form.launch as? LaunchChoice.Agent
+            if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (managed in listOf(false, true)) {
+                        FilterChip(
+                            selected = agent.managed == managed,
+                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(managed = managed)) } },
+                            enabled = fieldsEnabled,
+                            label = { Text(if (managed) "Managed" else "Native") },
+                        )
+                    }
+                }
             }
             forgeUnavailableCopy(selected)?.let { notice ->
                 Text(notice.message, color = noticeToneColor(notice.tone))

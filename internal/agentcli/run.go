@@ -147,7 +147,7 @@ var commandHelp = []struct{ names, text string }{
   enters the terminal from this tty; ctrl-] then d detaches. navigation and
   terminal size are shared with every other client of the session.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE] [--model MODEL] [--effort EFFORT] [--stdin]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--managed] [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE] [--model MODEL] [--effort EFFORT] [--stdin]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
@@ -157,6 +157,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   the directory defaults to home; quote ~ so this shell leaves it.
   skid runs each configured command once after normal shell startup.
   aliases, functions, environment and provider settings remain effective.
+  --managed opens a coding worker with a shared prompt for passage review.
+  profiles that support it can also start in their usual native interface.
   --model and --effort select native provider options for this launch. overrides
   require a codex/claude profile whose plain command forwards provider arguments.
   omitted options preserve its configured command; provider acceptance is separate.
@@ -319,11 +321,13 @@ func parse(args []string) (command, error) {
 			}
 			seen[name] = true
 			switch name {
-			case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate":
+			case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--managed":
 				if hasValue {
 					return result, errors.New("boolean option takes no value")
 				}
 				switch name {
+				case "--managed":
+					result.request.Managed = true
 				case "--delegate":
 					result.delegate = true
 				case "--json":
@@ -483,7 +487,7 @@ func parse(args []string) (command, error) {
 	if (seen["--delegate"] || seen["--parent"]) && (operation != "start" || seen["--delegate"] && seen["--parent"]) {
 		return result, errors.New("--delegate and --parent are exclusive start options")
 	}
-	if seen["--parent"] && !validHandle(result.request.ParentHandle) {
+	if seen["--parent"] && !api.ValidSessionHandle(result.request.ParentHandle) {
 		return result, errors.New("invalid parent handle")
 	}
 	if seen["--terminal"] && operation != "start" {
@@ -507,7 +511,7 @@ func parse(args []string) (command, error) {
 		result.request.Kind = fleetclient.LaunchAgent
 		if seen["--terminal"] {
 			result.request.Kind = fleetclient.LaunchTerminal
-			if result.stdin || seen["--model"] || seen["--effort"] {
+			if result.stdin || result.request.Managed || seen["--model"] || seen["--effort"] {
 				return result, errors.New("terminal start rejects initial prompt and provider options")
 			}
 		}
@@ -567,11 +571,11 @@ func parse(args []string) (command, error) {
 		request.Ref = ref
 	} else if operation != "list" && operation != "start" && operation != "reply" {
 		// t- plus 16 lowercase hex; an empty operand is no handle.
-		if !validHandle(request.Handle) {
+		if !api.ValidSessionHandle(request.Handle) {
 			return result, invalid
 		}
 	}
-	if seen["--max-bytes"] && operation != "read" || (seen["--profile"] || seen["--cwd"] || seen["--model"] || seen["--effort"]) && operation != "start" {
+	if seen["--max-bytes"] && operation != "read" || (seen["--managed"] || seen["--profile"] || seen["--cwd"] || seen["--model"] || seen["--effort"]) && operation != "start" {
 		return result, invalid
 	}
 	switch operation {
@@ -602,11 +606,6 @@ func parse(args []string) (command, error) {
 	return result, nil
 }
 
-func validHandle(handle string) bool {
-	return len(handle) == 18 && strings.HasPrefix(handle, "t-") && strings.Trim(handle[2:], "0123456789abcdef") == ""
-}
-
-// validText bounds terminal text from argv or stdin: 1-32768 bytes of utf-8 without NUL.
 func validText(text string) bool {
 	return text != "" && len(text) <= 32768 && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
 }

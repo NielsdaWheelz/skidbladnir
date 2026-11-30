@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	MaximumInputBytes     = 64 * 1024
+	MaximumInputBytes     = api.RequestBodyLimit
 	MaximumControlBytes   = 64 * 1024
 	MaximumInventoryBytes = 1024 * 1024
 	Timeout               = 15 * time.Second
@@ -404,14 +404,16 @@ func (client *Client) peerByMachine(machine string) (peer, bool) {
 	return peer{}, false
 }
 
-// routes is every gateway call. {id} is the session's tmux id or a connection id.
+// {id} is a captured tmux, action or connection id.
 // A write may take effect once sent: after transmission its failures default to
 // dispatch unknown, and nothing ever replays it.
-var routes = map[string]struct {
+type wireRoute struct {
 	method, path string
 	write        bool
 	status       int
-}{
+}
+
+var routes = map[string]wireRoute{
 	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"profile_usage":        {http.MethodGet, api.ProfileUsagePath, false, http.StatusOK},
 	"claude_usage":         {http.MethodGet, api.ClaudeUsagePath, false, http.StatusOK},
@@ -453,68 +455,22 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	if !ok {
 		panic("unknown gateway operation " + operation) // justify-defect: operations are package literals.
 	}
-	dispatch := "not_sent"
-	if target.Origin == "" || ctx.Err() != nil {
-		return Failed("unavailable", dispatch)
-	}
-	var reader io.Reader
-	if route.method != http.MethodGet && operation != "job_ack" {
-		// No GetBody: net/http cannot replay a possibly delivered mutation.
-		reader = io.NopCloser(bytes.NewReader(body))
-	}
-	request, err := http.NewRequestWithContext(ctx, route.method, target.Origin+strings.Replace(route.path, "{id}", id, 1), reader)
-	if err != nil {
-		return Failed("invalid_input", dispatch)
-	}
-	request.Header.Set("Authorization", "Bearer "+target.Bearer)
-	request.Header.Set("Skidbladnir-Machine", target.Machine)
-	request.Header.Set("Accept", "application/json")
-	if reader != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	if route.write {
-		dispatch = "unknown"
-	}
-	httpClient := *client.http
-	if operation == "job_result" {
-		httpClient.Timeout = 0 // the caller's deadline bounds the held result request
-	}
-	response, err := httpClient.Do(request)
-	if err != nil {
-		return Failed("unavailable", dispatch)
-	}
-	defer response.Body.Close()
+	route.path = strings.Replace(route.path, "{id}", id, 1)
 	limit := MaximumControlBytes
 	if operation == "list" || operation == "branch_capability" || operation == "claude_usage" {
 		limit = MaximumInventoryBytes
 	}
-	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
-	receivedAt := time.Now()
-	if err != nil {
-		return Failed("unavailable", dispatch)
+	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
+	if failure != nil {
+		return Result{Error: failure}
 	}
-	if len(encoded) > limit {
-		return Failed("output_limit", dispatch)
-	}
-	if response.StatusCode == http.StatusNoContent && route.status == http.StatusNoContent {
-		if len(encoded) != 0 {
-			return Failed("protocol_error", dispatch)
-		}
+	if route.status == http.StatusNoContent {
 		return success(nil)
 	}
-	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		return Failed("protocol_error", dispatch)
-	}
-	if response.StatusCode != route.status {
-		if failure := decodeFailure(operation, encoded, dispatch, target.Machine); failure != nil {
-			return Result{Error: failure}
-		}
-		return Failed("protocol_error", dispatch)
-	}
+	receivedAt := time.Now()
 	value, ok := decodeResponse(operation, encoded, target)
 	if !ok {
-		return Failed("protocol_error", dispatch)
+		return Failed("protocol_error", route.dispatch())
 	}
 	if operation == "list" {
 		observed := value.(Peer)
@@ -524,11 +480,76 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 		observed := value.(ProfileUsagePeer)
 		observed.ReceivedAt = receivedAt
 		if err := client.rememberClaudePeer(ctx, observed); err != nil && operation == "claude_usage" {
-			return Failed("InternalError", dispatch)
+			return Failed("InternalError", route.dispatch())
 		}
 		value = observed
 	}
 	return success(value)
+}
+
+func (route wireRoute) dispatch() string {
+	if route.write {
+		return "unknown"
+	}
+	return "not_sent"
+}
+
+// exchange performs one authenticated request to the selected machine. Its caller
+// owns the successful document. Dispatch uncertainty belongs here at the transport.
+func (client *Client) exchange(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int) ([]byte, *Failure) {
+	dispatch := "not_sent"
+	if target.Origin == "" || ctx.Err() != nil {
+		return nil, Failed("unavailable", dispatch).Error
+	}
+	var reader io.Reader
+	if body != nil {
+		// No GetBody: net/http cannot replay a possibly delivered mutation.
+		reader = io.NopCloser(bytes.NewReader(body))
+	}
+	request, err := http.NewRequestWithContext(ctx, route.method, target.Origin+route.path, reader)
+	if err != nil {
+		return nil, Failed("invalid_input", dispatch).Error
+	}
+	request.Header.Set("Authorization", "Bearer "+target.Bearer)
+	request.Header.Set("Skidbladnir-Machine", target.Machine)
+	request.Header.Set("Accept", "application/json")
+	if reader != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	dispatch = route.dispatch()
+	httpClient := *client.http
+	if operation == "job_result" || operation == "review_held" {
+		httpClient.Timeout = 0 // the caller's deadline bounds the held result request
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return nil, Failed("unavailable", dispatch).Error
+	}
+	defer response.Body.Close()
+	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
+	if err != nil {
+		return nil, Failed("unavailable", dispatch).Error
+	}
+	if len(encoded) > limit {
+		return nil, Failed("output_limit", dispatch).Error
+	}
+	if response.StatusCode == http.StatusNoContent && route.status == http.StatusNoContent {
+		if len(encoded) != 0 {
+			return nil, Failed("protocol_error", dispatch).Error
+		}
+		return nil, nil
+	}
+	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return nil, Failed("protocol_error", dispatch).Error
+	}
+	if response.StatusCode != route.status {
+		if failure := decodeFailure(operation, encoded, dispatch, target.Machine); failure != nil {
+			return nil, failure
+		}
+		return nil, Failed("protocol_error", dispatch).Error
+	}
+	return encoded, nil
 }
 
 // decodeFailure reads one gateway error envelope. dispatch is the call's default: the body's own

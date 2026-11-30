@@ -34,15 +34,16 @@ const (
 // grammar order. A grammar returns a reading, never a status, so only detect
 // chooses the reason and every detection is a valid successful terminal status.
 type reading struct {
-	activity         api.Activity
-	activityCause    unknownCause // given only when activity is unknown
-	interaction      api.Interaction
-	interactionCause unknownCause // given only when interaction is unknown
-	composer         composer
-	notice           api.Notice // the latest turn's abnormal end; zero is none
-	usage            *api.TerminalUsage
-	footer           *api.TerminalFooter
-	rules            []string
+	activity             api.Activity
+	activityCause        unknownCause // given only when activity is unknown
+	interaction          api.Interaction
+	interactionCause     unknownCause // given only when interaction is unknown
+	composer             composer
+	inputFirst, inputEnd int        // physical rows of an ordinary text editor, excluding chrome
+	notice               api.Notice // the latest turn's abnormal end; zero is none
+	usage                *api.TerminalUsage
+	footer               *api.TerminalFooter
+	rules                []string
 }
 
 // unknownReading is a reading that classified neither dimension, for cause.
@@ -65,14 +66,7 @@ const (
 // dimensions a conflict, then clipping; otherwise the classified count. A
 // classifier defect panics; it never reads as unavailable.
 func detect(provider agentruntime.Provider, observation tmuxclient.PaneObservation) detection {
-	parsed := parseScreen(observation)
-	var read reading
-	switch provider {
-	case agentruntime.ProviderCodex:
-		read = detectCodex(parsed)
-	case agentruntime.ProviderClaude:
-		read = detectClaude(parsed)
-	}
+	read := readProvider(provider, parseScreen(observation))
 
 	conflict, clipped, unknown := false, false, 0
 	if read.activity == api.ActivityUnknown {
@@ -104,4 +98,14 @@ func detect(provider agentruntime.Provider, observation tmuxclient.PaneObservati
 		panic("terminal detection produced an invalid status") // recognition yields only the two providers, whose grammars set closed dimension values
 	}
 	return detection{status: status, composer: read.composer, usage: read.usage, footer: read.footer, rules: read.rules}
+}
+
+func readProvider(provider agentruntime.Provider, parsed screen) reading {
+	switch provider {
+	case agentruntime.ProviderCodex:
+		return detectCodex(parsed)
+	case agentruntime.ProviderClaude:
+		return detectClaude(parsed)
+	}
+	return unknownReading(causeUnrecognized)
 }

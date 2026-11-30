@@ -53,7 +53,7 @@ func (target PaneTarget) refusal(marker string) string {
 // exact target guard. The gateway bounds maxBytes.
 func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxBytes int) (Capture, error) {
 	pane := commandToken(target.PaneID)
-	branch := "display-message -p -t " + pane + " '#{alternate_on}' ; " + commandText("if-shell", "-F", "-t", target.PaneID, "#{alternate_on}",
+	branch := "display-message -p -t " + pane + " '#{alternate_on} #{history_size} #{?history_collected,1,0}' ; " + commandText("if-shell", "-F", "-t", target.PaneID, "#{alternate_on}",
 		"capture-pane -p -J -t "+pane, "capture-pane -p -J -t "+pane+" -S -"+strconv.Itoa(maxBytes))
 	tail := captureTail{limit: maxBytes}
 	output := captureOutput{body: &tail}
@@ -65,20 +65,49 @@ func (client Client) CapturePane(ctx context.Context, target PaneTarget, maxByte
 	if output.header == identityMismatchMarker {
 		return Capture{}, ErrTargetChanged
 	}
-	if output.header != "0" && output.header != "1" {
+	// The pane's retained row count cannot reveal prior ring eviction.
+	// tmux reports such eviction through its history_collected counter.
+	fields := strings.Fields(output.header)
+	if len(fields) != 3 {
+		return Capture{}, ErrUnavailable
+	}
+	mode, rows, discarded := fields[0], fields[1], fields[2]
+	historyRows, err := strconv.Atoi(rows)
+	if err != nil || historyRows < 0 || mode != "0" && mode != "1" || discarded != "0" && discarded != "1" {
 		return Capture{}, ErrUnavailable
 	}
 	text := strings.TrimSuffix(string(tail.bytes), "\n")
 	for len(text) > 0 && !utf8.RuneStart(text[0]) {
 		text = text[1:]
 	}
-	return Capture{Text: text, Alternate: output.header == "1", Truncated: tail.truncated}, nil
+	return Capture{Text: text, Alternate: mode == "1", Truncated: tail.truncated || mode == "0" && (historyRows > maxBytes || discarded == "1")}, nil
 }
 
 // Paste stages a unique buffer before the caller's final foreground check.
 // Both paste and submit are inside one successful lifetime/active-pane branch.
 // The gateway bounds text.
 func (client Client) Paste(ctx context.Context, target PaneTarget, text string, revalidate func() error) error {
+	return client.withPasteBuffer(ctx, target, text, func(paste string) error {
+		if err := revalidate(); err != nil {
+			return err
+		}
+		return client.write(ctx, target, paste+" ; "+commandText("send-keys", "-t", target.PaneID, "Enter"))
+	})
+}
+
+// PasteEditor sends only the bracketed paste. The frame proving focus and
+// caret must still be current when tmux writes the buffer.
+func (client Client) PasteEditor(ctx context.Context, target PaneTarget, text string, inspect func() (EditorState, error)) error {
+	return client.withPasteBuffer(ctx, target, text, func(paste string) error {
+		state, err := inspect()
+		if err != nil {
+			return err
+		}
+		return client.write(ctx, target, paste, "#{==:"+editorFormat+","+formatLiteral(state.stamp)+"}")
+	})
+}
+
+func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, send func(string) error) error {
 	var entropy [16]byte
 	rand.Read(entropy[:]) // never fails since go 1.24
 	name := "skid-input-" + hex.EncodeToString(entropy[:])
@@ -92,12 +121,7 @@ func (client Client) Paste(ctx context.Context, target PaneTarget, text string, 
 	if err := load.Run(); err != nil {
 		return ErrUnavailable
 	}
-	if err := revalidate(); err != nil {
-		return err
-	}
-	pane := commandToken(target.PaneID)
-	branch := "paste-buffer -p -r -d -b " + commandToken(name) + " -t " + pane + " ; send-keys -t " + pane + " Enter"
-	return client.write(ctx, target, branch)
+	return send(commandText("paste-buffer", "-p", "-r", "-d", "-b", name, "-t", target.PaneID))
 }
 
 // Keys sends named keys; an unknown name is ErrInputInvalid. The gateway
@@ -135,12 +159,12 @@ func (client Client) Keys(ctx context.Context, target PaneTarget, keys []string)
 	return client.write(ctx, target, "send-keys -t "+commandToken(target.PaneID)+" "+strings.Join(encoded, " "))
 }
 
-func (client Client) write(ctx context.Context, target PaneTarget, branch string) error {
+func (client Client) write(ctx context.Context, target PaneTarget, branch string, conditions ...string) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
 	// A dead pane is positively unavailable; a different active pane/lifetime is stale.
-	condition := andFormatConditions([]string{target.condition(), "#{==:#{pane_dead},0}"})
+	condition := andFormatConditions(append([]string{target.condition(), "#{==:#{pane_dead},0}"}, conditions...))
 	var output strings.Builder
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch+" ; display-message -p -l '"+inputWrittenMarker+"'", target.refusal(inputUnavailableMarker))
 	command.Stdout = &output

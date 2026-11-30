@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -85,6 +86,16 @@ func (manager *Manager) refused(ctx context.Context, id string) error {
 func (manager *Manager) ResolveSession(ctx context.Context, id, token string) error {
 	_, _, err := manager.resolve(ctx, id, token)
 	return err
+}
+
+// SessionLabels reads the exact attached session without attributing a phone
+// screen (which may span several panes) to its currently selected pane.
+func (manager *Manager) SessionLabels(ctx context.Context, id, token string) (string, string, error) {
+	_, row, err := manager.resolve(ctx, id, token)
+	if err != nil {
+		return "", "", err
+	}
+	return row.Name, group.DecodeMetadata(row.LocalSession.Group).String(), nil
 }
 
 // RequireServer proves that expected is the running server's lifetime: any

@@ -34,6 +34,7 @@ type InventoryRecovery struct {
 }
 
 type Profile struct {
+	Managed      bool   `json:"managed"`
 	AccountScope string `json:"accountScope,omitempty"`
 	Key          string `json:"key"`
 	Label        string `json:"label"`
@@ -102,8 +103,9 @@ type ObservedSession struct {
 
 // Inspect answers terminal/inspect. Diagnostics are present only when explained.
 type Inspect struct {
-	TerminalStatus TerminalStatus `json:"terminalStatus"`
-	Diagnostics    *Diagnostics   `json:"diagnostics,omitempty"`
+	Review         *ReviewControls `json:"review,omitempty"`
+	TerminalStatus TerminalStatus  `json:"terminalStatus"`
+	Diagnostics    *Diagnostics    `json:"diagnostics,omitempty"`
 }
 
 // Diagnostics name the grammar rules that decided one inspect sample, in decision order; Rules is

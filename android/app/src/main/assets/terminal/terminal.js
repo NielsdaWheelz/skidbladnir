@@ -386,6 +386,8 @@
         }
         var start = Math.min(end, wordStart);
         var stop = end < wordStart ? wordEnd : Math.max(end, wordEnd);
+        active.start = start;
+        active.stop = stop;
         terminal.select(start % cols, Math.floor(start / cols), stop - start);
         return true;
     }
@@ -478,10 +480,44 @@
         }
         active.anchor.dispose();
         gesture = null;
-        var text = terminal.getSelection();
-        if (text.length === 0 || utf8ByteCount(text, maximumSelectionBytes) === null) {
+        // A released screen range is immutable. Keep physical row breaks, including
+        // tmux splits and wraps. A buffer cell, a UTF-16 offset and a byte differ.
+        var buffer = terminal.buffer.active;
+        var first = Math.floor(active.start / terminal.cols);
+        var last = Math.floor((active.stop - 1) / terminal.cols);
+        var top = Math.max(0, first - 2);
+        var bottom = Math.min(buffer.length - 1, last + 2);
+        var rows = [];
+        var bytes = 0;
+        var startByte, endByte;
+        var encoder = new TextEncoder();
+        for (var r = top; r <= bottom; r++) {
+            var line = buffer.getLine(r);
+            var rowText = line.translateToString(true);
+            if (r === first || r === last) {
+                // Select whole displayed graphemes even when an emoji occupies
+                // several independent xterm cells.
+                var segments = new Intl.Segmenter(undefined, {granularity: "grapheme"}).segment(rowText);
+                if (r === first) {
+                    var col = active.start % terminal.cols;
+                    var begin = Math.min(line.translateToString(false, 0, col).length, rowText.length);
+                    var head = segments.containing(begin);
+                    startByte = bytes + encoder.encode(rowText.slice(0, head ? head.index : begin)).length;
+                }
+                if (r === last) {
+                    var endCol = (active.stop - 1) % terminal.cols + 1;
+                    var end = Math.min(line.translateToString(false, 0, endCol).length, rowText.length);
+                    var tail = end > 0 && segments.containing(end - 1);
+                    endByte = bytes + encoder.encode(rowText.slice(0, tail ? tail.index + tail.segment.length : end)).length;
+                }
+            }
+            rows.push(rowText);
+            bytes += encoder.encode(rowText).length + 1;
+            if (r >= first && bytes - startByte > maximumSelectionBytes && r < last) break;
+        }
+        if (endByte === undefined || endByte - startByte > maximumSelectionBytes || endByte <= startByte) {
             terminal.clearSelection();
-            send({ kind: text.length === 0 ? "SelectionCleared" : "SelectionTooLarge" });
+            send({ kind: endByte === startByte ? "SelectionCleared" : "SelectionTooLarge" });
             return;
         }
         gesture = { state: "Selected", frame: null, timer: null };
@@ -489,7 +525,8 @@
             kind: "SelectionAvailable",
             anchorX: Math.max(0, Math.min(1, touch.clientX / window.innerWidth)),
             anchorY: Math.max(0, Math.min(1, touch.clientY / window.innerHeight)),
-            text: text
+            capture: {rows: rows, firstRow: top, startByte: startByte, endByte: endByte,
+                clippedBefore: top > 0 || buffer.baseY > 0, clippedAfter: bottom + 1 < buffer.length}
         });
     }
 

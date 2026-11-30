@@ -1,0 +1,415 @@
+package sessionui
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+)
+
+func (m *reader) inspect() tea.Cmd {
+	ref := m.dest.Ref
+	m.inspectID++
+	id := m.inspectID
+	m.controls = api.ReviewControls{}
+	if ref.PaneID == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		controls, _, err := m.inspectRef(ref)
+		return reviewReply(func(m *reader) tea.Cmd {
+			if id != m.inspectID || ref != m.dest.Ref {
+				return nil
+			}
+			if err != nil {
+				m.notice = reviewError(err)
+			} else {
+				m.controls = controls
+			}
+			return nil
+		})
+	}
+}
+func (m *reader) inspectRef(ref fleetclient.Reference) (api.ReviewControls, api.Interaction, error) {
+	var out api.Inspect
+	in := map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID, "review": true}
+	err := m.client.Review(m.ctx, ref.Machine, "POST", "/v1/sessions/"+url.PathEscape(ref.TmuxID)+"/terminal/inspect", in, &out)
+	if out.Review == nil {
+		return api.ReviewControls{}, out.TerminalStatus.Interaction, err
+	}
+	return *out.Review, out.TerminalStatus.Interaction, err
+}
+func (m *reader) beginPassage(action string) tea.Cmd {
+	if m.mark != nil {
+		return m.useMark(action, *m.mark)
+	}
+	parts := m.book.parts()
+	if len(parts) == 0 {
+		m.notice = "select words with drag or shift + arrows"
+		return nil
+	}
+	if m.book.page.Blocks[0].Source.Kind == "aside" && m.book.mark == nil {
+		b := m.book.page.Blocks[0]
+		p := parts[0]
+		if p.EndByte-p.StartByte > api.ReviewTextLimit {
+			m.notice = "selection exceeds the send limit"
+			return nil
+		}
+		snap := api.ReviewSnapshot{Session: m.book.page.Session, TabLabel: m.book.page.TabLabel, Parts: []api.ReviewSnapshotPart{{PageID: p.PageID, BlockID: b.ID, Source: b.Source, StartByte: p.StartByte, EndByte: p.EndByte, WindowStart: p.StartByte, WindowText: b.VisibleText[p.StartByte:p.EndByte], ClippedBefore: p.StartByte > 0, ClippedAfter: p.EndByte < len(b.VisibleText)}}}
+		return m.useMark(action, api.ReviewMark{ID: reviewID(), Snapshot: snap})
+	}
+	machine, page := m.book.page.Session.Machine, parts[0].PageID
+	return m.task(func() (reviewReply, error) {
+		var snap api.ReviewSnapshot
+		err := m.client.Review(m.ctx, machine, "POST", "/v1/review-pages/"+url.PathEscape(page)+"/excerpt", api.ReviewExcerptRequest{Parts: parts}, &snap)
+		return func(m *reader) tea.Cmd { return m.useMark(action, api.ReviewMark{ID: reviewID(), Snapshot: snap}) }, err
+	})
+}
+func (m *reader) useMark(action string, mark api.ReviewMark) tea.Cmd {
+	m.mark = &mark
+	if action == "note" {
+		m.panel, m.focus, m.field, m.fieldCaret = "note", "note", mark.Note, len(mark.Note)
+		return m.inspect()
+	}
+	if mark.Revision == 0 {
+		return m.keepMark(action, mark, mark.Note)
+	}
+	return m.afterKeep(action, mark)
+}
+func (m *reader) keepMark(action string, mark api.ReviewMark, note string) tea.Cmd {
+	home := m.home.Ref.SessionRef()
+	req := api.ReviewMarkEdit{Session: &home, ExpectedRevision: mark.Revision}
+	if mark.Revision != 0 || note != "" {
+		req.Note = &note
+	}
+	if mark.Revision == 0 {
+		req.Snapshot = &mark.Snapshot
+		req = req.FitContext()
+		if data, err := api.EncodeJSON(req); err != nil || len(data) > fleetclient.MaximumInputBytes {
+			m.notice = "selection and note exceed the keep limit"
+			return nil
+		}
+	}
+	path := m.base() + "/marks/" + url.PathEscape(mark.ID)
+	return m.task(func() (reviewReply, error) {
+		var kept api.ReviewMark
+		err := m.client.Review(m.ctx, home.Machine, "PUT", path, req, &kept)
+		return func(m *reader) tea.Cmd {
+			m.remember(kept)
+			if m.book.mark != nil {
+				m.book.mark = &kept
+			}
+			return m.afterKeep(action, kept)
+		}, err
+	})
+}
+func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
+	switch action {
+	case "quote":
+		if !m.insertMarks(mark) {
+			return nil
+		}
+		m.panel, m.focus = "draft", "draft"
+		return m.inspect()
+	case "ask":
+		return m.openQuestion(mark)
+	case "direct", "queue", "insert":
+		return m.startSend(action, "note", []api.ReviewMark{mark})
+	default:
+		m.panel, m.focus = "page", "page"
+		m.notice = fmt.Sprintf("kept passage %d", mark.Number)
+	}
+	return nil
+}
+func (m *reader) pendingMarks() []api.ReviewMark {
+	var marks []api.ReviewMark
+	for _, mark := range m.marks {
+		if state := m.states[markRef(mark)]; state == "" || state == "pending" {
+			marks = append(marks, mark)
+		}
+	}
+	return marks
+}
+func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
+	c := m.controls
+	if !slices.Contains(c.AvailableModes, mode) || c.Target.Session != m.dest.Ref.SessionRef() || c.Target.PaneID != m.dest.Ref.PaneID {
+		m.notice = "destination does not offer " + mode
+		return nil
+	}
+	home := m.home.Ref.SessionRef()
+	req := api.ReviewDeliveryRequest{Session: &home, Target: c.Target, Mode: mode}
+	if mode == "insert" {
+		req.EditorRevision = c.EditorRevision
+	} else {
+		req.ObservedRoot = c.CurrentRoot
+	}
+	var text string
+	var err error
+	d := m.local
+	if kind == "draft" {
+		draft := d.Draft
+		req.Draft = &draft
+		text, err = review.RenderDraft(draft)
+	} else {
+		text, err = review.RenderMarks(marks)
+		for _, mark := range marks {
+			req.Marks = append(req.Marks, markRef(mark))
+		}
+	}
+	if err != nil {
+		m.notice = reviewError(err)
+		return nil
+	}
+	if text == "" {
+		m.notice = "nothing selected to send"
+		return nil
+	}
+	encoded, _ := api.EncodeJSON(req)
+	if len(encoded) > api.RequestBodyLimit {
+		m.notice = "selection or draft exceeds the send limit"
+		return nil
+	}
+	for _, prior := range d.Pending {
+		if kind == "draft" && prior.PayloadKind == "draft" && prior.Revision == d.Draft.Revision {
+			m.notice = "this draft revision already has a submission"
+			return nil
+		}
+		for _, mr := range req.Marks {
+			if slices.Contains(prior.Request.Marks, mr) {
+				m.notice = "this note revision already has a submission"
+				return nil
+			}
+		}
+	}
+	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: req, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+	d.Pending = append(slices.Clone(d.Pending), p)
+	if !m.save(d) {
+		return nil
+	}
+	return m.deliver(p.ID, "first")
+}
+
+// Reopen only observes an existing reservation and destination claim. Resume is
+// explicit and uses the exact saved request or the home's frozen input.
+func (d desktopDraft) pending(id string) (pendingSend, bool) {
+	for _, p := range d.Pending {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return pendingSend{}, false
+}
+func (d *desktopDraft) forget(id string) {
+	d.Pending = slices.DeleteFunc(slices.Clone(d.Pending), func(p pendingSend) bool { return p.ID == id })
+}
+func (m *reader) deliver(id, action string) tea.Cmd {
+	p, ok := m.local.pending(id)
+	if !ok {
+		return nil
+	}
+	base, home := m.base(), m.home.Ref.Machine
+	path := base + "/deliveries/" + id
+	return m.task(func() (reviewReply, error) {
+		var v api.ReviewDelivery
+		var err error
+		reserve := action == "first"
+		if !reserve {
+			err = m.client.Review(m.ctx, home, "GET", path, nil, &v)
+			reserve = (action == "resume" || action == "discard") && missingReview(err) && p.Request.Target.PaneID != ""
+		}
+		if reserve {
+			err = m.client.Review(m.ctx, home, "PUT", path, p.Request, &v)
+			if definiteRefusal(err) {
+				return func(m *reader) tea.Cmd {
+					d := m.local
+					d.forget(id)
+					if m.save(d) {
+						m.notice = reviewError(err)
+					}
+					return nil
+				}, nil
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if v.Receipt != nil && v.Receipt.State != "claimed" && v.Receipt.State != "queued" {
+			return func(m *reader) tea.Cmd {
+				if action == "discard" && v.Receipt.State == "unknown" {
+					return m.archiveSend(id)
+				}
+				return m.settled(*v.Receipt)
+			}, nil
+		}
+		if p.Digest != "" && fmt.Sprintf("%x", sha256.Sum256([]byte(v.Input.Payload))) != p.Digest {
+			return nil, errors.New("reserved words differ from the saved submission")
+		}
+		target := v.Input.Target.Session.Machine
+		var receipt api.ReviewReceipt
+		inputPath := "/v1/review-input/" + id
+		dispatch := action == "first"
+		if action == "discard" {
+			err = m.client.Review(m.ctx, target, "PUT", inputPath+"/discard", v.Input, &receipt)
+		} else if !dispatch {
+			err = m.client.Review(m.ctx, target, "GET", inputPath, nil, &receipt)
+			dispatch = action == "resume" && v.Receipt == nil && missingReview(err)
+		}
+		if dispatch {
+			err = m.client.Review(m.ctx, target, "PUT", inputPath, v.Input, &receipt)
+		}
+		if err != nil {
+			return nil, err
+		}
+		var recorded api.ReviewReceipt
+		err = m.client.Review(m.ctx, home, "PUT", base+"/receipts/"+id, receipt, &recorded)
+		return func(m *reader) tea.Cmd {
+			if action == "discard" && (recorded.State == "unknown" || recorded.State == "refused" && recorded.Reason == "discarded before dispatch") {
+				return m.archiveSend(id)
+			}
+			return m.settled(recorded)
+		}, err
+	})
+}
+func definiteRefusal(err error) bool {
+	var f *fleetclient.Failure
+	return errors.As(err, &f) && slices.Contains([]string{"ReviewStale", "ReviewNotFound", "InvalidRequest", "RequestTooLarge", "input_limit"}, f.Code)
+}
+func (m *reader) settled(r api.ReviewReceipt) tea.Cmd {
+	d := m.local
+	p, ok := d.pending(r.ActionID)
+	if !ok {
+		return nil
+	}
+	d.Pending = slices.Clone(d.Pending)
+	for i := range d.Pending {
+		if d.Pending[i].ID == p.ID {
+			d.Pending[i].State = r.State
+		}
+	}
+	who := r.Target.Session.Machine
+	for _, s := range m.opening.Sessions {
+		if s.Ref.SessionRef() == r.Target.Session {
+			who = s.Name
+			break
+		}
+	}
+	switch r.State {
+	case "unknown":
+		d.Disposition = "delivery unknown · inspect " + who
+	case "claimed":
+		d.Disposition = "delivery in flight · " + who
+	case "queued":
+		d.Disposition = "queued for next turn · " + who
+	case "accepted", "steered", "inserted", "refused":
+		d.forget(p.ID)
+		switch r.State {
+		case "accepted":
+			d.Disposition = "accepted by " + who + " · " + r.ActualRoot
+		case "steered":
+			d.Disposition = "steered turn " + r.ActualRoot + " · " + who
+		case "inserted":
+			d.Disposition = "inserted into " + who
+		case "refused":
+			d.Disposition = "refused · " + r.Reason
+		}
+		if p.PayloadKind == "draft" && r.State != "refused" && r.State != "inserted" {
+			if d.Draft.Revision == p.Revision {
+				d.Draft = api.ReviewDraft{Revision: d.Draft.Revision + 1}
+			} else {
+				d.Disposition += fmt.Sprintf(" · earlier draft revision %d", p.Revision)
+			}
+		}
+	default:
+		m.notice = "unrecognized destination receipt"
+		return nil
+	}
+	if !m.save(d) {
+		return nil
+	}
+	m.notice = d.Disposition
+	if r.State == "refused" || r.State == "inserted" {
+		for _, mr := range p.Request.Marks {
+			delete(m.states, mr)
+		}
+	} else {
+		for _, mr := range p.Request.Marks {
+			if m.states == nil {
+				m.states = map[api.ReviewMarkRef]string{}
+			}
+			m.states[mr] = r.State
+		}
+	}
+	return nil
+}
+func (m *reader) archiveSend(id string) tea.Cmd {
+	d := m.local
+	p, ok := d.pending(id)
+	if !ok {
+		return nil
+	}
+	data, err := json.Marshal(p)
+	if err == nil {
+		err = privatefile.WriteFile(m.path+"."+p.ID+".discarded", data)
+	}
+	if err != nil {
+		m.notice = "could not archive submission"
+		return nil
+	}
+	if p.PayloadKind == "draft" && d.Draft.Revision == p.Revision {
+		d.Draft = api.ReviewDraft{Revision: d.Draft.Revision + 1}
+	}
+	d.forget(id)
+	d.Disposition = "submission archived"
+	m.save(d)
+	return nil
+}
+func (m *reader) priorDeliveries() tea.Cmd {
+	var choices []reviewChoice
+	seen := map[string]bool{}
+	add := func(id, state string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		choices = append(choices, reviewChoice{id + " · " + state, func() tea.Cmd {
+			if _, ok := m.local.pending(id); !ok {
+				d := m.local
+				d.Pending = append(slices.Clone(d.Pending), pendingSend{ID: id, PayloadKind: "shared", State: state})
+				if !m.save(d) {
+					return nil
+				}
+			}
+			m.choose("delivery "+id, []reviewChoice{{"inspect destination", func() tea.Cmd { return m.deliver(id, "observe") }}})
+			if state == "unknown" {
+				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd { return m.archiveSend(id) }})
+			} else if state == "reserved" || state == "" {
+				m.choices = append(m.choices, reviewChoice{"resume identical submission", func() tea.Cmd { return m.deliver(id, "resume") }}, reviewChoice{"discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard") }})
+			}
+			return nil
+		}})
+	}
+	for _, p := range m.local.Pending {
+		state := p.State
+		if state == "" {
+			state = "reserved"
+		}
+		add(p.ID, state)
+	}
+	for _, item := range m.deliveries {
+		state := "reserved"
+		if item.Receipt != nil {
+			state = item.Receipt.State
+		}
+		add(item.ID, state)
+	}
+	m.choose("deliveries", choices)
+	return nil
+}

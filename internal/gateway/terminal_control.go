@@ -26,6 +26,7 @@ var (
 )
 
 type terminalRequest struct {
+	Review         *bool               `json:"review"`
 	IdentityToken  string              `json:"identityToken"`
 	CloseID        string              `json:"closeId,omitempty"`
 	Protocol       int                 `json:"protocol"`
@@ -43,10 +44,10 @@ type terminalRequest struct {
 // agentcontrol, sessions and tmux take the values as given. Key names and
 // initialProfile are admitted downstream, where their sets live.
 func (input terminalRequest) shaped(operation string) bool {
-	if input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
+	if input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
 		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
 		input.InitialProfile != nil && (operation != "send" || *input.InitialProfile == "") ||
-		input.Foreground != nil && (operation != "address" || !validPeerForeground(*input.Foreground)) {
+		input.Foreground != nil && (operation != "address" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	switch operation {
@@ -107,6 +108,14 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			gateway.logObservationFailure(id, status.Reason, time.Since(startedAt))
 		}
 		inspected := api.Inspect{TerminalStatus: status}
+		if input.Review != nil && *input.Review {
+			var controls api.ReviewControls
+			controls, err = gateway.reviewControls(ctx, target)
+			if err != nil {
+				break
+			}
+			inspected.Review = &controls
+		}
 		if input.Explain != nil && *input.Explain {
 			// A nil slice is zero rules, but encoding/json writes it as null.
 			if diagnostics.Rules == nil {
@@ -236,12 +245,6 @@ func terminalFailure(err error) apiError {
 
 func validTerminalText(text string) bool {
 	return text != "" && len(text) <= 32768 && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
-}
-
-func validPeerForeground(foreground api.PeerForeground) bool {
-	return (foreground.Provider == string(agentruntime.ProviderCodex) || foreground.Provider == string(agentruntime.ProviderClaude)) &&
-		foreground.PID > 0 && foreground.StartIdentity != "" && len(foreground.StartIdentity) <= 20 &&
-		strings.Trim(foreground.StartIdentity, "0123456789") == ""
 }
 
 func (gateway *Gateway) peerReply(writer http.ResponseWriter, request *http.Request) {

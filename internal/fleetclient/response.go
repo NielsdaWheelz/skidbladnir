@@ -62,6 +62,7 @@ func (s Session) MarshalJSON() ([]byte, error) {
 }
 
 type Profile struct {
+	Managed      bool   `json:"managed"`
 	Key          string `json:"key"`
 	Label        string `json:"label"`
 	Provider     string `json:"provider,omitempty"`
@@ -140,7 +141,7 @@ type WaitResult struct {
 
 // clientProfile admits a profile whose provider the client knows.
 func clientProfile(wire api.Profile) (Profile, bool) {
-	return Profile{Key: wire.Key, Label: wire.Label, Provider: wire.Provider, AccountScope: wire.AccountScope},
+	return Profile{Managed: wire.Managed, Key: wire.Key, Label: wire.Label, Provider: wire.Provider, AccountScope: wire.AccountScope},
 		wire.Provider == "" || wire.Provider == "Codex" || wire.Provider == "Claude"
 }
 

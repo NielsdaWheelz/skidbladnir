@@ -12,7 +12,8 @@ Do not reintroduce
 retired machinery: generalized hook runtimes, provenance, SQLite lifecycle facts,
 contract codegen or proof ledgers.
 
-Provider conversation hooks and native conversation controls are removed.
+ordinary terminals retain their native observation and input paths. managed passage
+review owns its explicit provider input and historical cutoffs.
 Architecture §1 governs further upgrades: a new capability requires an
 explicit scope and acceptance-criterion change.
 

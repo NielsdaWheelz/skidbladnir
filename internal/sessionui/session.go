@@ -267,8 +267,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.acceptCheckout(message)
 	case editorMsg:
 		m.onEditor(message)
-	case diffMsg:
-		command = m.onDiff(message)
+	case reviewClosed:
+		command = m.readerClosed(message)
 	case usageMsg:
 		command = m.acceptUsage(message)
 	case inventoryMsg:
