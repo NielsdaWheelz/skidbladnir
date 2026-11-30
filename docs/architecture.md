@@ -3017,6 +3017,11 @@ dashboard at the top of the same view with that machine's notice.
   naming another handle, becomes identity changed. Either stops that machine's
   polling, fails its open forge with the rejection, drops its confirmation and
   group editor, posts a dashboard notice and closes its open terminal.
+- a roster rename preserves a machine's active requests. removal or replacement
+  of its credentials or origin retires its group editor and any close preview
+  that depends on it. rejoining cannot revive that preview. a creation draft
+  and a recovery notice keep their own machine bindings. each completed stop
+  releases only its own pending button.
 - A refresh that reaches no live poller posts a notice naming each machine's
   access state.
 - Copy names its machine and claims nothing tmux did not report. Recovery copy
