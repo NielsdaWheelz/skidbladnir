@@ -228,23 +228,30 @@ func (m *model) reconcileFleet() bool {
 	peers := make([]fleetclient.Peer, len(machines))
 	inventories := make([]*inventoryLane, len(machines))
 	usages := make([]usagePeer, len(machines))
+	// Repeated handles have a lane per occurrence. Labels can change.
+	remaining := slices.Clone(m.inventoryLanes)
 	for index, machine := range machines {
 		if m.form.machine.Handle == machine.Handle {
 			m.form.machine = machine
 		}
 		peers[index] = fleetclient.Peer{Label: machine.Label, Machine: machine.Handle}
 		usages[index] = usagePeer{machine: machine}
-		if old := m.peerIndex(machine.Handle); old >= 0 {
-			peers[index], inventories[index] = m.peers[old], m.inventoryLanes[old]
+		for old, owner := range remaining {
+			if owner == nil || m.peers[old].Machine != machine.Handle {
+				continue
+			}
+			peers[index], inventories[index], remaining[old] = m.peers[old], owner, nil
 			peers[index].Label = machine.Label
 			usages[index] = m.usagePeers[old]
 			usages[index].machine = machine
-		} else {
+			break
+		}
+		if inventories[index] == nil {
 			inventories[index] = &inventoryLane{}
 		}
 	}
-	for index, owner := range m.inventoryLanes {
-		if !slices.Contains(inventories, owner) {
+	for index, owner := range remaining {
+		if owner != nil {
 			m.fenceInventory(index)
 		}
 	}
