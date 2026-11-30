@@ -9,41 +9,32 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-// ServeHTTP serves /v1/notifications/* behind the gateway's admission (bearer,
-// machine, path, query and body cap); it authenticates again only to learn the
-// member's kind, which the gateway does not pass on.
-func (observer *Observer) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	member, err := observer.fleet.Authenticate(request)
-	if err != nil {
-		writer.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(writer, http.StatusUnauthorized, "Unauthenticated", "authentication required")
-		return
-	}
+// ServeMember handles a gateway-admitted request. phoneID is empty for a computer.
+func (observer *Observer) ServeMember(writer http.ResponseWriter, request *http.Request, phoneID string) {
 	bodiless := request.ContentLength == 0 && len(request.TransferEncoding) == 0
 	switch {
 	case request.Method == http.MethodGet && request.URL.Path == "/v1/notifications/state" && bodiless:
-		observer.state(writer, member)
+		observer.state(writer, phoneID)
 	case request.Method == http.MethodGet && request.URL.Path == "/v1/notifications/events" && bodiless:
 		observer.events(writer, request)
 	case request.Method == http.MethodPost && request.URL.Path == "/v1/notifications/handled":
 		observer.handled(writer, request)
 	case request.Method == http.MethodPut && request.URL.Path == "/v1/notifications/receivers/me":
-		if member.Kind != "phone" {
+		if phoneID == "" {
 			writeError(writer, http.StatusForbidden, "Forbidden", "phone membership required")
 			return
 		}
-		observer.register(writer, request, member.DeviceID)
+		observer.register(writer, request, phoneID)
 	default:
 		writeError(writer, http.StatusBadRequest, "InvalidRequest", "the request is not valid")
 	}
 }
 
 // state serves the projection; a phone also reads its own push delivery.
-func (observer *Observer) state(writer http.ResponseWriter, member fleet.Member) {
+func (observer *Observer) state(writer http.ResponseWriter, phoneID string) {
 	response := struct {
 		attention.State
 		Receiver *receiverStatus `json:"receiver,omitempty"`
@@ -51,8 +42,8 @@ func (observer *Observer) state(writer http.ResponseWriter, member fleet.Member)
 	observer.mutex.Lock()
 	unavailable := observer.failure != nil
 	response.State = observer.served
-	if member.Kind == "phone" {
-		status := observer.status(member.DeviceID)
+	if phoneID != "" {
+		status := observer.status(phoneID)
 		response.Receiver = &status
 	}
 	observer.mutex.Unlock()
