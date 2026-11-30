@@ -274,32 +274,21 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 		return
 	}
 	key := digest(l)
-	err = s.update(func(d *document) error {
+	owned, err = s.claim(id, s.launching, func(d *document) (bool, error) {
 		if prior, ok := d.AsideLaunches[id]; ok {
 			if prior.Digest != key {
-				return ErrStale
+				return false, ErrStale
 			}
 			out = prior
-			return nil
+			return false, nil
 		}
 		if d.AsideLaunches == nil {
 			d.AsideLaunches = make(map[string]api.ReviewAsideChild)
 		}
-		if s.launching == nil {
-			s.launching = make(map[string]bool)
-		}
 		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor}
 		d.AsideLaunches[id] = out
-		s.launching[id] = true
-		owned = true
-		return nil
+		return true, nil
 	})
-	if err != nil && owned {
-		s.mu.Lock()
-		delete(s.launching, id)
-		s.mu.Unlock()
-		owned = false
-	}
 	return
 }
 func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool, err error) {

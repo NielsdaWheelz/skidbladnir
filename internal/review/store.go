@@ -45,7 +45,7 @@ type Store struct {
 }
 
 func New(dir, machine string) *Store {
-	return &Store{path: filepath.Join(dir, "reviews.json"), machine: machine, dispatching: map[string]bool{}}
+	return &Store{path: filepath.Join(dir, "reviews.json"), machine: machine, dispatching: map[string]bool{}, launching: map[string]bool{}}
 }
 
 type keptMark struct {
@@ -117,6 +117,22 @@ func (s *Store) update(f func(*document) error) error {
 		}
 		return s.write(d)
 	})
+}
+
+// Publish live ownership under the same lock as the successful durable claim.
+func (s *Store) claim(id string, active map[string]bool, prepare func(*document) (bool, error)) (owned bool, err error) {
+	err = s.read(func(d *document) error {
+		newOwner, err := prepare(d)
+		if err != nil {
+			return err
+		}
+		if err = s.write(d); err == nil && newOwner {
+			active[id] = true
+			owned = true
+		}
+		return err
+	})
+	return
 }
 
 func (s *Store) write(d *document) error {
