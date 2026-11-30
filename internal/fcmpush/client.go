@@ -154,6 +154,3 @@ func (f *Client) Send(ctx context.Context, message Message) error {
 	}
 	return &Error{Status: 503, Code: "sender_unavailable"}
 }
-func MessageFor(fid, collapse, priority string, data map[string]string) Message {
-	return Message{FID: fid, Data: data, Android: AndroidConfig{CollapseKey: collapse, Priority: priority, TTL: "120s", RestrictedPackageName: "dev.niels.skidbladnir"}}
-}
