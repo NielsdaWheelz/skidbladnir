@@ -177,7 +177,7 @@ func (gateway *Gateway) completeCreation(ctx context.Context, writer http.Respon
 	if errors.Is(err, sessions.ErrCreateDispatchUnknown) {
 		failure := errorInternal
 		failure.Dispatch = "unknown"
-		failure.Target = capturedCreationTarget(created)
+		failure.Target = created.Target()
 		writeError(writer, failure)
 		return
 	}
@@ -198,15 +198,6 @@ func (gateway *Gateway) completeCreation(ctx context.Context, writer http.Respon
 	}
 	gateway.logger.Info("Session.Created", attrs...)
 	writeJSON(writer, http.StatusCreated, api.ObservedSession{ObservedAt: created.ObservedAt.UTC(), Session: apiSession(created.Session)}, nil)
-}
-
-func capturedCreationTarget(created sessions.ObservedSession) *api.Target {
-	// Manager only retains a partial observation once it has validated the
-	// complete target.
-	if created.Session.TmuxID == "" || created.Session.IdentityToken == "" || created.Session.ActivePaneID == "" {
-		return nil
-	}
-	return &api.Target{TmuxID: created.Session.TmuxID, IdentityToken: created.Session.IdentityToken, PaneID: created.Session.ActivePaneID}
 }
 
 func (gateway *Gateway) killSession(writer http.ResponseWriter, request *http.Request) {

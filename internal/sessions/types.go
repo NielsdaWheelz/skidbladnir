@@ -160,6 +160,15 @@ type ObservedSession struct {
 	Session    Session
 }
 
+// Target retains the exact terminal once creation has observed it, even if final confirmation fails.
+func (created *ObservedSession) Target() *api.Target {
+	s := &created.Session
+	if s.TmuxID == "" || s.IdentityToken == "" || s.ActivePaneID == "" {
+		return nil
+	}
+	return &api.Target{TmuxID: s.TmuxID, IdentityToken: s.IdentityToken, PaneID: s.ActivePaneID}
+}
+
 type ErrorCode string
 
 const (

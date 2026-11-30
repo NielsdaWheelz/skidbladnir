@@ -16,12 +16,6 @@ type JobRequest struct {
 	After   string  `json:"after,omitempty"`
 }
 
-type JobTerminal struct {
-	TmuxID        string `json:"tmuxId"`
-	IdentityToken string `json:"identityToken"`
-	PaneID        string `json:"paneId"`
-}
-
 type JobState string
 
 const (
@@ -37,10 +31,10 @@ func (state JobState) Terminal() bool {
 }
 
 type JobReceipt struct {
-	JobID    string       `json:"job_id"`
-	State    JobState     `json:"state"`
-	Reason   string       `json:"reason,omitempty"`
-	Terminal *JobTerminal `json:"terminal,omitempty"`
+	JobID    string   `json:"job_id"`
+	State    JobState `json:"state"`
+	Reason   string   `json:"reason,omitempty"`
+	Terminal *Target  `json:"terminal,omitempty"`
 }
 
 type JobResult struct {
