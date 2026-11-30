@@ -21,51 +21,24 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s", "a") {
-		return
-	}
-	h, id, action := r.PathValue("r"), r.PathValue("s"), r.PathValue("a")
-	if r.Method == http.MethodPut {
-		req, ok := decodeJSON[api.ReviewAsideTurnRequest](w, r)
+// putAsideTurn binds the three home-side writes to their store operation.
+func putAsideTurn[T any](apply func(string, string, string, T) (api.ReviewAsideTurn, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, ok := decodeJSON[T](w, r)
 		if !ok {
 			return
 		}
-		v, err := g.reviews.ReserveAside(h, id, action, req)
-		reviewResult(w, v, err)
-		return
+		turn, err := apply(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), body)
+		reviewResult(w, turn, err)
 	}
-	v, err := g.reviews.AsideTurn(h, id, action)
-	reviewResult(w, v, err)
 }
 
-func (g *Gateway) reviewAsideBinding(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s", "a") {
-		return
-	}
-	req, ok := decodeJSON[api.ReviewAsideBinding](w, r)
-	if !ok {
-		return
-	}
-	v, err := g.reviews.BindAside(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), req)
-	reviewResult(w, v, err)
-}
-func (g *Gateway) reviewAsideReceipt(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s", "a") {
-		return
-	}
-	req, ok := decodeJSON[api.ReviewReceipt](w, r)
-	if !ok {
-		return
-	}
-	v, err := g.reviews.AsideReceipt(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), req)
-	reviewResult(w, v, err)
+func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
+	turn, err := g.reviews.AsideTurn(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"))
+	reviewResult(w, turn, err)
 }
 
 func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s") {
-		return
-	}
 	id := r.PathValue("s")
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -259,9 +232,6 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 }
 
 func (g *Gateway) reviewAsideStop(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s", "a") {
-		return
-	}
 	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
 	if !ok {
 		return
@@ -274,9 +244,6 @@ func (g *Gateway) reviewAsideStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "a") {
-		return
-	}
 	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
 	if !ok {
 		return
@@ -319,9 +286,6 @@ func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "s", "a") {
-		return
-	}
 	offset, valid := resultPageOffset(r.URL.RawQuery)
 	if !valid {
 		reviewError(w, review.ErrInvalid)
@@ -345,9 +309,6 @@ func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, p, err)
 }
 func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "a") {
-		return
-	}
 	offset, valid := resultPageOffset(r.URL.RawQuery)
 	if !valid {
 		reviewError(w, review.ErrInvalid)
