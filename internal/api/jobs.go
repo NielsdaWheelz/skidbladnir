@@ -51,12 +51,6 @@ type JobResult struct {
 	Page   []byte `json:"page"`
 }
 
-// ValidUUID accepts the canonical lowercase spelling without imposing a version or variant.
-func ValidUUID(id string) bool {
-	return len(id) == 36 && id[8] == '-' && id[13] == '-' && id[18] == '-' && id[23] == '-' &&
-		strings.Count(id, "-") == 4 && strings.Trim(id, "0123456789abcdef-") == ""
-}
-
 type PeerForeground struct {
 	Provider      string `json:"provider"`
 	PID           int64  `json:"pid"`

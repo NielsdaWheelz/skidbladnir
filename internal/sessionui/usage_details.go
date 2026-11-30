@@ -2,8 +2,6 @@ package sessionui
 
 import (
 	"context"
-	"crypto/rand"
-	"fmt"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -308,10 +306,6 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 	if selected < 0 {
 		return nil
 	}
-	var id [16]byte
-	rand.Read(id[:])
-	id[6] = id[6]&0x0f | 0x40
-	id[8] = id[8]&0x3f | 0x80
 	report := d.detail.Profile.Report
 	choices := m.quotaChoices()
 	index := quotaTargetIndex(choices, d.target)
@@ -323,7 +317,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 		target: d.target, machine: choice.host, profile: choice.label, account: codexQuotaAccount(report),
 		input: api.QuotaRedeem{
 			AccountScope: d.detail.Profile.AccountScope, Seat: report.Seat, Grant: grants[selected],
-			RequestID: fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]),
+			RequestID: newUUID(),
 		},
 	}
 	d.offset = 0

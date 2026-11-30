@@ -149,7 +149,7 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 		}
 		return nil
 	}
-	m.aside = asideEditor{id: reviewID(), markID: mark.ID, revision: mark.Revision, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
+	m.aside = asideEditor{id: newUUID(), markID: mark.ID, revision: mark.Revision, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
 	if !slices.Contains(m.opening.Profiles[m.home.Ref.Machine], m.aside.setup.Profile) {
 		m.aside.setup.Profile = ""
 	}
@@ -355,7 +355,7 @@ func (m *reader) ask(mode string) tea.Cmd {
 	literal := review.RenderAsideQuestion(firstMark, req.Question)
 	q.Text, q.Caret, q.AsideID = m.field, m.fieldCaret, a.id
 	q.Mark = markRef(*m.mark)
-	p := &localAside{Revision: q.Revision, ID: a.id, Action: reviewID(), PreviousAction: a.action, Request: req, Caret: m.fieldCaret, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(literal)))}
+	p := &localAside{Revision: q.Revision, ID: a.id, Action: newUUID(), PreviousAction: a.action, Request: req, Caret: m.fieldCaret, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(literal)))}
 	d.Asides = append(slices.Clone(d.Asides), p)
 	d.editQuestions()
 	delete(d.Questions, a.questionKey())

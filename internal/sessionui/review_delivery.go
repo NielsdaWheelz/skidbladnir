@@ -65,13 +65,13 @@ func (m *reader) beginPassage(action string) tea.Cmd {
 			return nil
 		}
 		snap := api.ReviewSnapshot{Session: m.book.page.Session, TabLabel: m.book.page.TabLabel, Parts: []api.ReviewSnapshotPart{{PageID: p.PageID, BlockID: b.ID, Source: b.Source, StartByte: p.StartByte, EndByte: p.EndByte, WindowStart: p.StartByte, WindowText: b.VisibleText[p.StartByte:p.EndByte], ClippedBefore: p.StartByte > 0, ClippedAfter: p.EndByte < len(b.VisibleText)}}}
-		return m.useMark(action, api.ReviewMark{ID: reviewID(), Snapshot: snap})
+		return m.useMark(action, api.ReviewMark{ID: newUUID(), Snapshot: snap})
 	}
 	machine, page := m.book.page.Session.Machine, parts[0].PageID
 	return m.task(func() (reviewReply, error) {
 		var snap api.ReviewSnapshot
 		err := m.client.Review(m.ctx, machine, "POST", "/v1/review-pages/"+url.PathEscape(page)+"/excerpt", api.ReviewExcerptRequest{Parts: parts}, &snap)
-		return func(m *reader) tea.Cmd { return m.useMark(action, api.ReviewMark{ID: reviewID(), Snapshot: snap}) }, err
+		return func(m *reader) tea.Cmd { return m.useMark(action, api.ReviewMark{ID: newUUID(), Snapshot: snap}) }, err
 	})
 }
 func (m *reader) useMark(action string, mark api.ReviewMark) tea.Cmd {
@@ -197,7 +197,7 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 			}
 		}
 	}
-	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: encoded, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+	p := pendingSend{ID: newUUID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: encoded, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	d.Pending = append(slices.Clone(d.Pending), p)
 	if !m.save(d) {
 		return nil
