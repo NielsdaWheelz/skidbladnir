@@ -3,7 +3,6 @@ package dev.niels.skidbladnir
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
@@ -70,10 +69,9 @@ internal data class MachineStoreRead(val credentials: List<MachineCredential>, v
 }
 /** One encrypted atomic record owns the phone credential, staged join and cached hub view. */
 internal class MachineStore(private val context: Context) {
-    private val file = AtomicFile(java.io.File(context.filesDir, "fleet-v2.json"))
+    private val file = PrivateFile(java.io.File(context.filesDir, "fleet-v2.json"))
     fun association(): PhoneFleet? = synchronized(lock) {
-        if (!file.baseFile.exists()) return@synchronized null
-        val bytes = file.openRead().use { it.readNBytes(2_000_001) }
+        val bytes = file.read(2_000_001) ?: return@synchronized null
         require(bytes.size in 13..2_000_000)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
@@ -92,7 +90,7 @@ internal class MachineStore(private val context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD("skidbladnir.phone-fleet.v1".encodeToByteArray())
-        file.writeAtomically(cipher.iv + cipher.doFinal(productJson.encodeToString(value).encodeToByteArray()))
+        file.write(cipher.iv + cipher.doFinal(productJson.encodeToString(value).encodeToByteArray()))
     }
     /** Commits a hub view only for the identity that requested it; a concurrent re-stage wins. */
     fun accept(view: PublicFleet, expected: PhoneFleet): List<MachineCredential> = synchronized(lock) {

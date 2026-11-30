@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
-import android.util.AtomicFile
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.io.File
@@ -119,17 +118,14 @@ internal fun PhoneDelivery.reservation(): JsonObject {
     val questionCaret: QuestionCaret = QuestionCaret(question.length), val submittedCaret: QuestionCaret? = null)
 
 internal class ReviewDraftFile(context: Context, private val home: SessionLifetime) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "review-${home.reviewHandle}.json"))
+    private val file = PrivateFile(File(context.noBackupFilesDir, "review-${home.reviewHandle}.json"))
     fun read(): ReviewNotebook {
-        val bytes = try { file.openRead().use { it.readBytes() } } catch (error: java.io.FileNotFoundException) {
-            if (file.baseFile.exists()) throw error
-            return ReviewNotebook(home)
-        }
+        val bytes = file.read() ?: return ReviewNotebook(home)
         return productJson.decodeFromString<ReviewNotebook>(bytes.decodeToString(throwOnInvalidSequence = true)).let { book ->
             require(book.session == home) { "private review identity differs" }
             book.copy(deliveries = book.deliveries.map { action -> action.inputDigest?.let(action::pinned) ?: action })
         }
     }
 
-    fun save(book: ReviewNotebook) = file.writeAtomically(productJson.encodeToString(book).encodeToByteArray())
+    fun save(book: ReviewNotebook) = file.write(productJson.encodeToString(book).encodeToByteArray())
 }

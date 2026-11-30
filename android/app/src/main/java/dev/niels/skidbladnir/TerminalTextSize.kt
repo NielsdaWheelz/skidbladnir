@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
-import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +28,14 @@ internal sealed interface TerminalTextSizeState {
 /**
  * The phone-wide terminal text size. Only a committed value is shown or applied: the saved value is read once
  * per owner and again only after a failed read, and a write shows once it is durable; a failed write keeps the
- * prior value. The file holds exactly two ASCII digits in 12..24, at the path and in the format the earlier
+ * prior size on screen. The file holds exactly two ASCII digits in 12..24, at the path and in the format the earlier
  * DataStore store used. Main-confined: [changed] runs after every transition.
  */
 internal class TerminalTextSize(context: Context, private val scope: CoroutineScope, private val changed: () -> Unit) {
-    private val file = AtomicFile(File(context.filesDir, "datastore/terminal-text-size"))
+    // A replacement activity can start its read while the cancelled owner finishes a blocking write.
+    private companion object { val fileLock = Any() }
+    private suspend fun <T> fileIO(block: () -> T): T = withContext(Dispatchers.IO) { synchronized(fileLock, block) }
+    private val file = PrivateFile(File(context.filesDir, "datastore/terminal-text-size"))
 
     var state: TerminalTextSizeState = TerminalTextSizeState.Reading
         private set
@@ -42,7 +44,7 @@ internal class TerminalTextSize(context: Context, private val scope: CoroutineSc
         set(TerminalTextSizeState.Reading)
         scope.launch {
             set(try {
-                TerminalTextSizeState.Ready(withContext(Dispatchers.IO) { load() }, TerminalTextSizeWrite.Idle, sheetOpen = false)
+                TerminalTextSizeState.Ready(fileIO { load() }, TerminalTextSizeWrite.Idle, sheetOpen = false)
             } catch (_: IOException) {
                 TerminalTextSizeState.Unavailable
             })
@@ -62,7 +64,7 @@ internal class TerminalTextSize(context: Context, private val scope: CoroutineSc
         scope.launch {
             // The sheet may open or close meanwhile; a pending write keeps the value Ready (only Unavailable is re-read).
             set(try {
-                withContext(Dispatchers.IO) { file.writeAtomically(nominalSp.toString().toByteArray(Charsets.US_ASCII)) }
+                fileIO { file.write(nominalSp.toString().toByteArray(Charsets.US_ASCII)) }
                 apply(nominalSp)
                 (state as TerminalTextSizeState.Ready).copy(nominalSp = nominalSp, write = TerminalTextSizeWrite.Idle)
             } catch (_: IOException) {
@@ -72,8 +74,7 @@ internal class TerminalTextSize(context: Context, private val scope: CoroutineSc
     }
 
     private fun load(): Int {
-        if (!file.baseFile.exists()) return TERMINAL_TEXT_SIZE_DEFAULT_SP
-        val bytes = file.openRead().use { it.readNBytes(3) }
+        val bytes = file.read(3) ?: return TERMINAL_TEXT_SIZE_DEFAULT_SP
         if (bytes.size != 2 || bytes.any { it !in '0'.code.toByte()..'9'.code.toByte() }) {
             throw IOException("terminal text size is not two ASCII digits")
         }
