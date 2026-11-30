@@ -24,6 +24,16 @@ private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 private const val MAXIMUM_HTTP_BODY_BYTES = 64 * 1024
 private const val AGENT_CALL_TIMEOUT_MILLIS = 15_000L
 
+internal fun String.oneShotJsonBody(): RequestBody {
+    val encoded = toRequestBody(jsonMediaType)
+    return object : RequestBody() {
+        override fun contentType() = encoded.contentType()
+        override fun contentLength() = encoded.contentLength()
+        override fun writeTo(sink: BufferedSink) = encoded.writeTo(sink)
+        override fun isOneShot() = true
+    }
+}
+
 internal sealed interface GatewayResult<out Value> {
     data class Success<Value>(val value: Value) : GatewayResult<Value>
     data class Failure(val failure: GatewayFailure) : GatewayResult<Nothing>
@@ -276,15 +286,7 @@ internal object GatewayClient {
         client: OkHttpClient = http,
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val requestBody = body?.toRequestBody(jsonMediaType)?.let { encoded ->
-            object : RequestBody() {
-                override fun contentType() = encoded.contentType()
-                override fun contentLength() = encoded.contentLength()
-                override fun writeTo(sink: BufferedSink) = encoded.writeTo(sink)
-                override fun isOneShot() = true
-            }
-        }
-        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, requestBody).build())
+        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
