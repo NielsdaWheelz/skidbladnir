@@ -5,21 +5,19 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
 
-// Row is one session with its peer's facts: where it is listed, when that
-// inventory observed it, and whether the peer is currently available.
+// Row is one session with its owning machine and availability.
 type Row struct {
-	Label, Machine, ObservedAt string
-	Session                    Session
-	Available                  bool
+	Label, Machine string
+	Session        Session
+	Available      bool
 }
 
 func (peer Peer) Row(session Session) Row {
-	return Row{peer.Label, peer.Machine, peer.ObservedAt.Format(time.RFC3339Nano), session, peer.OK}
+	return Row{peer.Label, peer.Machine, session, peer.OK}
 }
 
 // ObservedGroups lists each retained label, with unassigned last when present.
