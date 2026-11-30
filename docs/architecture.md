@@ -1074,6 +1074,9 @@ affect how retained tool results appear in that fork.
 the client establishes branch membership before sending a question. if the
 bound child's target makes the encoded input too large, the home records
 the refusal. the child stays supervised and can receive a shorter question.
+the home turn get takes no query parameters and immediately returns the turn
+and its collection revision. the execution host’s result get takes an optional
+page offset and waits up to six seconds for the sealed answer.
 the home retains sealed results from the execution host. deletion waits for
 verification at home, acknowledgement at the execution host and settlement of
 the supervisor admission. stopping names the active root. folding an answer
