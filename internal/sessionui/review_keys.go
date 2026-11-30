@@ -31,10 +31,8 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		cmd = m.key(msg)
 	case tea.PasteMsg:
-		if !m.loading || m.focus == "draft" || m.focus == "question" {
-			if m.focus == m.panel {
-				m.typeText(msg.Content)
-			}
+		if !m.focus.onActions && (!m.loading || m.focus.panel == draftPanel || m.focus.panel == questionPanel) {
+			m.typeText(msg.Content)
 		}
 	case tea.MouseMsg:
 		cmd = m.mouse(msg)
@@ -42,10 +40,10 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 func (m *reader) typeText(s string) {
-	switch m.panel {
-	case "draft":
+	switch m.focus.panel {
+	case draftPanel:
 		m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, textSegment(s))
-	case "note", "question", "search":
+	case notePanel, questionPanel, searchPanel:
 		m.editField(m.field[:m.fieldCaret]+s+m.field[m.fieldCaret:], m.fieldCaret+len(s))
 	}
 }
@@ -54,15 +52,15 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 	if name == "ctrl+c" {
 		return tea.Quit
 	}
-	editable := m.focus == "draft" || m.focus == "question"
+	editable := m.focus == draftPanel.body() || m.focus == questionPanel.body()
 	newline := name == "shift+enter" || name == "alt+enter"
 	if m.loading && (!editable || strings.Contains(name, "enter") && !newline || strings.Contains(name, "tab") || strings.Contains(name, "esc")) {
 		return nil
 	}
-	if m.panel == "choose" && m.chooser != nil && (name == "esc" || name == "backspace") {
+	if m.focus.panel == choosePanel && m.chooser != nil && (name == "esc" || name == "backspace") {
 		return m.back()
 	}
-	if m.focus == "controls" {
+	if m.focus.onActions {
 		a := m.actions()
 		if len(a) == 0 {
 			return nil
@@ -76,20 +74,26 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		case "enter":
 			return a[m.control].run()
 		case "esc":
-			m.focus = m.panel
-			m.control = 0
+			m.focus.onActions, m.control = false, 0
 		case "q":
 			return tea.Quit
 		}
 		return nil
 	}
-	if name == "esc" {
-		m.focus = "controls"
-		m.control = 0
+	if name == "tab" || name == "shift+tab" || name == "esc" {
+		if name == "tab" {
+			modes, busy := m.sendModes()
+			nonempty := m.focus.panel == draftPanel && len(m.local.Draft.Segments) > 0 ||
+				m.focus.panel == questionPanel && m.field != "" || m.focus.panel == notePanel && m.mark != nil
+			if nonempty && busy && slices.Contains(modes, "queue") {
+				return m.focusedSend("queue")
+			}
+		}
+		m.focus.onActions, m.control = true, 0
 		return nil
 	}
-	switch m.focus {
-	case "resume":
+	switch m.focus.panel {
+	case resumePanel:
 		switch name {
 		case "up", "k":
 			m.scrollResume(-1)
@@ -99,14 +103,12 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 			m.scrollResume(-max(1, m.height-5))
 		case "pgdown":
 			m.scrollResume(max(1, m.height-5))
-		case "tab", "shift+tab":
-			m.focus, m.control = "controls", 0
 		case "q", "backspace":
 			return m.back()
 		}
-	case "choose", "fold":
+	case choosePanel, foldPanel:
 		n := len(m.choices)
-		if m.panel == "fold" {
+		if m.focus.panel == foldPanel {
 			n = len(m.marks)
 		}
 		switch name {
@@ -116,13 +118,10 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 			m.index = min(max(0, n-1), m.index+1)
 		case "enter":
 			return m.openSelected()
-		case "tab", "shift+tab":
-			m.focus = "controls"
-			m.control = 0
 		case "backspace":
 			return m.back()
 		}
-	case "draft", "note", "question", "search":
+	case draftPanel, notePanel, questionPanel, searchPanel:
 		if name == "ctrl+enter" || name == "super+enter" {
 			return m.focusedSend("direct")
 		}
@@ -131,22 +130,12 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if name == "enter" {
-			if m.focus == "search" {
+			if m.focus.panel == searchPanel {
 				return m.find()
 			}
 			return m.focusedSend("direct")
 		}
-		if name == "tab" || name == "shift+tab" {
-			modes, busy := m.sendModes()
-			nonempty := m.focus == "draft" && len(m.local.Draft.Segments) > 0 || m.focus == "question" && m.field != "" || m.focus == "note" && m.mark != nil
-			queue := nonempty && busy && slices.Contains(modes, "queue")
-			if name == "tab" && queue {
-				return m.focusedSend("queue")
-			}
-			m.focus, m.control = "controls", 0
-			return nil
-		}
-		if m.focus == "draft" {
+		if m.focus.panel == draftPanel {
 			d := m.local
 			p := d.Draft.Caret
 			length := draftSize(d.Draft.Segments)
@@ -198,12 +187,9 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 				m.typeText(k.Text)
 			}
 		}
-	case "page":
+	case pagePanel:
 		b := &m.book
 		switch name {
-		case "tab", "shift+tab":
-			m.focus, m.control = "controls", 0
-			return nil
 		case "q", "backspace":
 			return m.back()
 		case "c":
@@ -215,13 +201,13 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		case "a":
 			return m.beginPassage("ask")
 		case "d":
-			m.panel, m.focus = "draft", "draft"
+			m.focus = draftPanel.body()
 			return m.inspect()
 		case "f":
-			m.panel, m.focus, m.index = "fold", "fold", 0
+			m.focus, m.index = foldPanel.body(), 0
 			return m.inspect()
 		case "/":
-			m.panel, m.focus, m.field, m.fieldCaret = "search", "search", "", 0
+			m.focus, m.field, m.fieldCaret = searchPanel.body(), "", 0
 			return nil
 		case "N":
 			m.field = m.search
@@ -298,20 +284,20 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		if wheel.Button == tea.MouseWheelUp {
 			direction = -1
 		}
-		if m.panel == "resume" {
+		if m.focus.panel == resumePanel {
 			m.scrollResume(direction * 3)
 			return nil
 		}
-		if m.panel == "choose" || m.panel == "fold" {
+		if m.focus.panel == choosePanel || m.focus.panel == foldPanel {
 			n := len(m.choices)
-			if m.panel == "fold" {
+			if m.focus.panel == foldPanel {
 				n = len(m.marks)
 			}
 			m.index = max(0, min(n-1, m.index+direction*3))
 			return nil
 		}
 		w, h, margin := m.geometry()
-		if margin > 0 && m.panel == "question" && (m.width >= 100 && e.X > w || m.width < 100 && e.Y >= 2+h) {
+		if margin > 0 && m.focus.panel == questionPanel && (m.width >= 100 && e.X > w || m.width < 100 && e.Y >= 2+h) {
 			answer := &m.aside.answer
 			if rows := answer.window(margin, answer.top, 3); len(rows) > 0 {
 				answer.top = rows[max(0, min(len(rows)-1, rows.rowOf(answer.top)+direction*3))].pos()
@@ -338,7 +324,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		switch msg.(type) {
 		case tea.MouseClickMsg:
-			if e.Button != tea.MouseLeft || m.loading && (h.kind != "editor" || m.panel != "question") {
+			if e.Button != tea.MouseLeft || m.loading && (h.kind != "editor" || m.focus.panel != questionPanel) {
 				return nil
 			}
 			if h.kind == "action" {
@@ -346,15 +332,15 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 				return nil
 			}
 			if h.kind == "page" {
-				m.focus, m.panel = "page", "page"
+				m.focus = pagePanel.body()
 				p := m.book.atX(h.row, e.X-h.x)
 				m.book.anchor, m.book.caret, m.dragStart = p, p, p
 				m.drag = true
 				m.mark = nil
 			}
 			if h.kind == "editor" {
-				m.focus = m.panel
-				if m.panel == "draft" {
+				m.focus.onActions = false
+				if m.focus.panel == draftPanel {
 					if h.mark != nil {
 						m.openMark(*h.mark, true)
 					} else {

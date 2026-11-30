@@ -73,7 +73,7 @@ func (m *reader) editField(text string, caret int) {
 	if changed {
 		caret = fieldBoundary(text, caret)
 	}
-	if m.panel == "question" {
+	if m.focus.panel == questionPanel {
 		d := m.local
 		key := m.aside.questionKey()
 		q := d.Questions[key]
@@ -140,7 +140,7 @@ func (a asideEditor) modes() ([]string, bool) {
 	return a.controls.AvailableModes, a.controls.CurrentRoot != "" || a.controls.Activity == "working"
 }
 func (m *reader) showQuestion() tea.Cmd {
-	m.panel, m.focus = "question", "question"
+	m.focus = questionPanel.body()
 	q := m.local.Questions[m.aside.questionKey()]
 	m.field, m.fieldCaret = q.Text, fieldBoundary(q.Text, q.Caret)
 	return m.observeAside(0)
@@ -187,7 +187,7 @@ func (m *reader) useHistory(s api.ReviewSnapshot) {
 
 func (m *reader) asideActions() []readerAction {
 	a := &m.aside
-	actions := []readerAction{{"back to passage", m.back}, {"edit question", func() tea.Cmd { m.focus = "question"; return nil }}, {"newline", func() tea.Cmd { m.typeText("\n"); return nil }}}
+	actions := []readerAction{{"back to passage", m.back}, {"edit question", func() tea.Cmd { m.focus.onActions = false; return nil }}, {"newline", func() tea.Cmd { m.typeText("\n"); return nil }}}
 	if a.action == "" {
 		if a.through != "" {
 			label := "excerpt only"
@@ -211,7 +211,7 @@ func (m *reader) asideActions() []readerAction {
 					for _, p := range m.opening.Profiles[r.Ref.Machine] {
 						c = append(c, reviewChoice{label: p + " · " + r.Host + " · can act in " + r.CWD, selectIt: func() tea.Cmd {
 							a.setup.Machine, a.setup.Profile, a.setup.CWD = r.Ref.Machine, p, r.CWD
-							m.panel, m.focus = "question", "question"
+							m.focus = questionPanel.body()
 							return nil
 						}})
 					}
@@ -232,7 +232,7 @@ func (m *reader) asideActions() []readerAction {
 			for _, r := range m.opening.Sessions {
 				c = append(c, reviewChoice{label: r.label(), selectIt: func() tea.Cmd {
 					a.setup.Supervisor = r.Ref.SessionRef()
-					m.panel, m.focus = "question", "question"
+					m.focus = questionPanel.body()
 					return nil
 				}})
 			}
@@ -264,7 +264,7 @@ func (m *reader) asideActions() []readerAction {
 		(t.LaunchReceipt == nil || t.LaunchReceipt.State != "unknown" && t.LaunchReceipt.State != "refused") {
 		actions = append(actions, readerAction{"review saved question", func() tea.Cmd {
 			m.sharedTurn = &t
-			m.panel, m.focus, m.index, m.control = "resume", "resume", 0, 0
+			m.focus, m.index, m.control = resumePanel.body(), 0, 0
 			return nil
 		}})
 	}
@@ -552,7 +552,7 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 	}
 	a.observing = false
 	if msg.err != nil {
-		if m.panel == "question" {
+		if m.focus.panel == questionPanel {
 			m.notice = reviewError(msg.err)
 		}
 		return nil
@@ -573,7 +573,7 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 		if t.SourceSnapshot != nil {
 			source = *t.SourceSnapshot
 		}
-		if m.panel == "question" {
+		if m.focus.panel == questionPanel {
 			mark := api.ReviewMark{ID: t.Mark.ID, Revision: t.Mark.Revision, Snapshot: source}
 			for _, kept := range m.marks {
 				if kept.ID == mark.ID {
@@ -589,7 +589,7 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 			a.through = source.Parts[len(source.Parts)-1].Source.Turn
 		}
 	}
-	if m.panel == "question" && t.Receipt != nil && t.Receipt.State == "refused" {
+	if m.focus.panel == questionPanel && t.Receipt != nil && t.Receipt.State == "refused" {
 		m.notice = t.Receipt.Reason
 	}
 	if p := m.local.pendingQuestion(msg.id, msg.action); p != nil {
@@ -604,12 +604,12 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 				d.editQuestions()
 				delete(d.Questions, p.Action)
 			}
-			if m.save(d) && clear && m.panel == "question" {
+			if m.save(d) && clear && m.focus.panel == questionPanel {
 				m.field, m.fieldCaret = "", 0
 			}
 		}
 	}
-	if t.Result == nil && m.panel == "question" && t.Receipt != nil && slices.Contains([]string{"accepted", "steered", "queued", "claimed"}, t.Receipt.State) {
+	if t.Result == nil && m.focus.panel == questionPanel && t.Receipt != nil && slices.Contains([]string{"accepted", "steered", "queued", "claimed"}, t.Receipt.State) {
 		return m.observeAside(2 * time.Second)
 	}
 	return nil
@@ -625,7 +625,7 @@ func (m *reader) answerPage(quote bool) tea.Cmd {
 	m.aside.answer.wrapped = nil
 	m.book.page.Session = child.SessionRef()
 	m.book.top = bookPos{}
-	m.panel, m.focus = "page", "page"
+	m.focus = pagePanel.body()
 	m.mark = nil
 	if size := len(m.book.page.Blocks[0].VisibleText); quote && size <= api.ReviewTextLimit {
 		m.book.caret = bookPos{0, size}
