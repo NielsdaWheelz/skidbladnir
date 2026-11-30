@@ -13,7 +13,7 @@ import (
 	"syscall"
 )
 
-var platformPolicy = linuxPolicy
+var unsupported = []string{"memoryPressure"}
 
 // collect leaves a metric unobserved on any read or parse failure: the wire names
 // it in missing, and older kernels lack the PSI files entirely.
@@ -21,14 +21,14 @@ func (collector *collector) collect() Signals {
 	signals := Signals{}
 	if contents, err := os.ReadFile("/proc/stat"); err == nil {
 		if counters, ok := parseCPUCounters(contents); ok {
-			collector.observeCPU(signals, counters)
+			signals.CPU = collector.observeCPU(counters)
 		}
 	}
 	if contents, err := os.ReadFile("/proc/loadavg"); err == nil {
 		fields := strings.Fields(string(contents))
 		if len(fields) > 0 && runtime.NumCPU() > 0 {
 			if load, parseErr := strconv.ParseFloat(fields[0], 64); parseErr == nil && load >= 0 && !math.IsInf(load, 0) {
-				signals.record(normalizedLoad, load/float64(runtime.NumCPU()))
+				signals.Load = loadSignal(load / float64(runtime.NumCPU()))
 			}
 		}
 	}
@@ -37,37 +37,25 @@ func (collector *collector) collect() Signals {
 		total, totalKnown := memory["MemTotal"]
 		available, availableKnown := memory["MemAvailable"]
 		if totalKnown && availableKnown && total > 0 && available <= total {
-			signals.record(memoryAvailablePercent, available*100/total)
+			signals.MemoryAvailable = classified(available*100/total, 15, 8)
 		}
 		swapTotal, swapTotalKnown := memory["SwapTotal"]
 		swapFree, swapFreeKnown := memory["SwapFree"]
 		if swapTotalKnown && swapFreeKnown && swapFree <= swapTotal {
 			if swapTotal == 0 {
-				signals.record(swapUsedPercent, 0)
+				signals.SwapUsed = numericSignal{0, informational}
 			} else {
-				signals.record(swapUsedPercent, (swapTotal-swapFree)*100/swapTotal)
+				signals.SwapUsed = numericSignal{(swapTotal - swapFree) * 100 / swapTotal, informational}
 			}
 		}
 	}
 	var filesystem syscall.Statfs_t
 	if err := syscall.Statfs("/", &filesystem); err == nil && filesystem.Blocks > 0 && filesystem.Bavail <= filesystem.Blocks {
-		signals.record(diskAvailablePercent, float64(filesystem.Bavail)*100/float64(filesystem.Blocks))
+		signals.DiskAvailable = diskSignal(float64(filesystem.Bavail) * 100 / float64(filesystem.Blocks))
 	}
-	if contents, err := os.ReadFile("/proc/pressure/cpu"); err == nil {
-		if psi, known := parsePSI(contents, "some"); known {
-			signals.record(cpuPSISomeAvg60Percent, psi)
-		}
-	}
-	if contents, err := os.ReadFile("/proc/pressure/memory"); err == nil {
-		if psi, known := parsePSI(contents, "full"); known {
-			signals.record(memoryPSIFullAvg60Percent, psi)
-		}
-	}
-	if contents, err := os.ReadFile("/proc/pressure/io"); err == nil {
-		if psi, known := parsePSI(contents, "full"); known {
-			signals.record(ioPSIFullAvg60Percent, psi)
-		}
-	}
+	signals.CPUSome = readPSI("/proc/pressure/cpu", "some", 20, 50)
+	signals.MemoryFull = readPSI("/proc/pressure/memory", "full", 1, 5)
+	signals.IOFull = readPSI("/proc/pressure/io", "full", 1, 5)
 	return signals
 }
 
@@ -122,7 +110,11 @@ func parseMemory(contents []byte) map[string]float64 {
 	return values
 }
 
-func parsePSI(contents []byte, kind string) (float64, bool) {
+func readPSI(path, kind string, warmAt, hotAt float64) numericSignal {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return numericSignal{}
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(contents))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
@@ -135,11 +127,11 @@ func parsePSI(contents []byte, kind string) (float64, bool) {
 				continue
 			}
 			parsed, err := strconv.ParseFloat(value, 64)
-			if err == nil && parsed >= 0 && parsed <= 100 && !math.IsInf(parsed, 0) {
-				return parsed, true
+			if err == nil && parsed >= 0 && parsed <= 100 {
+				return classified(parsed, warmAt, hotAt)
 			}
-			return 0, false
+			return numericSignal{}
 		}
 	}
-	return 0, false
+	return numericSignal{}
 }

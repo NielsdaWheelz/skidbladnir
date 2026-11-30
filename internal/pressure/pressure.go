@@ -4,31 +4,10 @@ package pressure
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
-
-// Metric names one observation by its wire key.
-type Metric string
-
-const (
-	cpuPercent                Metric = "cpuPercent"
-	normalizedLoad            Metric = "normalizedLoad"
-	memoryAvailablePercent    Metric = "memoryAvailablePercent"
-	swapUsedPercent           Metric = "swapUsedPercent"
-	diskAvailablePercent      Metric = "diskAvailablePercent"
-	cpuPSISomeAvg60Percent    Metric = "cpuPsiSomeAvg60Percent"
-	memoryPSIFullAvg60Percent Metric = "memoryPsiFullAvg60Percent"
-	ioPSIFullAvg60Percent     Metric = "ioPsiFullAvg60Percent"
-	memoryPressure            Metric = "memoryPressure"
-)
-
-// metrics lists every metric in wire order.
-var metrics = []Metric{cpuPercent, normalizedLoad, memoryAvailablePercent, swapUsedPercent,
-	diskAvailablePercent, cpuPSISomeAvg60Percent, memoryPSIFullAvg60Percent, ioPSIFullAvg60Percent, memoryPressure}
 
 // Level is a sample's level or one signal's state. Only a sample is Unknown and
 // only a signal is Informational.
@@ -57,45 +36,8 @@ const (
 // Reason names a required metric that is Warm or Hot.
 type Reason string
 
-// policy is one platform's capability: the metrics that set the level, in reason
-// (wire) order, and the metrics it never observes, sorted bytewise.
-type policy struct {
-	required    []requirement
-	unsupported []Metric
-}
-
-type requirement struct {
-	metric Metric
-	reason Reason
-}
-
-var darwinPolicy = policy{
-	required:    []requirement{{diskAvailablePercent, "Disk"}, {normalizedLoad, "Load"}, {memoryPressure, "Memory"}},
-	unsupported: []Metric{cpuPSISomeAvg60Percent, ioPSIFullAvg60Percent, memoryAvailablePercent, memoryPSIFullAvg60Percent},
-}
-
-var linuxPolicy = policy{
-	required: []requirement{{memoryAvailablePercent, "Memory"}, {diskAvailablePercent, "Disk"}, {normalizedLoad, "Load"},
-		{cpuPSISomeAvg60Percent, "CpuPsi"}, {memoryPSIFullAvg60Percent, "MemoryPsi"}, {ioPSIFullAvg60Percent, "IoPsi"}},
-	unsupported: []Metric{memoryPressure},
-}
-
-// bounds are each classified float metric's inclusive warm and hot thresholds;
-// a falling metric is worse when lower. cpu and swap are display-only.
-var bounds = map[Metric]struct {
-	warm, hot float64
-	falling   bool
-}{
-	memoryAvailablePercent:    {15, 8, true},
-	diskAvailablePercent:      {15, 5, true},
-	normalizedLoad:            {1, 2, false},
-	cpuPSISomeAvg60Percent:    {20, 50, false},
-	memoryPSIFullAvg60Percent: {1, 5, false},
-	ioPSIFullAvg60Percent:     {1, 5, false},
-}
-
 type Snapshot struct {
-	Unsupported []Metric `json:"unsupported"` // sorted, constant per process
+	Unsupported []string `json:"unsupported"` // sorted, constant per process
 	Current     Sample   `json:"current"`
 	History     []Point  `json:"history"` // chronological, ends with Current
 }
@@ -106,7 +48,7 @@ type Sample struct {
 	Phase     Phase     `json:"phase"`
 	Reasons   []Reason  `json:"reasons"` // never nil
 	Signals   Signals   `json:"signals"`
-	Missing   []Metric  `json:"missing"` // supported but unobserved, sorted; never nil
+	Missing   []string  `json:"missing"` // supported but unobserved, sorted; never nil
 }
 
 type Point struct {
@@ -114,62 +56,55 @@ type Point struct {
 	Level     Level     `json:"level"`
 }
 
-// Signals holds one sample's observed metrics; an unobserved metric has no entry.
-type Signals map[Metric]Signal
+// Field order is wire order. An unobserved signal is its zero value;
+// an observed zero has a state and stays in the response.
+type Signals struct {
+	CPU             numericSignal  `json:"cpuPercent,omitzero"`
+	Load            numericSignal  `json:"normalizedLoad,omitzero"`
+	MemoryAvailable numericSignal  `json:"memoryAvailablePercent,omitzero"`
+	SwapUsed        numericSignal  `json:"swapUsedPercent,omitzero"`
+	DiskAvailable   numericSignal  `json:"diskAvailablePercent,omitzero"`
+	CPUSome         numericSignal  `json:"cpuPsiSomeAvg60Percent,omitzero"`
+	MemoryFull      numericSignal  `json:"memoryPsiFullAvg60Percent,omitzero"`
+	IOFull          numericSignal  `json:"ioPsiFullAvg60Percent,omitzero"`
+	MemoryPressure  signal[string] `json:"memoryPressure,omitzero"`
+}
 
-// Signal is one observed metric. Value is a float64, except memoryPressure's
-// "Normal", "Warning" or "Critical"; State is its classification.
-type Signal struct {
-	Value any   `json:"value"`
+type numericSignal = signal[float64]
+
+type signal[T any] struct {
+	Value T     `json:"value"`
 	State Level `json:"state"`
 }
 
-// record stores an observed float metric, classified against its bounds.
-func (signals Signals) record(metric Metric, value float64) {
-	state := informational
-	if bound, classified := bounds[metric]; classified {
-		hotter, warmer := value >= bound.hot, value >= bound.warm
-		if bound.falling {
-			hotter, warmer = value <= bound.hot, value <= bound.warm
-		}
-		switch {
-		case hotter:
-			state = hot
-		case warmer:
-			state = warm
-		default:
-			state = normal
-		}
-	}
-	signals[metric] = Signal{Value: value, State: state}
-}
+func loadSignal(load float64) numericSignal      { return classified(load, 1, 2) }
+func diskSignal(available float64) numericSignal { return classified(available, 15, 5) }
 
-// MarshalJSON writes the observed signals in wire order; encoding/json would sort map keys.
-func (signals Signals) MarshalJSON() ([]byte, error) {
-	members := []string{}
-	for _, metric := range metrics {
-		if signal, observed := signals[metric]; observed {
-			member, err := json.Marshal(signal)
-			if err != nil { // only a non-finite value
-				return nil, err
-			}
-			members = append(members, `"`+string(metric)+`":`+string(member))
-		}
+func classified(value, warmAt, hotAt float64) numericSignal {
+	hotter, warmer := value >= hotAt, value >= warmAt
+	if hotAt < warmAt {
+		hotter, warmer = value <= hotAt, value <= warmAt
 	}
-	return []byte("{" + strings.Join(members, ",") + "}"), nil
+	switch {
+	case hotter:
+		return numericSignal{value, hot}
+	case warmer:
+		return numericSignal{value, warm}
+	default:
+		return numericSignal{value, normal}
+	}
 }
 
 type Monitor struct {
-	collector collector // NewMonitor, then only Run's goroutine
-	evaluator evaluator // likewise
-	policy    policy
+	collector collector    // NewMonitor, then only Run's goroutine
+	evaluator evaluator    // likewise
 	mutex     sync.RWMutex // guards current and history
 	current   Sample
 	history   []Point
 }
 
 func NewMonitor() *Monitor {
-	monitor := &Monitor{policy: platformPolicy}
+	monitor := &Monitor{}
 	monitor.sample(monitor.collector.collect(), time.Now())
 	return monitor
 }
@@ -193,32 +128,46 @@ func (monitor *Monitor) Snapshot() Snapshot {
 	monitor.mutex.RLock()
 	defer monitor.mutex.RUnlock()
 	// a published Sample is never written again; the history array is, so it is copied
-	return Snapshot{Unsupported: monitor.policy.unsupported, Current: monitor.current, History: slices.Clone(monitor.history)}
+	return Snapshot{Unsupported: unsupported, Current: monitor.current, History: slices.Clone(monitor.history)}
 }
 
-// sample classifies one collection against the policy and publishes it.
+// sample derives the host level and missing metrics, then publishes the observation.
 func (monitor *Monitor) sample(signals Signals, at time.Time) {
-	level, reasons, unobserved := normal, []Reason{}, false
-	for _, required := range monitor.policy.required {
-		signal, observed := signals[required.metric]
-		switch {
-		case !observed:
-			unobserved = true // reasons keep collecting
-		case signal.State == warm || signal.State == hot:
-			reasons = append(reasons, required.reason)
-			if rank[signal.State] > rank[level] {
-				level = signal.State
+	// Required signals appear in reason order for both platforms. CPU and swap
+	// are informational. Missing names describe only this host's capabilities.
+	level, reasons, missing := normal, []Reason{}, []string{}
+	unobserved := false
+	for _, metric := range [...]struct {
+		name   string
+		state  Level
+		reason Reason
+	}{
+		{"memoryAvailablePercent", signals.MemoryAvailable.State, "Memory"},
+		{"diskAvailablePercent", signals.DiskAvailable.State, "Disk"},
+		{"normalizedLoad", signals.Load.State, "Load"},
+		{"memoryPressure", signals.MemoryPressure.State, "Memory"},
+		{"cpuPsiSomeAvg60Percent", signals.CPUSome.State, "CpuPsi"},
+		{"memoryPsiFullAvg60Percent", signals.MemoryFull.State, "MemoryPsi"},
+		{"ioPsiFullAvg60Percent", signals.IOFull.State, "IoPsi"},
+		{"cpuPercent", signals.CPU.State, ""},
+		{"swapUsedPercent", signals.SwapUsed.State, ""},
+	} {
+		if slices.Contains(unsupported, metric.name) {
+			continue
+		}
+		switch metric.state {
+		case "":
+			missing = append(missing, metric.name)
+			unobserved = unobserved || metric.reason != ""
+		case warm, hot:
+			reasons = append(reasons, metric.reason)
+			if rank[metric.state] > rank[level] {
+				level = metric.state
 			}
 		}
 	}
 	if unobserved {
 		level = unknown
-	}
-	missing := []Metric{}
-	for _, metric := range metrics {
-		if _, observed := signals[metric]; !observed && !slices.Contains(monitor.policy.unsupported, metric) {
-			missing = append(missing, metric)
-		}
 	}
 	slices.Sort(missing)
 	held, phase, heldReasons := monitor.evaluator.observe(level, reasons, at)
