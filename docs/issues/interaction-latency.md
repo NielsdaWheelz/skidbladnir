@@ -67,6 +67,14 @@ per tab for its widths. at four groups the new strip took 5–10 µs. the native
 runs also exercised a second-cell click on a wide character, an 18-column
 window and the banked usage detail with a private zero-balance fixture.
 
+## outstanding 400 ms measurements
+
+five launches per version of the desktop browser against two loopback inventory peers measured time to the first useful rows. the control took 115–410 ms and the parent-cycle fix took 176–421 ms. one launch in each set exceeded 400 ms. five samples show the miss and leave its cause open. [desktop parent-cycle rehearsal](https://github.com/NielsdaWheelz/skidbladnir/pull/336)
+
+the phone gateway limits a folder listing to 256 children and 32 kib of path text. a parked android picker experiment preserved visible order in the group field and browse-home screen, including the hidden-folder toggle. an api 35 emulator compared an early shared matcher with the original in the same process on 1,024 synthetic folders, above the gateway limit. median rank time fell from 74 to 28 ms and median allocated bytes from 1,380,352 to 364,544. p95 rose from 274 to 447 ms. these timings cover ranking only. under heavier mac swap pressure a later run lost its ui measurement before the editor mounted. the experiment has no valid comparison of input to first rendered results at the product limit.
+
+repeat the desktop launch against the same two peers, recording when each inventory arrives and when the first useful rows appear. on a mac with headroom, compare both phone revisions with an ordinary listing and a 256-child listing inside the byte limit. type the same filter into each mounted screen and time the first frame showing its results. alternate revision order, record the spread and separate thread cpu from elapsed time. keep the latency issue open until useful feedback meets 400 ms on the supported path.
+
 ## known source facts and existing issues
 
 - the desktop dashboard already reads/publishes each peer independently in
