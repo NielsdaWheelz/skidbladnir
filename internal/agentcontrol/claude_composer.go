@@ -597,52 +597,35 @@ var claudeFooterLabels = [...]struct {
 	{"install gh for PR status", claudeOther},
 }
 
-// claudeInstance reports whether segment is an instance of label, or with
-// prefix a cut instance: earlier tokens whole, the last a character prefix.
-func claudeInstance(label, segment string, prefix bool) bool {
-	labels, tokens := strings.Split(label, " "), strings.Split(segment, " ")
-	if len(tokens) > len(labels) || !prefix && len(tokens) < len(labels) {
-		return false
-	}
-	for index, token := range tokens {
-		if !claudeTokenInstance(labels[index], token, prefix && index == len(tokens)-1) {
-			return false
-		}
-	}
-	return true
-}
-
-// claudeTokenInstance matches one token: a trailing <chord> stands for any
-// key, and <n> for a count (digits, or 99+).
-func claudeTokenInstance(label, token string, prefix bool) bool {
-	if head, chord := strings.CutSuffix(label, "<chord>"); chord {
-		key, found := strings.CutPrefix(token, head)
-		if !found {
-			return prefix && strings.HasPrefix(head, token)
-		}
-		return prefix || key != ""
-	}
-	for label != "" {
-		if token == "" {
-			return prefix
-		}
-		if rest, count := strings.CutPrefix(label, "<n>"); count {
-			width := claudeDigits(token)
-			if width == 0 {
+// claudeInstance matches the footer template byte for byte. A chord occupies
+// one nonempty token, and a count is decimal digits or the saturated 99+.
+// Only a cut item may run out of text before the template is exhausted.
+func claudeInstance(label, text string, prefix bool) bool {
+	for text != "" {
+		switch {
+		case strings.HasPrefix(label, "<chord>"):
+			key, _, _ := strings.Cut(text, " ")
+			if key == "" {
 				return false
 			}
-			if strings.HasPrefix(token, "99+") {
-				width = len("99+")
+			text, label = text[len(key):], label[len("<chord>"):]
+		case strings.HasPrefix(label, "<n>"):
+			n := claudeDigits(text)
+			if n == 0 {
+				return false
 			}
-			token, label = token[width:], rest
-			continue
+			if strings.HasPrefix(text, "99+") {
+				n = len("99+")
+			}
+			text, label = text[n:], label[len("<n>"):]
+		default:
+			if label == "" || label[0] != text[0] {
+				return false
+			}
+			text, label = text[1:], label[1:]
 		}
-		if label[0] != token[0] {
-			return false
-		}
-		label, token = label[1:], token[1:]
 	}
-	return token == ""
+	return prefix || label == ""
 }
 
 // claudeIndicatorShape is `◆ ` and one to six cells: claude cuts the footer
@@ -652,64 +635,41 @@ func claudeIndicatorShape(segment string) bool {
 	return found && text != "" && ansi.StringWidth(text) <= 6
 }
 
-// claudeHintCut strips a hint item's truncation: the `…`, trailing spaces and
-// one trailing separator dot.
-func claudeHintCut(segment string) (string, bool) {
-	text, found := strings.CutSuffix(segment, "…")
-	return strings.TrimRight(strings.TrimSuffix(strings.TrimRight(text, " "), "·"), " "), found
-}
-
-// claudeCutHintClasses is what a hint item cut to text could have been: the
-// tail when nothing of it is left, else the classes of the hint item members
-// text is a character prefix of.
-func claudeCutHintClasses(text string) uint16 {
-	if text == "" {
-		return 1 << claudeTail
-	}
-	var classes uint16
-	for _, label := range claudeFooterLabels {
-		member := label.class == claudeInterrupt || label.class == claudeTail || label.class == claudeAgents
-		if member && claudeInstance(label.text, text, true) {
-			classes |= 1 << label.class
-		}
-	}
-	return classes
-}
-
-// claudeSegment classifies one segment of the fullscreen or classic mode row.
-// Only the last segment can be cut: the hint item truncates with `…`, a box is
-// cut bare. A cut segment takes the one class it could have been cut from, or
-// none.
-func claudeSegment(segment string, last bool) (class claudeSegmentClass, exact bool) {
+// claudeSegment reads a complete label first. Only the final segment can be
+// cut. A hint truncates with an ellipsis and a box truncates bare. An
+// ambiguous cut does not identify a class, but can still prove a hint exists.
+func claudeSegment(segment string, last bool) (class claudeSegmentClass, exact, showsHint bool) {
 	for _, label := range claudeFooterLabels {
 		if claudeInstance(label.text, segment, false) {
-			return label.class, true
+			return label.class, true, label.class == claudeTail
 		}
-	}
-	if !last {
-		if claudeIndicatorShape(segment) {
-			return claudeIndicator, false
-		}
-		return claudeUnlisted, false
 	}
 	var classes uint16
-	if text, truncated := claudeHintCut(segment); truncated {
-		classes = claudeCutHintClasses(text)
-	} else {
-		for _, label := range claudeFooterLabels {
-			box := label.class != claudeInterrupt && label.class != claudeTail
-			if box && claudeInstance(label.text, segment, true) {
-				classes |= 1 << label.class
+	if last {
+		text, truncated := strings.CutSuffix(segment, "…")
+		if truncated {
+			text = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(text, " "), "·"), " ")
+		}
+		if truncated && text == "" {
+			classes = 1 << claudeTail
+		} else {
+			for _, label := range claudeFooterLabels {
+				hint := label.class == claudeInterrupt || label.class == claudeTail
+				// Agents appear both in a hint and in the bg-detach box.
+				if (hint == truncated || label.class == claudeAgents) && claudeInstance(label.text, text, true) {
+					classes |= 1 << label.class
+				}
 			}
 		}
+		showsHint = truncated && classes != 0
 	}
 	if claudeIndicatorShape(segment) {
 		classes |= 1 << claudeIndicator
 	}
 	if bits.OnesCount16(classes) != 1 {
-		return claudeUnlisted, false
+		return claudeUnlisted, false, showsHint
 	}
-	return claudeSegmentClass(bits.TrailingZeros16(classes)), false
+	return claudeSegmentClass(bits.TrailingZeros16(classes)), false, showsHint
 }
 
 // claudeModeRow is a parsed mode row.
@@ -827,21 +787,13 @@ func claudeModeEvidence(mode claudeModeRow) (classes uint16, proven bool) {
 	lastExact := true // the mode item itself, when no segment follows
 	for index, segment := range mode.segments {
 		last := index == len(mode.segments)-1
-		class, exact := claudeSegment(segment, last)
+		class, exact, showsHint := claudeSegment(segment, last)
 		classes |= 1 << class
-		// P1: a complete tail label means the hint item was laid out, which
-		// happens only after every box before it has its full width. A
-		// complete agents label may be the bg-detach box instead, and an
-		// interrupt label already means work.
-		if exact && class == claudeTail {
-			proven = true
-		}
+		// P1: a complete tail or a cut hint proves the hint item was laid
+		// out, after every box before it took its full width.
+		proven = proven || showsHint
 		if last {
 			lastExact = exact && !strings.HasSuffix(segment, "…")
-			// P1 too: a cut hint item is the hint item, laid out last.
-			if text, truncated := claudeHintCut(segment); truncated {
-				proven = proven || claudeCutHintClasses(text) != 0
-			}
 		}
 	}
 	// P2: a complete label with room after it left no box unshown. The mode
