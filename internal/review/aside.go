@@ -346,11 +346,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		(r.Mode != "direct" && r.Mode != "queue") || strings.TrimSpace(r.Question) == "" || strings.ContainsRune(r.Question, 0) || len(r.ObservedRoot) > 256 {
 		return out, ErrInvalid
 	}
-	err = s.update(func(d *document) error {
-		c, err := d.collection(handle)
-		if err != nil {
-			return err
-		}
+	err = s.editCollection(handle, nil, func(d *document, c *collection) error {
 		key := digest(r)
 		a := c.Asides[id]
 		if a != nil {
@@ -421,24 +417,21 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 	return
 }
 
-func (d *document) aside(handle, id, action string) (*collection, *homeAside, *asideTurn, error) {
-	c, err := d.collection(handle)
-	if err != nil {
-		return nil, nil, nil, err
+func (c *collection) aside(id, action string) (*homeAside, *asideTurn, error) {
+	if c == nil || c.Asides[id] == nil {
+		return nil, nil, ErrMissing
 	}
 	a := c.Asides[id]
-	if a == nil {
-		return nil, nil, nil, ErrMissing
-	}
 	t := a.turn(action)
 	if t == nil {
-		return nil, nil, nil, ErrMissing
+		return nil, nil, ErrMissing
 	}
-	return c, a, t, nil
+	return a, t, nil
 }
 func (s *Store) AsideTurn(handle, id, action string) (out api.ReviewAsideTurn, err error) {
 	err = s.read(func(d *document) error {
-		c, a, t, err := d.aside(handle, id, action)
+		c := d.Reviews[handle]
+		a, t, err := c.aside(id, action)
 		if err != nil {
 			return err
 		}
@@ -448,8 +441,8 @@ func (s *Store) AsideTurn(handle, id, action string) (out api.ReviewAsideTurn, e
 	return
 }
 func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (out api.ReviewAsideTurn, err error) {
-	err = s.update(func(d *document) error {
-		c, a, t, err := d.aside(handle, id, action)
+	err = s.editCollection(handle, nil, func(d *document, c *collection) error {
+		a, t, err := c.aside(id, action)
 		if err != nil {
 			return err
 		}
@@ -532,8 +525,8 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 	return
 }
 func (s *Store) AsideReceipt(handle, id, action string, r api.ReviewReceipt) (out api.ReviewAsideTurn, err error) {
-	err = s.update(func(d *document) error {
-		c, a, t, err := d.aside(handle, id, action)
+	err = s.editCollection(handle, nil, func(d *document, c *collection) error {
+		a, t, err := c.aside(id, action)
 		if err != nil {
 			return err
 		}
@@ -582,8 +575,8 @@ func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (
 		return out, err
 	}
 	badHash := false
-	err = s.update(func(d *document) error {
-		c, _, t, err := d.aside(handle, id, action)
+	err = s.editCollection(handle, nil, func(d *document, c *collection) error {
+		_, t, err := c.aside(id, action)
 		if err != nil {
 			return err
 		}
@@ -653,7 +646,7 @@ func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (
 }
 func (s *Store) AsidePage(handle, id, action string, offset int) (p api.ReviewAsidePage, err error) {
 	err = s.read(func(d *document) error {
-		_, _, t, err := d.aside(handle, id, action)
+		_, t, err := d.Reviews[handle].aside(id, action)
 		if err != nil {
 			return err
 		}

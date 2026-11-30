@@ -163,26 +163,35 @@ func (d *document) collection(handle string) (*collection, error) {
 	return c, nil
 }
 
-// The home session belongs to this host. A mark's historical source can be remote.
-func (s *Store) openCollection(d *document, handle string, ref *api.SessionRef) (*collection, error) {
-	if ref == nil {
-		return d.collection(handle)
-	}
-	if !sessions.ValidSessionRef(*ref) || ref.Handle() != handle {
-		return nil, ErrInvalid
-	}
-	if ref.Machine != s.machine {
-		return nil, ErrStale
-	}
-	if c := d.Reviews[handle]; c != nil {
-		if c.Session != *ref {
-			return nil, ErrStale
+// Every home edit advances the document revision when it changes its collection.
+// An exact retry confirms the previous replacement, including its directory entry.
+func (s *Store) editCollection(handle string, ref *api.SessionRef, edit func(*document, *collection) error) error {
+	return s.read(func(d *document) error {
+		c := d.Reviews[handle]
+		if ref != nil {
+			// A mark's source may be remote. Its collection belongs to this host.
+			if !sessions.ValidSessionRef(*ref) || ref.Handle() != handle {
+				return ErrInvalid
+			}
+			if ref.Machine != s.machine || c != nil && c.Session != *ref {
+				return ErrStale
+			}
+			if c == nil {
+				c = &collection{Session: *ref}
+				d.Reviews[handle] = c
+			}
+		} else if c == nil {
+			return ErrMissing
 		}
-		return c, nil
-	}
-	c := &collection{Session: *ref}
-	d.Reviews[handle] = c
-	return c, nil
+		revision := d.Revision
+		if err := edit(d, c); err != nil {
+			return err
+		}
+		if revision == d.Revision {
+			return privatefile.Sync(s.path)
+		}
+		return s.write(d)
+	})
 }
 
 func (c *collection) summary(handle string) api.ReviewSummary {
@@ -347,11 +356,7 @@ func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.Review
 			return out, err
 		}
 	}
-	err = s.update(func(d *document) error {
-		c, err := s.openCollection(d, handle, edit.Session)
-		if err != nil {
-			return err
-		}
+	err = s.editCollection(handle, edit.Session, func(d *document, c *collection) error {
 		index := c.markIndex(id)
 		if _, deleted := d.Retired[handle+"/"+id]; deleted {
 			return ErrStale
@@ -394,11 +399,7 @@ func (s *Store) DeleteMark(handle, id string, expected int) error {
 	if expected <= 0 {
 		return ErrInvalid
 	}
-	return s.update(func(d *document) error {
-		c, err := d.collection(handle)
-		if err != nil {
-			return err
-		}
+	return s.editCollection(handle, nil, func(d *document, c *collection) error {
 		index := c.markIndex(id)
 		if index < 0 {
 			return ErrMissing

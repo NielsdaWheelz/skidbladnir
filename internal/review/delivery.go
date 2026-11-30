@@ -90,11 +90,7 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 	if !api.ValidUUID(id) || (len(req.Marks) > 0) == (req.Literal != nil) {
 		return out, ErrInvalid
 	}
-	err = s.update(func(d *document) error {
-		c, err := s.openCollection(d, handle, req.Session)
-		if err != nil {
-			return err
-		}
+	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
 		requestDigest := digest(req)
 		if r := c.reservation(id); r != nil {
 			if r.RequestDigest != requestDigest {
@@ -152,10 +148,11 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 				}
 				marks = append(marks, m)
 			}
+			var err error
 			payload, err = RenderMarks(marks)
-		}
-		if err != nil {
-			return err
+			if err != nil {
+				return err
+			}
 		}
 		input := api.ReviewInput{Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision, Payload: payload}
 		if err := validateInput(input); err != nil {
@@ -219,11 +216,7 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 }
 
 func (s *Store) Receipt(handle, id string, next api.ReviewReceipt) error {
-	return s.update(func(d *document) error {
-		c, err := d.collection(handle)
-		if err != nil {
-			return err
-		}
+	return s.editCollection(handle, nil, func(d *document, c *collection) error {
 		r := c.reservation(id)
 		if r == nil {
 			return ErrMissing
