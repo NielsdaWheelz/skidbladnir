@@ -1,4 +1,4 @@
-// Package group owns session membership and collection selection.
+// Package group owns canonical session group labels and their display order.
 package group
 
 import (
@@ -143,40 +143,4 @@ func Compare(left, right Label) int {
 		return 1
 	}
 	return strings.Compare(left.text, right.text)
-}
-
-type FilterKind uint8
-
-const (
-	FilterAll FilterKind = iota
-	FilterUnassigned
-	FilterNamed
-)
-
-// Filter's zero value selects all memberships.
-type Filter struct {
-	kind  FilterKind
-	label Label
-}
-
-func UnassignedFilter() Filter { return Filter{kind: FilterUnassigned} }
-func NamedFilter(label Label) (Filter, error) {
-	if label.IsUnassigned() {
-		return Filter{}, ErrInvalid
-	}
-	return Filter{kind: FilterNamed, label: label}, nil
-}
-func (filter Filter) Kind() FilterKind { return filter.kind }
-func (filter Filter) Label() Label     { return filter.label }
-func (filter Filter) Matches(label Label) bool {
-	switch filter.kind {
-	case FilterAll:
-		return true
-	case FilterUnassigned:
-		return label.IsUnassigned()
-	case FilterNamed:
-		return label == filter.label
-	default:
-		panic("invalid group filter") // justify-defect: only the closed constructors populate filter kinds.
-	}
 }

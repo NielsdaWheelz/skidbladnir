@@ -526,7 +526,7 @@ func parse(args []string) (command, error) {
 			return result, errors.New("invalid group")
 		}
 		if operation == "list" {
-			result.request.GroupFilter, _ = group.NamedFilter(label)
+			result.request.GroupFilter = &label
 		} else {
 			result.request.Group = label
 		}
@@ -535,7 +535,7 @@ func parse(args []string) (command, error) {
 		if operation != "list" {
 			return result, errors.New("unassigned is list-only")
 		}
-		result.request.GroupFilter = group.UnassignedFilter()
+		result.request.GroupFilter = new(group.Label)
 	}
 	if operation == "group" {
 		if seen["--set"] == seen["--clear"] {
