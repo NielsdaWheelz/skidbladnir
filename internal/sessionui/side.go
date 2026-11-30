@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -31,11 +29,17 @@ type side struct {
 	reason  string           // why not, once a read has failed
 	readAt  time.Time        // the last reply kept
 	state   compositor.State // as paintSide last saw it
-	paint   int              // the number of the frame last sent,
+	paint   int              // the revision of the last sent controls
 	sent    string           // its text
 	lines   []line           // and its controls
 	editing bool             // the editor command is running
 	popup   bool             // a reader is open or capturing
+
+	key         sideKey
+	action      *sideAction
+	answer      actionCaption
+	polling     bool
+	resultUntil time.Time
 }
 
 type sideReport struct {
@@ -49,8 +53,8 @@ type checkoutMsg struct {
 	result     fleetclient.Result
 }
 type editorMsg struct {
-	subject string
-	err     error
+	visit *visit
+	err   error
 }
 
 const (
@@ -63,21 +67,37 @@ const (
 // names another active pane for it, or none: the folder read is that pane's.
 func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	current := m.rail.visit
-	if current == nil {
+	if current == nil || current.ref.Machine != received.Machine {
 		return
 	}
-	shown := func(peer fleetclient.Peer) (pane string, working bool) {
+	shown := func(peer fleetclient.Peer) *fleetclient.Session {
 		for _, session := range peer.Sessions {
 			if session.Ref.SessionEqual(current.ref) {
-				return session.Ref.PaneID, session.TerminalStatus.Activity == api.ActivityWorking
+				return &session
 			}
 		}
-		return "", false
+		return nil
 	}
-	before, working := shown(previous)
-	after, still := shown(received)
-	if working && !still || after != before {
-		m.side.lane.trailing = true
+	before, after := shown(previous), shown(received)
+	s := &m.side
+	if before == nil && after == nil {
+		return
+	}
+	if before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
+		s.lane.fence()
+		s.report, s.reason, s.action, s.lane.trailing = nil, "", nil, true
+		s.answer, s.resultUntil = actionCaption{}, time.Time{}
+		return
+	}
+	nowWorking := after.TerminalStatus.Activity == api.ActivityWorking
+	if before.TerminalStatus.Activity == api.ActivityWorking && !nowWorking {
+		s.lane.trailing = true
+	}
+	if a := s.action; a != nil && after.Ref.Reference == a.ref && !a.asked.IsZero() {
+		if a.working && after.TerminalStatus.Activity == api.ActivityIdle {
+			s.action, s.lane.trailing = nil, true
+		}
+		a.working = a.working || nowWorking
 	}
 }
 
@@ -93,43 +113,35 @@ func (m *model) sideUnasked(row *fleetclient.Row) string {
 	return ""
 }
 
-// paintSide follows every message. A new visit starts with no report. While the
-// right sidebar is drawn it reads the session shown when a read is owed (the
-// sidebar appeared, ctrl-r, an agent's turn ended, its active pane changed)
-// and, for edits made outside a turn, a minute after the last reply; a narrower
-// window or the visit's end stops that. It acts on a click the compositor has
-// counted since the last message, then sends the frame if its text or the
-// compositor's state has changed. A click alone is no change, nor is the
-// terminal's focus: the frame it was made on keeps its number.
+// paintSide follows the shown visit. Passive reads run while the panel is
+// visible. A shortcut can request a read for the same visit at smaller widths.
 func (m *model) paintSide() tea.Cmd {
 	if m.rail.err != nil {
-		return nil // a failed compositor call is quitting
+		return nil
 	}
 	s, state := &m.side, m.rail.state
 	seen := s.state
 	s.state = state
-	clicked := state.SideClicks != seen.SideClicks
-	// The frame draws neither, and the press that focuses a terminal is recorded
-	// before its focus-in wakes the browser.
-	seen.SideClicks, seen.SideClick, seen.Focused = state.SideClicks, state.SideClick, state.Focused
-	changed := state != seen
 	if s.visit != m.rail.visit {
 		s.lane.fence()
 		s.visit, s.report, s.reason, s.lane.trailing = m.rail.visit, nil, "", true
+		s.key, s.action, s.answer, s.polling, s.resultUntil = 0, nil, actionCaption{}, false, time.Time{}
 	}
 	if state.Side && !seen.Side {
 		s.lane.trailing = true
 	}
-	if s.visit == nil || !state.Side {
+	if s.visit == nil || !state.Side && s.key == 0 {
 		return nil
 	}
 
 	var read tea.Cmd
 	if row := m.rowForReference(s.visit.ref); m.sideUnasked(row) != "" {
-		// What the browser does not ask it does not know; a read is owed for when it asks again.
 		s.report, s.reason, s.lane.trailing = nil, "", true
-	} else if (s.lane.trailing || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
-		// The host admits a read by the session's active pane: the row's, not the one at enter.
+		if s.key != 0 {
+			s.key = 0
+			m.answerSide(m.sideUnasked(row))
+		}
+	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client, ref := m.client, s.visit.ref
 		if row != nil {
 			ref = row.Session.Ref.Reference
@@ -138,288 +150,93 @@ func (m *model) paintSide() tea.Cmd {
 			return checkoutMsg{generation: generation, ref: ref, result: client.Checkout(ctx, ref)}
 		})
 	}
+	if !state.Side {
+		return read
+	}
 
 	lines := m.sideLines()
 	var act tea.Cmd
-	if clicked {
+	if state.SideClicks != seen.SideClicks {
 		act = m.sideClick(state.SideClick, lines)
+		lines = m.sideLines()
 	}
-
-	// Every row has its own cursor address: a parked pane keeps no wrapped row.
+	next := paintedBrowser{lines: lines, width: compositor.SideColumns}
+	prior := paintedBrowser{lines: s.lines, width: compositor.SideColumns}
+	controlsChanged := !sameSideControls(prior, next)
+	down := state.SideDown
 	var frame strings.Builder
 	frame.WriteString("\x1b[H\x1b[2J\x1b[?25l")
 	for y, l := range lines {
+		if down[2] == s.paint && y == down[1] && !controlsChanged && next.at(down[0], y).target.kind != 0 {
+			l = slices.Clone(l)
+			if m.ground.raise != nil {
+				l = l.filled(m.ground.raise, compositor.SideColumns)
+			} else {
+				for i := range l {
+					l[i].inverse = true
+				}
+				l = append(l, span{text: strings.Repeat(" ", compositor.SideColumns-l.width()), inverse: true})
+			}
+		}
 		text := m.renderLine(l)
 		if m.ground.noColor {
 			text = ansi.Strip(text)
 		}
 		fmt.Fprintf(&frame, "\x1b[%d;1H%s", y+1, text)
 	}
-	if changed || frame.String() != s.sent {
+	if controlsChanged {
 		s.paint++
+	}
+	if controlsChanged || state.Side != seen.Side || state.Rows != seen.Rows || frame.String() != s.sent {
 		s.sent, s.lines = frame.String(), lines
 		if err := m.rail.client.Side(s.sent, s.paint); err != nil {
 			m.rail.err = err
 			return tea.Quit
 		}
 	}
-	return tea.Batch(read, act)
+	return tea.Batch(read, act, m.sidePoll())
 }
 
-// acceptCheckout keeps a reply of the lane's current generation. A new visit
-// fences the lane, so that reply answers the current visit's session. A failed
-// read erases the last report.
-func (m *model) acceptCheckout(message checkoutMsg) {
+// Only the cells and operands of the controls name a frame revision.
+func sameSideControls(first, second paintedBrowser) bool {
+	for y := range max(len(first.lines), len(second.lines)) {
+		for x := 1; x < compositor.SideColumns-1; x++ {
+			if first.at(x, y).target != second.at(x, y).target {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// The lane fences replies across visits and active-pane changes.
+func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
 	s := &m.side
 	if _, current := s.lane.land(message.generation); !current || !m.observing() {
-		return
+		return nil
 	}
 	s.readAt = m.now
+	request := s.key
+	s.key = 0
 	if message.result.OK {
-		report := message.result.Value.(checkout.Report)
-		s.report, s.reason = &sideReport{Report: report, ref: message.ref}, ""
-		return
+		report := &sideReport{Report: message.result.Value.(checkout.Report), ref: message.ref}
+		m.reconcileSideAction(report)
+		s.report, s.reason = report, ""
+		if request != 0 && m.admitsClick() {
+			return m.runSideKey(request, report)
+		}
+		return nil
 	}
 	failure := message.result.Error
 	m.invalidateAccess(s.visit.ref.Machine, failure)
 	s.report, s.reason = nil, failure.Message
-	if s.reason == "" { // no gateway answered
+	if s.reason == "" {
 		s.reason = sideUnavailable
 	}
-}
-
-// sideLines is the right sidebar's frame for the session shown, a pure function
-// of the model. Four blocks, one blank line between: the place; what is left;
-// the files; parent and children. Bold is the name and each nonzero number, the
-// underline a button; ink is a branch, a hash and the names, which are links.
-// A pane too short gives up its lists before its lines, and the name, the
-// sharing line and the counts last.
-func (m *model) sideLines() []line {
-	const names = sideText - 2 // a name under a heading is indented two cells
-	current, report := m.rail.visit, m.side.report
-	ink := inkRole
-	if m.rail.state.StageKeys {
-		ink = quietRole // the session has the keys
+	if request != 0 {
+		m.answerSide(s.reason)
 	}
-	quiet := func(text string) line { return line{{text: "   "}, {text: text, role: quietRole}} }
-	count := func(number int, words string) line {
-		return line{{text: "   "}, {text: strconv.Itoa(number), role: ink, bold: true}, {text: " " + words, role: quietRole}}
-	}
-	// A session's name is the rail's own click on that session.
-	link := func(node *treeNode) line {
-		session := node.row.Session
-		text := cutName(displaytext.SingleLine(session.Name), session.NameMode, names)
-		if node.row.Machine != current.ref.Machine {
-			text = target(session.Name, node.row.Label, names)
-		}
-		l := line{{text: "     "}, {text: text, role: ink}}
-		l[1:].mark(pointerTarget{kind: pointerAttach, ref: session.Ref.Reference})
-		return l
-	}
-
-	row := m.rowForReference(current.ref)
-	name, mode, label := current.name, "", current.host
-	var parent, heading, children []line
-	if row != nil {
-		name, mode, label = displaytext.SingleLine(row.Session.Name), row.Session.NameMode, displaytext.SingleLine(row.Label)
-		// Parent and children come from inventory, independent of the browser view.
-		node := m.tree[row.Session.Ref.SessionRef()]
-		if node.unresolved {
-			parent = []line{quiet("parent unresolved")}
-		} else if row.Session.Parent != nil {
-			parent = []line{quiet("parent unavailable")}
-			if owner := node.relatedParent; owner != nil && m.rowAttachable(owner.row) {
-				parent = []line{quiet("parent"), link(owner)}
-			}
-		}
-		for _, child := range node.children {
-			children = append(children, link(child))
-		}
-		if len(children) == 1 {
-			heading = []line{quiet("child")}
-		} else if len(children) > 1 {
-			heading = []line{quiet("children")}
-		}
-	}
-	title := []line{{{text: "   "}, {text: cutName(name, mode, sideText), role: ink, bold: true}}}
-	machine := []line{quiet(ansi.Truncate(label, sideText, "…"))}
-
-	var unread, folder, worktree, sharing, sharers, editor []line
-	var branch, counts, pull, unmerged, fetched, files []line
-	sharedWith, changedFiles := 0, 0
-	if unasked := m.sideUnasked(row); unasked != "" || report == nil {
-		reason := unasked
-		if reason == "" {
-			reason = m.side.reason
-		}
-		unread = []line{quiet("—")}
-		// Only a host's sentence wraps, and to three rows.
-		for _, text := range wrapped(reason, sideText) {
-			if text != "" && len(unread) <= 3 {
-				unread = append(unread, quiet(text))
-			}
-		}
-	} else {
-		where := displaytext.SingleLine(report.Folder)
-		if rest, ok := strings.CutPrefix(where, report.Home); ok && (rest == "" || rest[0] == '/') {
-			where = "~" + rest
-		}
-		if kept := pathTail(where, sideText); kept != "" {
-			where = kept
-		} else {
-			where = "…" + tail(where, sideText-1)
-		}
-		folder = []line{quiet(where)}
-		editor = []line{quiet("no editor for other machines")}
-		if current.ref.Machine == m.client.Self() {
-			editor = []line{quiet("editor not set")}
-			if command := m.client.Editor(); command != "" {
-				button := line{{text: "   "}, {text: "open in editor", role: ink, under: ansi.UnderlineSingle, underRole: ink}}
-				button[1:].mark(pointerTarget{kind: pointerEditor, folder: report.Folder, editor: command})
-				editor = []line{button}
-			}
-		}
-		counts = []line{quiet("not in git")}
-		if repository := report.Repository; repository != nil {
-			if repository.WorktreeOf != "" {
-				worktree = []line{quiet("worktree of " + ansi.Truncate(displaytext.SingleLine(repository.WorktreeOf), sideText-12, "…"))}
-			}
-			sharing = []line{quiet("not shared")}
-			if sharedWith = len(repository.SharedWith); sharedWith > 0 {
-				sessions := " sessions"
-				if sharedWith == 1 {
-					sessions = " session"
-				}
-				sharing = []line{{{text: "   "}, {text: "shared with ", role: quietRole}, {text: strconv.Itoa(sharedWith), role: ink, bold: true}, {text: sessions, role: quietRole}}}
-				// One with no row is counted and not named.
-				for _, ref := range repository.SharedWith {
-					if node := m.tree[ref]; node != nil {
-						sharers = append(sharers, link(node))
-					}
-				}
-			}
-
-			if repository.Branch != "" {
-				branch = []line{{{text: "   "}, {text: cutName(displaytext.SingleLine(repository.Branch), "", sideText), role: ink}}}
-			} else {
-				branch = []line{{{text: "   "}, {text: "no branch · ", role: quietRole}, {text: displaytext.SingleLine(repository.Head), role: ink}}}
-			}
-			counts = []line{quiet("nothing uncommitted")}
-			if repository.Changed > 0 {
-				counts = []line{count(repository.Changed, "uncommitted")}
-			}
-			if upstream := repository.Upstream; upstream == nil {
-				if repository.Branch != "" { // detached: nothing to push to
-					counts = append(counts, quiet("no remote branch"))
-				}
-			} else {
-				push := quiet("nothing to push")
-				if upstream.Ahead > 0 {
-					push = count(upstream.Ahead, "to push")
-				}
-				counts = append(counts, push)
-				if upstream.Behind > 0 {
-					pull = []line{count(upstream.Behind, "to pull")}
-				}
-			}
-			switch main := repository.Default; {
-			case main == nil:
-				unmerged = []line{quiet("default branch unknown")}
-			case repository.Branch == main.Name: // on it: nothing can be unmerged
-			case main.Ahead > 0:
-				words := strconv.Itoa(main.Ahead) + " not in "
-				unmerged = []line{count(main.Ahead, "not in "+ansi.Truncate(displaytext.SingleLine(main.Name), sideText-ansi.StringWidth(words), "…"))}
-			default:
-				unmerged = []line{quiet("all in " + ansi.Truncate(displaytext.SingleLine(main.Name), sideText-7, "…"))}
-			}
-			fetched = []line{quiet("no fetch recorded")}
-			if at := repository.FetchedAt; at != nil {
-				// Today is the host's: the clock that dated the fetch also dated the read.
-				local, layout := at.Local(), time.DateOnly
-				if local.Format(time.DateOnly) == report.ObservedAt.Local().Format(time.DateOnly) {
-					layout = "15:04"
-				}
-				fetched = []line{quiet("fetched " + local.Format(layout))}
-			}
-
-			// A file's letter is in the sign cell; its name is the link, its directory a note.
-			changedFiles = repository.Changed
-			for _, file := range repository.Files {
-				path := displaytext.SingleLine(file.Path)
-				at := strings.LastIndex(strings.TrimSuffix(path, "/"), "/")
-				l := line{{text: " "}, {text: file.Code, role: quietRole}, {text: " "}, {text: cutName(path[at+1:], "", sideText), role: ink}}
-				l[3:].mark(pointerTarget{kind: pointerFile, ref: report.ref, folder: report.Folder, file: file})
-				if note := pathTail(path[:max(at, 0)], sideText-l[3:].width()-2); note != "" {
-					l = append(l, span{text: "  " + note, role: quietRole})
-				}
-				files = append(files, l)
-			}
-		}
-	}
-
-	// list is the first shown of rows and, when total has more, how many more.
-	list := func(rows []line, shown, total int, indent, one, many string) []line {
-		if shown == 0 || shown >= total {
-			return rows[:shown]
-		}
-		if total-shown == 1 {
-			many = one
-		}
-		return slices.Concat(rows[:shown], []line{quiet(indent + "… " + strconv.Itoa(total-shown) + " more " + many)})
-	}
-	shownFiles, shownChildren, shownSharers := len(files), len(children), len(sharers)
-	lineage, blanks := true, true
-	// What a pane too short gives up after its lists, in this order.
-	yielding := []*[]line{&fetched, &worktree, &editor, &machine, &folder, &branch, &pull}
-	for {
-		blocks := [4][]line{
-			slices.Concat(title, machine, unread, folder, worktree, sharing, list(sharers, shownSharers, sharedWith, "  ", "session", "sessions"), editor),
-			slices.Concat(branch, counts, pull, unmerged, fetched),
-			list(files, shownFiles, changedFiles, "", "file", "files"),
-		}
-		if lineage {
-			blocks[3] = slices.Concat(parent, heading, list(children, shownChildren, len(children), "  ", "child", "children"))
-		}
-		var lines []line
-		for _, block := range blocks {
-			if blanks && len(block) > 0 && len(lines) > 0 {
-				lines = append(lines, nil)
-			}
-			lines = append(lines, block...)
-		}
-		// Each removal before the last frees at most one row; the first can add an ellipsis.
-		switch excess := len(lines) - m.rail.state.Rows; {
-		case excess <= 0:
-			return lines
-		case shownFiles > 0:
-			shownFiles = max(0, shownFiles-excess)
-		case shownChildren > 1:
-			shownChildren = max(1, shownChildren-excess)
-		case lineage:
-			lineage = false
-		case blanks:
-			blanks = false
-		case shownSharers > 0:
-			shownSharers = max(0, shownSharers-excess)
-		case len(yielding) > 0:
-			*yielding[0], yielding = nil, yielding[1:]
-		default:
-			return lines[:m.rail.state.Rows]
-		}
-	}
-}
-
-// pathTail keeps the end of a path that does not fit: whole components behind
-// "…/", or nothing when even the last is too long.
-func pathTail(path string, room int) string {
-	for ansi.StringWidth(path) > room {
-		_, rest, cut := strings.Cut(strings.TrimPrefix(path, "…/"), "/")
-		if !cut {
-			return ""
-		}
-		path = "…/" + rest
-	}
-	return path
+	return nil
 }
 
 // sideClick acts when the press and the release lie on one control of the
@@ -437,30 +254,34 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 	if click[2] != s.paint {
 		// The frame pressed is gone: the last one sent and the fresh one stand in for it.
 		if target.kind != 0 || current.kind != 0 {
-			m.fail(listingChanged)
+			m.answerSide(listingChanged)
 		}
 		return nil
 	}
 	if target.kind == 0 || sent.at(click[3], click[4]).target != target {
 		return nil
 	}
-	if current != target {
-		// The same text can hold another control: resend, as the rail repaints its hit map.
-		s.sent = ""
-		m.fail(listingChanged)
+	if current != target ||
+		(paintedBrowser{lines: fresh, width: compositor.SideColumns}).at(click[3], click[4]).target != target {
+		m.answerSide(listingChanged)
 		return nil
 	}
 	// The rail may not draw the session named. Unfold to it, or show it as a
 	// guest where the view leaves it out; needs input has no place for a child.
 	// One that cannot be attached to is refused with the rail as it was.
-	if target.kind == pointerAttach && m.rowIndex(target.ref) < 0 {
-		row := m.rowForReference(target.ref)
-		if !m.busy {
+	if target.kind == pointerAttach {
+		if row := m.rowForReference(target.ref); row == nil || row.Session.Ref.Reference != target.ref {
+			m.answerSide(listingChanged)
+			return nil
+		} else if !m.busy {
 			if refusal := m.attachGuard(*row); refusal != "" {
-				m.fail(refusal)
+				m.answerSide(refusal)
 				return nil
 			}
 		}
+	}
+	if target.kind == pointerAttach && m.rowIndex(target.ref) < 0 {
+		row := m.rowForReference(target.ref)
 		if m.fold.lost != nil {
 			m.parkLostDraft()
 		}
@@ -482,27 +303,31 @@ func (m *model) openEditor(editor, folder string) tea.Cmd {
 		return nil
 	}
 	s.editing = true
-	subject := s.visit.subject()
+	current := s.visit
 	command := exec.Command("/bin/sh", "-c", editor, "sh", folder)
 	command.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "TMUX=") || strings.HasPrefix(value, "TMUX_PANE=")
 	})
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return func() tea.Msg { return editorMsg{subject: subject, err: command.Run()} }
+	return func() tea.Msg { return editorMsg{visit: current, err: command.Run()} }
 }
 
 func (m *model) onEditor(message editorMsg) {
 	m.side.editing = false
+	if message.visit != m.side.visit {
+		return
+	}
 	var exit *exec.ExitError
 	switch {
 	case message.err == nil:
+		m.answerSide("editor command completed")
 	case errors.As(message.err, &exit):
 		status := exit.ExitCode()
 		if ended := exit.Sys().(syscall.WaitStatus); ended.Signaled() {
 			status = 128 + int(ended.Signal()) // a shell's status for a signal
 		}
-		m.fail(fmt.Sprintf("%s: editor command exited with status %d.", message.subject, status))
+		m.answerSide(fmt.Sprintf("editor exited with status %d", status))
 	default:
-		m.fail(message.subject + ": editor command could not be started.")
+		m.answerSide("editor could not be started")
 	}
 }

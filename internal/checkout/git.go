@@ -5,13 +5,12 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
 const (
@@ -23,26 +22,10 @@ const (
 // git runs one git child in folder and reports its exit status. The child has its
 // own process group, killed on ctx's end and again after Wait for descendants of a
 // leader that exited. Its failure to start is ErrNoGit; ctx's deadline is ErrSlow.
-// quota's claudeCommand kills the same way.
 func (service *Service) git(ctx context.Context, folder string, stdout, stderr io.Writer, arguments ...string) (int, error) {
-	command := exec.CommandContext(ctx, service.gitPath, append([]string{"-C", folder, "-c", "core.fsmonitor=false"}, arguments...)...)
-	command.Env = service.environment
+	command := service.gitCommand(ctx, folder, arguments...)
 	command.Stdout, command.Stderr = stdout, stderr
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-	command.WaitDelay = 100 * time.Millisecond
-	startErr := command.Start()
-	var waitErr error
-	if startErr == nil {
-		waitErr = command.Wait()
-		_ = command.Cancel() // no caller can act on a group that will not die
-	}
+	startErr, waitErr := process.RunGroup(command)
 	var exit *exec.ExitError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -57,6 +40,12 @@ func (service *Service) git(ctx context.Context, folder string, stdout, stderr i
 		return 0, ErrGit // its output was not taken whole, as when a descendant held stdout past WaitDelay
 	}
 	return 0, nil
+}
+
+func (service *Service) gitCommand(ctx context.Context, folder string, arguments ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, service.gitPath, append([]string{"-c", "core.fsmonitor=false"}, arguments...)...)
+	command.Dir, command.Env = folder, service.environment
+	return command
 }
 
 // output runs git for a stdout of at most maximumOutputBytes; more is ErrGit.
@@ -84,41 +73,52 @@ func (output *capped) Write(chunk []byte) (int, error) {
 	return output.buffer.Write(chunk)
 }
 
-// statusStream reads `status --porcelain=v2 --branch -z` as git writes it, never
-// whole: the headers into repository, the first files and a count of records.
-type statusStream struct {
-	repository *Repository
-	field      []byte // the NUL-ended field being received
-	renamed    string // a rename's new path, whose old path is the next field
-	pathBytes  int
-	full       bool // a file did not fit: files are the first records only
-	malformed  bool
+// gitFields splits NUL-delimited Git output across pipe writes.
+type gitFields struct {
+	pending []byte
+	take    func(string) bool
 }
 
-func (stream *statusStream) Write(chunk []byte) (int, error) {
+func (fields *gitFields) Write(chunk []byte) (int, error) {
 	written := len(chunk)
 	for {
 		end := bytes.IndexByte(chunk, 0)
 		if end < 0 {
-			stream.field = append(stream.field, chunk...)
+			fields.pending = append(fields.pending, chunk...)
 			return written, nil
 		}
-		stream.field = append(stream.field, chunk[:end]...)
+		fields.pending = append(fields.pending, chunk[:end]...)
 		chunk = chunk[end+1:]
-		if !stream.take(string(stream.field)) {
-			stream.malformed = true
-			return 0, errors.New("git status record cannot be parsed")
+		if !fields.take(string(fields.pending)) {
+			return 0, ErrGit
 		}
-		stream.field = stream.field[:0]
+		fields.pending = fields.pending[:0]
 	}
+}
+
+type statusFile struct {
+	File
+	submodule bool
+	listed    int // position in Repository.Files, or -1
+}
+
+// statusStream retains one status record at a time for file admission. The
+// size read additionally keeps each record's paths to match Git's numstat.
+type statusStream struct {
+	repository *Repository
+	files      *[]statusFile
+	renamed    statusFile // rename's source is the next field
+	pathBytes  int
+	full       bool
 }
 
 // take reads one field and reports whether it parsed.
 func (stream *statusStream) take(field string) bool {
 	repository := stream.repository
-	if stream.renamed != "" {
-		stream.add(File{Code: "R", Path: stream.renamed, From: field})
-		stream.renamed = ""
+	if stream.renamed.Path != "" {
+		stream.renamed.From = field
+		stream.add(stream.renamed)
+		stream.renamed = statusFile{}
 		return true
 	}
 	if header, ok := strings.CutPrefix(field, "# "); ok {
@@ -136,8 +136,14 @@ func (stream *statusStream) take(field string) bool {
 			if value != "(detached)" {
 				repository.Branch = value
 			}
+		case "branch.upstream":
+			repository.Upstream = &Upstream{Name: value}
+			repository.RemoteGone = true
 		case "branch.ab":
-			var upstream Upstream
+			upstream := repository.Upstream
+			if upstream == nil {
+				return false
+			}
 			ahead, behind, _ := strings.Cut(value, " ")
 			ahead, aheadSigned := strings.CutPrefix(ahead, "+")
 			behind, behindSigned := strings.CutPrefix(behind, "-")
@@ -147,7 +153,7 @@ func (stream *statusStream) take(field string) bool {
 			if !aheadSigned || !behindSigned || aheadErr != nil || behindErr != nil {
 				return false
 			}
-			repository.Upstream = &upstream
+			repository.RemoteGone = false
 		}
 		return true
 	}
@@ -155,13 +161,14 @@ func (stream *statusStream) take(field string) bool {
 	// Each kind's path follows a fixed number of space-separated fields; the path may hold spaces.
 	switch kind {
 	case "?":
-		stream.add(File{Code: "N", Path: rest})
+		stream.add(statusFile{File: File{Code: "N", Path: rest}})
 	case "u":
 		fields := strings.SplitN(rest, " ", 10)
 		if len(fields) != 10 {
 			return false
 		}
-		stream.add(File{Code: "U", Path: fields[9]})
+		repository.Conflicts++
+		stream.add(statusFile{File: File{Code: "U", Path: fields[9]}})
 	case "1":
 		fields := strings.SplitN(rest, " ", 8)
 		if len(fields) != 8 || len(fields[0]) != 2 {
@@ -173,13 +180,13 @@ func (stream *statusStream) take(field string) bool {
 		} else if strings.Contains(fields[0], "A") {
 			code = "A"
 		}
-		stream.add(File{Code: code, Path: fields[7]})
+		stream.add(statusFile{File: File{Code: code, Path: fields[7]}, submodule: fields[1] != "N..."})
 	case "2":
 		fields := strings.SplitN(rest, " ", 9)
 		if len(fields) != 9 || fields[8] == "" {
 			return false
 		}
-		stream.renamed = fields[8]
+		stream.renamed = statusFile{File: File{Code: "R", Path: fields[8]}, submodule: fields[1] != "N..."}
 	default:
 		return false
 	}
@@ -188,21 +195,22 @@ func (stream *statusStream) take(field string) bool {
 
 // add counts a record and lists it while the list has room. A path that is not
 // UTF-8 is counted and never listed.
-func (stream *statusStream) add(file File) {
+func (stream *statusStream) add(file statusFile) {
 	repository := stream.repository
 	repository.Changed++
-	if !utf8.ValidString(file.Path) || !utf8.ValidString(file.From) {
-		return
+	file.listed = -1
+	if utf8.ValidString(file.Path) && utf8.ValidString(file.From) {
+		size := len(file.Path) + len(file.From)
+		stream.full = stream.full || len(repository.Files) == maximumFiles || stream.pathBytes+size > maximumPathBytes
+		if !stream.full {
+			file.listed = len(repository.Files)
+			stream.pathBytes += size
+			repository.Files = append(repository.Files, SizedFile{File: file.File})
+		}
 	}
-	size := len(file.Path) + len(file.From)
-	if len(repository.Files) == maximumFiles || stream.pathBytes+size > maximumPathBytes {
-		stream.full = true
+	if stream.files != nil {
+		*stream.files = append(*stream.files, file)
 	}
-	if stream.full {
-		return
-	}
-	stream.pathBytes += size
-	repository.Files = append(repository.Files, file)
 }
 
 // diffOutput retains a bounded prefix. Drain the pipe so git can distinguish

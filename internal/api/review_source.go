@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -12,16 +13,34 @@ type ReviewFile struct {
 	From string `json:"from,omitempty"`
 }
 
+// ReviewCheckout selects a displayed section or one commit in that section.
+type ReviewCheckout struct {
+	Section string `json:"section"`
+	OID     string `json:"oid,omitempty"`
+}
+
+func (r ReviewCheckout) Valid() bool {
+	switch r.Section {
+	case "uncommitted", "behind":
+		return r.OID == ""
+	case "committed", "pushed":
+		return r.OID == "" || (len(r.OID) == 40 || len(r.OID) == 64) && strings.Trim(r.OID, "0123456789abcdef") == ""
+	default:
+		return false
+	}
+}
+
 type ReviewPageRequest struct {
-	AppendTo      string      `json:"appendTo,omitempty"` // preceding capture in the displayed reading
-	Target        Target      `json:"target"`
-	Kind          string      `json:"kind"`
-	Worktree      string      `json:"worktree,omitempty"`
-	File          *ReviewFile `json:"file,omitempty"`
-	ClippedBefore *bool       `json:"clippedBefore,omitempty"`
-	ClippedAfter  *bool       `json:"clippedAfter,omitempty"`
-	ScreenText    *string     `json:"screenText,omitempty"`
-	Cursor        string      `json:"cursor,omitempty"`
+	AppendTo      string          `json:"appendTo,omitempty"` // preceding capture in the displayed reading
+	Target        Target          `json:"target"`
+	Kind          string          `json:"kind"`
+	Worktree      string          `json:"worktree,omitempty"`
+	File          *ReviewFile     `json:"file,omitempty"`
+	Checkout      *ReviewCheckout `json:"checkout,omitempty"`
+	ClippedBefore *bool           `json:"clippedBefore,omitempty"`
+	ClippedAfter  *bool           `json:"clippedAfter,omitempty"`
+	ScreenText    *string         `json:"screenText,omitempty"`
+	Cursor        string          `json:"cursor,omitempty"`
 }
 
 // A source describes the words as displayed. A stored copy supplies no fork or write authority.

@@ -99,6 +99,13 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 		return m.openEditor(target.editor, target.folder)
 	case pointerFile:
 		return m.openReader(target.ref, target.folder, &target.file)
+	case pointerCopyBranch:
+		m.answerSide("copied branch")
+		return tea.SetClipboard(target.value)
+	case pointerCheckoutDiff:
+		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
+	case pointerCheckoutSteps:
+		return m.startSideAction(target)
 	case pointerAttach, pointerDisclose:
 		if target.kind == pointerDisclose {
 			target.ref = m.tree[target.parent].row.Session.Ref.Reference

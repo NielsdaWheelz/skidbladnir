@@ -30,6 +30,8 @@ func RenderMark(mark api.ReviewMark) string {
 				base = "unborn"
 			}
 			label += " " + s.Worktree + " " + base + " " + s.OldPath + " → " + s.NewPath + " " + s.Hunk
+		case "checkout":
+			label += " " + s.Scope + " " + s.Worktree + " " + s.BaseOID
 		case "aside":
 			label += " " + s.AsideID + " " + s.ExchangeID
 		}

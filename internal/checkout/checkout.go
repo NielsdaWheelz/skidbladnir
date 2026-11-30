@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,30 +25,62 @@ var (
 
 // Report is the checkout document. Optional members are omitted, never null.
 type Report struct {
-	ObservedAt time.Time   `json:"observedAt"`
-	Home       string      `json:"home"`                 // the host's home, so a client can draw ~
-	Folder     string      `json:"folder"`               // absolute
-	Repository *Repository `json:"repository,omitempty"` // absent: not in git
+	ObservedAt  time.Time    `json:"observedAt"`
+	Home        string       `json:"home"`                 // the host's home, so a client can draw ~
+	Folder      string       `json:"folder"`               // absolute
+	Repository  *Repository  `json:"repository,omitempty"` // absent: not in git
+	Next        []string     `json:"next,omitempty"`
+	Running     *Running     `json:"running,omitempty"`
+	Last        *Last        `json:"last,omitempty"`
+	PullRequest *PullRequest `json:"pullRequest,omitempty"`
 }
 
 type Repository struct {
-	baseOID    string           // full object named by the same status read as Files
+	gitDir       string
+	baseOID      string // full object named by the same status read as Files
+	upstreamOID  string
+	defaultOID   string
+	pushedBases  []string
+	mergedPRHead string
+
 	WorktreeOf string           `json:"worktreeOf,omitempty"` // linked worktrees only
 	SharedWith []api.SessionRef `json:"sharedWith,omitempty"`
 	Branch     string           `json:"branch,omitempty"` // absent: detached
 	Head       string           `json:"head,omitempty"`   // seven hex; absent: no commit
 	Changed    int              `json:"changed"`
-	Files      []File           `json:"files,omitempty"`
-	Upstream   *Upstream        `json:"upstream,omitempty"` // absent: no remote branch
-	Default    *Default         `json:"default,omitempty"`  // absent: origin names none
+	Files      []SizedFile      `json:"files,omitempty"`
+	Added      *int             `json:"added,omitempty"`
+	Removed    *int             `json:"removed,omitempty"`
+	Upstream   *Upstream        `json:"upstream,omitempty"` // absent: no configured upstream
+	RemoteGone bool             `json:"remoteGone,omitempty"`
+	Conflicts  int              `json:"conflicts,omitempty"`
+	Operation  string           `json:"operation,omitempty"`
+	Shallow    bool             `json:"shallow,omitempty"`
+	Committed  *Commits         `json:"committed,omitempty"`
+	Pushed     *Commits         `json:"pushed,omitempty"`
+	OldCopies  int              `json:"oldCopies,omitempty"`
+	Default    *Default         `json:"default,omitempty"` // absent: origin names none
 	FetchedAt  *time.Time       `json:"fetchedAt,omitempty"`
 }
 
 type File = api.ReviewFile
 
+type SizedFile struct {
+	File
+	Added   *int `json:"added,omitempty"`
+	Removed *int `json:"removed,omitempty"`
+}
+
 type Upstream struct {
-	Ahead  int `json:"ahead"`
-	Behind int `json:"behind"`
+	Name   string `json:"name"`
+	Ahead  int    `json:"ahead"`
+	Behind int    `json:"behind"`
+}
+
+type Commits struct {
+	Count    int      `json:"count"`
+	Subjects []string `json:"subjects"`
+	OIDs     []string `json:"oids"`
 }
 
 type Default struct {
@@ -73,45 +104,23 @@ type Service struct {
 
 func New(home, gitPath string) *Service {
 	return &Service{home: home, gitPath: gitPath, environment: []string{
-		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_CEILING_DIRECTORIES=" + home,
+		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_CEILING_DIRECTORIES=" + home,
 	}}
 }
 
 // Read reports folder's checkout. others lists every other session on this host;
-// Read calls it at most once, and only inside a repository. ctx bounds the whole
-// read: its deadline anywhere is ErrSlow.
+// Read calls it at most once, and only inside a repository. Pass nil to omit
+// the inventory read. A deadline yields ErrSlow until the optional size read begins.
 func (service *Service) Read(ctx context.Context, folder string, others func(context.Context) ([]Standing, error)) (Report, error) {
-	report, common, err := service.status(ctx, folder)
+	var files []statusFile
+	report, common, err := service.status(ctx, folder, &files)
 	if err != nil || report.Repository == nil {
 		return report, err
 	}
 	top, repository := report.Folder, report.Repository
 
-	// Only rev-list proves origin/HEAD resolves, and it needs a commit: with none there is no default.
-	if repository.Head != "" {
-		name, exit, err := service.output(ctx, top, nil, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-		if err != nil {
-			return Report{}, err
-		}
-		if exit == 0 {
-			// The full name, since --short adds "remotes/" when a local branch is named like the remote one.
-			branch, found := strings.CutPrefix(strings.TrimSuffix(name, "\n"), "refs/remotes/origin/")
-			if !found || branch == "" {
-				return Report{}, ErrGit
-			}
-			ahead, exit, err := service.output(ctx, top, nil, "rev-list", "--count", "refs/remotes/origin/HEAD..HEAD")
-			if err != nil {
-				return Report{}, err
-			}
-			count, parseErr := strconv.Atoi(strings.TrimSuffix(ahead, "\n"))
-			switch {
-			case exit != 0: // a dangling origin/HEAD names no default
-			case parseErr != nil:
-				return Report{}, ErrGit
-			default:
-				repository.Default = &Default{Name: branch, Ahead: count}
-			}
-		}
+	if err := service.readHistory(ctx, top, repository); err != nil {
+		return Report{}, err
 	}
 
 	fetchHeads := []string{filepath.Join(common, "FETCH_HEAD")}
@@ -137,42 +146,53 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 		}
 	}
 
-	standings, err := others(ctx)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Report{}, ErrSlow
-		}
-		return Report{}, err
-	}
-	shared := make(map[string]bool)
-	candidates := 0
-	for _, standing := range standings {
-		relative, err := filepath.Rel(top, standing.Folder)
-		if err != nil || !filepath.IsLocal(relative) {
-			continue
-		}
-		// A folder below the top may hold a nested checkout. Observe each
-		// spelling once, after the session inventory, for all its occupants.
-		if _, seen := shared[standing.Folder]; !seen && relative != "." {
-			theirs, exit, err := service.output(ctx, standing.Folder, nil, "rev-parse", "--path-format=absolute", "--show-toplevel")
-			if err != nil {
-				return Report{}, err
+	if others != nil {
+		standings, err := others(ctx)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return Report{}, ErrSlow
 			}
-			shared[standing.Folder] = exit == 0 && theirs == top+"\n"
+			return Report{}, err
 		}
-		if relative == "." || shared[standing.Folder] {
-			repository.SharedWith = append(repository.SharedWith, standing.Ref)
+		shared := make(map[string]bool)
+		candidates := 0
+		for _, standing := range standings {
+			// Git reports a physical top. The inventory can still name its
+			// panes through a symlink, such as /var on macOS.
+			folder, err := filepath.EvalSymlinks(standing.Folder)
+			if err != nil || !filepath.IsAbs(folder) {
+				continue
+			}
+			relative, err := filepath.Rel(top, folder)
+			if err != nil || !filepath.IsLocal(relative) {
+				continue
+			}
+			// A folder below the top may hold a nested checkout. Observe
+			// each directory once for all its occupants.
+			if _, seen := shared[folder]; !seen && relative != "." {
+				theirs, exit, err := service.output(ctx, folder, nil, "rev-parse", "--path-format=absolute", "--show-toplevel")
+				if err != nil {
+					return Report{}, err
+				}
+				shared[folder] = exit == 0 && theirs == top+"\n"
+			}
+			if relative == "." || shared[folder] {
+				repository.SharedWith = append(repository.SharedWith, standing.Ref)
+			}
+			candidates++
+			if candidates == maximumSharers {
+				break
+			}
 		}
-		candidates++
-		if candidates == maximumSharers {
-			break
-		}
+	}
+	if repository.baseOID != "" && len(files) > 0 {
+		service.readSizes(ctx, top, repository, files)
 	}
 	return report, nil
 }
 
 // status freezes the status rows and their full base oid in one git observation.
-func (service *Service) status(ctx context.Context, folder string) (Report, string, error) {
+func (service *Service) status(ctx context.Context, folder string, files *[]statusFile) (Report, string, error) {
 	report := Report{ObservedAt: time.Now().UTC(), Home: service.home, Folder: folder}
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
 		return Report{}, "", ErrFolder
@@ -181,7 +201,7 @@ func (service *Service) status(ctx context.Context, folder string) (Report, stri
 		return Report{}, "", ErrNoGit
 	}
 	var stderr capped
-	located, exit, err := service.output(ctx, folder, &stderr, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir")
+	located, exit, err := service.output(ctx, folder, &stderr, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--is-shallow-repository")
 	if err != nil {
 		return Report{}, "", err
 	}
@@ -190,12 +210,12 @@ func (service *Service) status(ctx context.Context, folder string) (Report, stri
 		return report, "", nil
 	}
 	lines := strings.Split(located, "\n")
-	if exit != 0 || len(lines) != 4 || lines[3] != "" {
+	if exit != 0 || len(lines) != 5 || (lines[3] != "true" && lines[3] != "false") || lines[4] != "" {
 		return Report{}, "", ErrGit
 	}
 	top, common := lines[0], lines[1]
 	report.Folder = top
-	repository := &Repository{}
+	repository := &Repository{gitDir: lines[2], Shallow: lines[3] == "true"}
 	if common != lines[2] {
 		repository.WorktreeOf = strings.TrimSuffix(filepath.Base(common), ".git")
 		if filepath.Base(common) == ".git" {
@@ -203,12 +223,25 @@ func (service *Service) status(ctx context.Context, folder string) (Report, stri
 		}
 	}
 
-	stream := statusStream{repository: repository}
-	exit, err = service.git(ctx, top, &stream, nil, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all")
+	for _, marker := range [...]struct{ file, operation string }{
+		{"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"}, {"REVERT_HEAD", "revert"},
+	} {
+		if _, err := os.Stat(filepath.Join(repository.gitDir, marker.file)); err == nil {
+			repository.Operation = marker.operation
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Report{}, "", err
+		}
+	}
+
+	stream := statusStream{repository: repository, files: files}
+	fields := gitFields{take: stream.take}
+	exit, err = service.git(ctx, top, &fields, nil, "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all", "--renames", "--ignore-submodules=dirty")
 	if err != nil {
 		return Report{}, "", err
 	}
-	if exit != 0 || stream.malformed || len(stream.field) != 0 || stream.renamed != "" {
+	if exit != 0 || len(fields.pending) != 0 || stream.renamed.Path != "" {
 		return Report{}, "", ErrGit
 	}
 

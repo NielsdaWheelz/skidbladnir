@@ -169,6 +169,7 @@ internal fun JsonObject.sourceLabel(): String {
         "terminal" -> "$kind ${field("paneId")} ${field("scope")}"
         "item" -> listOf(kind, field("provider"), field("thread"), field("turn"), field("item"), field("itemKind")).joinToString(" ")
         "diff" -> "$kind ${field("worktree")} ${field("baseOid").ifEmpty { "unborn" }} ${field("oldPath")} → ${field("newPath")} ${field("hunk")}"
+        "checkout" -> "$kind ${field("scope")} ${field("worktree")} ${field("baseOid")}"
         "aside" -> "$kind ${field("asideId")} ${field("exchangeId")}"
         else -> kind
     }.trim()
