@@ -108,11 +108,9 @@ type ReviewList struct {
 	Next    string          `json:"next,omitempty"`
 }
 
-type ReviewMarkSummary struct {
-	ID       string `json:"id"`
-	Number   int    `json:"number"`
-	Revision int    `json:"revision"`
-	State    string `json:"state"`
+type ReviewMarkEntry struct {
+	Mark  ReviewMark `json:"mark"`
+	State string     `json:"state"`
 }
 
 type ReviewDeliverySummary struct {
@@ -128,7 +126,7 @@ type ReviewAsideTurnRef struct {
 type ReviewDetail struct {
 	Asides     []ReviewAsideTurnRef    `json:"asides"`
 	Review     ReviewSummary           `json:"review"`
-	Marks      []ReviewMarkSummary     `json:"marks"`
+	Marks      []ReviewMarkEntry       `json:"marks"`
 	Deliveries []ReviewDeliverySummary `json:"deliveries"`
 	Next       string                  `json:"next,omitempty"`
 }

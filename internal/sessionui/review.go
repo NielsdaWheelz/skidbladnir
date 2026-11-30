@@ -328,18 +328,14 @@ func (m *reader) loadCollection() tea.Cmd {
 		for path := base; path != ""; {
 			var detail api.ReviewDetail
 			if err := m.client.Review(m.ctx, machine, "GET", path, nil, &detail); err != nil {
-				if missingReview(err) {
+				if path == base && missingReview(err) {
 					break
 				}
 				return nil, err
 			}
-			for _, s := range detail.Marks {
-				var mark api.ReviewMark
-				if err := m.client.Review(m.ctx, machine, "GET", base+"/marks/"+url.PathEscape(s.ID), nil, &mark); err != nil {
-					return nil, err
-				}
-				marks = append(marks, mark)
-				states[api.ReviewMarkRef{ID: s.ID, Revision: s.Revision}] = s.State
+			for _, entry := range detail.Marks {
+				marks = append(marks, entry.Mark)
+				states[markRef(entry.Mark)] = entry.State
 			}
 			turns = append(turns, detail.Asides...)
 			deliveries = append(deliveries, detail.Deliveries...)

@@ -168,11 +168,10 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
 
 @Composable internal fun ReviewFold(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
     var delete by remember { mutableStateOf<PassageMark?>(null) }
-    val pending = w.marks.filter { mark -> w.rows.any { it.id == mark.id && it.revision == mark.revision && it.state == "pending" } }
+    val pending = w.marks.filter { it.state == "pending" }.map { it.mark }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (w.marks.isEmpty()) Text("no kept passages", color = Muted)
-        for (m in w.marks) {
-            val state = w.rows.find { it.id == m.id }?.state.orEmpty()
+        for ((m, state) in w.marks) {
             Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(10.dp)) {
                 Text("[${m.number}]  ${m.snapshot.tabLabel} · $state", color = Gold)
                 Text(m.snapshot.text, fontFamily = NidavellirType.Data, color = Bone)
@@ -188,7 +187,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
             }
         }
         if (w.marks.isNotEmpty()) TextButton(onClick = {
-            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks))); w.view = ReviewView.Draft }
+            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks.map { it.mark }))); w.view = ReviewView.Draft }
         }) { Text("Insert in draft") }
         w.book.aside?.let { pending ->
             if (w.asides.none { it.asideId == pending.id && it.actionId == pending.action }) {

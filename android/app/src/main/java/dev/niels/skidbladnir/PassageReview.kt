@@ -41,8 +41,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var checkoutFolder: String? = null
     var fileRow by mutableStateOf<JsonObject?>(null)
     var files by mutableStateOf(emptyList<JsonObject>())
-    var marks by mutableStateOf(emptyList<PassageMark>())
-    var rows by mutableStateOf(emptyList<MarkRow>())
+    var marks by mutableStateOf(emptyList<MarkEntry>())
+        private set
     var asides by mutableStateOf(emptyList<AsideRef>())
     var deliveries by mutableStateOf(emptyList<DeliveryRow>())
     var controls by mutableStateOf<ReviewControls?>(null)
@@ -201,9 +201,10 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val launch = turn.getValue("launch").jsonObject
         val snap = productJson.decodeFromJsonElement<ReviewSnapshot>(turn.objectAt("sourceSnapshot") ?: launch.getValue("snapshot"))
         val version = productJson.decodeFromJsonElement<MarkVersion>(turn.getValue("mark"))
-        val kept = marks.find { it.id == version.id && it.revision == version.revision }
+        val current = marks.find { it.mark.id == version.id }?.mark
+        val kept = current?.takeIf { it.revision == version.revision }
             ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }?.copy(snapshot = snap)
-            ?: PassageMark(version.id, rows.find { it.id == version.id }?.number ?: 0, version.revision, snap, "")
+            ?: PassageMark(version.id, current?.number ?: 0, version.revision, snap, "")
         val original = book.aside?.takeIf { it.id == ref.asideId && it.action == ref.actionId && !it.sharedTurn }
         val local = original ?: LocalAside(ref.asideId, ref.actionId, kept, buildJsonObject { put("question", turn.getValue("question")) },
             MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content),
@@ -261,35 +262,28 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val newerNote = note.takeIf { it != submittedNote }
         open(saved)
         if (newerNote != null) note = newerNote
-        marks = (marks.filter { it.id != saved.id } + saved).sortedBy { it.number }
-        rows = (rows.filter { it.id != saved.id } + MarkRow(saved.id, saved.number, saved.revision, "pending")).sortedBy { it.number }
+        marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
         save(book.copy(editingMark = saved.takeIf { newerNote != null }, editingNote = newerNote))
         return saved
     }
 
     suspend fun refreshCollection() {
         var next: String? = null
-        val summaries = mutableListOf<MarkRow>()
+        val entries = mutableListOf<MarkEntry>()
         val actions = mutableListOf<DeliveryRow>()
         val sideTurns = mutableListOf<AsideRef>()
         do {
             val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = next?.let { mapOf("cursor" to it) }.orEmpty()) }
             catch (e: ReviewCallFailure) {
                 if (!e.missing || next != null) throw e
-                rows = emptyList(); marks = emptyList(); deliveries = emptyList()
-                return
+                break
             }
-            summaries += detail.marks.orEmpty()
+            entries += detail.marks.orEmpty()
             actions += detail.deliveries.orEmpty()
             sideTurns += detail.asides.orEmpty()
             next = detail.next
         } while (!next.isNullOrEmpty())
-        val fresh = summaries.map { row ->
-            marks.firstOrNull { it.id == row.id && it.revision == row.revision }
-                ?: api.read<PassageMark>(home.machine, "GET", base + listOf("marks", row.id))
-        }
-        rows = summaries
-        marks = fresh
+        marks = entries
         asides = sideTurns
         deliveries = actions
     }

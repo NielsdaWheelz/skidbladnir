@@ -1010,6 +1010,12 @@ gateway freezes a bounded terminal capture, provider page or checkout diff.
 android can also freeze visible screen text, including tmux borders and wraps.
 only a source that observed a pane or a provider item can identify it as such.
 
+a collection page carries each full mark and the delivery state of that mark's
+exact revision. the home reads both from the same stored collection. pages
+contain at most 16 entries and fit the one-mib response budget. a change before
+the next page invalidates its cursor. readers publish the collection after the
+last page. opening a note conflict still reads the individual mark.
+
 a selection names half-open utf-8 byte ranges on displayed grapheme boundaries.
 keeping it copies its words, nearby lines and origin to the review home.
 a device keeps its draft segments and caret privately. a quote segment carries
