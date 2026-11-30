@@ -93,11 +93,6 @@ func (m *reader) editField(text string, caret int) {
 	m.field, m.fieldCaret = text, caret
 }
 
-func (m *reader) restoreQuestion() {
-	q := m.local.Questions[m.aside.questionKey()]
-	m.field, m.fieldCaret = q.Text, fieldBoundary(q.Text, q.Caret)
-}
-
 type asideEditor struct {
 	interaction                 api.Interaction
 	revision                    int
@@ -144,14 +139,16 @@ func (a asideEditor) modes() ([]string, bool) {
 	}
 	return a.controls.AvailableModes, a.controls.CurrentRoot != "" || a.controls.Activity == "working"
 }
-func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
+func (m *reader) showQuestion() tea.Cmd {
 	m.panel, m.focus = "question", "question"
+	q := m.local.Questions[m.aside.questionKey()]
+	m.field, m.fieldCaret = q.Text, fieldBoundary(q.Text, q.Caret)
+	return m.observeAside(0)
+}
+
+func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
-		m.restoreQuestion()
-		if m.aside.action != "" {
-			return m.observeAside(0)
-		}
-		return nil
+		return m.showQuestion()
 	}
 	m.aside = asideEditor{id: newUUID(), markID: mark.ID, revision: mark.Revision, setup: api.ReviewAsideSetup{Scope: "excerpt", Machine: m.home.Ref.Machine, Supervisor: m.home.Ref.SessionRef(), Profile: m.home.Profile, CWD: m.home.CWD}}
 	if !slices.Contains(m.opening.Profiles[m.home.Ref.Machine], m.aside.setup.Profile) {
@@ -176,12 +173,8 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 		if p := m.local.pendingQuestion(last.AsideID, action); p != nil && p.Request.Setup != nil {
 			m.aside.setup = *p.Request.Setup
 		}
-		m.restoreQuestion()
-		return m.observeAside(0)
 	}
-	m.restoreQuestion()
-
-	return nil
+	return m.showQuestion()
 }
 
 func (m *reader) useHistory(s api.ReviewSnapshot) {
@@ -266,7 +259,7 @@ func (m *reader) asideActions() []readerAction {
 	}
 	t := a.turn
 	if p := m.local.pendingQuestion(a.id, a.action); p != nil {
-		actions = append(actions, readerAction{"resume same question", m.resumeAside})
+		actions = append(actions, readerAction{"resume same question", func() tea.Cmd { return m.submitQuestion(p, true) }})
 	} else if t.AsideID == a.id && t.ActionID == a.action && t.ActionID != "" && t.Receipt == nil && t.Result == nil &&
 		(t.LaunchReceipt == nil || t.LaunchReceipt.State != "unknown" && t.LaunchReceipt.State != "refused") {
 		actions = append(actions, readerAction{"review saved question", func() tea.Cmd {
@@ -336,7 +329,8 @@ func (m *reader) ask(mode string) tea.Cmd {
 		return nil
 	}
 	q := m.local.Questions[a.questionKey()]
-	if p := m.local.pendingQuestion(a.id, a.action); p != nil && p.Revision == q.Revision {
+	pending := m.local.pendingQuestion(a.id, a.action)
+	if pending != nil && pending.Revision == q.Revision {
 		m.notice = "this question revision already has a submission"
 		return nil
 	}
@@ -363,10 +357,10 @@ func (m *reader) ask(mode string) tea.Cmd {
 	d.Asides = append(slices.Clone(d.Asides), p)
 	d.editQuestions()
 	delete(d.Questions, a.questionKey())
-	if old := d.pendingQuestion(a.id, a.action); old != nil {
+	if pending != nil {
 		prior := q
-		prior.Text, prior.Caret, prior.Revision = old.Request.Question, old.Caret, old.Revision
-		d.Questions[old.Action] = prior
+		prior.Text, prior.Caret, prior.Revision = pending.Request.Question, pending.Caret, pending.Revision
+		d.Questions[pending.Action] = prior
 	}
 	d.Questions[p.Action] = q
 	if !m.save(d) {
@@ -387,21 +381,13 @@ func (m *reader) savedMark(ref *api.ReviewMarkRef) *api.ReviewMark {
 	return nil
 }
 
-func (m *reader) resumeAside() tea.Cmd {
-	p := m.local.pendingQuestion(m.aside.id, m.aside.action)
-	if p == nil {
-		return nil
-	}
-	return m.submitQuestion(p, true)
-}
-
 func (m *reader) resumeShared() tea.Cmd {
 	t := m.sharedTurn
 	if t == nil || t.AsideID != m.aside.id || t.ActionID != m.aside.action {
 		return nil
 	}
 	if p := m.local.pendingQuestion(t.AsideID, t.ActionID); p != nil {
-		return m.resumeAside()
+		return m.submitQuestion(p, true)
 	}
 	if t.PayloadDigest == "" {
 		m.notice = "home did not return the frozen question digest"
@@ -619,7 +605,7 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 				delete(d.Questions, p.Action)
 			}
 			if m.save(d) && clear && m.panel == "question" {
-				m.restoreQuestion()
+				m.field, m.fieldCaret = "", 0
 			}
 		}
 	}
@@ -651,22 +637,17 @@ func (m *reader) asideChoices() tea.Cmd {
 	var c []reviewChoice
 	open := func(id, action string) tea.Cmd {
 		m.aside = asideEditor{id: id, action: action}
-		m.field, m.fieldCaret = "", 0
-		if p := m.local.pendingQuestion(id, action); p != nil {
-			if p.Request.Setup != nil {
-				m.aside.setup = *p.Request.Setup
-				m.mark = m.savedMark(p.Request.Mark)
-				if m.mark == nil {
-					m.replaceReading(reading{})
-				} else {
-					m.replaceReading(retained(*m.mark))
-					m.revealCaret()
-				}
+		if p := m.local.pendingQuestion(id, action); p != nil && p.Request.Setup != nil {
+			m.aside.setup = *p.Request.Setup
+			m.mark = m.savedMark(p.Request.Mark)
+			if m.mark == nil {
+				m.replaceReading(reading{})
+			} else {
+				m.replaceReading(retained(*m.mark))
+				m.revealCaret()
 			}
 		}
-		m.restoreQuestion()
-		m.panel, m.focus = "question", "question"
-		return m.observeAside(0)
+		return m.showQuestion()
 	}
 	for _, p := range m.local.Asides {
 		c = append(c, reviewChoice{label: "pending question · " + p.Action, selectIt: func() tea.Cmd { return open(p.ID, p.Action) }})
