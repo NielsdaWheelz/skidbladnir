@@ -115,9 +115,9 @@ internal class DashboardEntryState {
         pendingSnapshot = null
     }
 
-    fun resolveGroup(labels: List<GroupLabel>) {
+    inline fun resolveGroup(observedLabels: () -> List<GroupLabel>) {
         val selected = currentView as? DashboardViewKey.Named ?: return
-        val label = labels.firstOrNull { groupFingerprint(it) == selected.fingerprint } ?: return
+        val label = observedLabels().firstOrNull { groupFingerprint(it) == selected.fingerprint } ?: return
         currentView = DashboardViewSelection.Group(label)
     }
 
@@ -143,13 +143,13 @@ internal class DashboardEntryState {
         ownedGridState = LazyGridState()
     }
 
-    fun restoreOnce(keys: List<DashboardItemKey>, noticeCount: Int) {
+    fun restoreOnce(items: List<DashboardItem>, noticeCount: Int) {
         val restored = pendingSnapshot ?: return
-        if (keys.isNotEmpty()) {
-            val resolvedIndex = restored.viewport.anchor?.let(keys::indexOf)
+        if (items.isNotEmpty()) {
+            val resolvedIndex = restored.viewport.anchor?.let { key -> items.indexOfFirst { it.key == key } }
                 ?.takeIf { it >= 0 }
                 ?.plus(noticeCount)
-                ?: restored.viewport.fallbackIndex.coerceAtMost(noticeCount + keys.lastIndex)
+                ?: restored.viewport.fallbackIndex.coerceAtMost(noticeCount + items.lastIndex)
             gridState.requestScrollToItem(resolvedIndex, restored.viewport.offsetPx)
         }
         pendingSnapshot = null

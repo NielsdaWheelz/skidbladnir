@@ -163,7 +163,7 @@ internal class SkidbladnirController(
             advanceTerminalRename(handle)
             advanceGroupEditor(handle)
             refreshForgeQuotaSummary(handle)
-            dashboardEntry.resolveGroup(observedGroups(machines.all))
+            dashboardEntry.resolveGroup { observedGroups(machines.all) }
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
@@ -462,9 +462,9 @@ internal class SkidbladnirController(
         )
     }
 
-    fun restoreDashboardOnce(keys: List<DashboardItemKey>, noticeCount: Int) {
-        if (dashboardEntry.restorationPending && foreground != null && machines.settled) {
-            dashboardEntry.restoreOnce(keys, noticeCount)
+    fun restoreDashboardOnce(items: List<DashboardItem>, noticeCount: Int) {
+        if (foreground != null && machines.settled) {
+            dashboardEntry.restoreOnce(items, noticeCount)
         }
     }
 

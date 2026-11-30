@@ -226,18 +226,11 @@ private fun DwarfCollection(
 ) {
     val machines = state.machines
     val needsInputView = entry.view == DashboardViewKey.NeedsInput
-    val keys = items.map(DashboardItem::key)
     val recoveryNotices = machines.mapNotNull { machine ->
         workspaceRecoveryNotice(machine)?.let { machine.machine.handle to it }
     }
-    val restorationOutcomes = machines.map { machine ->
-        Triple(machine.machine.handle, machine.access, machine.inventory)
-    }
-    LaunchedEffect(
-        entry.restorationPending, entry.view.key, restorationOutcomes,
-        state.needsInputSettled, keys, recoveryNotices.size,
-    ) {
-        if (entry.restorationPending) controller.restoreDashboardOnce(keys, recoveryNotices.size)
+    if (entry.restorationPending) {
+        SideEffect { controller.restoreDashboardOnce(items, recoveryNotices.size) }
     }
     if (entry.restorationPending || needsInputView && items.isEmpty() && !state.needsInputSettled) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
