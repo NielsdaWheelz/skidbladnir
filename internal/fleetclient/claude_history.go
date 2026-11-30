@@ -141,9 +141,8 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ClaudeProfi
 	)
 	type choice struct {
 		api.Profile
-		account   string
-		priority  int
-		ambiguous bool
+		account  string
+		priority int
 	}
 	byKey := make(map[string]*choice)
 	var ordered []*choice
@@ -179,21 +178,26 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ClaudeProfi
 			}
 			switch {
 			case priority > current.priority:
-				current.account, current.priority, current.ambiguous = binding.Account, priority, false
+				current.account, current.priority = binding.Account, priority
 			case priority == current.priority && binding.Account != current.account:
-				current.ambiguous = true
+				// A disagreement stays unresolved until a higher priority wins.
+				current.account = ""
 			}
 		}
 	}
 	rows := make([]ClaudeProfile, 0, len(ordered))
+	loaded := make(map[string]bool)
 	for _, chosen := range ordered {
 		row := ClaudeProfile{Profile: chosen.Profile}
-		if chosen.account != "" && !chosen.ambiguous {
-			record := history.accounts[chosen.account]
-			if saved, err := claudeusage.Load(client.directory, chosen.account); err == nil {
-				record.Merge(saved)
+		if account := chosen.account; account != "" {
+			record := history.accounts[account]
+			if !loaded[account] {
+				loaded[account] = true
+				if saved, err := claudeusage.Load(client.directory, account); err == nil {
+					record.Merge(saved)
+					history.accounts[account] = record
+				}
 			}
-			history.accounts[chosen.account] = record
 			if record.HasReading() {
 				row.Reading = &record
 			}
