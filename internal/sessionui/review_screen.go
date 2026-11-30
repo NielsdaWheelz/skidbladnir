@@ -14,7 +14,7 @@ import (
 )
 
 type reviewHit struct {
-	label   string
+	action  *readerAction
 	x, y, w int
 	kind    string
 	item    reviewListItem
@@ -408,11 +408,7 @@ func (m *reader) View() tea.View {
 		if used+size > w {
 			break
 		}
-		hit := reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j, label: actions[j].label}
-		if j == 0 { // The first action in a nonempty list opens its selected row.
-			hit.item = m.listItem(m.index)
-		}
-		hits = append(hits, hit)
+		hits = append(hits, reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j, action: &actions[j]})
 		if j == i && m.focus.onActions {
 			s = inverse(s)
 		}

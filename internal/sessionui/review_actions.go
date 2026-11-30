@@ -12,9 +12,32 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
+// Bound actions address comparable values. A release must still name the
+// operand of the pressed control, even if its button looks identical.
+type reviewOperand interface{ changedNotice() string }
+
+func (reviewListItem) changedNotice() string { return listingChanged }
+
+type passageSelection struct {
+	reading    uint64
+	start, end bookPos
+	mark       api.ReviewMarkRef
+}
+
+func (passageSelection) changedNotice() string { return "selection changed, choose again" }
+
+// A revised note replaces this occurrence of a frozen quote in the draft.
+type draftQuote struct {
+	position, draftRevision, replacement int
+	mark                                 api.ReviewMarkRef
+}
+
+func (draftQuote) changedNotice() string { return "quote changed, choose again" }
+
 type readerAction struct {
-	label string
-	run   func() tea.Cmd
+	label   string
+	run     func() tea.Cmd
+	operand reviewOperand
 }
 
 func (m *reader) back() tea.Cmd {
@@ -88,21 +111,30 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 func (m *reader) actions() []readerAction {
 	var a []readerAction
 	var payload string
-	add := func(label string, run func() tea.Cmd) { a = append(a, readerAction{label, run}) }
+	add := func(label string, run func() tea.Cmd) *readerAction {
+		a = append(a, readerAction{label: label, run: run})
+		return &a[len(a)-1]
+	}
 	switch m.focus.panel {
 	case resumePanel:
-		return []readerAction{{"back to aside", m.back}, {"resume saved question", m.resumeShared}}
+		return []readerAction{{label: "back to aside", run: m.back}, {label: "resume saved question", run: m.resumeShared}}
 	case choosePanel:
-		if m.listItem(m.index).choice != nil {
-			add("open", m.openSelected)
+		if row := m.listItem(m.index); row.choice != nil {
+			add("open", m.openSelected).operand = row
 		}
 		add("back", m.back)
 	case pagePanel:
 		if m.mark != nil || m.book.hasSelection() {
-			add("quote", func() tea.Cmd { return m.beginPassage("quote") })
-			add("note", func() tea.Cmd { return m.beginPassage("note") })
-			add("ask", func() tea.Cmd { return m.beginPassage("ask") })
-			add("copy", func() tea.Cmd { return tea.SetClipboard(m.book.selectedText()) })
+			start, end := m.book.sorted()
+			selection := passageSelection{reading: m.readingID, start: start, end: end}
+			if m.mark != nil {
+				selection.mark = markRef(*m.mark)
+			}
+			var target reviewOperand = selection
+			add("quote", func() tea.Cmd { return m.beginPassage("quote") }).operand = target
+			add("note", func() tea.Cmd { return m.beginPassage("note") }).operand = target
+			add("ask", func() tea.Cmd { return m.beginPassage("ask") }).operand = target
+			add("copy", func() tea.Cmd { return tea.SetClipboard(m.book.selectedText()) }).operand = target
 		}
 		if m.draftReturn {
 			add("back to draft", m.back)
@@ -135,11 +167,17 @@ func (m *reader) actions() []readerAction {
 	case draftPanel:
 		payload = "draft"
 		add("edit draft", func() tea.Cmd { m.focus.onActions = false; return nil })
-		if chip := m.caretMark(); chip != nil {
-			add("open capture", func() tea.Cmd { m.openMark(*chip, true); return nil })
+		if pos, chip := m.chipPosition(); chip != nil {
+			quote := draftQuote{position: pos, mark: markRef(*chip)}
+			add("open capture", func() tea.Cmd { m.openMark(*chip, true); return nil }).operand = quote
 			current := slices.IndexFunc(m.marks, func(a api.ReviewMark) bool { return a.ID == chip.ID && a.Revision != chip.Revision })
 			if current >= 0 {
-				add("replace with revised note", func() tea.Cmd { m.replaceChip(m.marks[current]); return nil })
+				quote.draftRevision, quote.replacement = m.local.Draft.Revision, m.marks[current].Revision
+				add("replace with revised note", func() tea.Cmd {
+					mark := m.marks[current]
+					m.updateDraft(pos, pos+1, draftSegment{Reference: &mark})
+					return nil
+				}).operand = quote
 			}
 		}
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
@@ -155,7 +193,7 @@ func (m *reader) actions() []readerAction {
 		add("back to passage", m.back)
 	case foldPanel:
 		if len(m.marks) > 0 {
-			add("open capture", m.openSelected)
+			add("open capture", m.openSelected).operand = m.listItem(m.index)
 			add("insert in draft", func() tea.Cmd {
 				if !m.insertMarks(m.marks...) {
 					return nil
@@ -339,11 +377,4 @@ func (m *reader) chipPosition() (int, *api.ReviewMark) {
 		pos += n
 	}
 	return at - 1, previous
-}
-func (m *reader) caretMark() *api.ReviewMark { _, chip := m.chipPosition(); return chip }
-func (m *reader) replaceChip(mark api.ReviewMark) {
-	pos, chip := m.chipPosition()
-	if chip != nil {
-		m.updateDraft(pos, pos+1, draftSegment{Reference: &mark})
-	}
 }
