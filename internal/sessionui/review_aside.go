@@ -596,7 +596,7 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 				}
 			}
 			m.mark = &mark
-			m.book = retained(mark)
+			m.replaceReading(retained(mark))
 			m.revealCaret()
 		}
 		if len(source.Parts) > 0 {
@@ -635,7 +635,7 @@ func (m *reader) answerPage(quote bool) tea.Cmd {
 		return nil
 	}
 	m.pushReading()
-	m.book = a.answer
+	m.replaceReading(a.answer)
 	m.aside.answer.wrapped = nil
 	m.book.page.Session = child.SessionRef()
 	m.book.top = bookPos{}
@@ -656,9 +656,10 @@ func (m *reader) asideChoices() tea.Cmd {
 			if p.Request.Setup != nil {
 				m.aside.setup = *p.Request.Setup
 				m.mark = m.savedMark(p.Request.Mark)
-				m.book = reading{}
-				if m.mark != nil {
-					m.book = retained(*m.mark)
+				if m.mark == nil {
+					m.replaceReading(reading{})
+				} else {
+					m.replaceReading(retained(*m.mark))
 					m.revealCaret()
 				}
 			}
