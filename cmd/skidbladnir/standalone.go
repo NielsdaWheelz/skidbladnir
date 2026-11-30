@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -86,10 +85,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if lookupErr != nil {
 		git = "" // a checkout read then answers that git was not found
 	}
-	profiles, err := agentruntime.ResolveProfiles(local.Settings.Profiles)
-	if err != nil {
-		return err
-	}
+	profiles := agentruntime.ResolveProfiles(local.Settings, home)
 	workingDirectories, err := workdir.New(home, zoxide)
 	if err != nil {
 		return err
@@ -101,22 +97,16 @@ func serveStandalone(stdout io.Writer) (result error) {
 	agents := agentcontrol.New(manager)
 	client := fleetclient.New(state, local)
 	credentials := filepath.Join(config, "android-push-credentials.json")
-	var notifications http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"code":"NotificationsUnavailable","message":"notification hub unavailable; check skid status and service logs"}`+"\n") // a disconnected client cannot be answered
-	})
 	var observer *notifier.Observer
 	var sender *fcmpush.Client
 	configuredPush := ""
 	if local.Hub == local.Machine {
 		configuredPush = pushKey(credentials, local.Push)
 		sender = pushSender(credentials, local.Push)
-		observer = notifier.New(notifier.Config{FleetID: local.FleetID, Client: client, StatePath: observerPath, Fleet: control, Push: local.Push, Sender: sender, Members: local.Members, Logger: logger})
-		notifications = observer
+		observer = notifier.New(notifier.Config{FleetID: local.FleetID, Client: client, StatePath: observerPath, Push: local.Push, Sender: sender, Members: local.Members, Logger: logger})
 	}
 	monitor := pressure.NewMonitor()
-	gatewayHandler := gateway.New(gateway.Config{Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: notifications, Logger: logger, Machine: handle, StateDir: state})
+	gatewayHandler := gateway.New(gateway.Config{Agents: agents, Sessions: manager, Workdir: workingDirectories, Checkout: checkout.New(home, git), Pressure: monitor, Fleet: control, Notifications: observer, Logger: logger, Machine: handle, StateDir: state})
 	// Bind before workers start so their first local fleet request can connect.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)
 	if err != nil {
@@ -153,10 +143,8 @@ func serveStandalone(stdout io.Writer) (result error) {
 					gatewayHandler.CloseDevice(member.DeviceID)
 				}
 			}
-			profiles, err := agentruntime.ResolveProfiles(next.Settings.Profiles)
-			if err == nil {
-				err = manager.ApplySettings(ctx, profiles, next.Settings.Shell)
-			}
+			profiles := agentruntime.ResolveProfiles(next.Settings, home)
+			err := manager.ApplySettings(ctx, profiles, next.Settings.Shell)
 			if err != nil {
 				if ctx.Err() != nil {
 					err = nil // shutdown interrupted the apply; nothing failed

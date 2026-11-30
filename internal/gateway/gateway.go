@@ -20,6 +20,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
 	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -37,7 +38,7 @@ type Config struct {
 	Checkout      *checkout.Service
 	Pressure      *pressure.Monitor
 	Fleet         *fleet.Service
-	Notifications http.Handler
+	Notifications *notifier.Observer
 	Logger        *slog.Logger // the process's one logging.New; its doc is the event-line contract
 	Machine       machine.Handle
 	StateDir      string
@@ -53,7 +54,7 @@ type Gateway struct {
 	reviews       *review.Store
 	pressure      *pressure.Monitor
 	fleet         *fleet.Service
-	notifications http.Handler
+	notifications *notifier.Observer
 	logger        *slog.Logger
 	machine       machine.Handle
 	stateDir      string
@@ -213,7 +214,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 				writeError(tracked, errorInvalidRequest)
 				return
 			}
-		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/reviews/{r}/asides/{s}/turns/{a}", "/v1/review-input/{a}/result":
+		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/review-input/{a}/result":
 			if request.Method != http.MethodGet {
 				writeError(tracked, errorInvalidRequest)
 				return
@@ -238,7 +239,15 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 		defer gateway.unregister(connection, nil)
-		gateway.notifications.ServeHTTP(tracked, request.WithContext(ctx))
+		if gateway.notifications == nil {
+			writeError(tracked, apiError{api.Error{Code: "NotificationsUnavailable", Message: "notification hub unavailable; check skid status and service logs"}, http.StatusServiceUnavailable})
+			return
+		}
+		var phoneID string
+		if member.Kind == "phone" {
+			phoneID = member.DeviceID
+		}
+		gateway.notifications.ServeMember(tracked, request.WithContext(ctx), phoneID)
 		if tracked.status >= 400 && tracked.errorCode == "" {
 			tracked.errorCode = "NotificationsUnavailable"
 		}

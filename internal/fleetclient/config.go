@@ -35,23 +35,31 @@ func New(directory string, local fleet.Local) *Client {
 	return client
 }
 
-// Adopt replaces every route with one snapshot of this installation's fleet.
+// Adopt builds a new roster for each publication. Readers may keep the preceding roster.
 func (client *Client) Adopt(local fleet.Local) {
 	peers := make([]peer, 0, len(local.Machines))
+	var hub fleet.Target
 	defaultMachine := Machine{local.Name, local.Machine}
 	for _, m := range local.Machines {
-		peers = append(peers, peer{m.Name, local.Target(m.Machine)})
+		target := local.Target(m.Machine)
+		peers = append(peers, peer{m.Name, target})
+		if m.Machine == local.Hub {
+			hub = target
+		}
 		if m.Name == local.Settings.DefaultMachine {
 			defaultMachine = Machine{m.Name, m.Machine}
 		}
 	}
 	client.mu.Lock()
-	client.peers, client.defaultMachine, client.editor, client.hub, client.self = peers, defaultMachine, local.Settings.Editor, local.Hub, local.Target(local.Machine)
+	client.peers, client.defaultMachine, client.editor, client.hub, client.self = peers, defaultMachine, local.Settings.Editor, hub, local.Target(local.Machine)
 	client.mu.Unlock()
 }
 
 // Refresh adopts the installed service's current fleet file; it never writes host state.
 func (client *Client) Refresh() error {
+	// Keep file reads and their publications in the same order.
+	client.refreshMu.Lock()
+	defer client.refreshMu.Unlock()
 	local, err := fleet.ReadLocal(client.directory)
 	if err != nil {
 		return errConfiguration
@@ -68,10 +76,11 @@ func (client *Client) Apply(ctx context.Context) error {
 	return fleet.Call(ctx, self, http.MethodPost, "/v1/local/apply", nil, nil)
 }
 
+// peerSnapshot returns a read-only roster. Its string-valued routes never change after publication.
 func (client *Client) peerSnapshot() []peer {
 	client.mu.RLock()
 	defer client.mu.RUnlock()
-	return append([]peer{}, client.peers...)
+	return client.peers
 }
 
 type Machine struct{ Label, Handle string }

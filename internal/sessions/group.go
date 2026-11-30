@@ -3,6 +3,8 @@ package sessions
 import (
 	"context"
 	"errors"
+
+	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // ErrGroupDispatchUnknown means the assignment may have executed. Never replay it.
@@ -12,12 +14,8 @@ func (manager *Manager) SetGroup(ctx context.Context, input SetGroupInput) error
 	if err := manager.acquire(ctx); err != nil {
 		return err
 	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
+	var confirmed tmuxclient.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
 
 	server, err := parseLifetime(input.TmuxID, input.IdentityToken)
 	if err != nil {
@@ -33,8 +31,6 @@ func (manager *Manager) SetGroup(ctx context.Context, input SetGroupInput) error
 	if !assigned {
 		return manager.refused(ctx, input.TmuxID)
 	}
-	manager.release()
-	locked = false
-	manager.checkpointAfterMutation(ctx, server)
+	confirmed = server
 	return nil
 }

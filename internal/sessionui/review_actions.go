@@ -293,22 +293,26 @@ func (m *reader) selectMatch(query string, from bookPos) bool {
 		if i == from.block {
 			start = from.offset
 		}
-		if !strings.Contains(s[start:], query) {
-			continue
-		}
-		for j := start; j < len(s); j = nextByte(s, j) {
-			if strings.HasPrefix(s[j:], query) {
-				end := j
-				for end < j+len(query) {
-					end = nextByte(s, end)
-				}
-				b.anchor, b.caret = bookPos{i, j}, bookPos{i, end}
-				m.mark = nil
-				m.panel, m.focus = "page", "page"
-				m.notice = ""
-				m.revealCaret()
-				return true
+		for start < len(s) {
+			at := strings.Index(s[start:], query)
+			if at < 0 {
+				break
 			}
+			at += start
+			cells := b.blockCells(i)
+			if cells[at] == 0 {
+				start = at + 1
+				continue
+			}
+			end := at + len(query)
+			for end < len(cells) && cells[end] == 0 {
+				end++
+			}
+			b.anchor, b.caret = bookPos{i, at}, bookPos{i, end}
+			m.mark = nil
+			m.panel, m.focus, m.notice = "page", "page", ""
+			m.revealCaret()
+			return true
 		}
 	}
 	return false

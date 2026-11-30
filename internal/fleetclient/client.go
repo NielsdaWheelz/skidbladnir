@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,10 +58,10 @@ type Client struct {
 	peers          []peer
 	defaultMachine Machine
 	editor         string
-	hub            string
-	self           fleet.Target
+	hub, self      fleet.Target
 	http           *http.Client
 	mu             sync.RWMutex
+	refreshMu      sync.Mutex
 	directory      string
 }
 
@@ -174,13 +175,18 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
 func (client *Client) InventoryMachine(ctx context.Context, handle string) Result {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	return client.callMachine(ctx, handle, "list", "", nil)
+}
+
+// callMachine selects the current route for one request to a captured machine.
+func (client *Client) callMachine(ctx context.Context, handle, operation, id string, body []byte) Result {
 	target, found := client.peerByMachine(handle)
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	return client.call(ctx, target, "list", "", nil)
+	return client.call(ctx, target, operation, id, body)
 }
 
 // inventory reads the selected peers concurrently.
@@ -217,24 +223,17 @@ func (client *Client) inventory(ctx context.Context, label string) Result {
 
 // list is the inventory filtered by group, with each remote row's display
 // context: a complete listing waits for every source's enrichment.
-func (client *Client) list(ctx context.Context, label string, filter group.Filter) Result {
+func (client *Client) list(ctx context.Context, label string, filter *group.Label) Result {
 	result := client.inventory(ctx, label)
 	if !result.OK {
 		return result
 	}
 	value := result.Value.(Inventory)
-	for index := range value.Peers {
-		peer := &value.Peers[index]
-		if !peer.OK {
-			continue
+	if filter != nil {
+		for index := range value.Peers {
+			peer := &value.Peers[index]
+			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
 		}
-		rows := make([]Session, 0, len(peer.Sessions))
-		for _, row := range peer.Sessions {
-			if filter.Matches(row.Group) {
-				rows = append(rows, row)
-			}
-		}
-		peer.Sessions = rows
 	}
 	// value.Peers stays read-only while the passes run; each writes only its own slot.
 	enriched := make([]Peer, len(value.Peers))
@@ -588,7 +587,13 @@ func knownRejection(code string) bool {
 }
 
 func (result Result) Encode(operation string) ([]byte, error) {
-	encoded, err := json.Marshal(result)
+	encode := json.Marshal
+	if operation == "read" && result.OK {
+		read := result.Value.(api.ReadResult)
+		result.Value = read.FitJSON(MaximumControlBytes, func(r api.ReadResult) any { return success(r) })
+		encode = api.EncodeJSON
+	}
+	encoded, err := encode(result)
 	if err != nil {
 		return nil, err
 	}

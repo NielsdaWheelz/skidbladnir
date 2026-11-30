@@ -42,7 +42,7 @@ type Member struct {
 }
 
 // AndroidPush is the public firebase client configuration the phone reads. Only
-// state.public() sets it, from the accepted settings.
+// the phone view sets it, from the accepted settings.
 type AndroidPush struct {
 	ID            string `json:"id"`
 	ProjectID     string `json:"projectId"`
@@ -126,7 +126,7 @@ type invite struct {
 }
 
 // state is the one wire-and-cache type: the hub's authority, the GET /v1/fleet and
-// join reply, and every member's cache. Phones receive public(), which adds
+// join reply, and every member's cache. Phones receive a public view, which adds
 // androidPush.
 type state struct {
 	FleetID        string             `json:"fleetId"`
@@ -139,15 +139,17 @@ type state struct {
 	Settings       *hostconfig.Config `json:"settings,omitempty"`
 }
 
-// public is the phone's view: no members or settings, plus the accepted push
-// options with their id. Every committed state has settings: commit resolves them.
-func (s state) public() state {
+// view returns the snapshot and response limit used by this member's client.
+func (s state) view(kind string) (state, int) {
+	if kind == "computer" {
+		return s, maximumStateBytes
+	}
 	s.AndroidPush = nil
 	if p := s.Settings.AndroidPush; p != nil {
 		s.AndroidPush = &AndroidPush{p.ID(), p.ProjectID, p.ApplicationID, p.SenderID, p.APIKey}
 	}
 	s.Members, s.Settings = nil, nil
-	return s
+	return s, 1 << 20 // Android FleetClient's public-view limit
 }
 
 // Local is this installation's fleet as one value. ReadLocal returns it out of
@@ -178,7 +180,7 @@ func (l Local) Target(handle string) Target {
 
 // ReadLocal decodes fleet.json tolerantly. serve is its only writer.
 func ReadLocal(directory string) (Local, error) {
-	data, err := privatefile.Read(filepath.Join(directory, "fleet.json"), maximumStateBytes)
+	data, err := privatefile.ReadAll(filepath.Join(directory, "fleet.json"))
 	if err != nil {
 		return Local{}, err
 	}

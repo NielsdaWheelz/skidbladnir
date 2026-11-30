@@ -39,10 +39,17 @@ func (m *reader) geometry() (pageWidth, pageHeight, marginWidth int) {
 }
 func (m *reader) revealCaret() {
 	w, h, _ := m.geometry()
-	rows := m.book.rows(max(1, w-5))
-	i := m.book.rowOf(rows, m.book.caret)
-	m.book.top = max(0, min(m.book.top, i))
-	m.book.top = max(m.book.top, i-h+1)
+	rows := m.book.window(max(1, w-5), m.book.caret, h-1)
+	if len(rows) == 0 {
+		return
+	}
+	i := rows.rowOf(m.book.caret)
+	lo, hi := rows[max(0, i-h+1)].pos(), rows[i].pos()
+	if comparePos(m.book.top, lo) < 0 {
+		m.book.top = lo
+	} else if comparePos(m.book.top, hi) > 0 {
+		m.book.top = hi
+	}
 }
 func sourceLabel(s api.ReviewSource) string {
 	switch s.Kind {
@@ -63,9 +70,9 @@ func sourceLabel(s api.ReviewSource) string {
 
 func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 	b := &m.book
-	rows := b.rows(max(1, width-5))
+	rows := b.window(max(1, width-5), b.top, height-1)
 	result := make([]string, height)
-	top := min(b.top, max(0, len(rows)-height))
+	top := min(rows.rowOf(b.top), max(0, len(rows)-height))
 	a, z := b.sorted()
 	for y := 0; y < height && top+y < len(rows); y++ {
 		row := rows[top+y]
@@ -102,9 +109,10 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 		}
 		line.WriteString(gold(ansi.Truncate(gutter, 5, "")))
 		x := 0
+		cells := b.blockCells(row.block)
 		for i := row.start; i < row.end; {
-			j := nextByte(s, i)
-			raw, w := displayCluster(s[i:j], x)
+			j := cells.next(i)
+			raw, w := displayCell(s[i:j], cells[i], x)
 			p := bookPos{row.block, i}
 			if comparePos(p, a) >= 0 && comparePos(p, z) < 0 {
 				raw = gold(inverse(raw))
@@ -117,8 +125,12 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 		}
 		if m.focus == "page" && b.caret == (bookPos{row.block, row.end}) && row.end == len(s) {
 			line.WriteString(inverse(" "))
+			x++
 		}
-		result[y] = ansi.Truncate(line.String(), width, "")
+		result[y] = line.String()
+		if x+5 > width {
+			result[y] = ansi.Truncate(result[y], width, "")
+		}
 		*hits = append(*hits, reviewHit{x: 5, y: y + 2, w: max(1, width-5), kind: "page", row: row})
 	}
 	if len(rows) == 0 {
@@ -185,14 +197,15 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 			lines[bodyTop] = ansi.Truncate(safe(m.aside.turn.Question), w, "…")
 			bodyTop++
 		}
-		if m.aside.answer != "" && bodyTop < h-1 {
-			answer := reading{page: api.ReviewPage{Blocks: []api.ReviewBlock{{VisibleText: m.aside.answer}}}}
-			rows := answer.rows(w)
-			room := min(len(rows), max(1, (h-bodyTop)/2))
-			offset := min(m.aside.scroll, max(0, len(rows)-room))
+		if answer := &m.aside.answer; len(answer.page.Blocks) != 0 && bodyTop < h-1 {
+			room := max(1, (h-bodyTop)/2)
+			rows := answer.window(w, answer.top, room-1)
+			room = min(room, len(rows))
+			offset := min(rows.rowOf(answer.top), len(rows)-room)
+			answer.top = rows[offset].pos()
 			for i := 0; i < room; i++ {
 				r := rows[offset+i]
-				lines[bodyTop+i] = safe(m.aside.answer[r.start:r.end])
+				lines[bodyTop+i] = safe(answer.page.Blocks[0].VisibleText[r.start:r.end])
 			}
 			bodyTop += room
 		}
@@ -360,9 +373,9 @@ func (m *reader) View() tea.View {
 			if w >= 100 {
 				anchor := 0
 				if m.panel == "question" || m.panel == "note" {
-					rows := m.book.rows(max(1, pw-5))
+					rows := m.book.window(max(1, pw-5), m.book.top, ph)
 					start, _ := m.book.sorted()
-					anchor = max(0, min(max(0, ph-7), m.book.rowOf(rows, start)-m.book.top))
+					anchor = max(0, min(max(0, ph-7), rows.rowOf(start)-rows.rowOf(m.book.top)))
 				}
 				margin := m.margin(mw, ph-anchor, pw+2, 2+anchor, &hits)
 				for j, s := range margin {

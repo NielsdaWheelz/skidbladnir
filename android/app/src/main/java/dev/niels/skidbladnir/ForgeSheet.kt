@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -119,7 +120,7 @@ private fun ForgeFormContent(
     val selected = forge.form.machineHandle?.let { handle ->
         machines.singleOrNull { it.machine.handle == handle }
     }
-    val inventory = selected?.inventory?.lastSnapshot()?.inventory
+    val inventory = selected?.inventory?.lastSnapshot()
     val fieldsEnabled = !forge.pending && selected?.canMutate == true
     val rejection = (forge.failure as? ForgeFailure.Definite)?.rejection
 
@@ -260,7 +261,7 @@ private fun ForgeFormContent(
             modifier = Modifier.focusRequester(groupFocus),
         )
         val choices = machines.filter { it.canMutate }.flatMap { machine ->
-            machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
+            machine.inventory.lastSnapshot()?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
                 ParentChoice(SessionTarget(machine.machine.handle, session).lifetime, "${session.tmuxName} on ${machine.machine.label.text}")
             }
         }.sortedBy { it.label }
@@ -292,7 +293,7 @@ private fun ForgeFormContent(
                 keyboard?.hide()
             }
             item { SuggestionTextChoice("top-level") { choose(null) } }
-            itemsIndexed(choices.filter { it.label.contains(query, ignoreCase = true) }) { _, parent ->
+            items(choices.filter { it.label.contains(query, ignoreCase = true) }, key = { dashboardCardKey(it.lifetime).encoded }) { parent ->
                 SuggestionTextChoice(parent.label) { choose(parent) }
             }
         }

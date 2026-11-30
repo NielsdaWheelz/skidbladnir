@@ -26,7 +26,7 @@ Unconditional guardrails, regardless of assignment:
 
 - Act only inside the paths your assignment names; never edit another slice's
   paths.
-- Only the root integrator changes `internal/catalog/characters.json`,
+- Only the root integrator changes `internal/catalog/characters.csv`,
   `scripts/check` composition, `docs/architecture.md`, or `docs/roadmap.md`.
 - A verifier writes no test and no production file.
 - A gate with no device or no live boundary is `NOT_RUN`, and `NOT_RUN` is

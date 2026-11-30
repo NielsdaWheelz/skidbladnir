@@ -1,6 +1,7 @@
 package fleetclient
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"time"
@@ -76,7 +77,7 @@ type Peer struct {
 	ObservedAt time.Time     `json:"observedAt,omitempty"`
 	ReceivedAt time.Time     `json:"-"`
 	Profiles   []Profile     `json:"profiles,omitempty"`
-	Sessions   []Session     `json:"sessions,omitempty"`
+	Sessions   []Session     `json:"sessions,omitempty"` // numeric tmux id order, stable for equal ids
 	Recovery   *api.Recovery `json:"recovery,omitempty"`
 	Error      *Failure      `json:"error,omitempty"`
 }
@@ -165,10 +166,13 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	return row, true
 }
 
-// decodeResponse reads one same-release gateway document with plain encoding/json: null is
-// absent, a missing key is zero and an unknown key is ignored. It checks only what the client
-// branches on: the answering machine, ids that form a reference, and the enums it switches over.
+// decodeResponse reads one same-release gateway object. Optional members may be null, missing
+// members take their zero value, and unknown members are ignored. Check identities and enums
+// only where the client relies on them.
 func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
+	if document := bytes.TrimLeft(encoded, " \t\r\n"); len(document) == 0 || document[0] != '{' {
+		return nil, false
+	}
 	switch operation {
 	case "list":
 		var value api.Inventory
@@ -254,11 +258,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 	case "terminal_context":
-		var value api.TerminalContext
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		return value, true
+		return decodeValue[api.TerminalContext](encoded)
 	case "checkout":
 		var value checkout.Report
 		if json.Unmarshal(encoded, &value) != nil {
@@ -273,11 +273,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		return value, true
 	case "directory_search":
-		var value workdir.SearchResult
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		return value, true
+		return decodeValue[workdir.SearchResult](encoded)
 	case "job_submit":
 		var wire *api.JobReceipt
 		if json.Unmarshal(encoded, &wire) != nil || wire == nil || wire.State != api.JobAccepted && !wire.State.Terminal() {
@@ -291,11 +287,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		return jobResult{projectJob(wire.JobReceipt, target.Machine), wire.Length, wire.SHA256, wire.Offset, wire.Page}, true
 	case "branch_inspect":
-		var value api.BranchNode
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		return value, true
+		return decodeValue[api.BranchNode](encoded)
 	case "branch_capability":
 		var value struct {
 			Machine api.Machine `json:"machine"`
@@ -305,11 +297,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		return value.Machine.BranchProtocol, true
 	case "parent_slot", "parent_acquire", "parent_settle":
-		var value api.ParentSlot
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		return value, true
+		return decodeValue[api.ParentSlot](encoded)
 	case "branch_decide", "branch_status":
 		var value api.ParentEditReceipt
 		if json.Unmarshal(encoded, &value) != nil || !slices.Contains([]string{api.ParentEditUnseen, api.ParentEditCommitted, api.ParentEditAborted, api.ParentEditUnresolved}, value.Disposition) {
@@ -323,11 +311,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		return value, true
 	case "terminal_read":
-		var value api.ReadResult
-		if json.Unmarshal(encoded, &value) != nil {
-			return nil, false
-		}
-		return value, true
+		return decodeValue[api.ReadResult](encoded)
 	case "terminal_address":
 		var value api.PeerAddress
 		if json.Unmarshal(encoded, &value) != nil || value.Sender == "" || value.Digest == "" {
@@ -354,4 +338,12 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	}
 	return nil, false
+}
+
+func decodeValue[T any](encoded []byte) (any, bool) {
+	var value T
+	if json.Unmarshal(encoded, &value) != nil {
+		return nil, false
+	}
+	return value, true
 }

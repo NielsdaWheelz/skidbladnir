@@ -40,6 +40,8 @@ type Store struct {
 	// A claim without a live dispatcher is reconciled only by observation.
 	dispatching map[string]bool
 	launching   map[string]bool
+	// Held result reads reuse the retirement index decoded during input admission.
+	resultRetirements map[string]string
 }
 
 func New(dir, machine string) *Store {
@@ -171,8 +173,8 @@ func (c *collection) summary(handle string) api.ReviewSummary {
 	return api.ReviewSummary{Handle: handle, Session: c.Session, Revision: c.Revision, MarkCount: len(c.Marks)}
 }
 
-// A cursor addresses an index in one snapshot of the ordered summaries.
-func page(cursor string, revision uint64, total int) (start, end int, next string, err error) {
+// A cursor addresses an index in one revision of the ordered collection.
+func page(cursor string, revision uint64, total, limit int) (start, end int, next string, err error) {
 	if cursor != "" {
 		head, tail, ok := strings.Cut(cursor, ".")
 		r, e := strconv.ParseUint(head, 10, 64)
@@ -187,7 +189,7 @@ func page(cursor string, revision uint64, total int) (start, end int, next strin
 		}
 		start = index
 	}
-	end = min(start+16, total)
+	end = min(start+limit, total)
 	if end < total {
 		next = strconv.FormatUint(revision, 10) + "." + strconv.Itoa(end)
 	}
@@ -197,7 +199,7 @@ func page(cursor string, revision uint64, total int) (start, end int, next strin
 func (s *Store) List(cursor string) (out api.ReviewList, err error) {
 	err = s.read(func(d *document) error {
 		handles := slices.Sorted(maps.Keys(d.Reviews))
-		start, end, next, err := page(cursor, d.Revision, len(handles))
+		start, end, next, err := page(cursor, d.Revision, len(handles), api.ReviewPageEntries)
 		if err != nil {
 			return err
 		}
@@ -210,30 +212,48 @@ func (s *Store) List(cursor string) (out api.ReviewList, err error) {
 	return
 }
 
-func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) {
+func (s *Store) Detail(handle, cursor string, known map[string]int) (out api.ReviewDetail, err error) {
 	err = s.read(func(d *document) error {
 		c, err := d.collection(handle)
 		if err != nil {
 			return err
 		}
 		asides := c.asideRefs()
-		start, end, next, err := page(cursor, c.Revision, len(c.Marks)+len(c.Deliveries)+len(asides))
-		if err != nil {
-			return err
-		}
-		out = api.ReviewDetail{Asides: []api.ReviewAsideTurnRef{}, Review: c.summary(handle), Marks: []api.ReviewMarkSummary{}, Deliveries: []api.ReviewDeliverySummary{}, Next: next}
-		for i := start; i < end; i++ {
-			if i < len(c.Marks) {
-				m := c.Marks[i].Mark
-				out.Marks = append(out.Marks, api.ReviewMarkSummary{ID: m.ID, Number: m.Number, Revision: m.Revision, State: c.markState(api.ReviewMarkRef{ID: m.ID, Revision: m.Revision})})
-			} else if i < len(c.Marks)+len(c.Deliveries) {
-				a := c.Deliveries[i-len(c.Marks)].Delivery
-				out.Deliveries = append(out.Deliveries, api.ReviewDeliverySummary{ID: a.ID, Receipt: a.Receipt})
-			} else {
-				out.Asides = append(out.Asides, asides[i-len(c.Marks)-len(c.Deliveries)])
+		total := len(c.Marks) + len(c.Deliveries) + len(asides)
+		for limit := api.ReviewPageEntries; ; {
+			start, end, next, err := page(cursor, c.Revision, total, limit)
+			if err != nil {
+				return err
 			}
+			out = api.ReviewDetail{Review: c.summary(handle), Marks: []api.ReviewMarkEntry{}, Deliveries: []api.ReviewDeliverySummary{}, Asides: []api.ReviewAsideTurnRef{}, Next: next}
+			for i := start; i < end; i++ {
+				if i < len(c.Marks) {
+					m := c.Marks[i].Mark
+					ref := api.ReviewMarkRef{ID: m.ID, Revision: m.Revision}
+					entry := api.ReviewMarkEntry{State: c.markState(ref)}
+					if revision, offered := known[m.ID]; offered && revision == m.Revision {
+						entry.Retained = &ref
+					} else {
+						entry.Mark = &m
+					}
+					out.Marks = append(out.Marks, entry)
+				} else if i < len(c.Marks)+len(c.Deliveries) {
+					a := c.Deliveries[i-len(c.Marks)].Delivery
+					out.Deliveries = append(out.Deliveries, api.ReviewDeliverySummary{ID: a.ID, Receipt: a.Receipt})
+				} else {
+					out.Asides = append(out.Asides, asides[i-len(c.Marks)-len(c.Deliveries)])
+				}
+			}
+			// A single item is indivisible. The gateway owns the size refusal for it.
+			if end-start <= 1 {
+				return nil
+			}
+			body, err := api.EncodeJSON(out)
+			if err != nil || len(body)+1 <= api.ReviewResponseLimit {
+				return err
+			}
+			limit = (end - start) / 2
 		}
-		return nil
 	})
 	return
 }

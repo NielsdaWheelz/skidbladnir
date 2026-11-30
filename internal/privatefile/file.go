@@ -1,7 +1,7 @@
 // Package privatefile owns private local state files: 0600 regular files, read
-// under a bound and replaced or removed durably. A missing parent directory is
-// created 0700; callers own an existing directory's mode. No other package
-// syncs a directory.
+// with an optional size bound, and durable replacement and removal. A missing
+// parent directory is created 0700; callers own an existing directory's mode.
+// No other package syncs a directory.
 package privatefile
 
 import (
@@ -23,6 +23,16 @@ func Open(path string) (*os.File, error) {
 		return nil, errors.New("private state must be a private regular file")
 	}
 	return os.Open(path)
+}
+
+// ReadAll reads an owned document whose writer does not impose a size limit.
+func ReadAll(path string) ([]byte, error) {
+	file, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(file)
+	return data, errors.Join(err, file.Close())
 }
 
 // Read returns one private (0600) regular file of at most limit bytes. A missing

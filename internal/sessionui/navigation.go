@@ -128,10 +128,7 @@ func (m *model) selectGuest(index int, row fleetclient.Row) bool {
 // in group order, so an empty selection survives and unassigned comes last.
 // step walks it and header draws it, so drawn and stepped order are one.
 func (m *model) viewOptions() []selectedView {
-	labels := []group.Label{}
-	for _, observed := range fleetclient.Groups(m.peers, group.Filter{}) {
-		labels = append(labels, observed.Label)
-	}
+	labels := fleetclient.ObservedGroups(m.peers)
 	if m.view.kind == viewGroup && !slices.Contains(labels, m.view.label) {
 		labels = append(labels, m.view.label)
 		slices.SortFunc(labels, group.Compare)
@@ -238,9 +235,7 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	}
 	var nodes []*treeNode
 	for _, peer := range m.peers {
-		sessions := slices.Clone(peer.Sessions)
-		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
-		for _, s := range sessions {
+		for _, s := range peer.Sessions {
 			node := &treeNode{row: peer.Row(s), heading: s.Group}
 			m.tree[s.Ref.SessionRef()] = node
 			for _, former := range s.Previous {

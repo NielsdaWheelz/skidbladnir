@@ -8,11 +8,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func sampleWorker(ctx context.Context, socket string) detection {
-	value, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "status"})
-	if err != nil {
-		return failedDetection(ctx, err)
-	}
+func workerDetection(value managedworker.Response) detection {
 	status := api.TerminalStatus{Source: api.SourceTerminal, Reason: api.ReasonRecognized, Notice: api.NoticeNone, Interaction: api.InteractionNone}
 	switch value.State {
 	case "idle":

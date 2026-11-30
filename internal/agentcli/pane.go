@@ -20,7 +20,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
-	"golang.org/x/term"
 )
 
 func openFleet(config string) (string, *fleetclient.Client, error) {
@@ -69,8 +68,8 @@ func launchBrowser(ctx context.Context, config string, input, output *os.File, s
 
 // RunPane dispatches the compositor's private commands before public parsing.
 func RunPane(ctx context.Context, pane string, args []string, input *os.File, stdout io.Writer) int {
-	output, ok := stdout.(*os.File)
-	if !ok || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
+	output := terminalFile(stdout)
+	if output == nil || terminalFile(input) == nil {
 		return 2
 	}
 	if pane == "review-reader" {

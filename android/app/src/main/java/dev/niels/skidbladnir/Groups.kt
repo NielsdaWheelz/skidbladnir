@@ -1,6 +1,5 @@
 package dev.niels.skidbladnir
 
-import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
@@ -10,17 +9,7 @@ import kotlinx.serialization.Serializable
 /** Empty is unassigned; any other draft goes to the host as typed. */
 internal fun groupLabelOf(draft: String): GroupLabel? = if (draft.isEmpty()) null else GroupLabel(draft)
 
-internal fun groupFingerprint(label: GroupLabel): String {
-    val bytes = label.text.encodeToByteArray()
-    val digest = MessageDigest.getInstance("SHA-256")
-    // The selection fingerprint keeps its original domain across the product rename.
-    digest.update("skidbladnir.space-label.v1".encodeToByteArray())
-    digest.update(byteArrayOf(
-        (bytes.size ushr 24).toByte(), (bytes.size ushr 16).toByte(),
-        (bytes.size ushr 8).toByte(), bytes.size.toByte(),
-    ))
-    return digest.digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-}
+internal fun groupFingerprint(label: GroupLabel) = dashboardFingerprint("skidbladnir.space-label.v1", label.text)
 
 internal sealed interface DashboardViewKey {
     data object NeedsInput : DashboardViewKey
@@ -76,7 +65,7 @@ internal fun DashboardViewSelection.creationDraft(): GroupDraft = when (this) {
 }
 
 internal fun observedGroups(machines: List<MachineState>): List<GroupLabel> = machines
-    .flatMap { it.inventory.lastSnapshot()?.inventory?.sessions.orEmpty() }
+    .flatMap { it.inventory.lastSnapshot()?.sessions.orEmpty() }
     .mapNotNull(TmuxSession::group).distinct()
     .sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
 
@@ -94,7 +83,7 @@ internal fun dashboardViews(machines: List<MachineState>, selected: DashboardVie
             add(selectedGroup)
         }
         if (selected == DashboardViewSelection.Unassigned || machines.any { machine ->
-                machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().any { it.group == null }
+                machine.inventory.lastSnapshot()?.sessions.orEmpty().any { it.group == null }
             }) add(DashboardViewSelection.Unassigned)
     }
 }
@@ -151,7 +140,7 @@ internal class SessionTree(machines: List<MachineState>) {
         it.access == MachineAccess.Ready && (it.inventory is InventoryState.Fresh || it.inventory is InventoryState.Superseded)
     }.map { it.machine.handle }.toSet()
     val sessions = machines.flatMap { state ->
-        state.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().map { session ->
+        state.inventory.lastSnapshot()?.sessions.orEmpty().map { session ->
             val target = SessionTarget(state.machine.handle, session)
             VisibleSession(state.machine, target, state.executionContext(session), sessionStatusContent(state, target))
         }

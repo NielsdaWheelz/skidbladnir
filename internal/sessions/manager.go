@@ -59,9 +59,7 @@ func New(config Config) (*Manager, error) {
 	return manager, nil
 }
 
-// runtimeSettings is one immutable settings snapshot. profiles is
-// agentruntime.ResolveProfiles output, its only validation; it is shared with
-// callers and never mutated.
+// runtimeSettings is the immutable launch snapshot shared with callers.
 type runtimeSettings struct {
 	profiles  []agentruntime.Profile
 	byKey     map[agentruntime.ProfileKey]agentruntime.Profile
@@ -184,12 +182,8 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if err := manager.acquire(ctx); err != nil {
 		return err
 	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
+	var confirmed tmuxclient.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
 
 	server, err := parseLifetime(input.TmuxID, input.IdentityToken)
 	if err != nil {
@@ -216,9 +210,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if !killed {
 		return manager.refused(ctx, input.TmuxID)
 	}
-	manager.release()
-	locked = false
-	manager.checkpointAfterMutation(ctx, server)
+	confirmed = server
 	return nil
 }
 
@@ -263,10 +255,13 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 				session.Agent, session.foreground, session.foregroundFailed = nil, nil, true
 				return session
 			}
-			session.Connection = &Connection{Transport: transport, ID: connectionID(environment)}
+			session.Connection = &api.Connection{Transport: transport, ID: connectionID(environment)}
 			session.Agent = nil
 			session.CWD = ""
 		}
+	}
+	if session.Agent != nil {
+		session.AgentLabel = settings.byKey[session.Agent.Profile].Label
 	}
 	return session
 }

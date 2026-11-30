@@ -106,8 +106,7 @@ func (client *Client) rememberClaudePeer(ctx context.Context, peer ProfileUsageP
 // Without a verified login, all remembered accounts for the key must agree.
 func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsage {
 	client.mu.RLock()
-	self := client.self.Machine
-	peers := append([]peer(nil), client.peers...)
+	self, peers := client.self.Machine, client.peers
 	client.mu.RUnlock()
 
 	history := &client.claudeHistory

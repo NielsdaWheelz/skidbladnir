@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,31 +21,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-func asideNumber(r *http.Request, key string) (uint64, error) {
-	if r.URL.RawQuery == "" {
-		return 0, nil
-	}
-	raw, ok := strings.CutPrefix(r.URL.RawQuery, key+"=")
-	n, err := strconv.ParseUint(raw, 10, 64)
-	if !ok || err != nil || strconv.FormatUint(n, 10) != raw {
-		return 0, review.ErrInvalid
-	}
-	if key == "offset" && (n > api.JobAnswerLimit || n%api.JobPageSize != 0) {
-		return 0, review.ErrInvalid
-	}
-	return n, nil
-}
-
-func (g *Gateway) asideWait(w http.ResponseWriter, r *http.Request) (context.Context, func(), bool) {
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	live := g.register(ctx.Value(deviceContextKey{}).(string), "", "", cancel)
-	if live == nil {
-		cancel()
-		writeError(w, errorUnauthenticated)
-		return nil, nil, false
-	}
-	return ctx, func() { cancel(); g.unregister(live, nil) }, true
-}
 func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
 	if !reviewPath(w, r, "s", "a") {
 		return
@@ -61,29 +35,7 @@ func (g *Gateway) reviewAsideTurn(w http.ResponseWriter, r *http.Request) {
 		reviewResult(w, v, err)
 		return
 	}
-	after, err := asideNumber(r, "after")
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
 	v, err := g.reviews.AsideTurn(h, id, action)
-	if err == nil && v.Revision == after {
-		ctx, done, ok := g.asideWait(w, r)
-		if !ok {
-			return
-		}
-		defer done()
-		// Only a held reader samples the private document, until change or its deadline.
-		ticks := time.NewTicker(350 * time.Millisecond)
-		defer ticks.Stop()
-		for err == nil && v.Revision == after && ctx.Err() == nil {
-			select {
-			case <-ctx.Done():
-			case <-ticks.C:
-				v, err = g.reviews.AsideTurn(h, id, action)
-			}
-		}
-	}
 	reviewResult(w, v, err)
 }
 
@@ -370,9 +322,9 @@ func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
 	if !reviewPath(w, r, "s", "a") {
 		return
 	}
-	offset, err := asideNumber(r, "offset")
-	if err != nil {
-		reviewError(w, err)
+	offset, valid := resultPageOffset(r.URL.RawQuery)
+	if !valid {
+		reviewError(w, review.ErrInvalid)
 		return
 	}
 	h, id, action := r.PathValue("r"), r.PathValue("s"), r.PathValue("a")
@@ -381,7 +333,7 @@ func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if int(offset) != req.Offset {
+		if offset != req.Offset {
 			reviewError(w, review.ErrInvalid)
 			return
 		}
@@ -389,16 +341,16 @@ func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
 		reviewResult(w, v, err)
 		return
 	}
-	p, err := g.reviews.AsidePage(h, id, action, int(offset))
+	p, err := g.reviews.AsidePage(h, id, action, offset)
 	reviewResult(w, p, err)
 }
 func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 	if !reviewPath(w, r, "a") {
 		return
 	}
-	offset, err := asideNumber(r, "offset")
-	if err != nil {
-		reviewError(w, err)
+	offset, valid := resultPageOffset(r.URL.RawQuery)
+	if !valid {
+		reviewError(w, review.ErrInvalid)
 		return
 	}
 	id := r.PathValue("a")
@@ -411,64 +363,37 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	ack, err := g.reviews.AsideAcknowledged(id)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
 	if r.Method == http.MethodDelete {
 		m, ok := decodeJSON[api.ReviewAsideResult](w, r)
 		if !ok {
 			return
 		}
-		if ack == "" {
-			p, err := g.jobs.ReviewResult(receipt, 0)
-			if err != nil {
-				// Concurrent acknowledgements may have already removed the file.
-				if !errors.Is(err, jobs.ErrPending) {
-					writeJobError(w, err)
-					return
-				}
-				ack, err = g.reviews.AsideAcknowledged(id)
-				if err != nil {
-					reviewError(w, err)
-					return
-				}
-				if ack == "" {
-					writeJobError(w, jobs.ErrPending)
-					return
-				}
-			} else if m.ActualRoot != receipt.ActualRoot || m.State != p.State || m.Reason != p.Reason || m.SHA256 != p.SHA256 || m.Length != p.Length {
-				reviewError(w, review.ErrStale)
-				return
+		if err := g.reviews.AckAsideResult(receipt, m); err != nil {
+			if errors.Is(err, jobs.ErrPending) {
+				writeJobError(w, err)
+			} else {
+				reviewError(w, err)
 			}
-		}
-		if err := g.reviews.AckAsideResult(id, m); err != nil {
-			reviewError(w, err)
-			return
-		}
-		if err := g.jobs.RemoveReviewResult(id); err != nil {
-			reviewError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if ack != "" {
-		writeJobError(w, jobs.ErrAcknowledged)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	live := g.register(ctx.Value(deviceContextKey{}).(string), "", "", cancel)
+	if live == nil {
+		cancel()
+		writeError(w, errorUnauthenticated)
 		return
 	}
-	ctx, done, ok := g.asideWait(w, r)
-	if !ok {
-		return
-	}
-	defer done()
+	defer g.unregister(live, nil)
+	defer cancel()
 	// Workers publish a per-action immutable file by rename. Poll only for a
 	// held read, without registering a delegated job waiter or touching input.
 	ticks := time.NewTicker(350 * time.Millisecond)
 	defer ticks.Stop()
 	for {
-		p, err := g.jobs.ReviewResult(receipt, int(offset))
+		p, err := g.reviews.InputResult(receipt, offset)
 		if err == nil {
 			v := api.ReviewAsidePage{
 				JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason,

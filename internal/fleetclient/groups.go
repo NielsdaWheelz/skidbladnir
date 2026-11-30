@@ -1,71 +1,36 @@
 package fleetclient
 
 import (
-	"cmp"
+	"maps"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-// Row is one session with its peer's facts: where it is listed, when that
-// inventory observed it, and whether the peer is currently available.
+// Row is one session with its owning machine and availability.
 type Row struct {
-	Label, Machine, ObservedAt string
-	Session                    Session
-	Available                  bool
+	Label, Machine string
+	Session        Session
+	Available      bool
 }
 
 func (peer Peer) Row(session Session) Row {
-	return Row{peer.Label, peer.Machine, peer.ObservedAt.Format(time.RFC3339Nano), session, peer.OK}
+	return Row{peer.Label, peer.Machine, session, peer.OK}
 }
 
-type Group struct {
-	Label group.Label
-	Rows  []Row
-}
-
-// Groups preserves machine order and orders sessions by numeric tmux id.
-func Groups(peers []Peer, filter group.Filter) []Group {
-	groups := []Group{}
-	indices := map[group.Label]int{}
-	for _, peer := range peers {
-		sessions := slices.Clone(peer.Sessions)
-		slices.SortStableFunc(sessions, CompareSessions)
-		for _, session := range sessions {
-			if !filter.Matches(session.Group) {
-				continue
-			}
-			index, present := indices[session.Group]
-			if !present {
-				index = len(groups)
-				indices[session.Group] = index
-				groups = append(groups, Group{Label: session.Group})
-			}
-			groups[index].Rows = append(groups[index].Rows, peer.Row(session))
-		}
-	}
-	slices.SortFunc(groups, func(a, b Group) int { return group.Compare(a.Label, b.Label) })
-	return groups
-}
-
+// ObservedGroups lists each retained label, with unassigned last when present.
 func ObservedGroups(peers []Peer) []group.Label {
-	labels := []group.Label{}
-	for _, group := range Groups(peers, group.Filter{}) {
-		if !group.Label.IsUnassigned() {
-			labels = append(labels, group.Label)
+	labels := map[group.Label]struct{}{}
+	for _, peer := range peers {
+		for _, session := range peer.Sessions {
+			labels[session.Group] = struct{}{}
 		}
 	}
-	return labels
+	return slices.SortedFunc(maps.Keys(labels), group.Compare)
 }
 
 // CompareSessions orders sessions by numeric tmux id.
 func CompareSessions(a, b Session) int {
-	l := strings.TrimLeft(strings.TrimPrefix(a.Ref.TmuxID, "$"), "0")
-	r := strings.TrimLeft(strings.TrimPrefix(b.Ref.TmuxID, "$"), "0")
-	if order := cmp.Compare(len(l), len(r)); order != 0 {
-		return order
-	}
-	return strings.Compare(l, r)
+	return tmux.CompareIDNumber(a.Ref.TmuxID, b.Ref.TmuxID)
 }

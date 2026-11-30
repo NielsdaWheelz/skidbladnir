@@ -24,14 +24,12 @@ internal sealed interface ExecutionContext {
     data object RemoteUnknown : ExecutionContext
 }
 
-internal data class InventorySnapshot(val inventory: SessionsResponse)
-
 internal sealed interface InventoryState {
     data object Reading : InventoryState
-    data class Fresh(val snapshot: InventorySnapshot) : InventoryState
+    data class Fresh(val snapshot: SessionsResponse) : InventoryState
     /** A mutation landed on this machine and the snapshot has not caught up with it yet. */
-    data class Superseded(val snapshot: InventorySnapshot, val requiredMutationFence: Long) : InventoryState
-    data class Stale(val snapshot: InventorySnapshot, val cause: GatewayFailure) : InventoryState
+    data class Superseded(val snapshot: SessionsResponse, val requiredMutationFence: Long) : InventoryState
+    data class Stale(val snapshot: SessionsResponse, val cause: GatewayFailure) : InventoryState
     data class Unreachable(val cause: GatewayFailure) : InventoryState
 }
 
@@ -41,7 +39,7 @@ internal sealed interface MachineAccess {
     data object IdentityChanged : MachineAccess
 }
 
-internal fun InventoryState.lastSnapshot(): InventorySnapshot? = when (this) {
+internal fun InventoryState.lastSnapshot(): SessionsResponse? = when (this) {
     is InventoryState.Fresh -> snapshot
     is InventoryState.Superseded -> snapshot
     is InventoryState.Stale -> snapshot
@@ -50,7 +48,7 @@ internal fun InventoryState.lastSnapshot(): InventorySnapshot? = when (this) {
 
 /** The last observed state of [session]'s lifetime, if a snapshot holds it. */
 internal fun InventoryState.observedSession(session: TmuxSession): TmuxSession? =
-    lastSnapshot()?.inventory?.sessions?.singleOrNull { it.sameLifetime(session) }
+    lastSnapshot()?.sessions?.singleOrNull { it.sameLifetime(session) }
 
 /** Single owner of the read-failure downgrade: a failed read never discards another machine's facts. */
 internal fun InventoryState.downgraded(cause: GatewayFailure): InventoryState = when (this) {
@@ -77,7 +75,7 @@ internal data class MachineState(
 }
 
 internal fun MachineState.executionContext(session: TmuxSession): ExecutionContext {
-    val current = (inventory as? InventoryState.Fresh)?.snapshot?.inventory?.sessions?.singleOrNull {
+    val current = (inventory as? InventoryState.Fresh)?.snapshot?.sessions?.singleOrNull {
         it.sameLifetime(session)
     }
     val observed = current ?: session
@@ -141,10 +139,10 @@ internal class Machines(
     private val lanes: MachineLanes,
 ) {
     interface Listener {
-        /** Any machine fact changed: republish derived ui state. */
+        /** A machine fact changed outside an accepted inventory read. */
         fun changed()
         fun inventoryReadStarting()
-        /** A read was applied as Fresh. */
+        /** A read was applied as Fresh; publish it before reconciling editors. */
         fun inventoryRead(handle: MachineHandle)
         /** The machine is already downgraded and unpolled. */
         fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api)
@@ -336,9 +334,9 @@ internal class Machines(
     /** A closed lifetime leaves the snapshot before the read that confirms it. */
     fun forget(target: SessionLifetime) = update(target.machine) { machine ->
         val snapshot = machine.inventory.lastSnapshot() ?: return@update machine
-        val trimmed = InventorySnapshot(snapshot.inventory.copy(
-            sessions = snapshot.inventory.sessions.filterNot { it.tmuxId == target.tmuxId && it.identityToken == target.identityToken },
-        ))
+        val trimmed = snapshot.copy(
+            sessions = snapshot.sessions.filterNot { it.tmuxId == target.tmuxId && it.identityToken == target.identityToken },
+        )
         machine.copy(remoteContexts = machine.remoteContexts - target.identityToken, inventory = when (val inventory = machine.inventory) {
             is InventoryState.Fresh -> InventoryState.Fresh(trimmed)
             is InventoryState.Superseded -> InventoryState.Superseded(trimmed, inventory.requiredMutationFence)
@@ -428,13 +426,11 @@ internal class Machines(
             }
             is GatewayResult.Success -> {
                 val response = result.value
-                update(handle) {
-                    it.copy(
-                        access = MachineAccess.Ready,
-                        inventory = InventoryState.Fresh(InventorySnapshot(response)),
-                        remoteContexts = carried(it.remoteContexts, it.inventory.lastSnapshot()?.inventory, response),
-                    )
-                }
+                states[handle] = machine.copy(
+                    access = MachineAccess.Ready,
+                    inventory = InventoryState.Fresh(response),
+                    remoteContexts = carried(machine.remoteContexts, inventory.lastSnapshot(), response),
+                )
                 metadataFences[handle]?.let { if (fence >= it) metadataFences.remove(handle) }
                 listener.inventoryRead(handle)
                 resolveContexts(handle, response)
@@ -521,7 +517,7 @@ internal class Machines(
                 closeFences.any { (peer, fence) -> lanes[peer].closeFence != fence }) return@launch
             update(handle) { machine ->
                 val current = machine.inventory as? InventoryState.Fresh ?: return@update machine
-                machine.copy(remoteContexts = carried(found, inventory, current.snapshot.inventory))
+                machine.copy(remoteContexts = carried(found, inventory, current.snapshot))
             }
         }
     }

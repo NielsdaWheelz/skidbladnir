@@ -48,7 +48,7 @@ type Request struct {
 	WaitTimeout    time.Duration
 	MaxBytes       int
 	Group          group.Label
-	GroupFilter    group.Filter
+	GroupFilter    *group.Label // nil lists all groups; the empty label selects unassigned
 	ExpectedNaming *Naming
 	Naming         *Naming
 }

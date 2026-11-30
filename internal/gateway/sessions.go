@@ -1,12 +1,11 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
-	"sort"
-	"strconv"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -86,20 +85,15 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 		document.Profiles[index] = apiProfile(profile)
 	}
 	for index, session := range inventory.Sessions {
-		document.Sessions[index] = apiSession(session, inventory.Profiles)
+		document.Sessions[index] = apiSession(session)
 	}
 	// The five-second budget covers enrichment and projection: a late inventory fails whole.
 	if ctx.Err() != nil {
 		writeError(writer, errorInternal)
 		return
 	}
-	sort.Slice(document.Sessions, func(left, right int) bool {
-		leftID, _ := strconv.ParseUint(strings.TrimPrefix(document.Sessions[left].TmuxID, "$"), 10, 64)
-		rightID, _ := strconv.ParseUint(strings.TrimPrefix(document.Sessions[right].TmuxID, "$"), 10, 64)
-		if leftID != rightID {
-			return leftID < rightID
-		}
-		return document.Sessions[left].TmuxID < document.Sessions[right].TmuxID
+	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
+		return cmp.Or(tmux.CompareIDNumber(a.TmuxID, b.TmuxID), cmp.Compare(a.TmuxID, b.TmuxID))
 	})
 	writeJSON(writer, http.StatusOK, document, nil)
 }
@@ -203,7 +197,7 @@ func (gateway *Gateway) completeCreation(ctx context.Context, writer http.Respon
 		attrs = append(attrs, "skidbladnir.session.launch_profile", string(created.Session.LaunchProfile))
 	}
 	gateway.logger.Info("Session.Created", attrs...)
-	writeJSON(writer, http.StatusCreated, api.ObservedSession{ObservedAt: created.ObservedAt.UTC(), Session: apiSession(created.Session, gateway.sessions.Profiles())}, nil)
+	writeJSON(writer, http.StatusCreated, api.ObservedSession{ObservedAt: created.ObservedAt.UTC(), Session: apiSession(created.Session)}, nil)
 }
 
 func capturedCreationTarget(created sessions.ObservedSession) *api.Target {
@@ -309,12 +303,12 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 	return wire
 }
 
-// apiSession maps one observed session; profiles labels its agent's profile.
-func apiSession(session sessions.Session, profiles []agentruntime.Profile) api.Session {
+func apiSession(session sessions.Session) api.Session {
 	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
 		TerminalUsage:   session.TerminalUsage,
 		TerminalFooter:  session.TerminalFooter,
+		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,
 		ActivePaneID:    session.ActivePaneID,
 		TmuxName:        session.TmuxName,
@@ -330,21 +324,7 @@ func apiSession(session sessions.Session, profiles []agentruntime.Profile) api.S
 		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil && session.Connection == nil),
 	}
 	if agent := session.Agent; agent != nil {
-		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: profileLabel(profiles, agent.Profile)}
-	}
-	if connection := session.Connection; connection != nil {
-		wire.Connection = &api.Connection{Transport: connection.Transport, ID: connection.ID}
+		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
 	}
 	return wire
-}
-
-// profileLabel is key's label in profiles; empty when key is empty or not
-// in this snapshot.
-func profileLabel(profiles []agentruntime.Profile, key agentruntime.ProfileKey) string {
-	for _, profile := range profiles {
-		if profile.Key == key {
-			return profile.Label
-		}
-	}
-	return ""
 }

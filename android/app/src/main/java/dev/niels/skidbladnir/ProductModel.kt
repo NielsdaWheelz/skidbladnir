@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -242,7 +241,7 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
 
 internal fun workspaceRecoveryNotice(machine: MachineState): MachineNotice? {
     if (machine.access != MachineAccess.Ready) return null
-    val recovery = (machine.inventory as? InventoryState.Fresh)?.snapshot?.inventory?.recovery ?: return null
+    val recovery = (machine.inventory as? InventoryState.Fresh)?.snapshot?.recovery ?: return null
     val notice = recovery.notice ?: return null
     val label = machine.machine.label.text
     val tone = if (recovery.state == WorkspaceRecoveryState.Broken) NoticeTone.Failure else NoticeTone.Degraded
@@ -261,37 +260,12 @@ internal data class VisibleSession(
     val context: ExecutionContext,
     val status: SessionStatusContent,
 ) {
-    val cardKey: DashboardCardKey = dashboardCardKey(target)
+    val cardKey: DashboardCardKey = dashboardCardKey(target.lifetime)
 }
 
-internal fun dashboardCardKey(target: SessionTarget): DashboardCardKey {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update("skidbladnir.dashboard-card.v1".encodeToByteArray())
-    listOf(
-        target.machineHandle.encoded,
-        target.session.tmuxId,
-        target.session.identityToken,
-    ).forEach { value ->
-        val bytes = value.encodeToByteArray()
-        digest.update(
-            byteArrayOf(
-                (bytes.size ushr 24).toByte(),
-                (bytes.size ushr 16).toByte(),
-                (bytes.size ushr 8).toByte(),
-                bytes.size.toByte(),
-            ),
-        )
-        digest.update(bytes)
-    }
-    val hexadecimal = "0123456789abcdef"
-    return DashboardCardKey(buildString(64) {
-        digest.digest().forEach { byte ->
-            val value = byte.toInt() and 0xff
-            append(hexadecimal[value ushr 4])
-            append(hexadecimal[value and 0x0f])
-        }
-    })
-}
+internal fun dashboardCardKey(lifetime: SessionLifetime) = DashboardCardKey(
+    dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
+)
 
 internal enum class ApiErrorCode {
     Unauthenticated, InvalidRequest, RequestTooLarge,
@@ -342,7 +316,7 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged, MachineAvailability.Reading,
         is MachineAvailability.Stale, is MachineAvailability.Unavailable -> false
     }
-    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.ready
+    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.pendingReady
     return SessionStatusContent(
         sign = when {
             !held -> SessionSign.Unknown

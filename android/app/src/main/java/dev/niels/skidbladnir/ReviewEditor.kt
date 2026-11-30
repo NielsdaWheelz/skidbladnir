@@ -52,7 +52,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
     var field by remember(w.snapshot, w.activeMark?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
-    val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())); w.refreshCollection() } }
+    val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
         field = value
@@ -168,11 +168,10 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
 
 @Composable internal fun ReviewFold(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
     var delete by remember { mutableStateOf<PassageMark?>(null) }
-    val pending = w.marks.filter { mark -> w.rows.any { it.id == mark.id && it.revision == mark.revision && it.state == "pending" } }
+    val pending = w.marks.filter { it.state == "pending" }.map { it.mark }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (w.marks.isEmpty()) Text("no kept passages", color = Muted)
-        for (m in w.marks) {
-            val state = w.rows.find { it.id == m.id }?.state.orEmpty()
+        for ((m, state) in w.marks) {
             Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(10.dp)) {
                 Text("[${m.number}]  ${m.snapshot.tabLabel} · $state", color = Gold)
                 Text(m.snapshot.text, fontFamily = NidavellirType.Data, color = Bone)
@@ -183,12 +182,12 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                     TextButton(onClick = { w.open(m); w.view = ReviewView.Ask }) { Text("Ask") }
                     TextButton(onClick = { delete = m }) { Text("Delete") }
                     if (state == "pending" && "direct" in w.controls?.availableModes.orEmpty())
-                        TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)); w.refreshCollection() } }) { Text("Send just this") }
+                        TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)) } }) { Text("Send just this") }
                 }
             }
         }
         if (w.marks.isNotEmpty()) TextButton(onClick = {
-            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks))); w.view = ReviewView.Draft }
+            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks.map { it.mark }))); w.view = ReviewView.Draft }
         }) { Text("Insert in draft") }
         w.book.aside?.let { pending ->
             if (w.asides.none { it.asideId == pending.id && it.actionId == pending.action }) {
@@ -200,7 +199,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
         }
         Destination(w, machines, live, act)
         if (pending.isNotEmpty()) SendButtons(w, true, "Send ${pending.size} to ${w.destination?.session?.tmuxName.orEmpty()}") {
-            act { w.send(it, pending); w.refreshCollection() }
+            act { w.send(it, pending) }
         }
         ReceiptControls(w, act)
     }
@@ -230,7 +229,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
             if (receipt == null) TextButton(onClick = { act { w.relay(id, resume = true) } }) { Text("Resume same action") }
         }
         if (receipt == null || receipt.state == "unknown" && local != null) TextButton(onClick = {
-            act { w.relay(id, resume = false, discard = true); w.refreshCollection() }
+            act { w.relay(id, resume = false, discard = true) }
         }) { Text("Discard this send") }
     }
 }

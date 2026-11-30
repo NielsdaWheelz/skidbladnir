@@ -248,81 +248,60 @@ func (m *model) nativeUsage(profile fleetclient.Profile) usageRow {
 		return usageRow{profile: profile, state: "checking"}
 	}
 }
-func (m *model) codexTerminalUsage(profile fleetclient.Profile) usageRow {
-	var terminal *fleetclient.Session
-	var machine string
+func (m *model) codexUsage(profile fleetclient.Profile) usageRow {
+	native := m.nativeUsage(profile)
+	nativeSome, nativeFresh := native.windows()
+	if nativeFresh {
+		return native
+	}
+
+	var terminal *api.TerminalUsage
 	var receivedAt time.Time
-	unavailable, absent := false, false
+	var machine string
 	for _, peer := range m.peers {
-		declared := false
-		for _, local := range peer.Profiles {
-			declared = declared || local.Key == profile.Key && local.Provider == profile.Provider
-		}
-		if !declared {
-			unavailable = unavailable || peer.Profiles == nil && peer.Error != nil
+		if peer.Error != nil || terminal != nil && !usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine) {
 			continue
 		}
-		if peer.Error != nil {
-			unavailable = true
+		if !slices.ContainsFunc(peer.Profiles, func(local fleetclient.Profile) bool {
+			return local.Key == profile.Key && local.Provider == profile.Provider
+		}) {
 			continue
 		}
-		absent = true
-		candidate, unknown := codexTerminalSample(peer, profile.Key, profile.Provider)
-		unavailable = unavailable || unknown
-		if candidate != nil && (terminal == nil || usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine)) {
-			terminal, machine, receivedAt = candidate, peer.Machine, peer.ReceivedAt
+		if candidate := codexTerminalSample(peer, profile.Key, profile.Provider); candidate != nil {
+			terminal, receivedAt, machine = candidate, peer.ReceivedAt, peer.Machine
 		}
 	}
-	switch {
-	case terminal != nil:
-		faded := m.now.Sub(receivedAt) >= usageStaleAfter
-		window := func(quota *api.QuotaWindow) *quotaWindow {
-			if quota == nil {
-				return nil
-			}
-			return &quotaWindow{left: percentLeft(quota.UsedPercent), estimate: true, faded: faded}
-		}
-		return usageRow{profile: profile, week: window(terminal.TerminalUsage.SevenDay), five: window(terminal.TerminalUsage.FiveHour)}
-	case unavailable:
-		return usageRow{profile: profile, state: "unavailable"}
-	case absent:
-		return usageRow{profile: profile}
-	default:
-		return usageRow{profile: profile, state: "checking"}
+	faded := m.now.Sub(receivedAt) >= usageStaleAfter
+	if terminal == nil || terminal.FiveHour == nil && terminal.SevenDay == nil || faded && nativeSome {
+		return native
 	}
+	window := func(quota *api.QuotaWindow) *quotaWindow {
+		if quota == nil {
+			return nil
+		}
+		return &quotaWindow{left: percentLeft(quota.UsedPercent), estimate: true, faded: faded}
+	}
+	return usageRow{profile: profile, week: window(terminal.SevenDay), five: window(terminal.FiveHour)}
 }
 
-// codexTerminalSample chooses the most complete attributable local reading on one host.
-func codexTerminalSample(peer fleetclient.Peer, key, provider string) (*fleetclient.Session, bool) {
-	unavailable := false
-	var candidate *fleetclient.Session
-	count := 0
-	for index := range peer.Sessions {
-		session := &peer.Sessions[index]
-		if session.Agent == nil {
-			unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
-			continue
-		}
-		if session.Agent.Provider != provider || session.Agent.Profile != key || session.Connection != nil {
-			continue
-		}
-		unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
+// Sessions arrive in numeric id order. The first sample with both windows wins.
+func codexTerminalSample(peer fleetclient.Peer, key, provider string) *api.TerminalUsage {
+	var candidate *api.TerminalUsage
+	for i := range peer.Sessions {
+		session := &peer.Sessions[i]
 		usage := session.TerminalUsage
-		if usage == nil {
+		if usage == nil || session.Connection != nil || session.Agent == nil ||
+			session.Agent.Provider != provider || session.Agent.Profile != key {
 			continue
 		}
-		known := 0
-		if usage.FiveHour != nil {
-			known++
+		if usage.FiveHour != nil && usage.SevenDay != nil {
+			return usage
 		}
-		if usage.SevenDay != nil {
-			known++
-		}
-		if candidate == nil || known > count || known == count && fleetclient.CompareSessions(*session, *candidate) < 0 {
-			candidate, count = session, known
+		if candidate == nil || candidate.FiveHour == nil && candidate.SevenDay == nil {
+			candidate = usage
 		}
 	}
-	return candidate, unavailable
+	return candidate
 }
 
 func (m *model) usageProfiles() []fleetclient.Profile {
@@ -356,21 +335,7 @@ func (m *model) usageRows(profiles []fleetclient.Profile) []usageRow {
 	for index, profile := range profiles {
 		switch profile.Provider {
 		case "Codex":
-			native, terminal := m.nativeUsage(profile), m.codexTerminalUsage(profile)
-			nativeSome, nativeUnfaded := native.windows()
-			terminalSome, terminalUnfaded := terminal.windows()
-			switch {
-			case nativeUnfaded:
-				rows[index] = native
-			case terminalUnfaded:
-				rows[index] = terminal
-			case nativeSome:
-				rows[index] = native
-			case terminalSome:
-				rows[index] = terminal
-			default:
-				rows[index] = native
-			}
+			rows[index] = m.codexUsage(profile)
 		case "Claude":
 			rows[index] = m.claudeUsageRow(profile)
 		default:

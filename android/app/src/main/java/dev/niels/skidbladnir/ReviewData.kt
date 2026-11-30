@@ -53,12 +53,23 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
 @Serializable internal data class PassageMark(val id: String, val number: Int, val revision: Int,
     val snapshot: ReviewSnapshot, val note: String)
 @Serializable internal data class MarkVersion(val id: String, val revision: Int)
-@Serializable internal data class MarkRow(val id: String, val number: Int, val revision: Int, val state: String)
+internal data class MarkEntry(val mark: PassageMark, val state: String)
+@Serializable internal data class CollectionMark(val mark: PassageMark? = null,
+    val retained: MarkVersion? = null, val state: String) {
+    fun resolve(offered: Map<MarkVersion, PassageMark>): MarkEntry {
+        val passage = when {
+            retained == null -> mark
+            mark == null -> offered[retained]
+            else -> null
+        } ?: throw ReviewCallFailure(null, "invalid mark reference in passage collection", "InvalidReviewResponse")
+        return MarkEntry(passage, state)
+    }
+}
 @Serializable internal data class ReviewSummary(val handle: String, val session: SessionLifetime, val markCount: Int)
 @Serializable internal data class ReviewList(val reviews: List<ReviewSummary>?, val next: String? = null)
 @Serializable internal data class DeliveryRow(val id: String, val receipt: ReviewReceipt? = null)
 @Serializable internal data class AsideRef(val asideId: String, val actionId: String)
-@Serializable internal data class ReviewDetail(val review: ReviewSummary, val marks: List<MarkRow>?,
+@Serializable internal data class ReviewDetail(val review: ReviewSummary, val marks: List<CollectionMark>?,
     val deliveries: List<DeliveryRow>?, val next: String? = null, val asides: List<AsideRef>? = null)
 @Serializable internal data class ReviewControls(val target: JsonObject, val activity: String,
     val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>?)

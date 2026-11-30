@@ -15,7 +15,6 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -78,7 +77,7 @@ func Open(o Options) (_ *Service, err error) {
 	s := &Service{options: o, machine: handle, origin: o.Origin, path: filepath.Join(o.Directory, "fleet.json"), changed: make(chan struct{}), wake: make(chan struct{}, 1), lock: lock}
 	s.stopped, s.stop = context.WithCancelCause(context.Background())
 	var next document
-	data, err := privatefile.Read(s.path, maximumStateBytes)
+	data, err := privatefile.ReadAll(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		data, err := os.ReadFile(o.ConfigPath)
@@ -175,9 +174,6 @@ func (s *Service) resolve(d *document) {
 	accepted := d.Fleet.State
 	d.Applied.ApplyStatus = ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: d.Applied.ApplyStatus.AppliedConfigRevision, Status: "invalid_host", Reason: "settings unavailable on this host; fix its shell or local paths"}
 	settings, err := hostconfig.Resolve(*accepted.Settings, d.Name, s.options.Home, s.options.LoginShell)
-	if err == nil {
-		_, err = agentruntime.ResolveProfiles(settings.Profiles)
-	}
 	if err != nil {
 		return
 	}

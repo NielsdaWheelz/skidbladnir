@@ -311,6 +311,9 @@ func (s *Store) Input(id string, requireResult bool) (out InputClaim, active boo
 		if !ok || requireResult && !claim.WantResult {
 			return ErrMissing
 		}
+		if requireResult {
+			s.resultRetirements = d.Retired
+		}
 		out, active = claim, s.dispatching[id]
 		return nil
 	})

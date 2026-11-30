@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalcontext"
 )
@@ -85,29 +86,34 @@ func connectionID(environment map[string]string) string {
 // change during a read is unavailable; another failed read leaves its field
 // empty. A remote-connection client reports only its connection, so its cwd is
 // not read.
-func (manager *Manager) TerminalContext(connection string) (TerminalContext, error) {
+func (manager *Manager) TerminalContext(connection string) (api.TerminalContext, error) {
 	root, err := terminalcontext.Observe(connection)
 	if err != nil {
-		return TerminalContext{}, terminalcontext.ErrUnavailable
+		return api.TerminalContext{}, terminalcontext.ErrUnavailable
 	}
 	foreground, err := processinfo.ObserveForeground(root.PID)
 	if err != nil || foreground.SessionID != root.PID || foreground.TerminalDevice != root.TerminalDevice || foreground.ExecutableBase() == "tmux" || foreground.ExecutableBase() == "screen" {
-		return TerminalContext{}, terminalcontext.ErrUnavailable
+		return api.TerminalContext{}, terminalcontext.ErrUnavailable
 	}
 	environment, err := processinfo.ObserveForegroundEnvironment(root.PID, foreground)
 	if errors.Is(err, processinfo.ErrForegroundMismatch) {
-		return TerminalContext{}, terminalcontext.ErrUnavailable
+		return api.TerminalContext{}, terminalcontext.ErrUnavailable
 	}
 	if transport := connectionTransport(foreground); transport != "" {
-		return TerminalContext{ObservedAt: time.Now().UTC(), Connection: &Connection{Transport: transport, ID: connectionID(environment)}}, nil
+		return api.TerminalContext{ObservedAt: time.Now().UTC(), Connection: &api.Connection{Transport: transport, ID: connectionID(environment)}}, nil
 	}
 	cwd, err := processinfo.ObserveCurrentDirectory(foreground.PID, foreground)
 	if errors.Is(err, processinfo.ErrForegroundMismatch) {
-		return TerminalContext{}, terminalcontext.ErrUnavailable
+		return api.TerminalContext{}, terminalcontext.ErrUnavailable
 	}
-	result := TerminalContext{ObservedAt: time.Now().UTC(), CWD: cwd}
+	result := api.TerminalContext{ObservedAt: time.Now().UTC(), CWD: cwd}
+	if _, err := manager.workdir.ParseStart(cwd); err != nil {
+		result.CWD = ""
+	}
 	if agent, found := agentruntime.Classify(foreground); found {
-		result.Agent = &RemoteAgent{Provider: agent.Provider, Profile: agentruntime.MatchProfile(manager.Profiles(), agent.Provider, environment)}
+		settings := manager.settings.Load()
+		key := agentruntime.MatchProfile(settings.profiles, agent.Provider, environment)
+		result.Agent = &api.ContextAgent{Provider: agent.Provider.String(), Profile: string(key), Label: settings.byKey[key].Label}
 	}
 	return result, nil
 }

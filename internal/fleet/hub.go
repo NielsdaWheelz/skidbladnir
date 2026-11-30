@@ -116,38 +116,38 @@ func (s *Service) invite(now time.Time) (Invitation, error) {
 // and the token is consumed only by a successful join. A computer that is already
 // a member is re-keyed in place, keeping its position: one rule for a lost reply,
 // a re-join after removal and a changed origin.
-func (s *Service) join(request joinRequest, now time.Time) (state, error) {
+func (s *Service) join(request joinRequest, now time.Time) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.doc.Authority == nil {
-		return state{}, errNotHub
+		return nil, errNotHub
 	}
 	computer := request.Kind == "computer"
 	_, handleErr := machine.Parse(request.Machine)
 	shaped := computer && handleErr == nil || request.Kind == "phone" && request.Machine == "" && request.Origin == ""
 	if !shaped || !ValidDeviceID(request.DeviceID) || !auth.ValidVerifier(request.Verifier) {
-		return state{}, &Error{Code: "InvalidRequest", Message: "invalid enrollment", Status: 400}
+		return nil, &Error{Code: "InvalidRequest", Message: "invalid enrollment", Status: 400}
 	}
 	if computer && (!machine.ValidName(request.Name) || request.Origin != "" && !machine.ValidOrigin(request.Origin)) {
-		return state{}, &Error{Code: "InvalidRequest", Message: "invalid machine name or origin", Status: 400}
+		return nil, &Error{Code: "InvalidRequest", Message: "invalid machine name or origin", Status: 400}
 	}
 	next := s.draft()
 	current := &next.Fleet.State
 	for _, m := range current.Members {
 		if m.DeviceID == request.DeviceID || m.Verifier == request.Verifier {
-			return state{}, conflict("device already enrolled")
+			return nil, conflict("device already enrolled")
 		}
 	}
 	if computer {
 		if request.Machine == current.Hub {
-			return state{}, conflict("this computer is the hub")
+			return nil, conflict("this computer is the hub")
 		}
 		for _, m := range current.Machines {
 			if m.Machine != request.Machine && strings.EqualFold(m.Name, request.Name) {
-				return state{}, conflict("machine name already enrolled; choose an explicit new name")
+				return nil, conflict("machine name already enrolled; choose an explicit new name")
 			}
 			if m.Machine != request.Machine && request.Origin != "" && m.Origin == request.Origin {
-				return state{}, conflict("origin already enrolled")
+				return nil, conflict("origin already enrolled")
 			}
 		}
 	}
@@ -155,7 +155,7 @@ func (s *Service) join(request joinRequest, now time.Time) (state, error) {
 		return now.Unix() < v.ExpiresAt && auth.VerifyDigest(v.Verifier, "Bearer "+request.Token)
 	})
 	if used < 0 {
-		return state{}, &Error{Code: "PairingInviteRejected", Message: "this fleet invite is invalid, expired, or already used", Status: 401}
+		return nil, &Error{Code: "PairingInviteRejected", Message: "this fleet invite is invalid, expired, or already used", Status: 401}
 	}
 	next.Authority.Invites = slices.Delete(next.Authority.Invites, used, used+1)
 	member := Member{request.DeviceID, request.Kind, request.Machine, request.Verifier}
@@ -178,10 +178,18 @@ func (s *Service) join(request joinRequest, now time.Time) (state, error) {
 		}
 	}
 	current.StateRevision++
-	if err := s.commit(next); err != nil {
-		return state{}, err
+	view, limit := current.view(request.Kind)
+	var reply bytes.Buffer
+	if err := json.NewEncoder(&reply).Encode(view); err != nil {
+		return nil, err
 	}
-	return next.Fleet.State, nil
+	if reply.Len() > limit {
+		return nil, conflict("the fleet view exceeds this device's response limit")
+	}
+	if err := s.commit(next); err != nil {
+		return nil, err
+	}
+	return reply.Bytes(), nil
 }
 
 func (s *Service) remove(device string) (Status, error) {

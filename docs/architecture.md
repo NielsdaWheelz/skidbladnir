@@ -125,7 +125,7 @@ navigation copy (`Dwarves`, `Create dwarf`, `New dwarf`, `Back to Dwarves`);
 **agent** means the foreground provider program. Lifecycle, recovery, error and
 destructive copy is literal and names the tmux session and machine. Hlíðskjálf is
 the grid's motif, the forge the creation sheet, and the Dvergatal the append-only
-catalogue of named dwarves (`internal/catalog/characters.json`, at least 100
+catalogue of named dwarves (`internal/catalog/characters.csv`, at least 100
 entries; [curation](design-language.md#18-dvergatal-curation)). Every session
 carries one catalogue key; the key seeds its seal and never its tmux name.
 
@@ -430,7 +430,9 @@ profiles:                    # ordered; [] is valid and the installed default
    file replaces the accepted settings, advancing revisions only on a change; an
    invalid one answers `ConfigInvalid` and the accepted settings stay. There is no
    file watcher; clients never upload settings; the hub stores accepted settings
-   as JSON, not YAML bytes.
+   as JSON, not YAML bytes. profile labels default to the profile key. an explicit
+   label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
+   text. control characters, bidi controls and line or paragraph separators are refused.
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -439,8 +441,10 @@ profiles:                    # ordered; [] is valid and the installed default
    is the configured one or the account's login shell and must be an executable
    bash or zsh; terminal defaults to `apple-terminal`; provider homes default to
    `~/.codex` and `~/.claude` and expand against the destination home. A host
-   whose new settings do not resolve keeps its previous applied settings and
-   reports `invalid_host`, across restarts; membership and revocation still apply.
+   applies the same profile rules to a desired revision read from its fleet file
+   or received from the hub. a host whose new settings do not resolve keeps its
+   previous applied settings across restarts and reports `invalid_host`.
+   membership and revocation still apply.
    A fresh host whose first settings do not resolve refuses to start.
 6. Resolved settings swap into the session manager as one snapshot under its gate
    and affect later launches only; existing sessions keep their launch.
@@ -606,6 +610,10 @@ addressing other panes would need its own pane-level discovery. A connection row
 has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profile
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
+
+inventory rows, creation receipts and remote terminal contexts take an observed
+agent’s profile key and label from the same settings snapshot. a later observation
+can show a renamed profile or omit a profile that no longer matches the process.
 
 ### Creation
 
@@ -1014,6 +1022,14 @@ gateway freezes a bounded terminal capture, provider page or checkout diff.
 android can also freeze visible screen text, including tmux borders and wraps.
 only a source that observed a pane or a provider item can identify it as such.
 
+the home reads each mark and its delivery state at the same collection revision.
+a client may name up to 16 mark id/revision pairs it holds for this page. for an
+exact match the home returns the reference and current state. otherwise it
+returns the full mark and state. the client resolves references against the
+values it offered. pages contain at most 16 entries and fit the one-mib
+response budget. a change before the next page invalidates its cursor. readers
+publish after the last page. note conflicts still read the individual mark.
+
 a selection names half-open utf-8 byte ranges on displayed grapheme boundaries.
 keeping it copies its words, nearby lines and origin to the review home.
 a device keeps its draft segments and caret privately. a quote segment carries
@@ -1066,6 +1082,9 @@ affect how retained tool results appear in that fork.
 the client establishes branch membership before sending a question. if the
 bound child's target makes the encoded input too large, the home records
 the refusal. the child stays supervised and can receive a shorter question.
+the home turn get takes no query parameters and immediately returns the turn
+and its collection revision. the execution host’s result get takes an optional
+page offset and waits up to six seconds for the sealed answer.
 the home retains sealed results from the execution host. deletion waits for
 verification at home, acknowledgement at the execution host and settlement of
 the supervisor admission. stopping names the active root. folding an answer
@@ -1339,7 +1358,8 @@ own; `/v1/notifications/*` go to the hub's notifier.
 
 1. Request bodies are `application/json`, decoded strictly (`internal/strictjson`):
    duplicate or unknown members, invalid UTF-8 and trailing data are 400, oversize
-   413; a `null` member reads as absent. Responses are same-release data decoded
+   413. an object request rejects a `null` body before dispatch. nullable fields
+   may hold `null`, including an explicit null parent. responses are same-release data decoded
    tolerantly ([rules](rules.md#trust-boundaries)): an undecodable response is a
    lost one, so an observation shows that machine unavailable and a possibly
    dispatched mutation is `unknown`.
@@ -1679,6 +1699,9 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   `{ok:false, error{code, dispatch, target?}}`, with full refs; control results
   other than close reports are bounded at 64 KiB. For list, the 1 MiB limit
   includes the final newline and applies after filtering and enrichment.
+  plain `read` prints the gateway’s complete returned text. `read --json` keeps
+  the longest whole-rune suffix that fits the framed envelope. `truncated` records
+  any cut at capture, gateway encoding or cli encoding.
   An oversized list exits 1 in either mode. JSON returns `output_limit` with
   dispatch `not_sent`. Human output reports the error on stderr. Ordinary output
   uses handles and machine labels; `read` prints text on stdout and its metadata on
@@ -2556,9 +2579,8 @@ replies, history or replay, Linux popups.
 | `POST /v1/notifications/handled` | Strict JSON at most 4 KiB; 204 |
 | `PUT /v1/notifications/receivers/me` | Phones only, else 403; [Android push](#android-push), item 3 |
 
-Requests pass gateway admission, then the notifier authenticates again to learn
-the device kind ([issue](issues/notification-member-auth.md)); responses are
-`no-store`. A member answers 503 `NotificationsUnavailable` `notification hub
+The gateway authenticates the device. For a phone it passes the enrolled device
+id to the notifier for receiver access. Responses are `no-store`. A member answers 503 `NotificationsUnavailable` `notification hub
 unavailable; check skid status and service logs`.
 
 Mac app: the signed `Skid.app` in the Mac archive, one instance per state

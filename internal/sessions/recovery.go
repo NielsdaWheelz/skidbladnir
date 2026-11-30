@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -149,7 +149,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 	}
 	manager.release()
 	if failure == nil {
-		manager.reconcileRecovery()
+		manager.reconcileRecovery(ctx, nil)
 	}
 
 	done := make(chan struct{})
@@ -166,7 +166,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 				return
 			case <-ticker.C:
 			}
-			manager.reconcileRecovery()
+			manager.reconcileRecovery(ctx, nil)
 		}
 	}()
 	return func() error {
@@ -215,20 +215,27 @@ func (manager *Manager) failRecovery(failure *recoveryFailure, state api.Recover
 	manager.publishRecovery(api.Recovery{State: state, SavedAt: manager.recovery.fact.SavedAt, Failure: &api.RecoveryFailure{At: time.Now().UTC(), Phase: failure.phase, Cause: failure.cause}}, failure)
 }
 
-// The mutation is already confirmed; checkpoint failure never changes its outcome.
-func (manager *Manager) checkpointAfterMutation(mutation context.Context, expected tmuxclient.ServerIdentity) {
+// Release the mutation gate on every return. Only a confirmed effect supplies
+// its server for a checkpoint, whose outcome is independent of the mutation.
+func (manager *Manager) finishMutation(mutation context.Context, confirmed *tmuxclient.ServerIdentity) {
+	manager.release()
+	if confirmed.Epoch == "" {
+		return
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	if original, ok := mutation.Deadline(); ok && original.Before(deadline) {
 		deadline = original
 	}
 	ctx, cancel := context.WithDeadline(manager.recovery.owner, deadline)
 	defer cancel()
-	manager.saveCurrentCheckpoint(ctx, expected)
+	manager.reconcileRecovery(ctx, confirmed)
 }
 
-// Native clients remain independent of the manager gate.
-func (manager *Manager) reconcileRecovery() {
-	if manager.acquire(manager.recovery.owner) != nil {
+// Periodic reconciliation may restore a lost workspace. A confirmed mutation
+// may only checkpoint its expected server. The gate stays held from admission
+// through the opening snapshot, then releases for provider metadata.
+func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmuxclient.ServerIdentity) {
+	if manager.acquire(parent) != nil {
 		return
 	}
 	locked := true
@@ -237,7 +244,7 @@ func (manager *Manager) reconcileRecovery() {
 			manager.release()
 		}
 	}()
-	if manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
+	if manager.recovery.lock == nil || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
 		return
 	}
 	recipe := manager.recovery.recipe
@@ -245,7 +252,7 @@ func (manager *Manager) reconcileRecovery() {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCheckpointRead, cause: api.RecoveryCauseAlreadyAttempted, operation: "validate"}, api.RecoveryBroken)
 		return
 	}
-	restore, cancelRestore := context.WithTimeout(manager.recovery.owner, RecoveryTimeout)
+	restore, cancelRestore := context.WithTimeout(parent, RecoveryTimeout)
 	defer cancelRestore()
 	// An ordinary save gets 10 seconds, so a hung tmux holds the lock briefly.
 	ctx, cancel := context.WithTimeout(restore, 10*time.Second)
@@ -264,26 +271,116 @@ func (manager *Manager) reconcileRecovery() {
 		manager.failRecovery(tmuxFailure(ctx, api.RecoveryPhaseSource, "server_inspect", err), api.RecoveryDelayed)
 		return
 	}
-	if recipe != nil && !gone {
-		if !present {
-			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseUnavailable, operation: "server_inspect"}, api.RecoveryDelayed)
-			return
-		}
-		if server.Identity != recipe.Source.Server {
-			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
-			return
-		}
+	restoreNeeded := recipe != nil && gone && len(recipe.Sessions) != 0
+	switch {
+	case present && recipe != nil && !gone && server.Identity != recipe.Source.Server,
+		present && expected != nil && restoreNeeded:
+		// A different live source is a contradiction. A mutation cannot replace
+		// a nonempty recipe even after the original source is proved gone.
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
+		return
+	case expected != nil && (!present || server.Identity != *expected):
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_inspect"}, api.RecoveryDelayed)
+		return
+	case !gone && !present:
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseUnavailable, operation: "server_inspect"}, api.RecoveryDelayed)
+		return
 	}
 	if failure := manager.recoveryManagement(ctx, server, present); failure != nil {
 		manager.failRecovery(failure, managementFailureState(failure))
 		return
 	}
-	if recipe == nil || !gone || len(recipe.Sessions) == 0 {
-		manager.release()
-		locked = false
-		manager.saveCurrentCheckpoint(ctx, server.Identity)
+	if restoreNeeded {
+		manager.restoreCheckpoint(restore, recipe, server, present)
 		return
 	}
+	settings := manager.settings.Load()
+	admitted, ids, failure := manager.prepareCheckpoint(ctx, server.Identity)
+	if failure != nil {
+		manager.failRecovery(failure, api.RecoveryDelayed)
+		return
+	}
+	saved, failure := manager.captureCheckpoint(ctx, admitted, ids)
+	if failure != nil {
+		manager.failRecovery(failure, api.RecoveryDelayed)
+		return
+	}
+	if recipe != nil && recipe.Source != saved.Source && (len(recipe.Sessions) != 0 || !gone) {
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
+		return
+	}
+	observations := observeRecoveryAgents(ctx, saved.workspace(), settings)
+	manager.release()
+	locked = false
+	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
+	results := discoverRecoveryConversations(discovery, settings.profiles, observations)
+	cancel()
+	if manager.acquire(ctx) != nil {
+		return
+	}
+	locked = true
+	if manager.recovery.recipe != recipe || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
+		return
+	}
+	if manager.settings.Load() != settings {
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
+		return
+	}
+	fresh, failure := manager.captureCheckpoint(ctx, saved.Source.Server, ids)
+	if failure != nil {
+		manager.failRecovery(failure, api.RecoveryDelayed)
+		return
+	}
+	if fresh.Source != saved.Source || !sameRecoveryGraph(saved.workspace(), fresh.workspace()) {
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
+		return
+	}
+	current := observeRecoveryAgents(ctx, fresh.workspace(), settings)
+	for key, observation := range observations {
+		agent := checkpointAgent{Provider: observation.provider, Reason: observation.reason}
+		after, found := current[key]
+		result, resolved := results[key]
+		switch {
+		case !found || after.reason == agentruntime.ConversationObservationChanged || observation.pane.PID != after.pane.PID || observation.pane.CWD != after.pane.CWD || observation.foreground != after.foreground || observation.profile != after.profile || observation.scope != after.scope || !maps.Equal(observation.environment, after.environment):
+			agent.Reason = agentruntime.ConversationObservationChanged
+		case agent.Reason != "":
+		case !resolved:
+			agent.Reason = agentruntime.ConversationMetadataUnavailable
+		case result.Reason != "":
+			agent.Reason = result.Reason
+		case result.Source == agentruntime.ConversationTitleMatch && !agentruntime.ConversationTitleMatches(observation.provider, result, after.pane.Title):
+			agent.Reason = agentruntime.ConversationObservationChanged
+		default:
+			agent.Resume = &checkpointResume{Profile: observation.profile, AccountScope: observation.scope, ID: result.ID, Source: result.Source}
+		}
+		fresh.Agents[key] = agent
+	}
+	for key, observation := range current {
+		if _, found := observations[key]; !found {
+			fresh.Agents[key] = checkpointAgent{Provider: observation.provider, Reason: agentruntime.ConversationObservationChanged}
+		}
+	}
+	if ctx.Err() != nil || manager.recovery.owner.Err() != nil {
+		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseTimeout, operation: "capture"}, api.RecoveryDelayed)
+		return
+	}
+	if recipe != nil && gone && len(recipe.Sessions) == 0 && recipe.Source.Server != fresh.Source.Server {
+		// Consuming an empty workspace proves that none of its old session
+		// lifetimes can be reconstructed, including children registered remotely.
+		if err := manager.restoreBranches(ctx, *recipe, fresh.Source.Server, nil); err != nil {
+			manager.failRecovery(osFailure(api.RecoveryPhaseCheckpointWrite, "branch_ownership", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+			return
+		}
+	}
+	if failure := manager.writeCheckpoint(fresh); failure != nil {
+		manager.failRecovery(failure, api.RecoveryDelayed)
+		return
+	}
+	manager.commitCheckpoint(fresh, api.RecoveryTracking, nil)
+}
+
+// restoreCheckpoint runs under the gate after the prior source is proved lost.
+func (manager *Manager) restoreCheckpoint(restore context.Context, recipe *checkpoint, server tmuxclient.ServerObservation, present bool) {
 	// Preflight failures leave the file untouched, so a restart after repair retries.
 	if server.SessionCount != 0 {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseRestore, cause: api.RecoveryCauseNotEmpty, operation: "restore_preflight"}, api.RecoveryBroken)
@@ -460,133 +557,6 @@ func (manager *Manager) commitCheckpoint(recipe checkpoint, state api.RecoverySt
 	manager.recovery.recipe = &recipe
 	savedAt := recipe.SavedAt
 	manager.publishRecovery(api.Recovery{State: state, SavedAt: &savedAt, Resume: resume}, nil)
-}
-
-// saveCurrentCheckpoint owns the gate, releasing it only for provider metadata.
-func (manager *Manager) saveCurrentCheckpoint(ctx context.Context, expected tmuxclient.ServerIdentity) {
-	if manager.acquire(ctx) != nil {
-		return
-	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
-	if manager.recovery.lock == nil || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
-		return
-	}
-	anchor, settings := manager.recovery.recipe, manager.settings.Load()
-	gone := false
-	if anchor != nil {
-		var failure *recoveryFailure
-		gone, failure = sourceGone(anchor.Source)
-		if failure != nil {
-			manager.failRecovery(failure, api.RecoveryDelayed)
-			return
-		}
-	}
-	server, present, err := manager.tmux.InspectServer(ctx)
-	if err != nil {
-		manager.failRecovery(tmuxFailure(ctx, api.RecoveryPhaseSource, "server_inspect", err), api.RecoveryDelayed)
-		return
-	}
-	if anchor != nil && present && (server.Identity != anchor.Source.Server || gone) {
-		if !gone || len(anchor.Sessions) != 0 {
-			manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
-			return
-		}
-	}
-	if !present || server.Identity != expected {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_inspect"}, api.RecoveryDelayed)
-		return
-	}
-	if failure := manager.recoveryManagement(ctx, server, present); failure != nil {
-		manager.failRecovery(failure, managementFailureState(failure))
-		return
-	}
-	admitted, ids, failure := manager.prepareCheckpoint(ctx, server.Identity)
-	if failure != nil {
-		manager.failRecovery(failure, api.RecoveryDelayed)
-		return
-	}
-	saved, failure := manager.captureCheckpoint(ctx, admitted, ids)
-	if failure != nil {
-		manager.failRecovery(failure, api.RecoveryDelayed)
-		return
-	}
-	if anchor != nil && anchor.Source != saved.Source && (len(anchor.Sessions) != 0 || !gone) {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseSource, cause: api.RecoveryCauseChanged, operation: "server_identity"}, api.RecoveryBroken)
-		return
-	}
-	observations := observeRecoveryAgents(ctx, saved.workspace(), settings)
-	manager.release()
-	locked = false
-	discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
-	results := discoverRecoveryConversations(discovery, settings.profiles, observations)
-	cancel()
-	if manager.acquire(ctx) != nil {
-		return
-	}
-	locked = true
-	if manager.recovery.recipe != anchor || manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.owner.Err() != nil {
-		return
-	}
-	if manager.settings.Load() != settings {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
-		return
-	}
-	fresh, failure := manager.captureCheckpoint(ctx, saved.Source.Server, ids)
-	if failure != nil {
-		manager.failRecovery(failure, api.RecoveryDelayed)
-		return
-	}
-	if fresh.Source != saved.Source || !sameRecoveryGraph(saved.workspace(), fresh.workspace()) {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
-		return
-	}
-	current := observeRecoveryAgents(ctx, fresh.workspace(), settings)
-	for key, observation := range observations {
-		agent := checkpointAgent{Provider: observation.provider, Reason: observation.reason}
-		after, found := current[key]
-		result, resolved := results[key]
-		switch {
-		case !found || after.reason == agentruntime.ConversationObservationChanged || observation.pane.PID != after.pane.PID || observation.pane.CWD != after.pane.CWD || observation.foreground != after.foreground || observation.profile != after.profile || observation.scope != after.scope || !maps.Equal(observation.environment, after.environment):
-			agent.Reason = agentruntime.ConversationObservationChanged
-		case agent.Reason != "":
-		case !resolved:
-			agent.Reason = agentruntime.ConversationMetadataUnavailable
-		case result.Reason != "":
-			agent.Reason = result.Reason
-		case result.Source == agentruntime.ConversationTitleMatch && !agentruntime.ConversationTitleMatches(observation.provider, result, after.pane.Title):
-			agent.Reason = agentruntime.ConversationObservationChanged
-		default:
-			agent.Resume = &checkpointResume{Profile: observation.profile, AccountScope: observation.scope, ID: result.ID, Source: result.Source}
-		}
-		fresh.Agents[key] = agent
-	}
-	for key, observation := range current {
-		if _, found := observations[key]; !found {
-			fresh.Agents[key] = checkpointAgent{Provider: observation.provider, Reason: agentruntime.ConversationObservationChanged}
-		}
-	}
-	if ctx.Err() != nil || manager.recovery.owner.Err() != nil {
-		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseTimeout, operation: "capture"}, api.RecoveryDelayed)
-		return
-	}
-	if anchor != nil && gone && len(anchor.Sessions) == 0 && anchor.Source.Server != fresh.Source.Server {
-		// Consuming an empty workspace proves that none of its old session
-		// lifetimes can be reconstructed, including children registered remotely.
-		if err := manager.restoreBranches(ctx, *anchor, fresh.Source.Server, nil); err != nil {
-			manager.failRecovery(osFailure(api.RecoveryPhaseCheckpointWrite, "branch_ownership", err, api.RecoveryCauseIO), api.RecoveryDelayed)
-			return
-		}
-	}
-	if failure := manager.writeCheckpoint(fresh); failure != nil {
-		manager.failRecovery(failure, api.RecoveryDelayed)
-		return
-	}
-	manager.commitCheckpoint(fresh, api.RecoveryTracking, nil)
 }
 
 func discoverRecoveryConversations(ctx context.Context, profiles []agentruntime.Profile, observations map[string]recoveryAgentObservation) map[string]agentruntime.ConversationResult {
@@ -773,20 +743,8 @@ func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[st
 	startup := make(map[string]tmuxclient.WorkspaceStartup)
 	dispatched := make(map[string]checkpointAgent)
 	var counts api.RecoveryResume
-	keys := make([]string, 0, len(recipe.Agents))
-	for key := range recipe.Agents {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		// tmux admits unbounded digit strings; numeric ordering needs no integer conversion.
-		left, right := strings.TrimLeft(keys[i][1:], "0"), strings.TrimLeft(keys[j][1:], "0")
-		if len(left) != len(right) {
-			return len(left) < len(right)
-		}
-		if left != right {
-			return left < right
-		}
-		return keys[i] < keys[j]
+	keys := slices.SortedFunc(maps.Keys(recipe.Agents), func(a, b string) int {
+		return cmp.Or(tmuxclient.CompareIDNumber(a, b), strings.Compare(a, b))
 	})
 	used := make(map[string]bool)
 	for _, key := range keys {

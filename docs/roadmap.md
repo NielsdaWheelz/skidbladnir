@@ -44,7 +44,8 @@ workspaces.
   [systemd unit warning](issues/systemd-unit-changed-warning.md),
   [join skips the serve route](issues/join-skips-serve-route.md),
   [unwalked install](issues/fresh-install-walk.md).
-- Hub: [recurring disk exhaustion](issues/hub-disk-exhaustion.md),
+- Hub: [fleet views exceeding peer limits](issues/fleet-view-size.md),
+  [recurring disk exhaustion](issues/hub-disk-exhaustion.md),
   [notification recovery](issues/notification-readiness-loss.md).
 - Site: [stale demo media](issues/stale-demo-media.md),
   [Vercel previews blocked](issues/vercel-account-blocked.md).
@@ -53,11 +54,9 @@ workspaces.
 - Desktop: [SIGTERM hang](issues/tui-sigterm-hang.md),
   [canceled input race](issues/bubbletea-canceled-input-race.md).
 - Host: [directory listing FIFO hang](issues/directory-listing-fifo-hang.md),
-  [NFC validation](issues/xtext-nfc-validation.md),
+  [objective nfc validation](issues/xtext-nfc-validation.md),
   [invisible label characters](issues/group-label-invisible-characters.md),
-  [pane retarget](issues/terminal-pane-retarget.md),
   [agent creation 500](issues/agent-creation-internal-error.md),
-  [member settings validation](issues/member-settings-validation.md),
   [macOS process attribution](issues/macos-process-attribution.md),
   [repeated file-access prompts](issues/macos-permission-prompts.md).
 - Observation: [Claude panel rows](issues/claude-panel-status-unknown.md),
@@ -65,11 +64,7 @@ workspaces.
 
 ## Queued simplifications
 
-Each removes a second owner or a needless hop:
-[phone ready eligibility](issues/phone-ready-eligibility.md),
-[notification member auth](issues/notification-member-auth.md),
-[attention helpers](issues/attention-shared-helpers.md),
-[inventory snapshot](issues/inventory-snapshot-wrapper.md).
+find a lower-level owner for the [attention helpers](issues/attention-shared-helpers.md).
 
 ## Deferred by the owner
 

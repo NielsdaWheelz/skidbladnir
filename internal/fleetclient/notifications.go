@@ -23,10 +23,8 @@ func NotificationForeground(session Session) *attention.Foreground {
 func (client *Client) hubTarget() fleet.Target {
 	_ = client.Refresh() // an unreadable fleet.json keeps the admitted routes
 	client.mu.RLock()
-	hub := client.hub
-	client.mu.RUnlock()
-	target, _ := client.peerByMachine(hub)
-	return target.Target
+	defer client.mu.RUnlock()
+	return client.hub
 }
 
 // NotificationState reads the hub's verdicts. The hub ships in the same

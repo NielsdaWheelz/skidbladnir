@@ -462,40 +462,40 @@ verify_archive "$release_dir/skidbladnir-linux-amd64.tar.gz" "$tag" "$sha" \
   'linux-amd64' linux amd64
 verify_archive "$release_dir/skidbladnir-darwin-arm64.tar.gz" "$tag" "$sha" \
   'darwin-arm64' darwin arm64
-ANDROID_HOME="$android_sdk" "$repo_dir/scripts/check-android-signing" "$release_dir/skidbladnir-android.apk"
+apk="$release_dir/skidbladnir-android.apk"
+ANDROID_HOME="$android_sdk" "$repo_dir/scripts/check-android-signing" "$apk"
 
 apkanalyzer="$(find_apkanalyzer | tail -n 1)"
 [[ -x "$apkanalyzer" ]] || {
   printf 'Android apkanalyzer is unavailable under the configured SDK\n' >&2
   exit 1
 }
-[[ "$($apkanalyzer manifest version-name "$release_dir/skidbladnir-android.apk")" == "$release_version_name" ]] || {
-  printf 'APK versionName does not match the release tag\n' >&2
+summary="$("$apkanalyzer" apk summary "$apk")"
+printf -v expected_summary 'dev.niels.skidbladnir\t%s\t%s' "$release_version_code" "$release_version_name"
+[[ "$summary" == "$expected_summary" ]] || {
+  printf 'APK package, version code and version name must match %q\n' "$expected_summary" >&2
   exit 1
 }
-[[ "$($apkanalyzer manifest version-code "$release_dir/skidbladnir-android.apk")" == "$release_version_code" ]] || {
-  printf 'APK versionCode does not match the canonical release code\n' >&2
-  exit 1
-}
-[[ "$($apkanalyzer manifest application-id "$release_dir/skidbladnir-android.apk")" == 'dev.niels.skidbladnir' ]] || {
-  printf 'APK application id is not the production package\n' >&2
-  exit 1
-}
-[[ "$($apkanalyzer manifest min-sdk "$release_dir/skidbladnir-android.apk")" == 33 &&
-  "$($apkanalyzer manifest target-sdk "$release_dir/skidbladnir-android.apk")" == 36 ]] || {
+min_sdk="$("$apkanalyzer" manifest min-sdk "$apk")"
+target_sdk="$("$apkanalyzer" manifest target-sdk "$apk")"
+[[ "$min_sdk" == 33 && "$target_sdk" == 36 ]] || {
   printf 'APK SDK boundary must be minimum 33 and target 36\n' >&2
   exit 1
 }
-[[ "$($apkanalyzer manifest debuggable "$release_dir/skidbladnir-android.apk")" == false ]] || {
+debuggable="$("$apkanalyzer" manifest debuggable "$apk")"
+[[ "$debuggable" == false ]] || {
   printf 'APK is debuggable instead of a production release\n' >&2
   exit 1
 }
-if "$apkanalyzer" manifest permissions "$release_dir/skidbladnir-android.apk" |
-  grep -Fqx 'android.permission.CAMERA'; then
+permissions="$("$apkanalyzer" manifest permissions "$apk")" || {
+  printf 'APK manifest permissions could not be read\n' >&2
+  exit 1
+}
+if grep -Fqx 'android.permission.CAMERA' <<<"$permissions"; then
   printf 'APK unexpectedly requests camera permission\n' >&2
   exit 1
 fi
-"$apkanalyzer" files list "$release_dir/skidbladnir-android.apk" |
+"$apkanalyzer" files list "$apk" |
   grep -Fx /assets/licenses/third-party-notices.txt >/dev/null || {
   printf 'APK lacks its third-party notices\n' >&2
   exit 1

@@ -37,21 +37,23 @@ func (gateway *Gateway) submitJob(writer http.ResponseWriter, request *http.Requ
 	writeJSON(writer, http.StatusOK, receipt, &errorJobOutputTooLarge)
 }
 
+// Delegated jobs and passage answers use the same sealed result page format.
+func resultPageOffset(query string) (int, bool) {
+	if query == "" {
+		return 0, true
+	}
+	text, found := strings.CutPrefix(query, "offset=")
+	offset, err := strconv.Atoi(text)
+	return offset, found && err == nil && strconv.Itoa(offset) == text &&
+		offset >= 0 && offset <= api.JobAnswerLimit && offset%api.JobPageSize == 0
+}
+
 func (gateway *Gateway) resultJob(writer http.ResponseWriter, request *http.Request) {
 	id := request.PathValue("id")
-	if _, ok := api.JobIDBytes(id); !ok || request.ContentLength != 0 {
+	offset, valid := resultPageOffset(request.URL.RawQuery)
+	if _, ok := api.JobIDBytes(id); !ok || request.ContentLength != 0 || !valid {
 		writeJobError(writer, jobs.ErrInvalid)
 		return
-	}
-	var offset int
-	if query := request.URL.RawQuery; query != "" {
-		text, found := strings.CutPrefix(query, "offset=")
-		n, err := strconv.Atoi(text)
-		if !found || err != nil || strconv.Itoa(n) != text || n < 0 || n > api.JobAnswerLimit || n%api.JobPageSize != 0 {
-			writeJobError(writer, jobs.ErrInvalid)
-			return
-		}
-		offset = n
 	}
 	ctx, cancel := context.WithTimeout(request.Context(), 25*time.Second)
 	defer cancel()

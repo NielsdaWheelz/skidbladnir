@@ -12,19 +12,17 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case reviewReply:
 		cmd = msg(m)
+		if m.refreshPassages && !m.loading {
+			cmd = tea.Batch(cmd, m.readCollection(false))
+		}
 	case asideUpdate:
 		cmd = m.acceptAside(msg)
 	case tea.WindowSizeMsg:
-		oldW, _, _ := m.geometry()
-		rows := m.book.rows(max(1, oldW-5))
-		anchor := bookPos{}
-		if len(rows) > 0 {
-			r := rows[min(m.book.top, len(rows)-1)]
-			anchor = bookPos{r.block, r.start}
-		}
 		m.width, m.height = msg.Width, msg.Height
 		w, _, _ := m.geometry()
-		m.book.top = m.book.rowOf(m.book.rows(max(1, w-5)), anchor)
+		if rows := m.book.window(max(1, w-5), m.book.top, 0); len(rows) != 0 {
+			m.book.top = rows[0].pos()
+		}
 		m.drag = false
 		m.pressed = ""
 	case tea.BlurMsg:
@@ -247,19 +245,19 @@ func (m *reader) moveRead(name string, extend bool) {
 	p := b.caret
 	s := b.page.Blocks[p.block].VisibleText
 	w, h, _ := m.geometry()
-	rows := b.rows(max(1, w-5))
-	i := b.rowOf(rows, p)
+	rows := b.window(max(1, w-5), p, h)
+	i := rows.rowOf(p)
 	switch name {
 	case "left", "h":
 		if p.offset > 0 {
-			p.offset = prevByte(s, p.offset)
+			p.offset = b.blockCells(p.block).previous(p.offset)
 		} else if p.block > 0 {
 			p.block--
 			p.offset = len(b.page.Blocks[p.block].VisibleText)
 		}
 	case "right", "l":
 		if p.offset < len(s) {
-			p.offset = nextByte(s, p.offset)
+			p.offset = b.blockCells(p.block).next(p.offset)
 		} else if p.block+1 < len(b.page.Blocks) {
 			p.block++
 			p.offset = 0
@@ -278,11 +276,9 @@ func (m *reader) moveRead(name string, extend bool) {
 		}
 		r := rows[i]
 		x := 0
-		for n := r.start; n < p.offset; {
-			j := nextByte(s, n)
-			_, width := displayCluster(s[n:j], x)
-			x += width
-			n = j
+		cells := b.blockCells(p.block)
+		for n := r.start; n < p.offset; n = cells.next(n) {
+			x += cellWidth(cells[n], x)
 		}
 		p = b.atX(rows[max(0, min(len(rows)-1, i+step))], x)
 	default:
@@ -321,11 +317,17 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		w, h, margin := m.geometry()
 		if margin > 0 && m.panel == "question" && (m.width >= 100 && e.X > w || m.width < 100 && e.Y >= 2+h) {
-			m.aside.scroll = max(0, m.aside.scroll+direction*3)
+			answer := &m.aside.answer
+			if rows := answer.window(margin, answer.top, 3); len(rows) > 0 {
+				answer.top = rows[max(0, min(len(rows)-1, rows.rowOf(answer.top)+direction*3))].pos()
+			}
 			return nil
 		}
-		rows := m.book.rows(max(1, w-5))
-		m.book.top = max(0, min(max(0, len(rows)-h), m.book.top+direction*3))
+		rows := m.book.window(max(1, w-5), m.book.top, h+3)
+		if len(rows) != 0 {
+			i := max(0, min(max(0, len(rows)-h), rows.rowOf(m.book.top)+direction*3))
+			m.book.top = rows[i].pos()
+		}
 		return nil
 	}
 	for _, h := range m.hits {

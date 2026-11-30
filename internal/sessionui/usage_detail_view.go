@@ -255,15 +255,15 @@ func (m *model) codexQuotaText(lines []string, choice *quotaChoice) []string {
 	if peer.Error != nil || !scoped {
 		return lines
 	}
-	session, _ := codexTerminalSample(peer, choice.key, choice.provider)
-	if session == nil {
+	usage := codexTerminalSample(peer, choice.key, choice.provider)
+	if usage == nil || usage.FiveHour == nil && usage.SevenDay == nil {
 		return lines
 	}
 	lines = append(lines, "estimated from terminal · "+quotaAge(m.now.Sub(peer.ReceivedAt)))
-	if window := session.TerminalUsage.FiveHour; window != nil {
+	if window := usage.FiveHour; window != nil {
 		lines = append(lines, fmt.Sprintf("5h · ~%d%% left · refill time unavailable", percentLeft(window.UsedPercent)))
 	}
-	if window := session.TerminalUsage.SevenDay; window != nil {
+	if window := usage.SevenDay; window != nil {
 		lines = append(lines, fmt.Sprintf("7d · ~%d%% left · refill time unavailable", percentLeft(window.UsedPercent)))
 	}
 	return lines

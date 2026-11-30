@@ -1,19 +1,22 @@
 # attention shared helpers
 
-problem: `internal/attention` is the hub's notification contract, but it also
-hosts the display sanitizer and the client state directory. `SingleLine`
-(`internal/attention/attention.go:75`) cleans every single-line display: the
-tui's rows, forms and tabs (`internal/sessionui/{view,layout,create,keys,usage}.go`)
-and the hub's notice titles (`internal/notifier/transitions.go:163`).
-`StateDirectory` (`attention.go:84`) duplicates `install.Paths().State`
-(`internal/install/paths.go:23`) for `cmd/skidbladnir/fleet_cli.go:26`,
-`internal/agentcli/run.go:425` and
-`internal/macnotifications/{client.go:18,app_darwin.go:250}`.
+`internal/attention` owns the hub's notification contract. its `SingleLine`
+sanitizer and `StateDirectory` lookup also serve unrelated client code.
 
-impact: the package boundary misstates ownership: the tui and the fleet cli import
-the notification contract for a sanitizer and a path.
+`attention.StateDirectory` accepts an absolute `XDG_STATE_HOME` even with
+`HOME` unset or relative `XDG_CONFIG_HOME` or `XDG_DATA_HOME`. otherwise it
+uses `$HOME/.local/state` when `XDG_STATE_HOME` is unset or empty. an
+unavailable home or relative state root returns `attention.ErrUnavailable`.
+`install.Paths` always requires a home and validates config, data and state
+in order, returning the home error or a variable-specific diagnostic. using
+it in clients would reject working setups and change their errors.
 
-resolved when: `internal/attention` holds only the notification wire contract and
-its copy, `SingleLine` lives with the text it serves, and every client state
-directory comes from `install.Paths`. `ErrUnavailable` stays: it is the
-notification error.
+`SingleLine` replaces unicode control, format, line and paragraph separator
+characters with spaces in six packages. moving it to `fleetview` or
+`sessionui` would give `fleetclient` an import cycle. keep the shared
+implementation until a lower-level owner simplifies those dependencies.
+
+resolve when each helper has a cohesive owner and the notification wire
+package can drop both. preserve the state-only lookup and its caller-visible
+errors, the installer's independent directory checks and the shared display
+semantics.

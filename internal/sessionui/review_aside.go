@@ -95,14 +95,14 @@ func (m *reader) restoreQuestion() {
 }
 
 type asideEditor struct {
-	interaction                         api.Interaction
-	revision                            int
-	id, action, markID, through, answer string
-	setup                               api.ReviewAsideSetup
-	turn                                api.ReviewAsideTurn
-	controls                            api.ReviewControls
-	scroll                              int
-	observing                           bool
+	interaction                 api.Interaction
+	revision                    int
+	id, action, markID, through string
+	setup                       api.ReviewAsideSetup
+	turn                        api.ReviewAsideTurn
+	controls                    api.ReviewControls
+	answer                      reading
+	observing                   bool
 }
 
 func (a asideEditor) has(mark string) bool { return a.markID == mark && a.id != "" }
@@ -309,7 +309,7 @@ func (m *reader) asideActions() []readerAction {
 			})
 		}})
 	}
-	if a.answer != "" {
+	if len(a.answer.page.Blocks) != 0 {
 		actions = append(actions, readerAction{"read answer", func() tea.Cmd { return m.answerPage(false) }}, readerAction{"quote answer", func() tea.Cmd { return m.answerPage(true) }})
 	}
 	return actions
@@ -368,7 +368,7 @@ func (m *reader) ask(mode string) tea.Cmd {
 	if !m.save(d) {
 		return nil
 	}
-	a.action, a.turn, a.answer, a.observing = p.Action, api.ReviewAsideTurn{}, "", false
+	a.action, a.turn, a.answer, a.observing = p.Action, api.ReviewAsideTurn{}, reading{}, false
 	return m.submitQuestion(p, false)
 }
 
@@ -474,7 +474,7 @@ func (m *reader) submitQuestion(p *localAside, resume bool) tea.Cmd {
 			if m.aside.id != p.ID || m.aside.action != p.Action || m.local.pendingQuestion(p.ID, p.Action) == nil {
 				return nil
 			}
-			m.aside.action, m.aside.turn, m.aside.answer, m.aside.observing = p.Action, turn, "", false
+			m.aside.action, m.aside.turn, m.aside.answer, m.aside.observing = p.Action, turn, reading{}, false
 			if err != nil {
 				m.notice = reviewError(err)
 				return nil
@@ -491,7 +491,7 @@ type asideUpdate struct {
 	id, action  string
 	turn        api.ReviewAsideTurn
 	controls    api.ReviewControls
-	answer      string
+	answer      reading
 	err         error
 }
 
@@ -545,7 +545,12 @@ func (m *reader) observeAside(delay time.Duration) tea.Cmd {
 				msg.err = errors.New("aside answer digest changed")
 				return msg
 			}
-			msg.answer = string(data)
+			if len(data) == 0 {
+				return msg
+			}
+			source := api.ReviewSource{Kind: "aside", AsideID: id, ExchangeID: action}
+			block := api.ReviewBlock{ID: action, VisibleText: string(data), Source: source}
+			msg.answer = capturedPage(api.ReviewPage{ID: id, Session: childRef(msg.turn).SessionRef(), TabLabel: "aside", Blocks: []api.ReviewBlock{block}})
 		}
 		return msg
 	}
@@ -563,7 +568,10 @@ func (m *reader) acceptAside(msg asideUpdate) tea.Cmd {
 		return nil
 	}
 	t := msg.turn
-	a.turn, a.controls, a.answer, a.interaction = t, msg.controls, msg.answer, msg.interaction
+	if len(msg.answer.page.Blocks) == 0 || len(a.answer.page.Blocks) == 0 || a.turn.Result.SHA256 != t.Result.SHA256 {
+		a.answer = msg.answer
+	}
+	a.turn, a.controls, a.interaction = t, msg.controls, msg.interaction
 	a.setup = t.Launch.Setup
 	ref := api.ReviewAsideTurnRef{AsideID: t.AsideID, ActionID: t.ActionID}
 	if !slices.Contains(m.turns, ref) {
@@ -622,14 +630,15 @@ func (m *reader) answerPage(quote bool) tea.Cmd {
 	if child.IsZero() {
 		return nil
 	}
-	s := api.ReviewSource{Kind: "aside", AsideID: a.id, ExchangeID: a.action}
-	page := api.ReviewPage{ID: a.id, Session: child.SessionRef(), TabLabel: "aside", Blocks: []api.ReviewBlock{{ID: a.action, VisibleText: a.answer, Source: s}}}
-	m.returns = append(m.returns, m.book)
-	m.book = reading{page: page}
+	m.pushReading()
+	m.book = a.answer
+	m.aside.answer.wrapped = nil
+	m.book.page.Session = child.SessionRef()
+	m.book.top = bookPos{}
 	m.panel, m.focus = "page", "page"
 	m.mark = nil
-	if quote && len(a.answer) <= api.ReviewTextLimit {
-		m.book.caret = bookPos{0, len(a.answer)}
+	if size := len(m.book.page.Blocks[0].VisibleText); quote && size <= api.ReviewTextLimit {
+		m.book.caret = bookPos{0, size}
 		return m.beginPassage("quote")
 	}
 	return nil

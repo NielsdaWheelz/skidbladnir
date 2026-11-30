@@ -3,11 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
-	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -97,30 +95,11 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "inspect":
 		// TerminalInspect resolves the target itself, so a failure's duration includes resolution.
 		startedAt := time.Now()
-		var status api.TerminalStatus
-		var diagnostics api.Diagnostics
-		status, diagnostics, err = gateway.agents.TerminalInspect(ctx, target)
-		if err != nil {
-			break
-		}
-		if status.Source == api.SourceUnavailable {
+		var inspected api.Inspect
+		inspected, err = gateway.agents.TerminalInspect(ctx, target, gateway.machine.String(),
+			input.Review != nil && *input.Review, input.Explain != nil && *input.Explain)
+		if status := inspected.TerminalStatus; status.Source == api.SourceUnavailable {
 			gateway.logObservationFailure(id, status.Reason, time.Since(startedAt))
-		}
-		inspected := api.Inspect{TerminalStatus: status}
-		if input.Review != nil && *input.Review {
-			var controls api.ReviewControls
-			controls, err = gateway.reviewControls(ctx, target)
-			if err != nil {
-				break
-			}
-			inspected.Review = &controls
-		}
-		if input.Explain != nil && *input.Explain {
-			// A nil slice is zero rules, but encoding/json writes it as null.
-			if diagnostics.Rules == nil {
-				diagnostics.Rules = []string{}
-			}
-			inspected.Diagnostics = &diagnostics
 		}
 		result = inspected
 	case "read":
@@ -133,19 +112,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if err != nil {
 			break
 		}
-		// Keep the newest text that fits one response: halve from the start on a rune boundary.
-		for {
-			encoded, _ := json.Marshal(read) // strings and a bool always encode
-			if len(encoded)+1 <= int(MaximumBodyBytes) {
-				break
-			}
-			read.Text = read.Text[len(read.Text)/2:]
-			for len(read.Text) > 0 && !utf8.RuneStart(read.Text[0]) {
-				read.Text = read.Text[1:]
-			}
-			read.Truncated = true
-		}
-		result = read
+		result = read.FitJSON(int(MaximumBodyBytes), func(r api.ReadResult) any { return r })
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
 	case "send":

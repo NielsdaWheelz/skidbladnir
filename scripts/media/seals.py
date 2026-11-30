@@ -1,8 +1,8 @@
 # Port of Ornament.kt's sealSpec and DwarfPortrait to SVG, in dp units on a 36x36 viewBox. Writes one seal per
 # catalogue key to $MEDIA_WORK/assets/seals.
 # usage: uv run --no-project --with fonttools python scripts/media/seals.py KEY...
+import csv
 import hashlib
-import json
 import os
 import sys
 
@@ -149,8 +149,9 @@ def main():
     repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     outdir = os.path.join(os.environ.get("MEDIA_WORK") or os.path.expanduser("~/.cache/skid-media"), "assets", "seals")
     os.makedirs(outdir, exist_ok=True)
-    catalogue = os.path.join(repo, "internal", "catalog", "characters.json")
-    names = {c["key"]: c["displayName"] for c in json.load(open(catalogue, encoding="utf-8"))}
+    catalogue = os.path.join(repo, "internal", "catalog", "characters.csv")
+    with open(catalogue, encoding="utf-8", newline="") as table:
+        names = {row["key"]: row["displayName"] for row in csv.DictReader(table)}
     font = TTFont(os.path.join(repo, "android", "app", "src", "main", "res", "font", "big_shoulders.ttf"))
     for key in sys.argv[1:]:
         spec, svg = seal_svg(key, names[key], font)
