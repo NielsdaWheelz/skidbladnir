@@ -14,7 +14,9 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -683,25 +685,63 @@ func (s *Store) AsidePage(handle, id, action string, offset int) (p api.ReviewAs
 	return
 }
 
-// A committed acknowledgement permits another DELETE after a lost response;
-// it never turns absence of an unacknowledged answer into success.
-func (s *Store) AsideAcknowledged(action string) (key string, err error) {
-	err = s.read(func(d *document) error { key = d.Retired["aside-result/"+action]; return nil })
-	return
+// A result belongs to the accepting action even when two actions share a root.
+func (s *Store) workerResultPath(action string) string {
+	return filepath.Join(managedworker.ResultDirectory(filepath.Dir(s.path)), "review-"+action+".result")
 }
-func (s *Store) AckAsideResult(action string, m api.ReviewAsideResult) error {
-	return s.update(func(d *document) error {
+
+func (s *Store) InputResult(receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
+	// Sample the file first. A concurrent acknowledgement takes precedence over
+	// both a stale page and apparent worker loss after the unlink.
+	page, err := jobs.ReadReviewResult(s.workerResultPath(receipt.ActionID), receipt, offset)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resultRetirements == nil {
+		d, err := s.load()
+		if err != nil {
+			return api.JobResult{}, err
+		}
+		s.resultRetirements = d.Retired
+	}
+	if s.resultRetirements["aside-result/"+receipt.ActionID] != "" {
+		return api.JobResult{}, jobs.ErrAcknowledged
+	}
+	return page, err
+}
+
+// Recommit even a matching acknowledgement before unlink. An earlier rename
+// may have succeeded while syncing the review document directory failed.
+func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResult) error {
+	action := receipt.ActionID
+	path := s.workerResultPath(action)
+	page, resultErr := jobs.ReadReviewResult(path, receipt, 0)
+	err := s.update(func(d *document) error {
 		claim, ok := d.Inputs[action]
-		if !ok || !claim.WantResult || m.ActualRoot == "" || claim.Receipt.ActualRoot != m.ActualRoot {
+		if !ok || !claim.WantResult || claim.Receipt.ActualRoot == "" {
 			return ErrStale
 		}
-		key := digest(m)
-		if prev, ok := d.Retired["aside-result/"+action]; ok && key != prev {
+		key := "aside-result/" + action
+		fingerprint := digest(m)
+		if prior := d.Retired[key]; prior != "" {
+			if prior != fingerprint {
+				return ErrStale
+			}
+			return nil
+		}
+		if resultErr != nil {
+			return resultErr
+		}
+		if m.ActualRoot != claim.Receipt.ActualRoot || m.State != page.State || m.Reason != page.Reason || m.SHA256 != page.SHA256 || m.Length != page.Length {
 			return ErrStale
 		}
-		d.Retired["aside-result/"+action] = key
+		s.resultRetirements = nil // the rename may become visible even if the directory sync fails
+		d.Retired[key] = fingerprint
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return privatefile.Remove(path)
 }
 
 // SettleAsideStartup races the ready observation against a definite failure.

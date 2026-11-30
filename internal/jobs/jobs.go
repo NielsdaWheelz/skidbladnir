@@ -446,10 +446,9 @@ func (result outcome) page(receipt api.JobReceipt, offset int) (api.JobResult, e
 	}, nil
 }
 
-// ReviewResult reads the same sealed format as a delegated job. Each review
+// ReadReviewResult reads the same sealed format as a delegated job. Each review
 // action owns its own file, including steers that share one provider root.
-func (store *Store) ReviewResult(receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
-	path := filepath.Join(store.dir, "review-"+receipt.ActionID+".result")
+func ReadReviewResult(path string, receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
 	result, ok, err := readOutcome(path)
 	if err != nil {
 		return api.JobResult{}, err
@@ -474,7 +473,4 @@ func (store *Store) ReviewResult(receipt api.ReviewReceipt, offset int) (api.Job
 	}
 	defer result.close()
 	return result.page(api.JobReceipt{JobID: receipt.ActionID}, offset)
-}
-func (store *Store) RemoveReviewResult(action string) error {
-	return privatefile.Remove(filepath.Join(store.dir, "review-"+action+".result"))
 }
