@@ -160,6 +160,7 @@ type reader struct {
 	states                  map[api.ReviewMarkRef]string
 	deliveries              []api.ReviewDeliverySummary
 	receiptRevision         uint64
+	refreshPassages         bool
 	turns                   []api.ReviewAsideTurnRef
 	width, height           int
 	panel, focus            string
@@ -317,7 +318,13 @@ func (m *reader) task(work func() (reviewReply, error)) tea.Cmd {
 		})
 	}
 }
-func (m *reader) loadCollection() tea.Cmd {
+func (m *reader) loadCollection() tea.Cmd { return m.readCollection(true) }
+
+func (m *reader) readCollection(observePending bool) tea.Cmd {
+	if m.loading {
+		return nil
+	}
+	m.refreshPassages = false
 	machine, base := m.home.Ref.Machine, m.base()
 	receiptRevision := m.receiptRevision
 	return m.task(func() (reviewReply, error) {
@@ -331,7 +338,13 @@ func (m *reader) loadCollection() tea.Cmd {
 				if path == base && missingReview(err) {
 					break
 				}
-				return nil, err
+				return func(m *reader) tea.Cmd {
+					m.notice = "could not refresh passages: " + reviewError(err)
+					if m.local.Disposition != "" {
+						m.notice += " · last delivery: " + m.local.Disposition
+					}
+					return nil
+				}, nil
 			}
 			for _, entry := range detail.Marks {
 				marks = append(marks, entry.Mark)
@@ -347,12 +360,34 @@ func (m *reader) loadCollection() tea.Cmd {
 		return func(m *reader) tea.Cmd {
 			// A recovery may have settled a delivery and its marks during this read.
 			if receiptRevision != m.receiptRevision {
-				return m.loadCollection()
+				return m.readCollection(observePending)
+			}
+			// The chooser's visible row and its caller's saved fold row are distinct.
+			var foldIndex *int
+			if m.panel == "fold" {
+				foldIndex = &m.index
+			} else if m.panel == "choose" && m.chooser != nil && m.chooser.panel == "fold" {
+				foldIndex = &m.chooser.index
+			}
+			if foldIndex != nil {
+				old := *foldIndex
+				*foldIndex = max(0, min(old, len(marks)-1))
+				if old >= 0 && old < len(m.marks) {
+					id := m.marks[old].ID
+					if i := slices.IndexFunc(marks, func(mark api.ReviewMark) bool { return mark.ID == id }); i >= 0 {
+						*foldIndex = i
+					}
+				}
 			}
 			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
-			m.reconcile = nil
-			for _, p := range m.local.Pending {
-				m.reconcile = append(m.reconcile, p.ID)
+			if m.panel == "choose" && m.chooser != nil && m.chooser.deliveryMenu {
+				m.deliveryChoices()
+			}
+			if observePending {
+				m.reconcile = nil
+				for _, p := range m.local.Pending {
+					m.reconcile = append(m.reconcile, p.ID)
+				}
 			}
 			return nil
 		}, nil

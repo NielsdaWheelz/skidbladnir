@@ -12,6 +12,9 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case reviewReply:
 		cmd = msg(m)
+		if m.refreshPassages && !m.loading {
+			cmd = tea.Batch(cmd, m.readCollection(false))
+		}
 	case asideUpdate:
 		cmd = m.acceptAside(msg)
 	case tea.WindowSizeMsg:

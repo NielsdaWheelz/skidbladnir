@@ -235,7 +235,14 @@ func (m *reader) deliver(id, action string, caller *reviewChooser) tea.Cmd {
 			} else if !m.settled(p, r) {
 				return nil
 			}
-			m.rememberReceipt(r)
+			// A receipt settles the private draft. Only a home collection read can
+			// publish the corresponding states of all shared mark revisions.
+			if !slices.ContainsFunc(m.deliveries, func(d api.ReviewDeliverySummary) bool {
+				return d.ID == r.ActionID && d.Receipt != nil && *d.Receipt == r
+			}) {
+				m.receiptRevision++
+				m.refreshPassages = true
+			}
 			m.finishRecovery(caller, action != "observe")
 			return nil
 		}
@@ -286,6 +293,9 @@ func (m *reader) deliver(id, action string, caller *reviewChooser) tea.Cmd {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if v.Receipt != nil && *v.Receipt == receipt {
+			return finish(receipt), nil
 		}
 		var recorded api.ReviewReceipt
 		err = m.client.Review(m.ctx, home, "PUT", base+"/receipts/"+id, receipt, &recorded)
@@ -368,18 +378,6 @@ func (m *reader) settled(p pendingSend, r api.ReviewReceipt) bool {
 		return false
 	}
 	m.notice = d.Disposition
-	if r.State == "refused" || r.State == "inserted" {
-		for _, mr := range p.Request.Marks {
-			delete(m.states, mr)
-		}
-	} else {
-		for _, mr := range p.Request.Marks {
-			if m.states == nil {
-				m.states = map[api.ReviewMarkRef]string{}
-			}
-			m.states[mr] = r.State
-		}
-	}
 	return true
 }
 func (m *reader) archiveSend(p pendingSend) bool {
@@ -402,17 +400,6 @@ func (m *reader) archiveSend(p pendingSend) bool {
 	}
 	m.notice = d.Disposition
 	return true
-}
-
-func (m *reader) rememberReceipt(r api.ReviewReceipt) {
-	m.receiptRevision++
-	item := api.ReviewDeliverySummary{ID: r.ActionID, Receipt: &r}
-	i := slices.IndexFunc(m.deliveries, func(d api.ReviewDeliverySummary) bool { return d.ID == item.ID })
-	if i < 0 {
-		m.deliveries = append(m.deliveries, item)
-	} else {
-		m.deliveries[i] = item
-	}
 }
 
 func (m *reader) priorDeliveries() tea.Cmd {
