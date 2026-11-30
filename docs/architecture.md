@@ -607,6 +607,10 @@ has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profi
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
+inventory rows, creation receipts and remote terminal contexts take an observed
+agent’s profile key and label from the same settings snapshot. a later observation
+can show a renamed profile or omit a profile that no longer matches the process.
+
 ### Creation
 
 `POST /v1/sessions` takes `{kind:"agent", profile, cwd, optionalTmuxName?,
