@@ -44,7 +44,8 @@ workspaces.
   [systemd unit warning](issues/systemd-unit-changed-warning.md),
   [join skips the serve route](issues/join-skips-serve-route.md),
   [unwalked install](issues/fresh-install-walk.md).
-- Hub: [recurring disk exhaustion](issues/hub-disk-exhaustion.md),
+- Hub: [fleet views exceeding peer limits](issues/fleet-view-size.md),
+  [recurring disk exhaustion](issues/hub-disk-exhaustion.md),
   [notification recovery](issues/notification-readiness-loss.md).
 - Site: [stale demo media](issues/stale-demo-media.md),
   [Vercel previews blocked](issues/vercel-account-blocked.md).
