@@ -106,7 +106,7 @@ func New(config Config) *Observer {
 // recoverStore rereads durable state because a failed save may have renamed it.
 // The caller holds the mutex; only this path clears a storage failure.
 func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
-	file := observerFile{FleetID: observer.fleetID}
+	var file observerFile
 	data, err := privatefile.ReadAll(observer.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		observer.fail("read", err)
@@ -117,8 +117,8 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 			observer.fail("decode", err)
 			return
 		}
-		if file.Format != observerFormat {
-			observer.fail("decode", errors.New("unsupported observer format"))
+		if file.Format != observerFormat || file.FleetID == "" {
+			observer.fail("decode", errors.New("invalid observer format or fleet identity"))
 			return
 		}
 		if slices.ContainsFunc(file.Records, func(stored record) bool { return !stored.valid() }) {
