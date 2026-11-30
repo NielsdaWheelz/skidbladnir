@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun SessionCard(
     visibleSession: VisibleSession,
-    machine: MachineState,
     needsInputView: Boolean,
     childCount: Int,
     parentNotice: String?,
@@ -41,9 +40,10 @@ internal fun SessionCard(
     actions: @Composable (() -> Unit) -> Unit,
     onOpen: () -> Unit,
 ) {
+    val machine = visibleSession.owner
     val session = visibleSession.target.session
     val context = visibleSession.context
-    val terminalMachine = visibleSession.machine.label.text
+    val terminalMachine = machine.machine.label.text
     val status = visibleSession.status
     val availability = sessionAvailabilityContent(machine)
     val profile = when (context) {

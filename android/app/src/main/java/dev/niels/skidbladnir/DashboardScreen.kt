@@ -107,9 +107,6 @@ internal fun DashboardScreen(
     }
     BackHandler(enabled = branch != null && state.close == null && state.forge == null && state.groupEditor == null &&
         machineSelection == null && inspecting == null, onBack = backFromChildren)
-    val needsInput = if (view == DashboardViewKey.NeedsInput) items
-        else tree.items(DashboardViewKey.NeedsInput)
-    val needsInputSign = needsInput.firstOrNull()?.let { (it as DashboardItem.Session).visible.status.sign }
     Box(modifier = Modifier.fillMaxSize().background(Ink).systemBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
             DashboardTopBar(
@@ -119,7 +116,7 @@ internal fun DashboardScreen(
                 onNotificationSettings = openNotificationSettings,
             )
 
-            DashboardViewStrip(dashboardViews(machines, view), view, needsInputSign, { selected ->
+            DashboardViewStrip(dashboardViews(machines, view), view, tree.needsInputSign, { selected ->
                 if (selected.key != view.key) controller.claimNavigation()
                 entry.selectView(selected)
             })
@@ -184,7 +181,7 @@ internal fun DashboardScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (row == null) Text("session unavailable") else {
-                        Text(row.machine.label.text)
+                        Text(row.owner.machine.label.text)
                         Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
                         tree.parentDescription(row.target)?.let { Text(it) }
                         val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured.lifetime }
@@ -196,7 +193,7 @@ internal fun DashboardScreen(
             confirmButton = { TextButton(onClick = { inspecting = null }) { Text("dismiss") } },
             dismissButton = {
                 if (row?.target?.session?.parent != null) TextButton(
-                    enabled = machines.any { it.machine.handle == captured.machineHandle && it.canMutate },
+                    enabled = row.owner.canMutate,
                     onClick = { inspecting = null; controller.clearParent(row.target) },
                 ) { Text("make top-level") }
             },
@@ -345,10 +342,9 @@ private fun DwarfCollection(
                             is DashboardItem.Session -> {
                                 val visible = item.visible
                                 val target = visible.target
-                                val machine = machines.single { it.machine.handle == target.machineHandle }
+                                val machine = visible.owner
                                 SessionCard(
                                     visible,
-                                    machine,
                                     needsInputView = needsInputView,
                                     childCount = item.childCount,
                                     parentNotice = item.parentNotice,

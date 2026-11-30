@@ -205,7 +205,7 @@ internal fun workspaceRecoveryNotice(machine: MachineState): MachineNotice? {
 }
 
 internal data class VisibleSession(
-    val machine: PairedMachine,
+    val owner: MachineState,
     val target: SessionTarget,
     val context: ExecutionContext,
     val status: SessionStatusContent,
