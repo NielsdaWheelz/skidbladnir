@@ -113,10 +113,10 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
                 work.open(opening.retained)
                 work.view = ReviewView.Reading
             } else if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
-                work.readPage("phoneScreen")
+                work.readPage(PageSource.PhoneScreen)
                 val capture = requireNotNull(work.capture)
                 while (work.continuation != null && work.pages.last().blocks.last().let { it.startByte + it.visibleText.encodeToByteArray().size < capture.endByte }) {
-                    work.readPage("phoneScreen", cursor = work.continuation, append = true)
+                    work.nextPage(requireNotNull(work.continuation))
                 }
                 val pages = work.pages
                 val ranges = pages.flatMap { page ->
@@ -132,7 +132,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
                 }
                 work.choose(opening.action, ranges)
                 opening.captureConsumed = true
-            } else if (opening.source != null && work.book.editingMark == null) work.report { work.readPage("terminal") }
+            } else if (opening.source != null && work.book.editingMark == null) work.report { work.readPage(PageSource.Terminal) }
         } finally { work.busy = false }
     }
     val activeAside = work.book.aside
@@ -244,21 +244,23 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
 @OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ReviewReader(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, scroll: ScrollState, act: ReviewAction) {
     PickSession("Source", w.source, machines, live, !w.busy) { next ->
-        act { w.source = next; w.pages = emptyList(); w.files = emptyList(); w.snapshot = null; w.readPage("terminal") }
+        act { w.selectSource(next) }
     }
     var append by remember { mutableStateOf(false) }
     ReviewBar {
-        for ((label, kind) in listOf("Terminal" to "terminal", "Conversation" to "conversation", "Diff" to "diff")) {
-            if (kind == "conversation" && w.pages.isNotEmpty() && w.pages.none { "conversation" in it.capabilities }) continue
-            TextButton(enabled = !w.busy && w.source != null, onClick = {
-                act { if (kind == "diff") w.checkout() else w.readPage(kind, append = append) }
-            }) { Text(label) }
+        val enabled = !w.busy && w.source != null
+        TextButton(enabled = enabled, onClick = { act { w.readPage(PageSource.Terminal, append = append) } }) { Text("Terminal") }
+        if (w.pages.isEmpty() || w.pages.any { "conversation" in it.capabilities }) {
+            TextButton(enabled = enabled, onClick = { act { w.readPage(PageSource.Conversation, append = append) } }) { Text("Conversation") }
         }
+        TextButton(enabled = enabled, onClick = { act { w.checkout() } }) { Text("Diff") }
         if (w.pages.isNotEmpty()) FilterChip(selected = append, onClick = { append = !append }, label = { Text("Append source") })
     }
-    w.files.forEach { file -> TextButton(onClick = { act { w.readPage("diff", file, append = append); w.files = emptyList() } }) {
-        Text("${file.word("code")}  ${file.word("path")}")
-    } }
+    for (diff in w.files) key(diff) {
+        TextButton(onClick = { act { w.readPage(diff, append = append) } }) {
+            Text("${diff.file.code}  ${diff.file.path}")
+        }
+    }
     val selected = w.snapshot
     if (selected != null) {
         CaptureWindow(w, false)
@@ -331,7 +333,9 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
             TextButton(enabled = !w.busy && !w.readingRange.collapsed, onClick = { act { w.choose(action) } }) { Text(action.name) }
         }
         w.continuation?.takeIf { it.isNotEmpty() }?.let { next ->
-            TextButton(onClick = { act { w.readPage(w.sourceKind, w.fileRow, next, true) } }) { Text("Next page") }
+            key(next) {
+                TextButton(onClick = { act { if (next == w.continuation) w.nextPage(next) } }) { Text("Next page") }
+            }
         }
     }
     val ids = w.pages.map { it.id }.toSet()

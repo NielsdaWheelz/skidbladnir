@@ -29,6 +29,15 @@ internal fun SessionTarget.reviewPane() = buildJsonObject {
     put("paneId", session.activePaneId)
 }
 
+@Serializable internal data class ReviewFile(val code: String, val path: String, val from: String? = null)
+
+internal sealed class PageSource(val kind: String) {
+    data object Terminal : PageSource("terminal")
+    data object Conversation : PageSource("conversation")
+    data object PhoneScreen : PageSource("phoneScreen")
+    data class Diff(val worktree: String, val file: ReviewFile) : PageSource("diff")
+}
+
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String, val startByte: Int = 0)
 @Serializable internal data class ReviewPage(val id: String, val session: SessionLifetime, val tabLabel: String,
     val workspaceLabel: String? = null, val clippedBefore: Boolean, val clippedAfter: Boolean,
