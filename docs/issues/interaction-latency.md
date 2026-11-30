@@ -51,6 +51,14 @@ exit status and the set of gateway requests. json, pipelines and redirected
 streams keep their original bytes. peer response and scheduling still determine
 completion time. native phone, attachment and provider journeys remain open.
 
+the scoped list used to search the roster again for each machine at startup.
+on the macbook, seven alternating warm starts against a private gateway measured
+time to the first request. indexing each published roster brought the median
+from 269 to 32 ms at 14,000 computers. that computer view encoded to 4,102,228
+bytes inside the 4 mib join limit. at four computers both revisions reached the
+gateway in about 8 ms. the 18,002-computer fixture took 540 and 44 ms respectively
+and encoded to 5,274,814 bytes. local reads accept this oversized fixture.
+
 mac notification setup uses the same 75 ms terminal indication while waiting for
 the app’s reply. freezing the private helper previously left the command silent
 for 3.01 s. a newly signed cli showed the indication at 212 ms. the final run
