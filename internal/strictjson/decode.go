@@ -16,8 +16,8 @@ import (
 
 const maximumNestingDepth = 64
 
-// Decode rejects JSON representations that encoding/json would otherwise
-// normalize silently before decoding the single document into target.
+// Decode checks syntax and the destination schema before assigning the document.
+// An ordinary concrete struct requires an object. A pointer destination can hold null.
 func Decode(encoded []byte, target any) error {
 	if !utf8.Valid(encoded) {
 		return errors.New("JSON is not UTF-8")
@@ -25,112 +25,120 @@ func Decode(encoded []byte, target any) error {
 	if !validUnicodeScalarEscapes(encoded) {
 		return errors.New("JSON contains an invalid Unicode escape")
 	}
-	if err := validateDocument(encoded); err != nil {
-		return err
-	}
-	if target == nil {
-		return errors.New("JSON target is nil")
-	}
-	if err := validateExactSchema(encoded, reflect.TypeOf(target)); err != nil {
-		return err
+	destination := reflect.TypeOf(target)
+	if destination == nil || destination.Kind() != reflect.Pointer {
+		return errors.New("JSON target must be a pointer")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	if err := checkValue(decoder, destination.Elem(), false, 0); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("JSON has trailing data")
+	}
+	decoder = json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return errors.New("JSON does not match its schema")
+		return errSchema
 	}
 	return nil
 }
 
-var jsonUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
+var errSchema = errors.New("JSON document does not match its schema")
+var jsonUnmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 
-// validateExactSchema closes encoding/json's case-insensitive struct-field
-// matching before decoding. Custom JSON unmarshallers remain the exact owner of
-// their own value shape; every ordinary struct, slice, and map is traversed
-// against its declared schema.
-func validateExactSchema(encoded []byte, targetType reflect.Type) error {
-	var document json.RawMessage = encoded
-	if err := validateExactValue(document, targetType); err != nil {
-		return errors.New("JSON object members do not match their exact schema")
+// A nil schema checks syntax alone, including duplicate names inside a custom
+// unmarshaler or raw message. encoding/json owns scalar conversion.
+func checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth int) error {
+	token, err := decoder.Token()
+	if err != nil || depth > maximumNestingDepth {
+		return errSchema
 	}
-	return nil
-}
-
-func validateExactValue(encoded json.RawMessage, targetType reflect.Type) error {
-	for targetType.Kind() == reflect.Pointer {
-		targetType = targetType.Elem()
-	}
-	if targetType.Implements(jsonUnmarshalerType) ||
-		(reflect.PointerTo(targetType).Implements(jsonUnmarshalerType)) {
+	if token == nil {
+		if schema != nil && (required || depth == 0 && schema.Kind() == reflect.Struct) && !reflect.PointerTo(schema).Implements(jsonUnmarshalerType) {
+			switch schema.Kind() {
+			case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+			default:
+				return errSchema
+			}
+		}
 		return nil
 	}
-	switch targetType.Kind() {
-	case reflect.Struct:
-		if bytes.Equal(encoded, []byte("null")) {
-			return nil
-		}
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &object); err != nil || object == nil {
-			return errors.New("JSON value is not an object")
-		}
-		fields, err := exactStructFields(targetType)
-		if err != nil {
-			return err
-		}
-		for name, value := range object {
-			field, present := fields[name]
-			if !present {
-				return errors.New("JSON object member is unknown or has the wrong case")
+	for schema != nil && schema.Kind() == reflect.Pointer {
+		schema = schema.Elem()
+	}
+	if schema != nil && reflect.PointerTo(schema).Implements(jsonUnmarshalerType) {
+		schema = nil
+	}
+	var element reflect.Type
+	var fields map[string]reflect.StructField
+	if schema != nil {
+		switch schema.Kind() {
+		case reflect.Struct:
+			if token != json.Delim('{') {
+				return errSchema
 			}
-			if err := validateExactValue(value, field.Type); err != nil {
+			fields, err = exactStructFields(schema)
+			if err != nil {
 				return err
 			}
-		}
-		for name, field := range fields {
-			if field.Tag.Get("required") != "true" {
-				continue
-			}
-			value := object[name]
-			if value == nil {
-				return errors.New("a required JSON object member is missing")
-			}
-			if bytes.Equal(value, []byte("null")) && !reflect.PointerTo(field.Type).Implements(jsonUnmarshalerType) {
-				switch field.Type.Kind() {
-				case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
-					// These types can represent an explicitly supplied null.
-				default:
-					return errors.New("a required JSON object member is null")
+		case reflect.Map:
+			if schema.Key().Kind() == reflect.String {
+				if token != json.Delim('{') {
+					return errSchema
 				}
+				element = schema.Elem()
 			}
-		}
-	case reflect.Slice, reflect.Array:
-		if bytes.Equal(encoded, []byte("null")) && targetType.Kind() == reflect.Slice {
-			return nil
-		}
-		var values []json.RawMessage
-		if err := json.Unmarshal(encoded, &values); err != nil {
-			return errors.New("JSON value is not an array")
-		}
-		for _, value := range values {
-			if err := validateExactValue(value, targetType.Elem()); err != nil {
-				return err
+		case reflect.Array, reflect.Slice:
+			if token != json.Delim('[') {
+				return errSchema
 			}
-		}
-	case reflect.Map:
-		if targetType.Key().Kind() != reflect.String || bytes.Equal(encoded, []byte("null")) {
-			return nil
-		}
-		var values map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &values); err != nil {
-			return errors.New("JSON value is not an object")
-		}
-		for _, value := range values {
-			if err := validateExactValue(value, targetType.Elem()); err != nil {
-				return err
-			}
+			element = schema.Elem()
 		}
 	}
+	switch token {
+	case json.Delim('{'):
+		return checkObject(decoder, fields, element, depth)
+	case json.Delim('['):
+		for decoder.More() {
+			if err := checkValue(decoder, element, false, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = decoder.Token()
+		return err
+	}
 	return nil
+}
+
+func checkObject(decoder *json.Decoder, fields map[string]reflect.StructField, element reflect.Type, depth int) error {
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || seen[name] {
+			return errSchema
+		}
+		seen[name] = true
+		member, required := element, false
+		if fields != nil {
+			field, found := fields[name]
+			if !found {
+				return errSchema
+			}
+			member, required = field.Type, field.Tag.Get("required") == "true"
+		}
+		if err := checkValue(decoder, member, required, depth+1); err != nil {
+			return err
+		}
+	}
+	for name, field := range fields {
+		if field.Tag.Get("required") == "true" && !seen[name] {
+			return errSchema
+		}
+	}
+	_, err := decoder.Token()
+	return err
 }
 
 func exactStructFields(targetType reflect.Type) (map[string]reflect.StructField, error) {
@@ -201,75 +209,4 @@ func escapedCodeUnit(encoded []byte) (rune, bool) {
 	}
 	value, err := strconv.ParseUint(string(encoded[1:5]), 16, 16)
 	return rune(value), err == nil
-}
-
-func validateDocument(encoded []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	if err := scanValue(decoder, 0); err != nil {
-		return errors.New("JSON is not an unambiguous document")
-	}
-	return requireEnd(decoder)
-}
-
-func scanValue(decoder *json.Decoder, depth int) error {
-	if depth > maximumNestingDepth {
-		return errors.New("JSON nesting is too deep")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delimiter, composite := token.(json.Delim)
-	if !composite {
-		return nil
-	}
-	switch delimiter {
-	case '{':
-		members := make(map[string]struct{})
-		for decoder.More() {
-			memberToken, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			member, ok := memberToken.(string)
-			if !ok {
-				return errors.New("JSON object member is not a string")
-			}
-			if _, duplicate := members[member]; duplicate {
-				return errors.New("JSON object member is duplicated")
-			}
-			members[member] = struct{}{}
-			if err := scanValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for decoder.More() {
-			if err := scanValue(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("invalid JSON delimiter")
-	}
-	closing, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	want := json.Delim('}')
-	if delimiter == '[' {
-		want = ']'
-	}
-	if closing != want {
-		return errors.New("invalid JSON closing delimiter")
-	}
-	return nil
-}
-
-func requireEnd(decoder *json.Decoder) error {
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return errors.New("JSON has trailing data")
-	}
-	return nil
 }
