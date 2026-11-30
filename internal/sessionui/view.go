@@ -335,11 +335,35 @@ type tab struct {
 // strip tries both fixed tabs and the current group, with other groups cut
 // together or hidden behind counted markers. Nil means even these do not fit.
 func strip(tabs []tab, current, room int, raise color.Color) line {
-	cells := func(t tab, limit int) int {
+	const currentLimit = 24
+	widths := make([]int, len(tabs))
+	for i, t := range tabs {
 		if t.label != "" {
-			return min(ansi.StringWidth(t.label), limit)
+			widths[i] = min(currentLimit, ansi.StringWidth(t.label))
+		} else {
+			widths[i] = ansi.StringWidth(t.fixed) + ansi.StringWidth(t.sign.text)
 		}
-		return ansi.StringWidth(t.fixed) + ansi.StringWidth(t.sign.text)
+	}
+	cells := func(i, limit int) int {
+		if tabs[i].label != "" {
+			return min(widths[i], limit)
+		}
+		return widths[i]
+	}
+	limit, first, last := currentLimit, 2, len(tabs)-1
+	var used, reserve int
+	for ; ; limit-- {
+		used, reserve = widths[0]+widths[1]+4, 0
+		for i := first; i <= last; i++ {
+			width := cells(i, limit)
+			used += width + 2
+			if current >= 2 {
+				reserve = max(reserve, widths[i]-width)
+			}
+		}
+		if used+reserve <= room || limit == 7 {
+			break
+		}
 	}
 	marker := func(hidden int) int {
 		if hidden == 0 {
@@ -347,43 +371,18 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		}
 		return len(strconv.Itoa(hidden)) + 3
 	}
-	// width measures groups first..last shown: the current one capped at
-	// whole, the others at limit.
-	width := func(limit, whole, first, last int) int {
-		total := cells(tabs[0], 0) + cells(tabs[1], 0) + 4 + marker(first-2) + marker(len(tabs)-1-last)
-		for index := first; index <= last; index++ {
-			if index == current {
-				total += cells(tabs[index], whole) + 2
-			} else {
-				total += cells(tabs[index], limit) + 2
-			}
-		}
-		return total
-	}
-	fits := func(limit, first, last int) bool {
-		reserve := 0
-		if current >= 2 {
-			for _, t := range tabs[2:] {
-				reserve = max(reserve, cells(t, 24)-cells(t, limit))
-			}
-		}
-		return width(limit, limit, first, last)+reserve <= room
-	}
-	limit, first, last := 24, 2, len(tabs)-1
-	for limit > 7 && !fits(limit, first, last) {
-		limit--
-	}
-	for !fits(limit, first, last) && (first < last || current < 2 && first <= last) {
-		// hide the group farthest from the current view; ties hide the left
-		// one, and with needs input or all current, groups hide from the right.
+	occupied := func() int { return used + marker(first-2) + marker(len(tabs)-1-last) }
+	for occupied()+reserve > room && (first < last || current < 2 && first <= last) {
+		// Hide the farthest group. Ties go left; a fixed tab hides from the right.
 		if current-first >= last-current && first != current {
+			used -= cells(first, limit) + 2
 			first++
 		} else {
+			used -= cells(last, limit) + 2
 			last--
 		}
 	}
-	const currentLimit = 24
-	if width(limit, currentLimit, first, last) > room {
+	if occupied()+widths[current]-cells(current, limit) > room {
 		return nil
 	}
 	var result line
