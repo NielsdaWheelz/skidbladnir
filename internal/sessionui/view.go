@@ -7,8 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -244,7 +244,7 @@ func (m *model) View() tea.View {
 // and its words over the names. The count gives way before the words' head.
 func (m *model) header(room int) line {
 	if m.sessionSearch.typing || m.view.kind == viewSearch {
-		slash, words := span{text: "/", role: quietRole}, span{text: attention.SingleLine(m.view.words)}
+		slash, words := span{text: "/", role: quietRole}, span{text: displaytext.SingleLine(m.view.words)}
 		if m.sessionSearch.typing {
 			slash.role, words.bold = goldRole, true
 		}
@@ -281,7 +281,7 @@ func (m *model) header(room int) line {
 			if view.label.IsUnassigned() {
 				t.fixed = "unassigned"
 			} else {
-				t.label = attention.SingleLine(view.label.String())
+				t.label = displaytext.SingleLine(view.label.String())
 			}
 		default:
 			panic("invalid selected view")
@@ -444,15 +444,15 @@ func (m *model) noticeLines(width int) []line {
 	// A peer without an error is unobserved or being checked, not unavailable.
 	for _, peer := range m.peers {
 		if !peer.OK && peer.Error != nil {
-			suffix := " unavailable (" + attention.SingleLine(peer.Error.Code) + ")"
+			suffix := " unavailable (" + displaytext.SingleLine(peer.Error.Code) + ")"
 			if len(peer.Sessions) > 0 {
 				suffix += "; its listing is stale"
 			}
-			text := ansi.Truncate(attention.SingleLine(peer.Label), 16, "…") + suffix
+			text := ansi.Truncate(displaytext.SingleLine(peer.Label), 16, "…") + suffix
 			lines = append(lines, line{{text: text}})
 		} else if checking(peer) && len(peer.Sessions) == 0 {
 			suffix := ": checking inventory"
-			host := ansi.Truncate(attention.SingleLine(peer.Label), 16, "…")
+			host := ansi.Truncate(displaytext.SingleLine(peer.Label), 16, "…")
 			lines = append(lines, line{{text: host + suffix, role: quietRole}})
 		}
 		peer.OK = peer.Error == nil
@@ -501,7 +501,7 @@ func rule(caption, quota line, width int) line {
 }
 
 func target(name, machine string, width int) string {
-	name, machine = attention.SingleLine(name), attention.SingleLine(machine)
+	name, machine = displaytext.SingleLine(name), displaytext.SingleLine(machine)
 	if ansi.StringWidth(name+" on "+machine) <= width {
 		return name + " on " + machine
 	}
@@ -555,12 +555,12 @@ func groupDraftDisplay(draft string) string {
 func wrapped(text string, width int) []string {
 	lines := strings.Split(text, "\n")
 	for index, line := range lines {
-		lines[index] = ansi.Hardwrap(ansi.Wrap(attention.SingleLine(line), max(1, width), ""), max(1, width), false)
+		lines[index] = ansi.Hardwrap(ansi.Wrap(displaytext.SingleLine(line), max(1, width), ""), max(1, width), false)
 	}
 	return strings.Split(strings.Join(lines, "\n"), "\n")
 }
 
 func cell(text string, width int) string {
-	text = ansi.Truncate(attention.SingleLine(text), width, "…")
+	text = ansi.Truncate(displaytext.SingleLine(text), width, "…")
 	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -192,7 +193,7 @@ func project(rec record, s seen) attention.Session {
 	if c == nil || rec.AttentionEpisode == rec.HandledEpisode || c.Kind == "ready" && rec.ReadyGeneration <= rec.AckedReadyGeneration {
 		return row
 	}
-	row.Title, row.Body, row.Episode, row.Delivery = attention.SingleLine(s.name), c.text(), rec.AttentionEpisode, attention.Keep
+	row.Title, row.Body, row.Episode, row.Delivery = displaytext.SingleLine(s.name), c.text(), rec.AttentionEpisode, attention.Keep
 	if terminal && current(*c, s.status) && (c.Kind != "ready" || pending) {
 		row.Delivery = attention.Post
 	}

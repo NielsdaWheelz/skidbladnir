@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
@@ -922,7 +922,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			writeClosePreview(stdout, value.Proposed, value.TerminalOnly)
 		}
 		for _, target := range value.Targets {
-			fmt.Fprintf(stdout, "%s on %s: terminal %s", attention.SingleLine(target.Name), attention.SingleLine(target.Label), target.Terminal)
+			fmt.Fprintf(stdout, "%s on %s: terminal %s", displaytext.SingleLine(target.Name), displaytext.SingleLine(target.Label), target.Terminal)
 			if !value.TerminalOnly {
 				fmt.Fprint(stdout, ", interruption "+target.Interrupt)
 			}
@@ -936,7 +936,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		for _, fence := range value.FenceFailures {
 			fmt.Fprintf(stderr, "%s on %s: could not confirm close fence release (%s)\n",
-				attention.SingleLine(fence.Name), attention.SingleLine(fence.Label), fence.Failure.Code)
+				displaytext.SingleLine(fence.Name), displaytext.SingleLine(fence.Label), fence.Failure.Code)
 		}
 	case "group":
 		fmt.Fprintln(stdout, "target: "+targetText(command.request, command.machines))

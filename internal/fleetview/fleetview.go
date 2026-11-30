@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 )
@@ -92,7 +92,7 @@ func NamingErrorMessage(failure fleetclient.Failure) string {
 	}
 	switch failure.Code {
 	case "SessionNameInvalid", "SessionNameConflict", "SessionNameChanged":
-		return strings.TrimSpace(attention.SingleLine(failure.Message))
+		return strings.TrimSpace(displaytext.SingleLine(failure.Message))
 	default:
 		return ""
 	}
@@ -173,9 +173,9 @@ func CloseQuestion(targets []fleetclient.CloseTarget, terminalOnly bool) string 
 		action, suffix = "close", " without interrupting"
 	}
 	root := targets[len(targets)-1]
-	name := attention.SingleLine(root.Name)
+	name := displaytext.SingleLine(root.Name)
 	if len(targets) == 1 {
-		return action + " " + name + " on " + attention.SingleLine(root.Label) + suffix + "?"
+		return action + " " + name + " on " + displaytext.SingleLine(root.Label) + suffix + "?"
 	}
 	machines := map[string]bool{}
 	for _, target := range targets {

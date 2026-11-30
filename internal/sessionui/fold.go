@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -69,7 +69,7 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 }
 
 func (f fold) confirmationText() (question, effect string) {
-	return attention.SingleLine("interrupt " + f.name + " on " + f.machine + "?"),
+	return displaytext.SingleLine("interrupt " + f.name + " on " + f.machine + "?"),
 		"send one interrupt to the selected pane; retain this session. stopping is unconfirmed."
 }
 
@@ -223,7 +223,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 		if editor.checking {
 			notice = "checking inventory"
 		}
-		draft := attention.SingleLine(m.metadataDraftDisplay())
+		draft := displaytext.SingleLine(m.metadataDraftDisplay())
 		editing := !m.busy && !editor.checking && !editor.saveFocused
 		if m.fold.kind == foldRename {
 			value := trimField(draft, width-6, editing)
@@ -270,7 +270,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 		room := width
 		for part := range lines[index] {
 			item := &lines[index][part]
-			item.text = ansi.Truncate(attention.SingleLine(item.text), max(0, room), "…")
+			item.text = ansi.Truncate(displaytext.SingleLine(item.text), max(0, room), "…")
 			room -= ansi.StringWidth(item.text)
 		}
 		if columns == 0 {
@@ -313,7 +313,7 @@ func sessionNameDraftDisplay(draft string) string {
 // candidate draws a choice as its field will read after tab, within width: both
 // marks kept and the label's tail inside them.
 func candidate(label string, width int) string {
-	return "‹ " + trimField(cmp.Or(attention.SingleLine(label), "—"), width-4, true) + " ›"
+	return "‹ " + trimField(cmp.Or(displaytext.SingleLine(label), "—"), width-4, true) + " ›"
 }
 
 // groupCandidate is the selected group as a gold candidate, or a quiet status.
@@ -348,7 +348,7 @@ func (m *model) draftLines(capacity, width int) []line {
 	note := ""
 	noteRole := quietRole
 	for field, name := range names {
-		value := cmp.Or(attention.SingleLine(values[field]), "—")
+		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
 		focused := m.field == field
 		label, role := fmt.Sprintf("%-9s  ", name), inkRole
 		switch field {
@@ -385,9 +385,9 @@ func (m *model) draftLines(capacity, width int) []line {
 				if row := m.parentRow(*id); row == nil {
 					value = "selected parent unavailable"
 				} else {
-					value = attention.SingleLine(row.Session.Name + " on " + row.Label)
+					value = displaytext.SingleLine(row.Session.Name + " on " + row.Label)
 					if ansi.StringWidth(value) > room {
-						value = ansi.Truncate(attention.SingleLine(row.Session.Name), room, "…")
+						value = ansi.Truncate(displaytext.SingleLine(row.Session.Name), room, "…")
 					}
 				}
 			}

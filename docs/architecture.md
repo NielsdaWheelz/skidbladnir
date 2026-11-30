@@ -1589,7 +1589,7 @@ checkout. the browser presents facts from those observations.
     row. an old enrollment's close receipt can still prove exact loss after
     re-add. fence the replacement's earlier reads when adopting that receipt.
     restart begins at the first row of `all`.
-11. Display text. Every external string is sanitized with `attention.SingleLine`
+11. Display text. Every external string is sanitized with `displaytext.SingleLine`
     and measured in display cells before styling. Styled fragments never pass back
     through sanitization, which maps ESC to a space. Colour never carries meaning
     alone. `NO_COLOR` keeps the signs and words and strips every style, including
@@ -2620,7 +2620,7 @@ recovery logs `Notifications.Recovered`. No raw errors or paths. Unavailable cop
 service logs if this persists.`
 
 Content: the title is the session name with control, format and separator
-characters replaced (`attention.SingleLine`); the body is `ready`, the request
+characters replaced (`displaytext.SingleLine`); the body is `ready`, the request
 phrase, the notice phrase or `request · notice` (`api/status.go`). No
 machine, directory, profile, objective, question or transcript. Alerts share one
 prominence and the platform's default sound and respect do-not-disturb.

@@ -9,8 +9,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -417,7 +417,7 @@ func (m *model) weeklyQuota(room int) line {
 	all := line{{text: "7d quota left"}}
 	var selected line
 	for _, row := range rows {
-		name, amount := span{text: attention.SingleLine(row.profile.Key)}, span{text: "—", role: quietRole}
+		name, amount := span{text: displaytext.SingleLine(row.profile.Key)}, span{text: "—", role: quietRole}
 		if row.week != nil {
 			amount = percentCell(row.week, 0)
 			if row.week.faded {

@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -23,7 +23,7 @@ type reviewHit struct {
 	mark    *api.ReviewMark
 }
 
-func safe(s string) string    { return attention.SingleLine(s) }
+func safe(s string) string    { return displaytext.SingleLine(s) }
 func inverse(s string) string { return "\x1b[7m" + s + "\x1b[27m" }
 func gold(s string) string    { return "\x1b[33m" + s + "\x1b[39m" }
 func (m *reader) geometry() (pageWidth, pageHeight, marginWidth int) {

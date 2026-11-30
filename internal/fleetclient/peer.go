@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 // PeerSource is the exact terminal and foreground captured by the launcher.
@@ -123,7 +123,7 @@ func (client *Client) withReplyAddress(ctx context.Context, request Request) (te
 		return request.Text, false, nil
 	}
 	value := foundAddress.Value.(api.PeerAddress)
-	text = attention.SingleLine(value.Sender) + " on " + attention.SingleLine(target.Label) + " · skid reply " +
+	text = displaytext.SingleLine(value.Sender) + " on " + displaytext.SingleLine(target.Label) + " · skid reply " +
 		machineID[:prefixLength] + "." + value.Digest + "\n" + request.Text
 	if len(text) > api.MaximumTerminalTextBytes {
 		return "", false, Failed("input_limit", "not_sent").Error
