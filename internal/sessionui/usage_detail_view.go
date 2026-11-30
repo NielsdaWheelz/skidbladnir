@@ -84,18 +84,19 @@ func quotaGrantTerms(g api.QuotaGrant) []string {
 	return []string{quotaGrantTitle(g), coverage, expiry}
 }
 
-func quotaReportAhead(sample usageProfile, now time.Time) bool {
+func (choice quotaChoice) rank(now time.Time) quotaRank {
+	sample := choice.sample
 	report := sample.profile.Report
 	elapsed := max(0, now.Sub(sample.receivedAt))
 	for _, meter := range report.Meters {
 		for _, window := range meter.Windows {
 			if window.ResetsAt == nil || window.ResetsAt.Sub(sample.observedAt) > elapsed {
-				return true
+				return quotaRank{true, choice.stale, sample.receivedAt, choice.machine}
 			}
 		}
 	}
-	return usageWindowAvailable(report.FiveHour, sample.observedAt, elapsed) ||
-		usageWindowAvailable(report.SevenDay, sample.observedAt, elapsed)
+	ahead := usageWindowAvailable(report.FiveHour, sample.observedAt, elapsed) || usageWindowAvailable(report.SevenDay, sample.observedAt, elapsed)
+	return quotaRank{ahead, choice.stale, sample.receivedAt, choice.machine}
 }
 
 func quotaSeatWinners(choices []quotaChoice, now time.Time) map[string]quotaChoice {
@@ -106,24 +107,9 @@ func quotaSeatWinners(choices []quotaChoice, now time.Time) map[string]quotaChoi
 			continue
 		}
 		old, known := winners[report.Seat]
-		if known {
-			ahead, oldAhead := quotaReportAhead(candidate.sample, now), quotaReportAhead(old.sample, now)
-			switch {
-			case ahead != oldAhead:
-				if !ahead {
-					continue
-				}
-			case ahead && candidate.stale != old.stale:
-				if candidate.stale {
-					continue
-				}
-			default:
-				if !usageLater(candidate.sample.receivedAt, candidate.machine, old.sample.receivedAt, old.machine) {
-					continue
-				}
-			}
+		if !known || candidate.rank(now).preferredTo(old.rank(now)) {
+			winners[report.Seat] = candidate
 		}
-		winners[report.Seat] = candidate
 	}
 	return winners
 }

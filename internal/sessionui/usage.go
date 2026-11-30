@@ -176,54 +176,59 @@ func usageLater(receivedAt time.Time, machine string, previous time.Time, previo
 	return receivedAt.After(previous) || receivedAt.Equal(previous) && machine < previousMachine
 }
 
+// The compact gauge considers its two displayed windows. A seat balance also considers named meters.
+type quotaRank struct {
+	ahead, stale bool
+	receivedAt   time.Time
+	machine      string
+}
+
+func (rank quotaRank) preferredTo(other quotaRank) bool {
+	switch {
+	case rank.ahead != other.ahead:
+		return rank.ahead
+	case rank.ahead && rank.stale != other.stale:
+		return !rank.stale
+	default:
+		return usageLater(rank.receivedAt, rank.machine, other.receivedAt, other.machine)
+	}
+}
+
 // nativeUsage projects one native report across hosts: one with a window still
 // ahead, fresh before stale, then the later receipt; else the latest whose
 // windows have all passed. A host whose access was rejected offers none.
 func (m *model) nativeUsage(profile api.Profile) usageRow {
-	var chosen, expired *usageProfile
-	var chosenMachine, expiredMachine string
-	chosenStale, unavailable, absent := false, false, false
+	var chosen *usageProfile
+	var rank quotaRank
+	unavailable, absent := false, false
 	for index, peer := range m.usagePeers {
-		relevant := peer.profiles == nil
-		for _, value := range peer.profiles {
-			relevant = relevant || value.profile.Key == profile.Key && value.profile.Provider == profile.Provider
-		}
-		if !relevant {
-			continue
-		}
-		if accessRejected(m.peers[index].Error) {
+		rejected, failed := accessRejected(m.peers[index].Error), peer.failure != nil
+		if peer.profiles == nil && (rejected || failed) {
 			unavailable = true
-			continue
 		}
-		failed := peer.failure != nil
-		unavailable = unavailable || failed
 		for index := range peer.profiles {
 			value := &peer.profiles[index]
 			if value.profile.Key != profile.Key || value.profile.Provider != profile.Provider {
 				continue
 			}
-			unavailable = unavailable || value.profile.ReadState == "unavailable"
+			if rejected {
+				unavailable = true
+				break
+			}
+			unavailable = unavailable || failed || value.profile.ReadState == "unavailable"
 			report := value.profile.Report
-			if report == nil {
-				absent = absent || !value.receivedAt.IsZero()
+			if report == nil || report.FiveHour == nil && report.SevenDay == nil {
+				absent = absent || report != nil || !value.receivedAt.IsZero()
 				continue
 			}
 			elapsed := max(0, m.now.Sub(value.receivedAt))
-			if !usageWindowAvailable(report.FiveHour, value.observedAt, elapsed) && !usageWindowAvailable(report.SevenDay, value.observedAt, elapsed) {
-				absent = true
-				if (report.FiveHour != nil || report.SevenDay != nil) && (expired == nil || usageLater(value.receivedAt, peer.machine.Handle, expired.receivedAt, expiredMachine)) {
-					expired, expiredMachine = value, peer.machine.Handle
-				}
-				continue
-			}
-			stale := failed || value.profile.ReadState == "unavailable" || value.observedAt.Sub(report.ReportedAt)+elapsed >= usageStaleAfter
-			if chosen == nil || !stale && chosenStale || stale == chosenStale && usageLater(value.receivedAt, peer.machine.Handle, chosen.receivedAt, chosenMachine) {
-				chosen, chosenMachine, chosenStale = value, peer.machine.Handle, stale
+			ahead := usageWindowAvailable(report.FiveHour, value.observedAt, elapsed) || usageWindowAvailable(report.SevenDay, value.observedAt, elapsed)
+			stale := ahead && (failed || value.profile.ReadState == "unavailable" || value.observedAt.Sub(report.ReportedAt)+elapsed >= usageStaleAfter)
+			candidate := quotaRank{ahead, stale, value.receivedAt, peer.machine.Handle}
+			if chosen == nil || candidate.preferredTo(rank) {
+				chosen, rank = value, candidate
 			}
 		}
-	}
-	if chosen == nil {
-		chosen = expired
 	}
 	switch {
 	case chosen != nil:
@@ -232,10 +237,10 @@ func (m *model) nativeUsage(profile api.Profile) usageRow {
 			if quota == nil {
 				return nil
 			}
-			projected := &quotaWindow{left: percentLeft(quota.UsedPercent), faded: chosenStale}
+			projected := &quotaWindow{left: percentLeft(quota.UsedPercent), faded: rank.stale}
 			if quota.ResetsAt != nil {
 				until := quota.ResetsAt.Sub(chosen.observedAt.Add(elapsed))
-				projected.until, projected.faded = &until, chosenStale || until <= 0
+				projected.until, projected.faded = &until, rank.stale || until <= 0
 			}
 			return projected
 		}
