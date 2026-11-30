@@ -5,7 +5,6 @@
 #import <UserNotifications/UserNotifications.h>
 #include <math.h>
 #include <unistd.h>
-#include <sys/stat.h>
 #import "native.h"
 
 extern void goSkidNativeEvent(char *encoded);
@@ -193,13 +192,6 @@ static NSDictionary *Notice(UNNotificationRequest *request) {
 
 static SkidDelegate *delegate;
 
-// The open owner file's identity reaches the same app from any path to its state.
-static NSString *SetupPortName(int state_fd) {
-    struct stat state;
-    if (fstat(state_fd, &state) != 0 || !S_ISREG(state.st_mode)) return nil;
-    return [NSString stringWithFormat:@"dev.niels.skidbladnir.setup.%u.%d.%llu", getuid(), state.st_dev, state.st_ino];
-}
-
 static CFDataRef PresentSetup(CFMessagePortRef port, SInt32 operation, CFDataRef payload, void *info) {
     if (operation != 1) return NULL;
     [delegate showWindow];
@@ -207,33 +199,9 @@ static CFDataRef PresentSetup(CFMessagePortRef port, SInt32 operation, CFDataRef
     return CFDataCreate(NULL, &shown, 1);
 }
 
-int skid_native_setup(int state_fd, double timeout) {
+int skid_native_run(const char *port_name) {
     @autoreleasepool {
-        NSString *name = SetupPortName(state_fd);
-        if (name == nil) return 0;
-        CFMessagePortRef port = CFMessagePortCreateRemote(NULL, (__bridge CFStringRef)name);
-        if (port == NULL) return 0;
-        // Core Foundation gives enqueue and reply separate budgets. The command
-        // has one deadline across both and never resends an admitted request.
-        dispatch_group_t request = dispatch_group_create();
-        __block BOOL shown = NO;
-        dispatch_group_async(request, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            CFDataRef reply = NULL;
-            SInt32 status = CFMessagePortSendRequest(port, 1, NULL, timeout, timeout, kCFRunLoopDefaultMode, &reply);
-            shown = status == kCFMessagePortSuccess && reply != NULL &&
-                CFDataGetLength(reply) == 1 && *CFDataGetBytePtr(reply) == 1;
-            if (reply != NULL) CFRelease(reply);
-            CFRelease(port);
-        });
-        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
-        return dispatch_group_wait(request, deadline) == 0 && shown;
-    }
-}
-
-int skid_native_run(int state_fd) {
-    @autoreleasepool {
-        NSString *name = SetupPortName(state_fd);
-        if (name == nil) return 0;
+        NSString *name = @(port_name);
         CFMessagePortRef port = CFMessagePortCreateLocal(NULL, (__bridge CFStringRef)name, PresentSetup, NULL, NULL);
         if (port == NULL) return 0;
         [NSApplication sharedApplication];

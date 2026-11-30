@@ -1,3 +1,5 @@
+//go:build darwin && cgo
+
 package main
 
 import (
@@ -6,10 +8,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/macnotifications"
+	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 )
 
 var releaseVersion = "dev"
@@ -31,33 +34,27 @@ func main() {
 			fmt.Fprintf(os.Stderr, "usage: skid-notifications %s ABSOLUTE_APP_BUNDLE\n", os.Args[1])
 			os.Exit(1)
 		}
-		var err error
-		switch os.Args[1] {
-		case "register":
-			err = macnotifications.NativeRegister(os.Args[2])
-		case "stop":
-			err = macnotifications.NativeStopApplication(os.Args[2])
-		}
-		if err != nil {
+		if err := manageApplication(os.Args[1], os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	configPath, skidPath, err := macnotifications.DefaultPaths()
-	if err != nil {
+	home, homeErr := os.UserHomeDir()
+	configPath, err := attention.StateDirectory()
+	if err != nil || homeErr != nil {
 		fmt.Fprintln(os.Stderr, "notifications unavailable")
 		os.Exit(1)
 	}
 	flags := flag.NewFlagSet("skid-notifications", flag.ContinueOnError)
 	config := flags.String("config", configPath, "private skid fleet state directory")
-	skid := flags.String("skid", skidPath, "exact skid executable")
+	skid := flags.String("skid", filepath.Join(home, ".local", "share", "skidbladnir", "current", "skidbladnir"), "exact skid executable")
 	if flags.Parse(os.Args[1:]) != nil || flags.NArg() != 0 {
 		os.Exit(64)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if macnotifications.Run(ctx, *config, *skid) != nil {
+	if run(ctx, *config, *skid) != nil {
 		fmt.Fprintln(os.Stderr, "notifications unavailable")
 		os.Exit(1)
 	}
