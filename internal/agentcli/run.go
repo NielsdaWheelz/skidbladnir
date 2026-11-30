@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
@@ -24,6 +23,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
 )
 
@@ -391,7 +391,7 @@ func parse(args []string) (command, error) {
 					result.request.CWD = argument
 				case "--max-bytes":
 					n, err := strconv.Atoi(argument)
-					if err != nil || n < 1 || n > 32768 {
+					if err != nil || !api.ValidTerminalReadLimit(n) {
 						return result, errors.New("invalid read limit")
 					}
 					result.request.MaxBytes = n
@@ -584,17 +584,15 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	case "send", "text":
-		if !result.stdin && !validText(request.Text) {
+		if !result.stdin && !api.ValidTerminalText(request.Text) {
 			return result, invalid
 		}
 	case "keys":
-		if len(request.Keys) < 1 || len(request.Keys) > 16 {
+		if !api.ValidTerminalKeyCount(len(request.Keys)) {
 			return result, invalid
 		}
 		for _, key := range request.Keys {
-			switch key {
-			case "enter", "escape", "ctrl-c", "up", "down", "left", "right", "tab", "backspace", "page-up", "page-down":
-			default:
+			if tmux.KeyName(key) == "" {
 				return result, invalid
 			}
 		}
@@ -604,10 +602,6 @@ func parse(args []string) (command, error) {
 		}
 	}
 	return result, nil
-}
-
-func validText(text string) bool {
-	return text != "" && len(text) <= 32768 && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
 }
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -654,15 +648,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if parsed.stdin {
-		text, err := io.ReadAll(io.LimitReader(stdin, 32769))
+		text, err := io.ReadAll(io.LimitReader(stdin, api.MaximumTerminalTextBytes+1))
 		if err != nil {
 			return render(parsed, fleetclient.Failed("input_unavailable", "not_sent"), stdout, stderr)
 		}
-		if len(text) > 32768 {
+		if len(text) > api.MaximumTerminalTextBytes {
 			return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 		}
 		parsed.request.Text = string(text)
-		if !validText(parsed.request.Text) {
+		if !api.ValidTerminalText(parsed.request.Text) {
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}

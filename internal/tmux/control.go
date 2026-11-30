@@ -124,35 +124,29 @@ func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, tex
 	return send(commandText("paste-buffer", "-p", "-r", "-d", "-b", name, "-t", target.PaneID))
 }
 
-// Keys sends named keys; an unknown name is ErrInputInvalid. The gateway
-// bounds their count.
+// KeyName gives the tmux spelling of a logical key, or "" for an unknown name.
+func KeyName(key string) string {
+	switch key {
+	case "enter", "escape", "up", "down", "left", "right", "tab":
+		return key
+	case "ctrl-c":
+		return "C-c"
+	case "backspace":
+		return "BSpace"
+	case "page-up":
+		return "PPage"
+	case "page-down":
+		return "NPage"
+	}
+	return ""
+}
+
+// Keys validates the full sequence before dispatching one guarded write.
 func (client Client) Keys(ctx context.Context, target PaneTarget, keys []string) error {
-	encoded := make([]string, 0, len(keys))
-	for _, key := range keys {
-		switch key {
-		case "enter":
-			encoded = append(encoded, "Enter")
-		case "escape":
-			encoded = append(encoded, "Escape")
-		case "ctrl-c":
-			encoded = append(encoded, "C-c")
-		case "up":
-			encoded = append(encoded, "Up")
-		case "down":
-			encoded = append(encoded, "Down")
-		case "left":
-			encoded = append(encoded, "Left")
-		case "right":
-			encoded = append(encoded, "Right")
-		case "tab":
-			encoded = append(encoded, "Tab")
-		case "backspace":
-			encoded = append(encoded, "BSpace")
-		case "page-up":
-			encoded = append(encoded, "PPage")
-		case "page-down":
-			encoded = append(encoded, "NPage")
-		default:
+	encoded := make([]string, len(keys))
+	for i, key := range keys {
+		encoded[i] = KeyName(key)
+		if encoded[i] == "" {
 			return ErrInputInvalid
 		}
 	}
