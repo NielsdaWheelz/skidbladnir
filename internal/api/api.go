@@ -142,7 +142,7 @@ func (r ReadResult) FitJSON(limit int, envelope func(ReadResult) any) ReadResult
 		data, _ := EncodeJSON(envelope(read)) // both read envelopes contain only strings and booleans
 		return len(data)+1 <= limit
 	}
-	if fits(r) {
+	if r.Text == "" || fits(r) {
 		return r
 	}
 	runes := []rune(r.Text)
