@@ -163,7 +163,8 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 		if relative == "." || shared[standing.Folder] {
 			repository.SharedWith = append(repository.SharedWith, standing.Ref)
 		}
-		if candidates++; candidates == maximumSharers {
+		candidates++
+		if candidates == maximumSharers {
 			break
 		}
 	}
