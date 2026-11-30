@@ -24,10 +24,10 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.book.top = rows[0].pos()
 		}
 		m.drag = false
-		m.pressed = ""
+		m.pressed = nil
 	case tea.BlurMsg:
 		m.drag = false
-		m.pressed = ""
+		m.pressed = nil
 	case tea.KeyPressMsg:
 		cmd = m.key(msg)
 	case tea.PasteMsg:
@@ -115,12 +115,7 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		case "down", "j":
 			m.index = min(max(0, n-1), m.index+1)
 		case "enter":
-			if n > 0 {
-				if m.panel == "choose" {
-					return m.selectChoice()
-				}
-				m.openMark(m.marks[m.index], false)
-			}
+			return m.openSelected()
 		case "tab", "shift+tab":
 			m.focus = "controls"
 			m.control = 0
@@ -296,7 +291,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 	pressed := m.pressed
 	switch msg.(type) {
 	case tea.MouseClickMsg, tea.MouseReleaseMsg:
-		m.pressed = ""
+		m.pressed = nil
 	}
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
 		direction := 1
@@ -340,7 +335,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 				return nil
 			}
 			if h.kind == "action" {
-				m.pressed = h.label
+				m.pressed = &h
 				return nil
 			}
 			if h.kind == "page" {
@@ -365,17 +360,22 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 				}
 			}
 			if h.kind == "list" {
-				m.index = h.index
-				if m.panel == "choose" {
-					return m.selectChoice()
+				if h.index != m.listTop+e.Y-2 || e.Y >= m.height-3 || e.X >= m.width || m.listItem(h.index) != h.item {
+					m.notice = listingChanged
+					return tea.ClearScreen
 				}
-				m.openMark(m.marks[h.index], false)
+				m.index = h.index
+				return m.openSelected()
 			}
 		case tea.MouseReleaseMsg:
 			if e.Button != tea.MouseLeft {
 				return nil
 			}
-			if h.kind == "action" && !m.loading && !m.drag && pressed != "" && pressed == h.label {
+			if h.kind == "action" && !m.loading && !m.drag && pressed != nil && pressed.label == h.label {
+				if pressed.item != h.item || h.item != (reviewListItem{}) && h.item != m.listItem(m.index) {
+					m.notice = listingChanged
+					return tea.ClearScreen
+				}
 				a := m.actions()
 				if h.index < len(a) && a[h.index].label == h.label {
 					m.control = h.index

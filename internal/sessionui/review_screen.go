@@ -17,6 +17,7 @@ type reviewHit struct {
 	label   string
 	x, y, w int
 	kind    string
+	item    reviewListItem
 	index   int
 	row     bookLine
 	mark    *api.ReviewMark
@@ -345,7 +346,7 @@ func (m *reader) View() tea.View {
 				value = inverse(value)
 			}
 			lines[2+y] = value
-			hits = append(hits, reviewHit{x: 0, y: 2 + y, w: w, kind: "list", index: i})
+			hits = append(hits, reviewHit{x: 0, y: 2 + y, w: w, kind: "list", index: i, item: m.listItem(i)})
 		}
 		if n == 0 && room > 0 {
 			lines[2] = "none kept"
@@ -397,7 +398,11 @@ func (m *reader) View() tea.View {
 		if used+size > w {
 			break
 		}
-		hits = append(hits, reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j, label: actions[j].label})
+		hit := reviewHit{x: used, y: h - 3, w: size, kind: "action", index: j, label: actions[j].label}
+		if j == 0 { // The first action in a nonempty list opens its selected row.
+			hit.item = m.listItem(m.index)
+		}
+		hits = append(hits, hit)
 		if j == i && m.focus == "controls" {
 			s = inverse(s)
 		}

@@ -96,8 +96,8 @@ func (m *reader) actions() []readerAction {
 	case "resume":
 		return []readerAction{{"back to aside", m.back}, {"resume saved question", m.resumeShared}}
 	case "choose":
-		if len(m.choices) > 0 {
-			add("open", m.selectChoice)
+		if m.listItem(m.index).choice != nil {
+			add("open", m.openSelected)
 		}
 		add("back", m.back)
 	case "page":
@@ -156,7 +156,7 @@ func (m *reader) actions() []readerAction {
 		add("back to passage", m.back)
 	case "fold":
 		if len(m.marks) > 0 {
-			add("open capture", func() tea.Cmd { m.openMark(m.marks[min(m.index, len(m.marks)-1)], false); return nil })
+			add("open capture", m.openSelected)
 			add("insert in draft", func() tea.Cmd {
 				if !m.insertMarks(m.marks...) {
 					return nil
@@ -222,8 +222,8 @@ func (m *reader) compareNote() tea.Cmd {
 		err := m.client.Review(m.ctx, home, "GET", base+"/marks/"+old.ID, nil, &latest)
 		return func(m *reader) tea.Cmd {
 			m.choose("latest note · "+latest.Note, []reviewChoice{
-				{"keep my text and edit against revision " + fmt.Sprint(latest.Revision), func() tea.Cmd { m.remember(latest); m.panel, m.focus = "note", "note"; return nil }},
-				{"use latest note", func() tea.Cmd { return m.useMark("note", latest) }},
+				{label: "keep my text and edit against revision " + fmt.Sprint(latest.Revision), selectIt: func() tea.Cmd { m.remember(latest); m.panel, m.focus = "note", "note"; return nil }},
+				{label: "use latest note", selectIt: func() tea.Cmd { return m.useMark("note", latest) }},
 			})
 			return nil
 		}, err
@@ -233,8 +233,8 @@ func (m *reader) deleteMark() tea.Cmd {
 	mark := *m.mark
 	home, path := m.home.Ref.Machine, m.base()+"/marks/"+url.PathEscape(mark.ID)
 	m.choose("delete passage "+fmt.Sprint(mark.Number)+"?", []reviewChoice{
-		{"keep passage", func() tea.Cmd { m.panel, m.focus = "note", "note"; return nil }},
-		{"delete shared mark", func() tea.Cmd {
+		{label: "keep passage", selectIt: func() tea.Cmd { m.panel, m.focus = "note", "note"; return nil }},
+		{label: "delete shared mark", selectIt: func() tea.Cmd {
 			return m.task(func() (reviewReply, error) {
 				err := m.client.Review(m.ctx, home, "DELETE", path, api.ReviewExpectedRevision{ExpectedRevision: mark.Revision}, nil)
 				return func(m *reader) tea.Cmd {
