@@ -135,6 +135,27 @@ type desktopDraft struct {
 	Asides      []*localAside
 	Questions   map[string]questionDraft
 }
+type reviewPanel uint8
+
+const (
+	pagePanel reviewPanel = iota
+	draftPanel
+	notePanel
+	questionPanel
+	searchPanel
+	foldPanel
+	choosePanel
+	resumePanel
+)
+
+// Each panel's body and its action bar are the only keyboard targets.
+type reviewFocus struct {
+	panel     reviewPanel
+	onActions bool
+}
+
+func (p reviewPanel) body() reviewFocus { return reviewFocus{panel: p} }
+
 type reader struct {
 	ctx                     context.Context
 	client                  *fleetclient.Client
@@ -156,7 +177,7 @@ type reader struct {
 	refreshPassages         bool
 	turns                   []api.ReviewAsideTurnRef
 	width, height           int
-	panel, focus            string
+	focus                   reviewFocus
 	control, index, listTop int
 	choices                 []reviewChoice
 	chooser                 *reviewChooser
@@ -181,7 +202,7 @@ type reader struct {
 // A chooser borrows the action bar. Its caller still owns the editor contents,
 // caret and reading position. Each opening gets its own identity.
 type reviewChooser struct {
-	panel        string
+	panel        reviewPanel
 	index, top   int
 	deliveryID   string
 	deliveryMenu bool
@@ -189,7 +210,7 @@ type reviewChooser struct {
 
 func (m *reader) returnFromChooser() {
 	c := m.chooser
-	m.panel, m.focus, m.index, m.listTop = c.panel, c.panel, c.index, c.top
+	m.focus, m.index, m.listTop = c.panel.body(), c.index, c.top
 	m.chooser, m.choices, m.control = nil, nil, 0
 }
 
@@ -212,7 +233,7 @@ func RunReview(ctx context.Context, client *fleetclient.Client, input, output *o
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, panel: "page", focus: "page", notice: opening.ReadFailure}
+	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, notice: opening.ReadFailure}
 	if !m.home.Ref.IsZero() {
 		if err := m.openDraft(); err != nil {
 			return err
@@ -365,9 +386,9 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 			}
 			// The chooser's visible row and its caller's saved fold row are distinct.
 			var foldIndex *int
-			if m.panel == "fold" {
+			if m.focus.panel == foldPanel {
 				foldIndex = &m.index
-			} else if m.panel == "choose" && m.chooser != nil && m.chooser.panel == "fold" {
+			} else if m.focus.panel == choosePanel && m.chooser != nil && m.chooser.panel == foldPanel {
 				foldIndex = &m.chooser.index
 			}
 			if foldIndex != nil {
@@ -381,7 +402,7 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 				}
 			}
 			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
-			if m.panel == "choose" && m.chooser != nil && m.chooser.deliveryMenu {
+			if m.focus.panel == choosePanel && m.chooser != nil && m.chooser.deliveryMenu {
 				m.deliveryChoices(false)
 			}
 			if observePending {
@@ -427,7 +448,7 @@ func (m *reader) retainedList() tea.Cmd {
 				m.source, m.dest, m.returns = row, row, nil
 				m.replaceReading(reading{})
 				m.mark = nil
-				m.panel, m.focus = "fold", "fold"
+				m.focus = foldPanel.body()
 				return m.loadCollection()
 			}})
 		}
@@ -490,7 +511,7 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (req.Cursor != "" || m.kind != req.Kind || req.File != nil)
 	if adjoining && req.Cursor == "" {
 		if m.book.page.MoreInCapture {
-			m.panel, m.focus = "page", "page"
+			m.focus = pagePanel.body()
 			m.notice = "next page to finish this capture"
 			return nil
 		}
@@ -515,7 +536,7 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 			m.returns = nil
 			m.mark = nil
 			m.notice = ""
-			m.panel, m.focus = "page", "page"
+			m.focus = pagePanel.body()
 			if req.Cursor == "" {
 				m.revealCaret()
 			}
@@ -524,7 +545,7 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 	})
 }
 func (m *reader) choose(title string, c []reviewChoice) {
-	m.panel, m.focus, m.control, m.index, m.listTop = "choose", "choose", 0, 0, 0
+	m.focus, m.control, m.index, m.listTop = choosePanel.body(), 0, 0, 0
 	m.chooser, m.choices = nil, c
 	m.fieldReturn = title
 }
@@ -538,9 +559,9 @@ type reviewListItem struct {
 
 func (m *reader) listItem(i int) reviewListItem {
 	switch {
-	case m.panel == "fold" && i >= 0 && i < len(m.marks):
+	case m.focus.panel == foldPanel && i >= 0 && i < len(m.marks):
 		return reviewListItem{mark: markRef(m.marks[i])}
-	case m.panel == "choose" && i >= 0 && i < len(m.choices):
+	case m.focus.panel == choosePanel && i >= 0 && i < len(m.choices):
 		return reviewListItem{choice: &m.choices[i]}
 	}
 	return reviewListItem{}
@@ -549,7 +570,7 @@ func (m *reader) listItem(i int) reviewListItem {
 func (m *reader) openSelected() tea.Cmd {
 	item := m.listItem(m.index)
 	if item.choice != nil {
-		m.focus = "choose"
+		m.focus.onActions = false
 		return item.choice.selectIt()
 	}
 	if item.mark.ID != "" {
@@ -558,7 +579,7 @@ func (m *reader) openSelected() tea.Cmd {
 	return nil
 }
 func (m *reader) chooseFromCaller(title string, choices []reviewChoice) {
-	caller := &reviewChooser{panel: m.panel, index: m.index, top: m.listTop}
+	caller := &reviewChooser{panel: m.focus.panel, index: m.index, top: m.listTop}
 	m.choose(title, choices)
 	m.chooser = caller
 }
@@ -599,7 +620,7 @@ func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 	}
 	m.replaceReading(retained(mark))
 	m.mark = &mark
-	m.panel, m.focus = "page", "page"
+	m.focus = pagePanel.body()
 	m.draftReturn = fromDraft
 }
 func (m *reader) remember(mark api.ReviewMark) {

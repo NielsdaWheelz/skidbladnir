@@ -77,7 +77,7 @@ func (m *reader) beginPassage(action string) tea.Cmd {
 func (m *reader) useMark(action string, mark api.ReviewMark) tea.Cmd {
 	m.mark = &mark
 	if action == "note" {
-		m.panel, m.focus, m.field, m.fieldCaret = "note", "note", mark.Note, len(mark.Note)
+		m.focus, m.field, m.fieldCaret = notePanel.body(), mark.Note, len(mark.Note)
 		return m.inspect()
 	}
 	if mark.Revision == 0 {
@@ -118,14 +118,14 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 		if !m.insertMarks(mark) {
 			return nil
 		}
-		m.panel, m.focus = "draft", "draft"
+		m.focus = draftPanel.body()
 		return m.inspect()
 	case "ask":
 		return m.openQuestion(mark)
 	case "direct", "queue", "insert":
 		return m.startSend(action, "note", []api.ReviewMark{mark})
 	default:
-		m.panel, m.focus = "page", "page"
+		m.focus = pagePanel.body()
 		m.notice = fmt.Sprintf("kept passage %d", mark.Number)
 	}
 	return nil
@@ -447,10 +447,10 @@ func (m *reader) priorDeliveries() tea.Cmd {
 }
 
 func (m *reader) finishRecovery(caller *reviewChooser, explicit bool) {
-	if m.panel != "choose" || m.chooser == nil || !m.chooser.deliveryMenu {
+	if m.focus.panel != choosePanel || m.chooser == nil || !m.chooser.deliveryMenu {
 		return
 	}
-	if explicit && m.chooser == caller && m.focus == "choose" {
+	if explicit && m.chooser == caller && !m.focus.onActions {
 		m.returnFromChooser()
 	} else {
 		m.deliveryChoices(false)
@@ -522,9 +522,9 @@ func (m *reader) deliveryChoices(selectFirst bool) {
 		m.index = slices.IndexFunc(m.choices, func(c reviewChoice) bool { return c.key == previous.key })
 		if m.index < 0 {
 			m.notice = "listing changed. choose again."
-			if m.focus == "controls" {
+			if m.focus.onActions {
 				if m.control == 0 {
-					m.focus = "choose"
+					m.focus.onActions = false
 				} else {
 					m.control-- // The selected row's open control disappeared.
 				}

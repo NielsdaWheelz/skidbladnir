@@ -28,8 +28,8 @@ func inverse(s string) string { return "\x1b[7m" + s + "\x1b[27m" }
 func gold(s string) string    { return "\x1b[33m" + s + "\x1b[39m" }
 func (m *reader) geometry() (pageWidth, pageHeight, marginWidth int) {
 	w, h := max(1, m.width), max(1, m.height-5)
-	switch m.panel {
-	case "draft", "note", "question", "search":
+	switch m.focus.panel {
+	case draftPanel, notePanel, questionPanel, searchPanel:
 		if w >= 100 {
 			return w * 3 / 5, h, w - w*3/5 - 2
 		}
@@ -117,14 +117,14 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 			p := bookPos{row.block, i}
 			if comparePos(p, a) >= 0 && comparePos(p, z) < 0 {
 				raw = gold(inverse(raw))
-			} else if m.focus == "page" && p == b.caret {
+			} else if m.focus == pagePanel.body() && p == b.caret {
 				raw = inverse(raw)
 			}
 			line.WriteString(raw)
 			x += w
 			i = j
 		}
-		if m.focus == "page" && b.caret == (bookPos{row.block, row.end}) && row.end == len(s) {
+		if m.focus == pagePanel.body() && b.caret == (bookPos{row.block, row.end}) && row.end == len(s) {
 			line.WriteString(inverse(" "))
 			x++
 		}
@@ -162,7 +162,7 @@ func (m *reader) walkEditor(width int, yield func(shown string, hit reviewHit) b
 		}
 		return true
 	}
-	draft := m.panel == "draft"
+	draft := m.focus.panel == draftPanel
 	parts := m.local.Draft.Segments
 	if !draft {
 		parts = []draftSegment{textSegment(m.field)}
@@ -200,10 +200,10 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 	if h < 1 {
 		return lines
 	}
-	title := map[string]string{"draft": "draft → " + m.dest.label(), "note": "note", "question": m.aside.heading(), "search": "find in capture"}[m.panel]
+	title := map[reviewPanel]string{draftPanel: "draft → " + m.dest.label(), notePanel: "note", questionPanel: m.aside.heading(), searchPanel: "find in capture"}[m.focus.panel]
 	lines[0] = gold(ansi.Truncate(safe(title), w, "…"))
 	bodyTop := 1
-	if m.panel == "question" && h > 3 {
+	if m.focus.panel == questionPanel && h > 3 {
 		for _, info := range m.asideContext() {
 			for _, line := range strings.Split(ansi.Hardwrap(safe(info), w, true), "\n") {
 				if bodyTop >= h-1 {
@@ -235,7 +235,7 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 		return lines
 	}
 	caret := m.fieldCaret
-	if m.panel == "draft" {
+	if m.focus.panel == draftPanel {
 		caret = m.local.Draft.Caret
 	}
 	offset := 0
@@ -260,7 +260,7 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 		if hit.mark != nil {
 			text = gold(text)
 		}
-		if hit.index == caret && m.focus == m.panel {
+		if hit.index == caret && !m.focus.onActions {
 			text = inverse(text)
 		}
 		rows[row].WriteString(text)
@@ -316,16 +316,16 @@ func (m *reader) View() tea.View {
 		title += " · " + m.home.label()
 	}
 	lines[0] = gold(ansi.Truncate(safe(title), w, "…"))
-	switch m.panel {
-	case "resume":
+	switch m.focus.panel {
+	case resumePanel:
 		lines[1] = "resume saved home action"
 		body := m.resumeLines(w)
 		top := min(m.index, max(0, len(body)-(h-5)))
 		copy(lines[2:h-3], body[top:])
-	case "choose", "fold":
+	case choosePanel, foldPanel:
 		n := len(m.choices)
 		heading := m.fieldReturn
-		if m.panel == "fold" {
+		if m.focus.panel == foldPanel {
 			n = len(m.marks)
 			heading = passageCount(n)
 		}
@@ -339,7 +339,7 @@ func (m *reader) View() tea.View {
 		for y := 0; y < room && top+y < n; y++ {
 			i := top + y
 			value := ""
-			if m.panel == "choose" {
+			if m.focus.panel == choosePanel {
 				value = m.choices[i].label
 			} else {
 				mark := m.marks[i]
@@ -383,7 +383,7 @@ func (m *reader) View() tea.View {
 		if mw > 0 {
 			if w >= 100 {
 				anchor := 0
-				if m.panel == "question" || m.panel == "note" {
+				if m.focus.panel == questionPanel || m.focus.panel == notePanel {
 					rows := m.book.window(max(1, pw-5), m.book.top, ph)
 					start, _ := m.book.sorted()
 					anchor = max(0, min(max(0, ph-7), rows.rowOf(start)-rows.rowOf(m.book.top)))
@@ -413,19 +413,19 @@ func (m *reader) View() tea.View {
 			hit.item = m.listItem(m.index)
 		}
 		hits = append(hits, hit)
-		if j == i && m.focus == "controls" {
+		if j == i && m.focus.onActions {
 			s = inverse(s)
 		}
 		bar.WriteString(" " + gold(s) + " ")
 	}
 	lines[h-3] = bar.String()
 	help := "arrows move · shift selects · tab actions · esc controls"
-	switch m.focus {
-	case "resume":
-		help = "↑↓ read · tab actions · backspace back"
-	case "controls":
+	switch {
+	case m.focus.onActions:
 		help = "tab / shift-tab choose · enter activate · esc back"
-	case "draft", "question", "note":
+	case m.focus.panel == resumePanel:
+		help = "↑↓ read · tab actions · backspace back"
+	case m.focus.panel == draftPanel || m.focus.panel == questionPanel || m.focus.panel == notePanel:
 		help = "esc controls · shift-enter newline"
 		modes, busy := m.sendModes()
 		if slices.Contains(modes, "direct") {
@@ -438,7 +438,7 @@ func (m *reader) View() tea.View {
 		if slices.Contains(modes, "queue") && busy {
 			help += " · tab queue"
 		}
-	case "choose", "fold":
+	case m.focus.panel == choosePanel || m.focus.panel == foldPanel:
 		help = "↑↓ choose · enter open · tab actions · esc back"
 	}
 	lines[h-2] = ansi.Truncate(help, w, "…")

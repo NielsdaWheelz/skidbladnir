@@ -19,30 +19,26 @@ type readerAction struct {
 
 func (m *reader) back() tea.Cmd {
 	switch {
-	case m.panel == "choose" && m.chooser != nil:
+	case m.focus.panel == choosePanel && m.chooser != nil:
 		m.returnFromChooser()
-	case m.panel == "resume":
+	case m.focus.panel == resumePanel:
 		m.sharedTurn = nil
-		m.panel, m.focus, m.control = "question", "question", 0
-	case m.panel == "question":
-		m.panel, m.focus = "page", "page"
-	case m.panel == "note" || m.panel == "search":
-		m.panel, m.focus = "page", "page"
-	case m.draftReturn && m.panel == "page":
-		m.panel, m.focus, m.draftReturn = "draft", "draft", false
+		m.focus, m.control = questionPanel.body(), 0
+	case m.draftReturn && m.focus.panel == pagePanel:
+		m.focus, m.draftReturn = draftPanel.body(), false
 		if n := len(m.returns); n > 0 {
 			m.replaceReading(m.returns[n-1])
 			m.returns = m.returns[:n-1]
 			m.mark = m.book.mark
 		}
-	case m.panel != "page":
-		m.panel, m.focus = "page", "page"
+	case m.focus.panel != pagePanel:
+		m.focus = pagePanel.body()
 	case len(m.returns) > 0:
 		n := len(m.returns) - 1
 		m.replaceReading(m.returns[n])
 		m.returns = m.returns[:n]
 		m.mark = m.book.mark
-		m.focus = "page"
+		m.focus.onActions = false
 	default:
 		return tea.Quit
 	}
@@ -60,7 +56,7 @@ func (m *reader) live(ref fleetclient.Reference) tea.Cmd {
 	return tea.Quit
 }
 func (m *reader) sendModes() ([]string, bool) {
-	if m.panel == "question" {
+	if m.focus.panel == questionPanel {
 		return m.aside.modes()
 	}
 	return m.controls.AvailableModes, m.controls.CurrentRoot != "" || m.controls.Activity == "working"
@@ -71,8 +67,8 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 		m.notice = "this destination does not offer " + mode
 		return nil
 	}
-	switch m.panel {
-	case "note":
+	switch m.focus.panel {
+	case notePanel:
 		if m.mark == nil {
 			return nil
 		}
@@ -80,11 +76,11 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 			return m.keepMark(mode, *m.mark, m.field)
 		}
 		return m.startSend(mode, "note", []api.ReviewMark{*m.mark})
-	case "draft":
+	case draftPanel:
 		return m.startSend(mode, "draft", nil)
-	case "fold":
+	case foldPanel:
 		return m.startSend(mode, "batch", slices.Collect(m.pendingMarks))
-	case "question":
+	case questionPanel:
 		return m.ask(mode)
 	}
 	return nil
@@ -93,15 +89,15 @@ func (m *reader) actions() []readerAction {
 	var a []readerAction
 	var payload string
 	add := func(label string, run func() tea.Cmd) { a = append(a, readerAction{label, run}) }
-	switch m.panel {
-	case "resume":
+	switch m.focus.panel {
+	case resumePanel:
 		return []readerAction{{"back to aside", m.back}, {"resume saved question", m.resumeShared}}
-	case "choose":
+	case choosePanel:
 		if m.listItem(m.index).choice != nil {
 			add("open", m.openSelected)
 		}
 		add("back", m.back)
-	case "page":
+	case pagePanel:
 		if m.mark != nil || m.book.hasSelection() {
 			add("quote", func() tea.Cmd { return m.beginPassage("quote") })
 			add("note", func() tea.Cmd { return m.beginPassage("note") })
@@ -115,7 +111,7 @@ func (m *reader) actions() []readerAction {
 		}
 		if len(m.book.page.Blocks) > 0 {
 			add("search", func() tea.Cmd {
-				m.panel, m.focus, m.field = "search", "search", m.search
+				m.focus, m.field = searchPanel.body(), m.search
 				m.fieldCaret = len(m.field)
 				return nil
 			})
@@ -133,12 +129,12 @@ func (m *reader) actions() []readerAction {
 		if m.mark != nil && m.mark.Revision > 0 && m.aside.has(m.mark.ID) {
 			add("open aside", func() tea.Cmd { return m.openQuestion(*m.mark) })
 		}
-	case "search":
+	case searchPanel:
 		add("find next", m.find)
 		add("back to passage", m.back)
-	case "draft":
+	case draftPanel:
 		payload = "draft"
-		add("edit draft", func() tea.Cmd { m.focus = "draft"; return nil })
+		add("edit draft", func() tea.Cmd { m.focus.onActions = false; return nil })
 		if chip := m.caretMark(); chip != nil {
 			add("open capture", func() tea.Cmd { m.openMark(*chip, true); return nil })
 			current := slices.IndexFunc(m.marks, func(a api.ReviewMark) bool { return a.ID == chip.ID && a.Revision != chip.Revision })
@@ -147,24 +143,24 @@ func (m *reader) actions() []readerAction {
 			}
 		}
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
-	case "note":
+	case notePanel:
 		payload = "just this"
 		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) })
-		add("edit note", func() tea.Cmd { m.focus = "note"; return nil })
+		add("edit note", func() tea.Cmd { m.focus.onActions = false; return nil })
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
 		if m.mark.Revision > 0 {
 			add("compare latest note", m.compareNote)
 			add("delete shared mark", m.deleteMark)
 		}
 		add("back to passage", m.back)
-	case "fold":
+	case foldPanel:
 		if len(m.marks) > 0 {
 			add("open capture", m.openSelected)
 			add("insert in draft", func() tea.Cmd {
 				if !m.insertMarks(m.marks...) {
 					return nil
 				}
-				m.panel, m.focus = "draft", "draft"
+				m.focus = draftPanel.body()
 				return m.inspect()
 			})
 		}
@@ -173,10 +169,10 @@ func (m *reader) actions() []readerAction {
 		if len(m.turns) > 0 || len(m.local.Asides) > 0 {
 			add("asides", m.asideChoices)
 		}
-	case "question":
+	case questionPanel:
 		a = append(a, m.asideActions()...)
 	}
-	if payload != "" || m.panel == "fold" {
+	if payload != "" || m.focus.panel == foldPanel {
 		modes, busy := m.sendModes()
 		for _, mode := range modes {
 			label := mode
@@ -206,17 +202,17 @@ func (m *reader) actions() []readerAction {
 		add("destination · "+m.dest.Name, func() tea.Cmd { return m.terminals(true) })
 		add("refresh controls", m.inspect)
 	}
-	if len(m.local.Pending) > 0 && m.panel != "fold" && m.panel != "choose" {
+	if len(m.local.Pending) > 0 && m.focus.panel != foldPanel && m.focus.panel != choosePanel {
 		add("inspect deliveries", m.priorDeliveries)
 	}
 	if !m.home.Ref.IsZero() {
-		if m.panel != "draft" {
-			add("draft", func() tea.Cmd { m.panel, m.focus = "draft", "draft"; return m.inspect() })
+		if m.focus.panel != draftPanel {
+			add("draft", func() tea.Cmd { m.focus = draftPanel.body(); return m.inspect() })
 		}
-		if m.panel != "fold" {
-			add(passageCount(len(m.marks)), func() tea.Cmd { m.panel, m.focus, m.index, m.listTop = "fold", "fold", 0, 0; return m.inspect() })
+		if m.focus.panel != foldPanel {
+			add(passageCount(len(m.marks)), func() tea.Cmd { m.focus, m.index, m.listTop = foldPanel.body(), 0, 0; return m.inspect() })
 		}
-		if m.panel != "choose" {
+		if m.focus.panel != choosePanel {
 			add("read from…", func() tea.Cmd { return m.terminals(false) })
 		}
 		if m.home.Ref.PaneID != "" {
@@ -233,7 +229,7 @@ func (m *reader) compareNote() tea.Cmd {
 		err := m.client.Review(m.ctx, home, "GET", base+"/marks/"+old.ID, nil, &latest)
 		return func(m *reader) tea.Cmd {
 			m.choose("latest note · "+latest.Note, []reviewChoice{
-				{label: "keep my text and edit against revision " + fmt.Sprint(latest.Revision), selectIt: func() tea.Cmd { m.remember(latest); m.panel, m.focus = "note", "note"; return nil }},
+				{label: "keep my text and edit against revision " + fmt.Sprint(latest.Revision), selectIt: func() tea.Cmd { m.remember(latest); m.focus = notePanel.body(); return nil }},
 				{label: "use latest note", selectIt: func() tea.Cmd { return m.useMark("note", latest) }},
 			})
 			return nil
@@ -244,13 +240,13 @@ func (m *reader) deleteMark() tea.Cmd {
 	mark := *m.mark
 	home, path := m.home.Ref.Machine, m.base()+"/marks/"+url.PathEscape(mark.ID)
 	m.choose("delete passage "+fmt.Sprint(mark.Number)+"?", []reviewChoice{
-		{label: "keep passage", selectIt: func() tea.Cmd { m.panel, m.focus = "note", "note"; return nil }},
+		{label: "keep passage", selectIt: func() tea.Cmd { m.focus = notePanel.body(); return nil }},
 		{label: "delete shared mark", selectIt: func() tea.Cmd {
 			return m.task(func() (reviewReply, error) {
 				err := m.client.Review(m.ctx, home, "DELETE", path, api.ReviewExpectedRevision{ExpectedRevision: mark.Revision}, nil)
 				return func(m *reader) tea.Cmd {
 					m.marks = slices.DeleteFunc(m.marks, func(s api.ReviewMark) bool { return s.ID == mark.ID })
-					m.panel, m.focus, m.index = "fold", "fold", 0
+					m.focus, m.index = foldPanel.body(), 0
 					m.mark = nil
 					return nil
 				}, err
@@ -321,7 +317,7 @@ func (m *reader) selectMatch(query string, from bookPos) bool {
 			}
 			b.anchor, b.caret = bookPos{i, at}, bookPos{i, end}
 			m.mark = nil
-			m.panel, m.focus, m.notice = "page", "page", ""
+			m.focus, m.notice = pagePanel.body(), ""
 			m.revealCaret()
 			return true
 		}
