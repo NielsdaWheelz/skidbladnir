@@ -81,7 +81,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 		m.cursor = index
 		return
 	}
-	if retained != nil && m.selectGuest(previous, *retained) {
+	if retained != nil && m.selectGuest(previous, retained) {
 		return
 	}
 	for _, row := range previousRows[previous+1:] {
@@ -99,7 +99,7 @@ func (m *model) rebuildRevealing(created fleetclient.Reference) {
 }
 
 func (m *model) rowIndex(ref fleetclient.Reference) int {
-	return slices.IndexFunc(m.rows, func(row fleetclient.Row) bool { return row.Session.Ref.SessionEqual(ref) })
+	return slices.IndexFunc(m.rows, func(row *fleetclient.Row) bool { return row.Session.Ref.SessionEqual(ref) })
 }
 
 func (m *model) selectVisit(ref fleetclient.Reference) {
@@ -108,11 +108,11 @@ func (m *model) selectVisit(ref fleetclient.Reference) {
 			m.selectRow(index)
 		}
 	} else if row := m.rowForReference(ref); row != nil {
-		m.selectGuest(m.cursor, *row)
+		m.selectGuest(m.cursor, row)
 	}
 }
 
-func (m *model) selectGuest(index int, row fleetclient.Row) bool {
+func (m *model) selectGuest(index int, row *fleetclient.Row) bool {
 	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 		return false
 	}
@@ -322,7 +322,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	appendBranch = func(node *treeNode, depth int, heading group.Label) {
 		node.depth, node.heading = depth, heading
 		if m.view.kind != viewNeedsInput {
-			m.rows = append(m.rows, node.row)
+			m.rows = append(m.rows, &node.row)
 		}
 		if node.visibleChildren > 0 && m.expanded[node.row.Session.Ref.SessionRef()] {
 			for _, child := range node.children {
@@ -339,7 +339,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		queued := slices.DeleteFunc(nodes, func(n *treeNode) bool { return n.queueRank < 0 })
 		slices.SortStableFunc(queued, func(a, b *treeNode) int { return cmp.Compare(a.queueRank, b.queueRank) })
 		for _, node := range queued {
-			m.rows = append(m.rows, node.row)
+			m.rows = append(m.rows, &node.row)
 		}
 	}
 }

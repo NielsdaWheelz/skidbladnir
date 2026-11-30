@@ -54,7 +54,7 @@ type model struct {
 	client                *fleetclient.Client
 	fleetPending          bool
 	peers                 []fleetclient.Peer
-	rows                  []fleetclient.Row
+	rows                  []*fleetclient.Row
 	cursor                int
 	guest                 bool
 	busy                  bool
@@ -549,7 +549,7 @@ func (m *model) selectedRow() *fleetclient.Row {
 	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return nil
 	}
-	return &m.rows[m.cursor]
+	return m.rows[m.cursor]
 }
 
 func (m *model) selectedRef() fleetclient.Reference {

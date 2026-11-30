@@ -336,7 +336,7 @@ func (m *model) tableLines(f frame) []line {
 	showNames := m.width >= 8
 	for _, placement := range f.rows {
 		index := placement.index
-		row := m.rows[index]
+		row := *m.rows[index]
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
 		if placement.heading >= 0 {
