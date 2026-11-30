@@ -51,7 +51,6 @@ type ReviewAsideProgress struct {
 type ReviewAsideTurn struct {
 	AdmissionPending bool               `json:"admissionPending,omitempty"`
 	Acknowledged     bool               `json:"acknowledged,omitempty"`
-	CleanupPending   bool               `json:"cleanupPending,omitempty"`
 	AsideID          string             `json:"asideId"`
 	ActionID         string             `json:"actionId"`
 	Revision         uint64             `json:"revision"`
