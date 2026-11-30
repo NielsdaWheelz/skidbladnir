@@ -55,10 +55,9 @@ type Observer struct {
 	path          string
 	logger        *slog.Logger
 	file          observerFile    // the committed file
-	hosts         []host          // roster order
+	hosts         []*host         // roster order
 	served        attention.State // the last published projection
 	failure       *storeFailure
-	failureWake   chan struct{} // asks Run to cancel inventory lanes
 	members       []fleet.Member
 	configuration string          // desired push options id
 	sender        *fcmpush.Client // desired sender; nil: push off or no credential
@@ -74,8 +73,16 @@ type storeFailure struct {
 
 type host struct {
 	machine  string
+	cancel   context.CancelFunc // non-nil while this roster entry owns its poller
 	fresh    bool
 	sessions []seen // the last fresh inventory, in inventory order
+}
+
+func (current *host) stop() {
+	if current.cancel != nil {
+		current.cancel()
+		current.cancel = nil
+	}
 }
 
 type seen struct {
@@ -91,7 +98,7 @@ func New(config Config) *Observer {
 	observer := &Observer{
 		client: config.Client, fleetID: config.FleetID,
 		path: config.StatePath, logger: config.Logger, members: slices.Clone(config.Members),
-		send: make(chan struct{}, 1), failureWake: make(chan struct{}, 1),
+		send:    make(chan struct{}, 1),
 		streams: map[chan struct{}]struct{}{},
 	}
 	if config.Push != nil {
@@ -186,8 +193,8 @@ func (observer *Observer) fail(phase string, err error) {
 		close(stream)
 		delete(observer.streams, stream)
 	}
-	if previous == nil {
-		wake(observer.failureWake)
+	for _, current := range observer.hosts {
+		current.stop()
 	}
 	if previous == nil || *previous != failure {
 		attributes := []any{"skidbladnir.notifications.phase", failure.phase}
@@ -215,22 +222,19 @@ func (observer *Observer) save(file observerFile) error {
 // commit applies one machine's inventory read. A failed read is a gap: its
 // records and notices stay as they are. The caller holds the mutex and admits
 // only the current lane of a healthy observer.
-func (observer *Observer) commit(machine string, peer fleetclient.Peer, err error) {
-	index := slices.IndexFunc(observer.hosts, func(current host) bool { return current.machine == machine })
-	if index < 0 {
-		return
-	}
-	if err != nil {
-		observer.hosts[index] = host{machine: machine}
+func (observer *Observer) commit(current *host, result fleetclient.Result) {
+	if !result.OK {
+		current.fresh, current.sessions = false, nil
 		observer.publish(false)
 		return
 	}
+	peer := result.Value.(fleetclient.Peer)
 	file := observer.file
 	file.Revision++
 	before := map[string]record{}
 	records := make([]record, 0, len(file.Records)+len(peer.Sessions))
 	for _, stored := range file.Records {
-		if stored.Key.Machine == machine {
+		if stored.Key.Machine == current.machine {
 			before[slotID(stored.Key)] = stored
 		} else {
 			records = append(records, stored)
@@ -258,20 +262,32 @@ func (observer *Observer) commit(machine string, peer fleetclient.Peer, err erro
 	} else if err := observer.save(file); err != nil {
 		return
 	}
-	observer.hosts[index] = host{machine: machine, fresh: true, sessions: observed}
+	current.fresh, current.sessions = true, observed
 	observer.publish(allocated)
 }
 
 // membership follows the roster. Records of removed machines stay, so a
 // re-enrolled computer resumes its acknowledgements. The caller holds the mutex.
 func (observer *Observer) membership(machines []fleetclient.Machine) {
-	hosts := make([]host, 0, len(machines))
+	// A label change does not change notification membership or its order.
+	if observer.hosts != nil && slices.EqualFunc(observer.hosts, machines, func(h *host, m fleetclient.Machine) bool { return h.machine == m.Handle }) {
+		return
+	}
+	remaining := make(map[string]*host, len(observer.hosts))
+	for _, current := range observer.hosts {
+		remaining[current.machine] = current
+	}
+	hosts := make([]*host, 0, len(machines))
 	for _, machine := range machines {
-		next := host{machine: machine.Handle}
-		if index := slices.IndexFunc(observer.hosts, func(current host) bool { return current.machine == machine.Handle }); index >= 0 {
-			next = observer.hosts[index]
+		current := remaining[machine.Handle]
+		if current == nil {
+			current = &host{machine: machine.Handle}
 		}
-		hosts = append(hosts, next)
+		hosts = append(hosts, current)
+		delete(remaining, machine.Handle)
+	}
+	for _, retired := range remaining {
+		retired.stop()
 	}
 	observer.hosts = hosts
 	observer.publish(false)
@@ -318,110 +334,63 @@ func wake(channel chan struct{}) {
 // so a slow machine never delays another, reconciles the roster on the same
 // cadence, and owns the fcm sender. Storage failure pauses inventory until a
 // later tick recovers the file. Cancellation stops and joins every worker.
-func (observer *Observer) Run(parent context.Context) {
-	ctx, stop := context.WithCancel(parent)
-	type outcome struct {
-		machine string
-		lane    uint64
-		peer    fleetclient.Peer
-		err     error
-	}
-	outcomes := make(chan outcome)
-	type lane struct {
-		id     uint64
-		cancel context.CancelFunc
-	}
-	lanes := map[string]lane{}
+func (observer *Observer) Run(ctx context.Context) {
 	var workers sync.WaitGroup
 	workers.Go(func() { observer.sendHints(ctx) })
-	defer func() { stop(); workers.Wait() }()
-	var next uint64
-	suspend := func() {
-		for machine, current := range lanes {
-			current.cancel()
-			delete(lanes, machine)
-		}
-	}
-	reconcile := func(retry bool) {
+	defer workers.Wait()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	retry := false
+	for {
 		observer.mutex.Lock()
-		defer observer.mutex.Unlock()
-		machines := observer.client.Machines()
 		if ctx.Err() != nil {
+			for _, current := range observer.hosts {
+				current.stop()
+			}
+			observer.mutex.Unlock()
 			return
 		}
-		if observer.failure != nil {
-			suspend()
-			if !retry {
-				return
-			}
-			observer.recoverStore(machines)
-			if observer.failure != nil || ctx.Err() != nil {
-				return
-			}
-		} else {
+		machines := observer.client.Machines()
+		if observer.failure == nil {
 			observer.membership(machines)
+		} else if retry {
+			observer.recoverStore(machines)
 		}
-		for machine, current := range lanes {
-			if !slices.ContainsFunc(machines, func(candidate fleetclient.Machine) bool { return candidate.Handle == machine }) {
-				current.cancel()
-				delete(lanes, machine)
-			}
-		}
-		for _, machine := range machines {
-			if _, found := lanes[machine.Handle]; found {
-				continue
-			}
-			next++
-			id := next
-			laneCtx, cancel := context.WithCancel(ctx)
-			lanes[machine.Handle] = lane{id, cancel}
-			workers.Go(func() {
-				ticker := time.NewTicker(5 * time.Second)
-				defer ticker.Stop()
-				for {
-					request, cancel := context.WithTimeout(laneCtx, 5*time.Second)
-					result := observer.client.InventoryMachine(request, machine.Handle)
-					cancel()
-					value := outcome{machine: machine.Handle, lane: id, err: attention.ErrUnavailable}
-					if result.OK {
-						value.peer, value.err = result.Value.(fleetclient.Peer), nil
-					}
-					select {
-					case outcomes <- value:
-					case <-laneCtx.Done():
-						return
-					}
-					select {
-					case <-ticker.C:
-					case <-laneCtx.Done():
-						return
-					}
+		if observer.failure == nil {
+			for _, current := range observer.hosts {
+				if current.cancel != nil {
+					continue
 				}
-			})
+				poll, cancel := context.WithCancel(ctx)
+				current.cancel = cancel
+				workers.Go(func() { observer.poll(poll, current) })
+			}
+		}
+		observer.mutex.Unlock()
+		select {
+		case <-ticker.C:
+			retry = true
+		case <-ctx.Done():
 		}
 	}
-	reconcile(false)
-	membership := time.NewTicker(5 * time.Second)
-	defer membership.Stop()
-	for {
+}
+
+// Each admitted roster entry owns one poller. Removal and storage failure
+// cancel it under the same lock that admits a result.
+func (observer *Observer) poll(ctx context.Context, current *host) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		request, cancel := context.WithTimeout(ctx, 5*time.Second)
+		result := observer.client.InventoryMachine(request, current.machine)
+		cancel()
+		observer.mutex.Lock()
+		if ctx.Err() == nil {
+			observer.commit(current, result)
+		}
+		observer.mutex.Unlock()
 		select {
-		case result := <-outcomes:
-			observer.mutex.Lock()
-			if current, found := lanes[result.machine]; found && current.id == result.lane && observer.failure == nil && ctx.Err() == nil {
-				observer.commit(result.machine, result.peer, result.err)
-			}
-			if observer.failure != nil {
-				suspend()
-			}
-			observer.mutex.Unlock()
-		case <-membership.C:
-			reconcile(true)
-		case <-observer.failureWake:
-			observer.mutex.Lock()
-			if observer.failure != nil {
-				suspend()
-			}
-			observer.mutex.Unlock()
+		case <-ticker.C:
 		case <-ctx.Done():
 			return
 		}
