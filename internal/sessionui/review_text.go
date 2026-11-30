@@ -20,8 +20,8 @@ func comparePos(a, b bookPos) int {
 	return cmp.Or(cmp.Compare(a.block, b.block), cmp.Compare(a.offset, b.offset))
 }
 
-type bookLine struct{ block, start, end int }
-type bookRows []bookLine
+type blockSpan struct{ block, start, end int }
+type bookRows []blockSpan
 type reading struct {
 	page api.ReviewPage
 	// One displayed block can span several canonical page/block addresses.
@@ -237,7 +237,7 @@ func (b *reading) window(width int, p bookPos, radius int) bookRows {
 				end--
 			}
 		}
-		rows = append(rows, bookLine{n, start, end})
+		rows = append(rows, blockSpan{n, start, end})
 		if next >= 0 {
 			start = next
 			continue
@@ -251,8 +251,8 @@ func (b *reading) window(width int, p bookPos, radius int) bookRows {
 	}
 	return rows
 }
-func (r bookLine) pos() bookPos { return bookPos{r.block, r.start} }
-func (b *reading) atX(row bookLine, x int) bookPos {
+func (r blockSpan) pos() bookPos { return bookPos{r.block, r.start} }
+func (b *reading) atX(row blockSpan, x int) bookPos {
 	index := b.blockCells(row.block)
 	cells := 0
 	for i := row.start; i < row.end; {
@@ -276,23 +276,35 @@ func (b reading) sorted() (bookPos, bookPos) {
 	}
 	return b.anchor, b.caret
 }
-func (b reading) parts() []api.ReviewPart {
+
+// selected yields the nonempty display-block byte ranges from anchor to caret, in reading order.
+func (b reading) selected(yield func(blockSpan) bool) {
 	a, z := b.sorted()
-	var out []api.ReviewPart
-	for i, blk := range b.page.Blocks {
-		if i < a.block || i > z.block {
-			continue
-		}
-		lo, hi := 0, len(blk.VisibleText)
-		if i == a.block {
-			lo = a.offset
-		}
+	start := a.offset
+	for i := a.block; i <= z.block && i < len(b.page.Blocks); i++ {
+		end := len(b.page.Blocks[i].VisibleText)
 		if i == z.block {
-			hi = z.offset
+			end = z.offset
 		}
-		for _, p := range b.addresses(i) {
-			p.StartByte = max(p.StartByte, blk.StartByte+lo)
-			p.EndByte = min(p.EndByte, blk.StartByte+hi)
+		if start < end && !yield(blockSpan{i, start, end}) {
+			break
+		}
+		start = 0
+	}
+}
+func (b reading) hasSelection() bool {
+	for range b.selected {
+		return true
+	}
+	return false
+}
+func (b reading) parts() []api.ReviewPart {
+	var out []api.ReviewPart
+	for span := range b.selected {
+		start := b.page.Blocks[span.block].StartByte
+		for _, p := range b.addresses(span.block) {
+			p.StartByte = max(p.StartByte, start+span.start)
+			p.EndByte = min(p.EndByte, start+span.end)
 			if p.EndByte > p.StartByte {
 				out = append(out, p)
 			}
@@ -301,22 +313,9 @@ func (b reading) parts() []api.ReviewPart {
 	return out
 }
 func (b reading) selectedText() string {
-	a, z := b.sorted()
 	var pieces []string
-	for i, blk := range b.page.Blocks {
-		if i < a.block || i > z.block {
-			continue
-		}
-		lo, hi := 0, len(blk.VisibleText)
-		if i == a.block {
-			lo = a.offset
-		}
-		if i == z.block {
-			hi = z.offset
-		}
-		if hi > lo {
-			pieces = append(pieces, blk.VisibleText[lo:hi])
-		}
+	for span := range b.selected {
+		pieces = append(pieces, b.page.Blocks[span.block].VisibleText[span.start:span.end])
 	}
 	return strings.Join(pieces, "\n")
 }

@@ -102,7 +102,7 @@ func (m *reader) actions() []readerAction {
 		}
 		add("back", m.back)
 	case "page":
-		if m.book.selectedText() != "" || m.mark != nil {
+		if m.mark != nil || m.book.hasSelection() {
 			add("quote", func() tea.Cmd { return m.beginPassage("quote") })
 			add("note", func() tea.Cmd { return m.beginPassage("note") })
 			add("ask", func() tea.Cmd { return m.beginPassage("ask") })
