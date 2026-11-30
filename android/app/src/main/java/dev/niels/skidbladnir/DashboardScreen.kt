@@ -46,6 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -97,7 +98,7 @@ internal fun DashboardScreen(
     var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
-    val notifications = controller.notificationView
+    val notifications by controller.notificationView.collectAsState()
     val tree = remember(machines, notifications.rows) { SessionTree(machines, notifications) }
     val branch = entry.branch
     val items = tree.items(view, branch?.lifetime)
