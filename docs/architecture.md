@@ -464,9 +464,10 @@ it; dev-server is optional. gateway tmux commands are connect-only (`-N`), inclu
 creation, recovery and attachment. native clients use the same server. an externally
 bootstrapped default server is a conflict; skid never adopts it or stamps its options.
 
-`terminalservice.Inspect(ctx, observed, present)` returns managed, absent, unavailable
-or unmanaged, or an observation error. it brackets the documented native service pid
-with kernel start identities and the observed tmux process. mac uses `launchctl list`
+`terminalservice.Inspect(ctx, observed, present)` reports managed, absent,
+unavailable or unmanaged ownership, or an observation error. the result includes
+the job and server processes that proved ownership. it brackets the native service
+pid with kernel start identities and the observed tmux process. mac uses `launchctl list`
 and verifies the host is tmux's parent in the same process group; linux uses
 `systemctl --user show --property=MainPID` and requires tmux itself be that process.
 no job pid plus no reachable server is absent; a running job without a reachable
@@ -3462,7 +3463,9 @@ current graph, and reconfirms usable distinct resume targets for every recognize
 agent. unrecognized foreground programs or missing resume coverage refuse before
 shutdown. no prompt, terminal text, account data or conversation id enters its report.
 
-the exact source is stopped only after final validation. the installer establishes
+after final validation the installer matches the selected kernel lifetime against
+the shutdown observation. native supervisors stop by service label, so the quiet
+maintenance interval must last through that command. the installer establishes
 a managed empty destination, releases the writer lock and starts the gateway;
 ordinary recovery durably claims and reconstructs once. partial installation failure
 preserves the recipe; a proven-lost source can retry setup without replacing it with
