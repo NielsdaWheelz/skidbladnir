@@ -109,9 +109,10 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 		}
 		line.WriteString(gold(ansi.Truncate(gutter, 5, "")))
 		x := 0
+		cells := b.blockCells(row.block)
 		for i := row.start; i < row.end; {
-			j := nextByte(s, i)
-			raw, w := displayCluster(s[i:j], x)
+			j := cells.next(i)
+			raw, w := displayCell(s[i:j], cells[i], x)
 			p := bookPos{row.block, i}
 			if comparePos(p, a) >= 0 && comparePos(p, z) < 0 {
 				raw = gold(inverse(raw))
@@ -124,8 +125,12 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 		}
 		if m.focus == "page" && b.caret == (bookPos{row.block, row.end}) && row.end == len(s) {
 			line.WriteString(inverse(" "))
+			x++
 		}
-		result[y] = ansi.Truncate(line.String(), width, "")
+		result[y] = line.String()
+		if x+5 > width {
+			result[y] = ansi.Truncate(result[y], width, "")
+		}
 		*hits = append(*hits, reviewHit{x: 5, y: y + 2, w: max(1, width-5), kind: "page", row: row})
 	}
 	if len(rows) == 0 {
@@ -192,14 +197,15 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 			lines[bodyTop] = ansi.Truncate(safe(m.aside.turn.Question), w, "…")
 			bodyTop++
 		}
-		if m.aside.answer != "" && bodyTop < h-1 {
-			answer := reading{page: api.ReviewPage{Blocks: []api.ReviewBlock{{VisibleText: m.aside.answer}}}}
-			rows := answer.blockRows(w, 0)
-			room := min(len(rows), max(1, (h-bodyTop)/2))
-			offset := min(m.aside.scroll, max(0, len(rows)-room))
+		if answer := &m.aside.answer; len(answer.page.Blocks) != 0 && bodyTop < h-1 {
+			room := max(1, (h-bodyTop)/2)
+			rows := answer.window(w, answer.top, room-1)
+			room = min(room, len(rows))
+			offset := min(rows.rowOf(answer.top), len(rows)-room)
+			answer.top = rows[offset].pos()
 			for i := 0; i < room; i++ {
 				r := rows[offset+i]
-				lines[bodyTop+i] = safe(m.aside.answer[r.start:r.end])
+				lines[bodyTop+i] = safe(answer.page.Blocks[0].VisibleText[r.start:r.end])
 			}
 			bodyTop += room
 		}

@@ -1,17 +1,19 @@
-# a large answer can stall the desktop reader
+# one terminal cell can exceed the desktop reader's feedback budget
 
-the reader wraps a visible block in full the first time it needs rows at a width.
-the question margin builds a new reading of its answer on each paint. an aside
-answer can contain 16 mib in one block. provider item windows can also rejoin
-across worker and gateway pages. the 64 kib wire budget does not bound a joined
-item. terminal captures are limited to 32 kib and a checkout diff to 1 mib.
+a permitted 16 mib aside answer can contain one grapheme spanning almost every
+byte. moving the caret off that cell changes its styling. the bubble tea renderer
+sends the cell to the terminal again. the byte count of a frame is independent
+of its column count.
 
-on macbook, opening a synthetic 16,777,215-byte answer of repeated a plus combining
-acute at 120 by 38 took 489 ms through the read answer action and frame render.
-the second question-margin paint took 452 ms. resizing a single block of wide
-characters to 80 by 32 took 574 ms. the samples used the real reader and an
-already-received answer. they exclude provider execution and transport.
+on macbook, open a 16,777,216-byte answer consisting of an ascii letter, repeated
+combining acute accents and a short end marker in the 120 by 38 reader. send
+right arrow through a private pty and time the changed marker in its output.
+the first frame through its footer took 3.48 s. the marker took 1.96 s after
+the key, with another 16.78 mb written. this measures the native renderer and
+pty, excluding physical terminal painting. the reader alone constructed a
+comparable unchanged-size frame in 71 ms cold and 19 ms after the key.
 
-resolved when opening, repainting the margin, scrolling and resizing these
-permitted answers produce the correct visible rows and source positions within
-400 ms. include navigation near the end of a long item and selection across a wrap.
+resolved when the terminal visibly acknowledges this navigation within 400 ms
+on the supported desktop path and preserves every displayed and selected
+source byte. separate initial delivery, interactive repaint and physical
+terminal latency in the result.
