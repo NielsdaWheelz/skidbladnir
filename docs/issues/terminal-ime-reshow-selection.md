@@ -17,7 +17,3 @@ IME shown, toolbars 1, highlight false]`.
 
 reproduce: tap the terminal (Gboard opens), press Back once (Gboard closes),
 long-press a word and release.
-
-resolved when: in that sequence the highlight stays visible while `Copy` is
-offered, or the toolbar closes with it; and a tmux mode re-send after release
-leaves the highlight in place.

@@ -13,10 +13,4 @@ it in clients would reject working setups and change their errors.
 
 `SingleLine` replaces unicode control, format, line and paragraph separator
 characters with spaces in six packages. moving it to `fleetview` or
-`sessionui` would give `fleetclient` an import cycle. keep the shared
-implementation until a lower-level owner simplifies those dependencies.
-
-resolve when each helper has a cohesive owner and the notification wire
-package can drop both. preserve the state-only lookup and its caller-visible
-errors, the installer's independent directory checks and the shared display
-semantics.
+`sessionui` would give `fleetclient` an import cycle.

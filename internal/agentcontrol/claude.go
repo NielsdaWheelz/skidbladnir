@@ -6,10 +6,9 @@ import (
 	"strings"
 )
 
-// detectClaude reads the screen grammar in docs/terminal-observation-claude.md
-// sections 2–3, whose section numbers the comments below cite. It finds the lowest drawn
-// row and tries the surfaces in order: the composer, then the request and menu
-// families.
+// detectClaude uses the rule numbers in sections 2–3 of the archived grammar
+// (git show d1733a890:docs/terminal-observation-claude.md). It finds the lowest drawn
+// row and tries the composer, then the request and menu families.
 // Idle comes only from a complete current ready layout; a request or menu
 // never reports activity, because it replaces the spinner, pill and panel.
 func detectClaude(parsed screen) reading {

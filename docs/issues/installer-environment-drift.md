@@ -24,7 +24,3 @@ macOS it is under `EnvironmentVariables` in
 `~/Library/LaunchAgents/dev.niels.skidbladnir.terminals.plist`; on Linux it is
 the `Environment="PATH=…"` line in
 `~/.config/systemd/user/skidbladnir-terminals.service`.
-
-Resolved when: the runtime-change decision no longer depends on the caller's
-environment, and an update from a shell with a different `PATH` completes as
-gateway-only.

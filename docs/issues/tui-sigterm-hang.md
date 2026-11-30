@@ -10,6 +10,3 @@ journey (fake loopback gateways, a pty) hung at "no exit within 5000 ms" in abou
 run in 7, on both 3ef8c2e and the desktop-core rewrite. the cause is unconfirmed;
 afaict it sits in bubbletea's own signal handling during shutdown, near
 [the canceled input race](bubbletea-canceled-input-race.md).
-
-resolved when: the cause is found and 50 consecutive runs of `skid` in a private pty,
-each sent SIGTERM, leave no process of the run within 1 s.

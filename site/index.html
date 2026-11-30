@@ -43,17 +43,8 @@
     <div class="fret" aria-hidden="true"></div>
     <p class="say">Skíðblaðnir (SKEETH-blahth-neer). Call it skid.</p>
     <p class="line">Every tmux session on every machine you own, on your desktop and your Android phone. The same live terminals, straight over your tailnet. Nothing hosted, no skid account, nothing to migrate.</p>
-    <div class="panel code" id="get" role="group" aria-labelledby="get-label">
-      <p id="get-label">Install: read the script (<a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/scripts/install">source</a>), then run it</p>
-      <div class="cmd">
-        <pre><code id="get-cmd">curl -fsSLO https://github.com/<wbr>NielsdaWheelz/<wbr>skidbladnir/<wbr>releases/<wbr>latest/<wbr>download/<wbr>install</code></pre>
-        <button class="copy" type="button" data-copy="get-cmd" aria-label="Copy the download command" hidden>Copy</button>
-      </div>
-      <pre><code>less install</code></pre>
-      <pre><code>bash install</code></pre>
-      <p class="vh" role="status" id="copy-status"></p>
-    </div>
-    <p class="note">Skíðblaðnir is a single-user prototype, built and run by one person (<a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/architecture.md">calibration</a>).</p>
+    <p><a href="https://github.com/NielsdaWheelz/skidbladnir/releases">Downloads</a></p>
+    <p class="note">Skíðblaðnir is a single-user prototype, built and run by one person.</p>
   </section>
 
   <section class="ship" aria-label="Epigraph">
@@ -84,7 +75,7 @@
 
   <section id="how" aria-labelledby="how-h">
     <h2 id="how-h">How it works</h2>
-    <p>Install skid on each of your computers and it runs a small gateway beside that computer's tmux. The session browser (a terminal UI on any of those computers) and the Android app list every session on every computer. From either you open a terminal, or an agent such as Codex or Claude Code, and attach to the same live terminal the other sees; detach, and the work keeps running in tmux. On a terminal 110 columns wide or more, the browser keeps its list beside the session you attach.</p>
+    <p>A small gateway on each computer runs beside its tmux. The session browser (a terminal UI on any of those computers) and the Android app list every session on every computer. From either you open a terminal, or an agent such as Codex or Claude Code, and attach to the same live terminal the other sees; detach, and the work keeps running in tmux. On a terminal 110 columns wide or more, the browser keeps its list beside the session you attach.</p>
     <figure class="panel figure">
 <svg class="diagram" viewBox="0 0 360 324" role="img" aria-labelledby="dg-t dg-d">
 <title id="dg-t">How skid connects a phone to three computers</title>
@@ -131,7 +122,7 @@
     <p>skid itself hosts nothing and has no account; Tailscale needs an account, and may carry traffic through its encrypted DERP relays when no direct path exists.</p>
 
     <h3>Five constraints</h3>
-    <p>Most of the <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/architecture.md">architecture</a> follows from five constraints.</p>
+    <p>Five properties shape the architecture.</p>
     <ol class="constraints">
       <li>tmux is the store and the process supervisor: skid keeps no session database, and a restart re-lists tmux.</li>
       <li>tmux guards terminal actions on an exact lifetime. the gateway checks the selected account and grant before redeeming a banked reset. a lost completion is unknown.</li>
@@ -143,7 +134,7 @@
 
   <section id="not" aria-labelledby="not-h">
     <h2 id="not-h">What it is not</h2>
-    <p>These are <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/architecture.md#non-goals">non-goals</a>, outside the scope by decision:</p>
+    <p>The current scope excludes:</p>
     <ul class="list">
       <li>a chat interface, or provider conversation search, history, inboxes, live targeting or hooks;</li>
       <li>copied provider history, state derived from transcripts, or claims that a task is done;</li>
@@ -167,20 +158,6 @@
     </ul>
   </section>
 
-  <section id="install" aria-labelledby="install-h">
-    <h2 id="install-h">Install</h2>
-    <dl class="reqs">
-      <div><dt>Mac</dt><dd>macOS 26 or later on Apple silicon, with Homebrew; bash or zsh.</dd></div>
-      <div><dt>Linux</dt><dd>Ubuntu 24.04 or later, or Arch Linux or a derivative; amd64 with systemd; curl and sudo; bash or zsh. Ubuntu derivatives and Debian are refused.</dd></div>
-      <div><dt>Phone</dt><dd>Android 13 or later with Google Play services, and the Tailscale app on the same tailnet.</dd></div>
-      <div><dt>Remote use</dt><dd>Tailscale, with MagicDNS and HTTPS certificates on, and on Linux with you as Tailscale's operator. <code>skid connect</code> points Tailscale Serve's HTTPS port 8443 at the gateway, replacing whatever it served.</dd></div>
-      <div><dt>Optional</dt><dd>Codex, Claude Code; push notifications through your own Firebase project.</dd></div>
-    </dl>
-    <p>On each computer, run the <a href="#get">install commands</a> at the top of this page.</p>
-    <p>The installer is a short Bash script that carries the release signing key, downloads this computer's archive, checks its signature and hands off to the archive's <code>skid install</code>, which adds tmux and Tailscale when they are missing. The Android app is not on Google Play: each release carries its APK, and Obtainium can track releases. Updates are manual: <code>skid update</code> on each computer, and a new APK on the phone.</p>
-    <p><a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/install.md">Install</a> has every step for a computer, and <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/phone.md">Phone</a> covers sideloading, checking the signer, Obtainium and push.</p>
-  </section>
-
   <section id="when-not" aria-labelledby="when-not-h">
     <h2 id="when-not-h">When not to use skid</h2>
     <ul class="list">
@@ -196,29 +173,11 @@
 <footer class="foot">
   <nav aria-label="Project">
     <a href="https://github.com/NielsdaWheelz/skidbladnir">Repository</a>
-    <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/architecture.md">Architecture</a>
-    <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/codebase-map.md#reading-path">Reading path</a>
     <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/history.md">History</a>
     <a href="design/">Design</a>
   </nav>
   <p>Copyright 2026 <a href="https://nielseriknandal.com">Niels-Erik Nandal</a>. Licensed under the <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/LICENSE">Apache License, Version 2.0</a>.</p>
 </footer>
 
-<script>
-for (const button of document.querySelectorAll("[data-copy]")) {
-  const source = document.getElementById(button.dataset.copy);
-  const status = document.getElementById("copy-status");
-  button.hidden = false;
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(source.textContent);
-      button.textContent = status.textContent = "Copied";
-    } catch {
-      button.textContent = status.textContent = "Copy failed";
-    }
-    setTimeout(() => { button.textContent = "Copy"; status.textContent = ""; }, 2000);
-  });
-}
-</script>
 </body>
 </html>

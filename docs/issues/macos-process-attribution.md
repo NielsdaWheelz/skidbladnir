@@ -24,14 +24,8 @@ launchd's `AbandonProcessGroup` preserved descendant lifetimes;
 responsibility or resource accounting. apple describes the privacy responsibility
 model in [on file system permissions](https://developer.apple.com/forums/thread/678819).
 
-follow-up: qualify the implemented [native terminal service](../architecture.md#terminal-service):
+follow-up: qualify the implemented native terminal service:
 an independently supervised signed host supplies the intended provider identity;
 the skid installer provisions it. native identity/consent checks are `NOT_RUN`. drain existing
 work for one clean cutover; preserve tmux ownership, native execution, usable priority
 and survival across gateway restarts.
-
-resolved when: the agreed attribution boundaries are observed in macos
-responsibility queries, resource accounting and controlled file-access requests
-for both creation and recovery; gateway restart still leaves sessions and agents
-running. this does not close the separate
-[repeated-permission investigation](macos-permission-prompts.md).

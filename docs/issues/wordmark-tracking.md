@@ -9,5 +9,3 @@ card, set the name differently.
 
 Evidence: found while making `site/assets/social-card.png` on 2026-10-26, which
 follows §9.
-
-Resolved when: the app and §9 agree.

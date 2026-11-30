@@ -3,8 +3,8 @@
 This document owns visual identity: color, shape, ornament, typography,
 iconography, motion, the terminal theme and the dwarf catalogue's curation. The
 [architecture](architecture.md) owns behavior and wins on any conflict. This
-document owns the glyph and ink for each status sign (§5). Meaning and copy
-belong to [terminal observation §6](terminal-observation.md#6-content-attention-and-filtering).
+document owns the glyph and ink for each status sign (§5). The host renders their
+[meaning and copy](../internal/api/status.go).
 
 The name: *Vǫluspá* 37 places a hall of gold of Sindri's line on Niðavellir,
 the "dark fields" — the same poem whose stanzas 10–16 supply the Dvergatal
@@ -165,7 +165,7 @@ operator's font in the browser.
 
 The work line is two Frost strokes at the foot of a sign. It marks work
 continuing under a request, error, interruption or menu. See
-[observation §6](terminal-observation.md#6-content-attention-and-filtering).
+[status presentation](../internal/api/status.go).
 
 Pressure history and detail rows keep Normal Moss · Warm Gold ·
 Hot Ember · Unknown/missing Muted · Informational Frost. The collapsed pressure

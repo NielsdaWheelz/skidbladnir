@@ -15,6 +15,3 @@ evidence: 2026-09-29, `group.Parse` returned `"a​b"`, `"​all"`,
 `a b` for both `a b` and `"a​b"`, and a bare `all` for `"all͏"` and
 `"all️"`. the parse loop is unchanged at ba60841. 2026-10-22, a scratch
 gateway at 8772799 answered `PUT …/group` with 204 for `"a​b"` and `"a͏b"`.
-
-resolved when: `group.Parse` rejects invisible code points, or the host defines
-how they print and every label display (desktop strip, phone pickers) follows it.

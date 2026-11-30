@@ -23,17 +23,3 @@ opened in 4 of 72 runs, against 0 of 87 with it on; afaict a timing race in xter
 keyCode-229 path. the app accepts only a `*.ts.net` gateway (`MachineStore.kt:34-35`),
 so the full app, Back, dictation, real multi-touch and live tmux through the
 gateway were not exercised. physical-phone acceptance is `NOT_RUN`, owner-accepted.
-
-resolved when: one hands-on phone pass attached to tmux with mouse on shows the
-first letter typed after Gboard opens arriving every time (twenty fresh openings),
-Gboard typing with suggestions, Backspace in and out of composition, Enter,
-dictation and paste unchanged; a drag scrolls copy-mode at the touched cell; a tap
-clicks that cell and raises Gboard; a long press highlights a word and keeps it
-while output streams, a drag extends it including past the bottom edge, and
-release offers `Copy` whose clip equals the highlight; Back closes that toolbar
-first; a second finger or a touch starting on the 4 px padding never shows
-"Reconnect required"; Gboard composition at the right edge never shifts the page;
-the phone WebView supports ArrayBuffer web messages (the page port's output frames
-require them, `terminal.js:809`). at the release that ships it, if still unobserved,
-this becomes one phone line in [unrun acceptance](unrun-acceptance.md) and this
-file goes.

@@ -100,25 +100,3 @@ full serial timeout before another route is tried
 ([connection driver](https://github.com/pingdotgg/t3code/blob/6c9adfb2739205244b84e607736f6fd8b4611e69/packages/client-runtime/src/connection/driver.ts#L48)).
 these are source mechanisms, not measured comparative speed; skid does not need
 t3's history paging or route scheduler without the corresponding requirement.
-
-## proposed investigation and trade-off
-
-measure time to first useful session list, card/notification entry, reconnect and
-input response separately, with an offline peer and ordinary session count. divide
-client rendering, required target admission, transport and host work; keep content
-out of timing evidence. choose concrete budgets from that baseline and user need.
-
-remove a measured unnecessary dependency at its owner before adding caches, push
-streams, persistent observation connections or another poller. keep loading
-geometry/focus stable and preserve last useful stale data without presenting it as
-fresh. do not optimistically report successful writes.
-
-cost: bounded measurement before visible optimization. alternative machinery may
-be justified later, but creates freshness, cancellation and recovery obligations.
-this issue preserves the ownership cutover's measurement-first approach; its
-remaining native proof belongs to [terminal-service qualification](terminal-service-qualification.md).
-
-resolved when: selected journeys have measured budgets and their observed bottleneck
-is repaired or explicitly accepted; slow/offline-host cases retain exact targets,
-no input replay and truthful freshness. device comfort and gateway overhead require
-their real boundaries; neither is proved by source inspection or payload sizes.

@@ -178,9 +178,7 @@ notes="$staging/notes.md"
   printf '## Changes\n\n'
   git log --first-parent --merges --format='%s%x09%b' "${previous_tag:+$previous_tag..}$sha" |
     awk -F '\t' '$1 ~ /^Merge pull request #[0-9]+ from / { split($1, words, " "); printf "- %s (%s)\n", $2, words[4] }'
-  printf '\n## Install\n\nDownload `install` from this release, inspect it, then run `bash install %s`.\n' "$tag"
-  printf 'The [README](https://github.com/%s/blob/%s/README.md#install) covers hosts, the phone and updates.\n\n' "$repo" "$sha"
-  printf '## Assets\n\n| Asset | SHA-256 |\n| --- | --- |\n'
+  printf '\n## Assets\n\n| Asset | SHA-256 |\n| --- | --- |\n'
   for name in skidbladnir-android.apk skidbladnir-linux-amd64.tar.gz skidbladnir-darwin-arm64.tar.gz android-signing-cert.sha256 install; do
 
     printf '| `%s` | `%s` |\n' "$name" "$(awk -v name="$name" '$2 == name { print $1 }' "$assets/SHA256SUMS")"

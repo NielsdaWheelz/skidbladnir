@@ -2,7 +2,7 @@
 
 status: architectural/product recommendation from the
 [workspace review](workspace-coherence.md); no new client or extension runtime is
-approved. the current [scope](../architecture.md#1-scope) excludes a chat ui and
+approved. the current scope excludes a chat ui and
 provider history integration.
 
 problem: competitors offer graphical threads, mobile apps and moddability. copying
@@ -16,7 +16,7 @@ evidence: skid's desktop browser is `internal/sessionui`'s bubble tea model; its
 other main client is native android with xterm. `internal/fleetclient`,
 `internal/fleetview`, `internal/api` and existing phone action components already
 own shared contracts. there is no ordinary graphical web client in the reviewed
-surface. code ownership is mapped in [codebase map](../codebase-map.md).
+surface. code ownership is mapped in codebase map.
 
 ## competitor evidence and its limits
 
@@ -63,9 +63,3 @@ and release work. a plugin api adds compatibility, failure containment and upgra
 a chat renderer adds provider event/history/approval integration. choosing the
 existing clients accepts their surface limitations in exchange for concentrating
 effort on a few complete journeys. this is a recommendation, not a permanent ban.
-
-resolved when: the owner identifies an unmet journey, selects the smallest surface
-and customization scope that satisfies it, states these costs and qualifies the
-result; or explicitly defers the competing surfaces. do not treat feature count,
-moddability claims or screenshots as evidence that the current product needs a
-platform rewrite.

@@ -10,7 +10,3 @@ a provider or a current peer supplies a reading.
 install the same release on the enrolled gateways and desktop clients when
 the rollout is approved. the managed formatter uses the local
 `skid claude-usage` helper. the phone reads profile usage. jarvis uses neither route.
-
-resolved when desktop demand advances an eligible account's native measurement,
-a second gateway retains that reading after the source disconnects, and the
-installed desktop shows a blank 5h reset after claude reports a clear.

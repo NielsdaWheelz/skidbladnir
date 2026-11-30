@@ -49,7 +49,7 @@ gave way to a 306-line one (`6012a5e`). The reset called the old design
 "internally consistent", but it had "built an audited Codex runtime system where
 the product is a specialized Android remote for tmux." Its platform evidence was
 "carried forward", and v0 shipped the next day (original #2). The habit stayed:
-one contract, the [architecture](architecture.md), where a new capability "needs
+one contract, the architecture, where a new capability "needs
 an explicit scope and acceptance decision by the owner." The costs came later:
 the rulebook "taught same-system distrust and so produced most of the defensive
 code" (#121), and by 21 October the repository held 32,759 lines of Markdown
@@ -67,7 +67,7 @@ restart to mean "list tmux again" (`6012a5e`).
 keeps its metadata in tmux user options. A server lifetime is a random epoch
 that skid mints and stores in tmux, plus tmux's own pid and start time, so an
 option restored into a new server never forges one; a session adds tmux's
-session id ([architecture §2](architecture.md#2-concepts),
+session id (architecture §2,
 [`internal/sessions/identity.go`](../internal/sessions/identity.go)). Sessions
 started by hand "simply appear in the inventory" (`6012a5e`).
 
@@ -75,12 +75,12 @@ started by hand "simply appear in the inventory" (`6012a5e`).
 outlive skid" (#175). Every read spawns a process: on 21 October, on one Mac
 with 18 to 20 agent sessions, the gateway used 13.6% of a core, its children
 17.5% and the tmux server 5.0% ([exec overhead](issues/tmux-exec-overhead.md)).
-The [exec budget](tmux-exec-budget.md) (#128) bounds a steady listing to two
+The exec budget (#128) bounds a steady listing to two
 tmux processes, shipped in v0.22.0 (#156); the remeasurement is still open.
 Sessions also die with their tmux server: workspace recovery (#65, 7 October)
 checkpoints every 30 seconds and, after a proven loss, rebuilds the saved tmux
 graph once with fresh shells. Recovery from a real reboot has not yet been
-observed (#65; [roadmap](roadmap.md)).
+observed (#65; roadmap).
 
 ### 3. At most once, never replay
 
@@ -98,15 +98,15 @@ session id and name (`internal/tmux/client.go` in `ddc82b3`). Today every effect
 on an existing session is one such queue: the guard checks the server lifetime
 and session id (terminal effects also the active pane), the same queue runs the
 effect and prints an applied marker, and tmux drains that queue before serving
-another client ([architecture §6](architecture.md#host-invariants)). Since 22
+another client (architecture §6). Since 22
 October kill, group, dwarf and name changes share one guard primitive (#139,
 [`internal/tmux/guard.go`](../internal/tmux/guard.go)). Without the marker the
 outcome is `unknown`: reported, never retried.
 
 **Consequence.** No layer of skid repeats an effect: a lost create is not
-resubmitted, a reconnect never resends keystrokes ([rules](rules.md)). The
+resubmitted, a reconnect never resends keystrokes (rules). The
 person resolves the uncertainty instead; a lost join reply, for one, leaves the
-invitation spent ([architecture §4](architecture.md#4-fleet)). The reset
+invitation spent (architecture §4). The reset
 deferred receipts and replay until "notifications grow buttons that act
 unattended ... or unattended orchestration arrives" (`6012a5e`). Since 31 August
 they return only through "a new architecture decision for a concrete user
@@ -123,7 +123,7 @@ was the stock TUI: "It already owns conversation, tools, approvals, and
 rendering." The phone would run xterm.js in a WebView and type through Gboard,
 with "no parallel speech/composer lifecycle". The reset made the phone and the
 laptop "two tmux clients": "One process, one screen, one draft" (`6012a5e`). A
-chat UI is still a non-goal ([architecture §1](architecture.md#non-goals)).
+chat UI is still a non-goal (architecture §1).
 
 **Consequence.** A new provider is a configuration row, "not a design event"
 (`6012a5e`). The cost is a phone keyboard driving a terminal: a row of terminal
@@ -152,12 +152,12 @@ affected boundary against the old and new code, then deleted before commit,
 **Consequence.** CI runs engineering checks and builds. They catch invalid
 source and broken builds, "not session targeting, input delivery, pairing,
 terminal interaction or client behavior" ([test
-system](issues/test-system-reset.md)). The proofs behind later pull requests,
+system](https://github.com/NielsdaWheelz/skidbladnir/blob/a7fd6c4db9a375637f595f123b70278310a1f189/docs/issues/test-system-reset.md)). The proofs behind later pull requests,
 #65 and #137 among them, were temporary tests, deleted after use. One test
 stays, at the owner's request: a replay of authored provider frames through the
-screen classifier ([rules](rules.md#testing)). Pure-core unit tests were
+screen classifier (rules). Pure-core unit tests were
 proposed on 25 October and deferred by the owner ([test
-system](issues/test-system-reset.md)).
+system](https://github.com/NielsdaWheelz/skidbladnir/blob/a7fd6c4db9a375637f595f123b70278310a1f189/docs/issues/test-system-reset.md)).
 
 ### 6. herdr adopted, then abandoned
 
@@ -223,18 +223,18 @@ transcript is required" (`docs/terminal-observation.md` in `78b3aa4`). On 21
 October #118 removed the native conversation APIs and registration hooks.
 
 **Consequence.** Status is evidence for a person, never authority for an effect
-([architecture](architecture.md)). The spec named the costs (#40;
+(architecture). The spec named the costs (#40;
 `docs/terminal-observation.md` in `78b3aa4`): conservative unknowns, Claude's
 lost idles, four accepted false idles (Claude's remote usage-limit copy and
 three of Codex's) with a few other false claims for Codex, and unknown behind
 obscuring views "even where herdr would guess from titles." A provider upgrade
 counts only after requalification ([observation
-§7](terminal-observation.md#7-requalification)).
+§7](https://github.com/NielsdaWheelz/skidbladnir/blob/a7fd6c4db9a375637f595f123b70278310a1f189/docs/terminal-observation.md#7-requalification)).
 
 ### 8. The fixed hub
 
 **Context.** Execution is host-local: each gateway controls only its own tmux,
-and clients call every gateway directly ([architecture](architecture.md)).
+and clients call every gateway directly (architecture).
 Computers still share membership, settings and attention, which need one owner.
 The standalone fleet (#100, `e7c659e`, 21 October) made that owner a movable
 hub, with Ed25519-signed state and a planned transfer in five steps
@@ -251,10 +251,10 @@ envelopes. Members fetch plain JSON over tailnet TLS with their own bearer.
 
 **Consequence.** A lost hub stops edits, enrolment, removal and notifications,
 never terminals: cached membership never expires ([architecture
-§4](architecture.md#4-fleet)). Accepted by name: moving the hub means `skid
+§4](https://github.com/NielsdaWheelz/skidbladnir/blob/a7fd6c4db9a375637f595f123b70278310a1f189/docs/architecture.md#4-fleet)). Accepted by name: moving the hub means `skid
 recover` and enrolling every device again, and nothing signs fleet state, so
 tailnet TLS and a bearer per device are the whole defence (cleanup tracker;
-[architecture §3](architecture.md#3-topology-and-trust)). The architecture's
+architecture §3). The architecture's
 calibration is "one owner, three computers and one phone", and under it "Exact
 targets and at-most-once effects are not negotiable; availability and polish
 are."
@@ -270,7 +270,7 @@ code", rooted in rules that "mandated same-system distrust" (cleanup tracker).
 **Choice.** Between #120 and #168 (21 to 23 October), the campaign's pull
 requests each took one cluster of findings, proved by temporary tests run
 against the old and new code (cleanup tracker). The cause went first: #121
-replaced the 24-file rulebook with one [rules](rules.md) file, which validates
+replaced the 24-file rulebook with one rules file, which validates
 data where it enters and trusts producers of the same release. Product cuts came
 with stated costs: the fixed hub; attention held by the hub, so acknowledging on
 one device clears it on all; no TalkBack or screen-reader support; stock

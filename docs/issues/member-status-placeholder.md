@@ -12,10 +12,5 @@ a member computer sees a broken fleet.
 Evidence: 2026-10-26, v0.23.0. On the macbook (a member), `skid status` showed the
 hub and arch as `pending_offline` without versions or origins; on the hub at the
 same moment, all three computers were v0.23.0, `applied`, with origins. The
-behavior is documented in [architecture](../architecture.md) (`skid status` row)
+behavior is documented in architecture (`skid status` row)
 and in `skid --help`.
-
-Resolved when: `skid status` on a member shows the hub's view, as a member's apply
-and network report already forward to the hub, or leaves the rows it cannot know
-blank; the status values stay `applied`, `invalid_host` and `pending_offline`, and
-the architecture and help text say which.

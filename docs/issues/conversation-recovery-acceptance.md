@@ -2,7 +2,7 @@
 
 problem: conversation recovery ships in v0.22.0 and its schema-2 cutover ran on
 every host, but deployed acceptance is partial. the
-[contract](../session-recovery.md#cutover-and-qualification) remains unfulfilled
+contract remains unfulfilled
 at the boundaries below. isolated evidence is not fleet acceptance.
 
 impact: exact native conversation reopening, startup/profile behavior, fresh
@@ -53,16 +53,3 @@ evidence, 2026-10-23:
   claude pane unless it recurs.
 - real provider accounts, phone/desktop notice acceptance, actual macos/linux
   reboot and mid-turn loss are `NOT_RUN`.
-
-to resolve:
-
-1. linux: exercise a proven loss on devbox or arch with real conversations,
-   reopen them, and verify history and a subsequent response in the same
-   transcripts.
-2. verify fresh recovered notices on desktop and phone, then an actual reboot on
-   both platforms. mid-turn checks prove history and no skid input replay only.
-3. retain only credential- and content-free evidence; remove this issue once
-   these pass.
-
-disruptive loss, reboots, real accounts and the phone need owner approval in the
-current turn.

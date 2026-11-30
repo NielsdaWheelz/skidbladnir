@@ -19,7 +19,3 @@ HOME/XDG, on base `f5115e3`. it failed after 20 back-to-back creations; 41 more
 did not reproduce it.
 
 repro: unknown. the harness created agents back to back on one isolated server.
-
-resolved when: the unmapped error at that 500 is logged, the cause is found and
-fixed or mapped to a typed failure, and 200 back-to-back agent creations on an
-isolated server all answer 201.
