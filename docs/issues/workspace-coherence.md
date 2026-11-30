@@ -70,7 +70,7 @@ every taste or feature from that account.
 | direct host routing, exact refs and independent dashboard publication | `internal/fleetclient`, `internal/sessionui/inventory.go`, phone `Machines.kt` | setup and continuity, not a second federation |
 | cross-host start/read/send/wait/stop | `internal/agentcli/run.go`, `internal/agentcontrol`, `internal/fleetclient` | discovery; explicit new semantics for durable collaboration |
 | fleet-wide groups and needs-input | `internal/fleetview`, phone `Groups.kt`, `DashboardEntryState.kt` | search, stable working set and attention dispositions |
-| shared phone terminal actions | `ActionMenu.kt`, `terminalLifetimeActions` | improve the existing action contract |
+| shared phone terminal actions | `ActionMenu.kt`, `SessionControlRows` | improve the existing action contract |
 | native profile launches and desktop usage | `internal/sessions/create.go`, `internal/agentruntime`, `internal/sessionui/usage.go` | setup assistance and phone visibility |
 | direct card entry and context-preserving dashboard return | `SkidbladnirController.kt`, `DashboardEntryState.kt` | background return and notification entry |
 

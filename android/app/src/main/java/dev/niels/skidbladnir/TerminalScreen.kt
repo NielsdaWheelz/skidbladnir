@@ -471,27 +471,16 @@ private fun TerminalSessionSheet(
                     modifier = Modifier.padding(horizontal = 16.dp))
             }
             Column(Modifier.padding(top = 12.dp)) {
-                // terminalLifetimeActions and ActionRows are shared with the card menu, so the two cannot drift.
-                ActionRows(
-                    listOf(
-                        MenuAction("rename", renameEnabled, destructive = false, controller::openRename),
-                        MenuAction("new terminal on $owner", shellEnabled, destructive = false,
-                            if (session.connection == null) controller::newTerminalHere else controller::openSourceTerminalForge),
-                        MenuAction(
-                            if (textSize is TerminalTextSizeState.Ready) "text size · ${textSize.nominalSp}" else "text size",
-                            sheetFree && textSize is TerminalTextSizeState.Ready && terminalPageLive(state.connection),
-                            destructive = false,
-                            controller::openTextSize,
-                        ),
-                    ) + listOfNotNull(session.parent?.let { MenuAction("make top-level", actionsEnabled, false) { controller.clearParent(state.target) } }) + terminalLifetimeActions(
-                        actionsEnabled,
-                        closePending = controller.closeActions.pending,
-                        onStop = { controller.stopTerminal(state.target) },
-                        onTerminalClose = { controller.requestTerminalClose(state.target) },
-                        onClose = { controller.requestClose(state.target) },
-                    ),
-                    dismiss = onDismiss,
+                ActionRow("rename", onDismiss, renameEnabled) { controller.openRename(state.attempt) }
+                key(session.activePaneId, session.connection != null) {
+                    ActionRow("new terminal on $owner", onDismiss, shellEnabled) { controller.newTerminalFrom(state.attempt, session) }
+                }
+                ActionRow(
+                    if (textSize is TerminalTextSizeState.Ready) "text size · ${textSize.nominalSp}" else "text size",
+                    onDismiss, sheetFree && textSize is TerminalTextSizeState.Ready && terminalPageLive(state.connection),
+                    perform = controller::openTextSize,
                 )
+                SessionControlRows(state.target, actionsEnabled, actionsEnabled, controller, onDismiss)
             }
         }
     }

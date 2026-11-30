@@ -38,7 +38,7 @@ internal fun SessionCard(
     parentNotice: String?,
     contextOnly: Boolean,
     onChildren: () -> Unit,
-    actions: List<MenuAction>,
+    actions: @Composable (() -> Unit) -> Unit,
     onOpen: () -> Unit,
 ) {
     val session = visibleSession.target.session

@@ -356,21 +356,12 @@ private fun DwarfCollection(
                                         controller.claimNavigation()
                                         entry.openChildren(visible)
                                     },
-                                    actions = listOf(
-                                        MenuAction("Read", true, false) { controller.read(target) },
-                                        MenuAction("session details", true, false) { onInspect(target) },
-                                        MenuAction("change group", machine.canMutate, destructive = false) {
-                                            controller.openGroupEditor(target)
-                                        },
-                                    ) + listOfNotNull(
-                                        target.session.parent?.let { MenuAction("make top-level", machine.canMutate, false) { controller.clearParent(target) } },
-                                    ) + terminalLifetimeActions(
-                                        machine.canMutate && state.stop == null,
-                                        closePending = controller.closeActions.pending,
-                                        onStop = { controller.stopTerminal(target) },
-                                        onTerminalClose = { controller.requestTerminalClose(target) },
-                                        onClose = { controller.requestClose(target) },
-                                    ),
+                                    actions = { dismiss ->
+                                        ActionRow("Read", dismiss) { controller.read(target) }
+                                        ActionRow("session details", dismiss) { onInspect(target) }
+                                        ActionRow("change group", dismiss, machine.canMutate) { controller.openGroupEditor(target) }
+                                        SessionControlRows(target, machine.canMutate, machine.canMutate && state.stop == null, controller, dismiss)
+                                    },
                                     onOpen = { controller.openTerminal(target) },
                                 )
                             }
@@ -430,13 +421,12 @@ private fun DashboardTopBar(
         CloseDetailsButton(controller)
         ActionMenuButton(
             description = "dashboard options",
-            actions = listOf(
-                MenuAction("Passage reviews", true, false, onReviews),
-                MenuAction("machines", enabled = true, destructive = false, onMachines),
-                MenuAction("notification settings", enabled = true, destructive = false, onNotificationSettings),
-            ),
             markCenterY = 24.dp,
-        )
+        ) { dismiss ->
+            ActionRow("Passage reviews", dismiss, perform = onReviews)
+            ActionRow("machines", dismiss, perform = onMachines)
+            ActionRow("notification settings", dismiss, perform = onNotificationSettings)
+        }
     }
 }
 

@@ -965,35 +965,31 @@ internal class SkidbladnirController(
         }
     }
 
-    fun openSourceTerminalForge() {
+    fun newTerminalFrom(attempt: Int, shown: TmuxSession) {
         val source = state as? SkidbladnirUiState.Terminal ?: return
-        if (source.target.session.connection == null || source.shellPending ||
-            source.close != null || source.rename != null ||
-            !terminalActionAdmissible(source.machine.canMutate, source.connection)) return
-        val handle = source.target.machineHandle
-        if (machines[handle]?.canMutate != true) return
-        claimNavigation()
-        leaveTerminal()
-        publishDashboard(carry = ForgeCarry(
-            ForgeState(
-                ForgeForm(handle, "", LaunchChoice.Terminal, "", "",
-                    GroupDraft.Chosen(source.target.session.group?.text.orEmpty())),
-                pending = false,
-                failure = ForgeFailure.None,
-                surface = ForgeSurface.Form,
-            ),
-            null,
-        ))
-        verifyVisibleInventory()
-    }
-
-    fun newTerminalHere() {
-        val source = state as? SkidbladnirUiState.Terminal ?: return
-        if (source.shellPending || source.close != null || source.rename != null ||
+        val remote = shown.connection != null
+        if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
+            remote != (source.target.session.connection != null) ||
+            source.shellPending || source.close != null || source.rename != null ||
             !terminalActionAdmissible(source.machine.canMutate, source.connection)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
         claimNavigation()
+        if (remote) {
+            leaveTerminal()
+            publishDashboard(carry = ForgeCarry(
+                ForgeState(
+                    ForgeForm(handle, "", LaunchChoice.Terminal, "", "",
+                        GroupDraft.Chosen(source.target.session.group?.text.orEmpty())),
+                    pending = false,
+                    failure = ForgeFailure.None,
+                    surface = ForgeSurface.Form,
+                ),
+                null,
+            ))
+            verifyVisibleInventory()
+            return
+        }
         state = source.copy(shellPending = true)
         machines.mutate(handle, Reservation.Inventory, { GatewayClient.createShell(it, source.target) }) { _, result ->
             machines.refresh(handle)
@@ -1296,9 +1292,9 @@ internal class SkidbladnirController(
         textSize.write(nominalSp) { attachment?.page?.setTextSize(it) }
     }
 
-    fun openRename() {
+    fun openRename(attempt: Int) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.rename != null || current.close != null || terminalTextSizeSheet(current.textSize, current.connection) != null ||
+        if (current.attempt != attempt || current.rename != null || current.close != null || terminalTextSizeSheet(current.textSize, current.connection) != null ||
             !terminalActionAdmissible(current.machine.canMutate, current.connection)
         ) return
         attachment?.page?.resetInputState()
