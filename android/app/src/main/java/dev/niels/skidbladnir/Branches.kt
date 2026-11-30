@@ -44,10 +44,11 @@ private val branchJson = Json(productJson) { explicitNulls = true }
 )
 @Serializable private data class Admission(val id: String, val parent: SessionLifetime, val machine: MachineHandle, val disposition: String)
 
+internal data class ParentRegistration(val parent: SessionLifetime, val registration: Registration)
+
 internal data class BranchMember(
     val lifetime: SessionLifetime, val node: BranchNode, val machineName: String,
-    val registration: Registration?, val inParent: SessionLifetime?,
-    val obsolete: List<Registration>,
+    val inbound: ParentRegistration?, val obsolete: List<Registration>,
 ) {
     val label: String get() = "${node.name} on $machineName"
 }
@@ -280,14 +281,15 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         }
     }
 
-    private suspend fun inspectChild(edge: Registration, parent: BranchMember): BranchNode? {
+    private suspend fun inspectChild(inbound: ParentRegistration, previousParents: List<SessionLifetime>): BranchNode? {
+        val edge = inbound.registration
         val node = try { inspect(edge.child) } catch (missing: BranchFailure) {
             if ((missing.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound) return null
             throw missing
         }
         node.resolve(edge.child)
         val owner = node.relationship.parent ?: return null
-        return node.takeIf { node.relationship.revision == edge.revision && (owner == parent.lifetime || owner in parent.node.previous) }
+        return node.takeIf { node.relationship.revision == edge.revision && (owner == inbound.parent || owner in previousParents) }
     }
 
     suspend fun preview(target: SessionTarget, terminalOnly: Boolean): GatewayResult<BranchPlan> = try {
@@ -295,20 +297,21 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
         val members = mutableListOf<BranchMember>()
         val seen = mutableSetOf<SessionLifetime>()
         val checked = mutableSetOf<MachineHandle>()
-        suspend fun visit(ref: SessionLifetime, edge: Registration?, parent: BranchMember?): Boolean {
+        suspend fun visit(inbound: ParentRegistration?, previousParents: List<SessionLifetime>): Boolean {
+            val ref = inbound?.registration?.child ?: target.lifetime
             if (checked.add(ref.machine)) checkWriter(ref.machine, ref)
-            val node = if (parent == null) inspect(ref) else inspectChild(checkNotNull(edge), parent) ?: return false
+            val node = if (inbound == null) inspect(ref) else inspectChild(inbound, previousParents) ?: return false
             val current = SessionLifetime(ref.machine, node.target.tmuxId, node.target.identityToken)
-            if (parent == null && current != ref) refuse("session replaced. review the branch again.")
+            if (inbound == null && current != ref) refuse("session replaced. review the branch again.")
             if (!seen.add(current)) refuse("the branch changed. review it again.")
             if (node.pending) refuse("${node.name} has an unresolved child creation. nothing closed.")
-            if (parent == null && !terminalOnly && node.target.paneId != target.session.activePaneId) refuse("the selected pane changed. review the session again.")
-            val member = BranchMember(current, node, credential(ref.machine).machine.label.text, edge, parent?.lifetime, emptyList())
-            val obsolete = node.children.filterNot { visit(it.child, it, member) }
-            members += member.copy(obsolete = obsolete)
+            if (inbound == null && !terminalOnly && node.target.paneId != target.session.activePaneId) refuse("the selected pane changed. review the session again.")
+            val machineName = credential(ref.machine).machine.label.text
+            val obsolete = node.children.filterNot { visit(ParentRegistration(current, it), node.previous) }
+            members += BranchMember(current, node, machineName, inbound, obsolete)
             return true
         }
-        visit(target.lifetime, null, null)
+        visit(null, emptyList())
         GatewayResult.Success(BranchPlan(members, terminalOnly))
     } catch (lost: BranchFailure) { GatewayResult.Failure(lost.failure) }
 
@@ -340,7 +343,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             }
             for (member in plan.members) {
                 for (stale in member.obsolete) {
-                    if (inspectChild(stale, member) != null) refuse("the branch changed. review the targets again.")
+                    if (inspectChild(ParentRegistration(member.lifetime, stale), member.node.previous) != null) refuse("the branch changed. review the targets again.")
                 }
             }
             // Prune every obsolete registration before the first interrupt or terminal close.
@@ -384,10 +387,10 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                         if ((lost.failure as? GatewayFailure.Api)?.code != ApiErrorCode.SessionNotFound) throw lost
                     }
                 }
-                if (member.inParent != null) {
-                    val parent = member.inParent
-                    settle(parent) { current ->
-                        change(current, BranchRequest("unlink", current.identityToken, registration = checkNotNull(member.registration), closeId = closeId))
+                val inbound = member.inbound
+                if (inbound != null) {
+                    settle(inbound.parent) { current ->
+                        change(current, BranchRequest("unlink", current.identityToken, registration = inbound.registration, closeId = closeId))
                     }
                 } else if (member.node.relationship.parent != null) {
                     try {
