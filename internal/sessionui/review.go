@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -629,11 +630,12 @@ func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 // Mark ids and revisions identify immutable captures. Keep their exact order
 // once per publication so a painted control need not retain old capture bodies.
 func (m *reader) setMarks(marks []api.ReviewMark) {
-	var order strings.Builder
+	var order []byte
 	for _, mark := range marks {
-		fmt.Fprintf(&order, "%q:%d\n", mark.ID, mark.Revision)
+		order = strconv.AppendQuote(order, mark.ID)
+		order = strconv.AppendInt(order, int64(mark.Revision), 10)
 	}
-	m.marks, m.markOrder = marks, order.String()
+	m.marks, m.markOrder = marks, string(order)
 }
 
 func (m *reader) remember(mark api.ReviewMark) {
