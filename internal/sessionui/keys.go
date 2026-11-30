@@ -315,7 +315,7 @@ func (m *model) tableKeys() []key {
 			act: func(*model) tea.Cmd { return tea.Quit }},
 		m.detailsKey(),
 	}
-	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && len(m.tree[row.Session.Ref.SessionRef()].children) > 0 {
+	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && m.tree[row.Session.Ref.SessionRef()].visibleChildren > 0 {
 		label := "expand"
 		if m.expanded[row.Session.Ref.SessionRef()] {
 			label = "fold"

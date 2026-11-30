@@ -178,7 +178,7 @@ func (m *model) tableViewport(first, height int) []tablePlacement {
 	headings := m.tableHeadings()
 	if height == 2 && first == m.cursor && m.cursor >= 0 {
 		id := m.rows[m.cursor].Session.Ref.SessionRef()
-		if m.expanded[id] && len(m.tree[id].children) > 0 {
+		if m.expanded[id] && m.tree[id].visibleChildren > 0 {
 			headings[first] = false
 		}
 	}
@@ -391,7 +391,7 @@ func (m *model) tableLines(f frame) []line {
 		}
 		if m.width >= 3 {
 			finished = append(finished, span{text: " ", role: mutedRole})
-			if m.view.kind != viewNeedsInput && len(node.children) > 0 {
+			if m.view.kind != viewNeedsInput && node.visibleChildren > 0 {
 				arrow := finished[len(finished)-1:]
 				arrow[0].text = "▸"
 				if m.expanded[ref] {
@@ -477,7 +477,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	if node.context != "" {
 		caption = append(caption, span{text: "   " + node.context, role: quietRole})
 	}
-	if m.view.kind == viewGroup && node.count > len(node.children) {
+	if m.view.kind == viewGroup && len(node.children) > node.visibleChildren {
 		caption = append(caption, span{text: "   children in all", role: quietRole})
 	}
 	if m.view.kind == viewAll && node.parent != nil && node.heading != row.Session.Group {
