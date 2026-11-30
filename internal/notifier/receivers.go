@@ -2,13 +2,13 @@ package notifier
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"math"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fcmpush"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
@@ -94,7 +94,7 @@ func (observer *Observer) register(writer http.ResponseWriter, request *http.Req
 	if !readBody(writer, request, &input) {
 		return
 	}
-	if !digestValid(input.Configuration) || input.Generation == 0 || input.Generation >= math.MaxInt64 || !token(input.FID, 256) {
+	if !api.ValidSHA256(input.Configuration) || input.Generation == 0 || input.Generation >= math.MaxInt64 || !token(input.FID, 256) {
 		writeError(writer, http.StatusBadRequest, "InvalidRequest", "the request is not valid")
 		return
 	}
@@ -138,11 +138,6 @@ func (observer *Observer) register(writer http.ResponseWriter, request *http.Req
 	default:
 		writeError(writer, http.StatusConflict, "ReceiverConflict", "receiver generation changed")
 	}
-}
-
-func digestValid(value string) bool {
-	decoded, err := hex.DecodeString(value)
-	return err == nil && len(decoded) == 32 && hex.EncodeToString(decoded) == value
 }
 
 func token(value string, maximum int) bool {

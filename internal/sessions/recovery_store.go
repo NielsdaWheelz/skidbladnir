@@ -1,14 +1,12 @@
 package sessions
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"syscall"
 	"time"
 
@@ -184,10 +182,7 @@ func validCheckpointAgents(recipe checkpoint) bool {
 			return false
 		}
 		if target := agent.Resume; target != nil {
-			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidUUID(target.ID) || len(target.AccountScope) != 64 || strings.ToLower(target.AccountScope) != target.AccountScope {
-				return false
-			}
-			if _, err := hex.DecodeString(target.AccountScope); err != nil {
+			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidUUID(target.ID) || !api.ValidSHA256(target.AccountScope) {
 				return false
 			}
 			if target.Source != agentruntime.ConversationProcessRecord && target.Source != agentruntime.ConversationTitleMatch {

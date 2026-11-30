@@ -1,5 +1,7 @@
 package api
 
+import "strings"
+
 // ValidUUID accepts the canonical lowercase spelling without imposing a version or variant.
 func ValidUUID(id string) bool {
 	if len(id) != 36 {
@@ -15,4 +17,9 @@ func ValidUUID(id string) bool {
 		}
 	}
 	return true
+}
+
+// ValidSHA256 accepts the lowercase hexadecimal spelling of a full digest.
+func ValidSHA256(value string) bool {
+	return len(value) == 64 && strings.Trim(value, "0123456789abcdef") == ""
 }
