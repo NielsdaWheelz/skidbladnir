@@ -1661,6 +1661,9 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   `{ok:false, error{code, dispatch, target?}}`, with full refs; control results
   other than close reports are bounded at 64 KiB. For list, the 1 MiB limit
   includes the final newline and applies after filtering and enrichment.
+  plain `read` prints the gateway’s complete returned text. `read --json` keeps
+  the longest whole-rune suffix that fits the framed envelope. `truncated` records
+  any cut at capture, gateway encoding or cli encoding.
   An oversized list exits 1 in either mode. JSON returns `output_limit` with
   dispatch `not_sent`. Human output reports the error on stderr. Ordinary output
   uses handles and machine labels; `read` prints text on stdout and its metadata on
