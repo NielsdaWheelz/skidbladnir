@@ -1,5 +1,0 @@
-# qualify held reader delivery and aside controls
-
-the desktop reader builds draft and fold send buttons in `internal/sessionui/review_actions.go`. on release, `startSend` in `review_delivery.go` builds a request from the current draft revision or ordered pending marks, the inspected target, and its editor revision or root. the aside controls in `review_aside.go` likewise read the current question, setup, exchange, root or answer. their mouse admission still depends on the displayed action label. a reader audit identified these inputs by source inspection. retargeting for these controls has yet to be reproduced.
-
-in a private reader, hold a button while changing one input under an identical label. compare the pressed, painted and current offers for a draft edit, changed pending mark set, destination change or new aside observation. inspect local request admission before any delivery or worker call. close when distinct offers are rejected, or when the normal reader proves they cannot diverge during the gesture. equal observations and fresh actions must still work.
