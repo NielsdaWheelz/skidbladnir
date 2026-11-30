@@ -28,6 +28,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -129,14 +130,16 @@ private fun ForgeFormContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             machines.forEach { machine ->
-                FilterChip(
-                    selected = machine.machine.handle == forge.form.machineHandle,
-                    onClick = {
-                        controller.updateForgeDraft { it.copy(machineHandle = machine.machine.handle) }
-                    },
-                    enabled = !forge.pending && machine.canMutate,
-                    label = { Text(forgeMachineChoiceLabel(machine), fontFamily = NidavellirType.Data) },
-                )
+                key(machine.machine.handle) {
+                    FilterChip(
+                        selected = machine.machine.handle == forge.form.machineHandle,
+                        onClick = {
+                            controller.updateForgeDraft { it.copy(machineHandle = machine.machine.handle) }
+                        },
+                        enabled = !forge.pending && machine.canMutate,
+                        label = { Text(forgeMachineChoiceLabel(machine), fontFamily = NidavellirType.Data) },
+                    )
+                }
             }
         }
         if (selected == null) {
@@ -155,12 +158,14 @@ private fun ForgeFormContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 inventory?.profiles.orEmpty().forEach { profile ->
-                    FilterChip(
-                        selected = (forge.form.launch as? LaunchChoice.Agent)?.profile == profile.key,
-                        onClick = { controller.updateForgeDraft { it.copy(launch = LaunchChoice.Agent(profile.key)) } },
-                        enabled = fieldsEnabled,
-                        label = { Text(profile.label, fontFamily = NidavellirType.Data) },
-                    )
+                    key(selected.machine.handle, profile.key) {
+                        FilterChip(
+                            selected = (forge.form.launch as? LaunchChoice.Agent)?.profile == profile.key,
+                            onClick = { controller.updateForgeDraft { it.copy(launch = LaunchChoice.Agent(profile.key)) } },
+                            enabled = fieldsEnabled,
+                            label = { Text(profile.label, fontFamily = NidavellirType.Data) },
+                        )
+                    }
                 }
                 FilterChip(
                     selected = forge.form.launch == LaunchChoice.Terminal,
