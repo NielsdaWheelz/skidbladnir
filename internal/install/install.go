@@ -176,7 +176,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err != nil {
 		return err
 	}
-	defer func() { result = cleanupError(result, os.RemoveAll(stage), "installation staging cleanup failed") }()
+	var retainStage bool
+	defer func() {
+		if !retainStage {
+			result = cleanupError(result, os.RemoveAll(stage), "installation staging cleanup failed")
+		}
+	}()
 	if *archive == "" {
 		if *version == "" {
 			if *version, err = latest(ctx); err != nil {
@@ -271,6 +276,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
 		}
 	}()
+	stagedRuntime := filepath.Join(payload, "terminal-runtime")
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -298,14 +304,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			}
 			completed = "gateway and drained terminal service stopped"
 		}
-		if runtimeChange {
-			if err = i.replaceRuntime(payload, stage); err != nil {
+		if runtimeChange && runtime.GOOS == "darwin" {
+			retainStage, err = replaceDirectory(stagedRuntime, filepath.Join(dirs.Data, "terminal-runtime"), filepath.Join(stage, "previous-runtime"))
+			if err != nil {
 				return fmt.Errorf("terminal runtime replacement failed: %w", err)
 			}
+		}
+		if runtimeChange {
 			if err = i.writeService(terminal); err != nil {
 				return fmt.Errorf("terminal service definition failed: %w", err)
 			}
-		} else if err = os.RemoveAll(filepath.Join(payload, "terminal-runtime")); err != nil {
+		} else if err = os.RemoveAll(stagedRuntime); err != nil {
 			return err
 		}
 		if err = i.startService(ctx, terminal); err != nil {
@@ -315,7 +324,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return fmt.Errorf("terminal service readiness failed: %w", err)
 		}
 		completed = "terminal service replaced and ready; gateway stopped"
-	} else if err = os.RemoveAll(filepath.Join(payload, "terminal-runtime")); err != nil {
+	} else if err = os.RemoveAll(stagedRuntime); err != nil {
 		return err
 	}
 
@@ -346,15 +355,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	final := filepath.Join(releases, manifest.Version+"-"+manifest.SourceSHA)
-	replaced := filepath.Join(stage, "replaced")
-	if err = os.Rename(final, replaced); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err = os.Rename(payload, final); err != nil {
-		// Put back the same-version tree current names; the stage cleanup would delete it.
-		if restore := os.Rename(replaced, final); !errors.Is(restore, os.ErrNotExist) {
-			err = errors.Join(err, restore)
-		}
+	retainStage, err = replaceDirectory(payload, final, filepath.Join(stage, "replaced"))
+	if err != nil {
 		return err
 	}
 	if err = replaceLink(current, final); err != nil {
@@ -548,6 +550,21 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return errors.Join(err, os.Remove(temporary.Name()))
 	}
 	return nil
+}
+
+// replaceDirectory returns retainStage when restoring a displaced installation fails.
+func replaceDirectory(source, target, previous string) (retainStage bool, err error) {
+	displace := os.Rename(target, previous)
+	if displace != nil && !errors.Is(displace, os.ErrNotExist) {
+		return false, displace
+	}
+	err = os.Rename(source, target)
+	if err != nil && displace == nil {
+		if restore := os.Rename(previous, target); restore != nil {
+			return true, fmt.Errorf("%w; could not restore displaced installation from %s: %w", err, previous, restore)
+		}
+	}
+	return false, err
 }
 
 func replaceLink(path, target string) error {
