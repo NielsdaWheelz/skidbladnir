@@ -236,11 +236,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 }
 
 func mapWorkingDirectoryError(err error) error {
-	code, classified := workdir.ErrorCodeOf(err)
-	if !classified {
-		return err
-	}
-	switch code {
+	switch code, _ := errors.AsType[workdir.Error](err); code {
 	case workdir.Invalid:
 		return newSessionError(ErrorWorkingDirectoryInvalid, "Use an absolute directory path or ~/… without terminal controls.")
 	case workdir.Unavailable:

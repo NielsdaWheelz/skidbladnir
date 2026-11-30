@@ -38,22 +38,22 @@ func (output *searchOutput) Write(chunk []byte) (int, error) {
 
 func (service *Service) Search(ctx context.Context, terms []string) (SearchResult, error) {
 	if len(terms) == 0 || len(terms) > maximumSearchTerms {
-		return SearchResult{}, newError(Invalid)
+		return SearchResult{}, Invalid
 	}
 	termBytes := 0
 	for _, term := range terms {
 		termBytes += len(term)
 		if termBytes > maximumSearchTermBytes || !validPathText(term) {
-			return SearchResult{}, newError(Invalid)
+			return SearchResult{}, Invalid
 		}
 		for _, character := range term {
 			if unicode.IsSpace(character) {
-				return SearchResult{}, newError(Invalid)
+				return SearchResult{}, Invalid
 			}
 		}
 	}
 	if service.zoxidePath == "" {
-		return SearchResult{}, newError(Unavailable)
+		return SearchResult{}, Unavailable
 	}
 	if ctx.Err() != nil {
 		return SearchResult{}, ctx.Err()
@@ -72,10 +72,10 @@ func (service *Service) Search(ctx context.Context, terms []string) (SearchResul
 		return SearchResult{}, ctx.Err()
 	}
 	if output.tooLarge {
-		return SearchResult{}, newError(TooLarge)
+		return SearchResult{}, TooLarge
 	}
 	if err != nil || queryContext.Err() != nil {
-		return SearchResult{}, newError(Unavailable)
+		return SearchResult{}, Unavailable
 	}
 	result := SearchResult{Directories: []string{}}
 	seen := map[string]bool{}
