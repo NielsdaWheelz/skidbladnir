@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -128,22 +127,11 @@ func (manager *Manager) readBranches() (branchStore, error) {
 }
 
 func readBranchStore(path string) (branchStore, error) {
-	data, err := branchStoreBytes(path)
+	data, err := privatefile.ReadAll(path)
 	if err != nil {
 		return branchStore{}, errors.Join(branchUnresolved(), err)
 	}
 	return decodeBranchStore(data)
-}
-
-func branchStoreBytes(path string) ([]byte, error) {
-	file, err := privatefile.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	// Exact dispositions cannot be expired. The protected local document grows
-	// with them, while the network requests that add them remain bounded.
-	data, err := io.ReadAll(file)
-	return data, errors.Join(err, file.Close())
 }
 
 func decodeBranchStore(data []byte) (branchStore, error) {
@@ -205,7 +193,7 @@ func (manager *Manager) saveBranches(store branchStore) error {
 		return errors.Join(err, syncErr)
 	}
 	expected, encodeErr := json.Marshal(store)
-	observed, readErr := branchStoreBytes(path)
+	observed, readErr := privatefile.ReadAll(path)
 	if encodeErr == nil && readErr == nil {
 		if bytes.Equal(expected, observed) {
 			manager.branchDirty = false
