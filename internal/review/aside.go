@@ -706,13 +706,13 @@ func (s *Store) InputResult(receipt api.ReviewReceipt, offset int) (api.JobResul
 	return page, err
 }
 
-// Recommit even a matching acknowledgement before unlink. An earlier rename
-// may have succeeded while syncing the review document directory failed.
+// Confirm a matching acknowledgement's durability before unlink: an earlier
+// rename may be visible even if syncing the review document directory failed.
 func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResult) error {
 	action := receipt.ActionID
 	path := s.workerResultPath(action)
 	page, resultErr := jobs.ReadReviewResult(path, receipt, 0)
-	err := s.update(func(d *document) error {
+	err := s.read(func(d *document) error {
 		claim, ok := d.Inputs[action]
 		if !ok || !claim.WantResult || claim.Receipt.ActualRoot == "" {
 			return ErrStale
@@ -723,7 +723,7 @@ func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 			if prior != fingerprint {
 				return ErrStale
 			}
-			return nil
+			return privatefile.Sync(s.path)
 		}
 		if resultErr != nil {
 			return resultErr
@@ -733,7 +733,7 @@ func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 		}
 		s.resultRetirements = nil // the rename may become visible even if the directory sync fails
 		d.Retired[key] = fingerprint
-		return nil
+		return s.write(d)
 	})
 	if err != nil {
 		return err
