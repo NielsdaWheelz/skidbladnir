@@ -162,17 +162,6 @@ internal fun ForgeFailure.afterWorkingDirectoryChoice(): ForgeFailure =
         rejection.code in setOf(ApiErrorCode.WorkingDirectoryInvalid, ApiErrorCode.WorkingDirectoryUnavailable)
     ) ForgeFailure.None else this
 
-internal fun updateForgeState(forge: ForgeState, proposed: ForgeForm): ForgeState {
-    val machineChanged = proposed.machineHandle != forge.form.machineHandle
-    val form = changeForgeDraft(forge.form, proposed)
-    return forge.copy(
-        form = form,
-        failure = ForgeFailure.None,
-        surface = if (machineChanged) ForgeSurface.Form else forge.surface,
-        directorySearch = if (machineChanged || form.cwd != forge.form.cwd) DirectorySearchState.Idle else forge.directorySearch,
-    )
-}
-
 internal fun WorkingDirectoryPickerState.actionableDirectoryView(): DirectoryView? = when (val load = load) {
     is DirectoryLoad.Loading -> null
     is DirectoryLoad.Loaded -> load.view

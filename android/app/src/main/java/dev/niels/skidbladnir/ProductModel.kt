@@ -79,15 +79,35 @@ internal data class ForgeForm(
     }
 }
 
-/**
- * Single owner of the Forge draft transition: a machine change clears the machine-scoped working
- * directory and agent profile while preserving terminal choice and the independent metadata.
- */
-internal fun changeForgeDraft(current: ForgeForm, proposed: ForgeForm): ForgeForm =
-    if (proposed.machineHandle == current.machineHandle) proposed else proposed.copy(
-        cwd = "",
-        launch = proposed.launch.takeIf { it == LaunchChoice.Terminal },
-    )
+internal data class ForgeState(
+    val form: ForgeForm,
+    val pending: Boolean,
+    val failure: ForgeFailure,
+    val surface: ForgeSurface,
+    val directorySearch: DirectorySearchState = DirectorySearchState.Idle,
+    val quota: ForgeQuotaState? = form.quotaTarget()?.let(::ForgeQuotaState),
+) {
+    fun admissibleSubmission(): ForgeDraft? =
+        if (!pending && surface == ForgeSurface.Form) form.submission() else null
+
+    fun withForm(proposed: ForgeForm): ForgeState {
+        val machineChanged = proposed.machineHandle != form.machineHandle
+        val next = if (machineChanged) proposed.copy(
+            cwd = "",
+            launch = proposed.launch.takeIf { it == LaunchChoice.Terminal },
+        ) else proposed
+        val target = next.quotaTarget()
+        val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
+        val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota)
+        return copy(
+            form = next,
+            quota = nextQuota,
+            failure = ForgeFailure.None,
+            surface = if (leaveSurface) ForgeSurface.Form else surface,
+            directorySearch = if (machineChanged || next.cwd != form.cwd) DirectorySearchState.Idle else directorySearch,
+        )
+    }
+}
 
 /**
  * Single owner of destructive copy: the close confirmation's title and body name the verb and its
