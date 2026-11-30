@@ -42,7 +42,7 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		m.editSearch(change(m.view.words))
 	case m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused:
 		m.editMetadataText(change(m.metadata.draft))
-	case m.fold.kind == foldParent && !m.parentEditor.saveFocused:
+	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
 		draft := m.draftText()
@@ -87,7 +87,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if m.busy && m.fold.lost == nil {
 		return nil
 	}
-	if m.fold.lost == nil && m.fold.kind == foldParent && (m.parentEditor.unconfirmed || m.parentEditor.committed || m.parentEditor.settling) {
+	if m.fold.lost == nil && m.fold.kind == foldParent && (m.parentEditor.locked() || m.parentEditor.settling) {
 		return nil
 	}
 	if pressed == "ctrl+r" {

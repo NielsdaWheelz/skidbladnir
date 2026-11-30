@@ -6,52 +6,71 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
 
 type parentEditor struct {
-	ref         fleetclient.Reference
-	expected    api.Relationship
-	parent      *api.SessionRef
-	query       string
-	choice      fieldSelection[api.SessionRef]
-	saveFocused bool
-	edit        *api.ParentEdit
-	unconfirmed bool
-	committed   bool
-	applied     bool // the exact change was acknowledged, even if settlement is still pending
-	pending     *api.ParentGrant
-	settling    bool
+	ref      fleetclient.Reference
+	expected api.Relationship
+	parent   *api.SessionRef
+	query    string
+	choice   fieldSelection[api.SessionRef]
+	review   bool
+	retry    *api.ParentEdit // unknown outcome, preserved across a refused retry
+	applied  *api.ParentEdit // acknowledged by the child, possibly still settling
+	pending  *api.ParentGrant
+	settling bool // review of pending, layered over the underlying editor
+}
+
+func (e *parentEditor) committed() bool {
+	return e.applied != nil && e.pending != nil && e.pending.Edit.Equal(*e.applied)
+}
+
+func (e *parentEditor) locked() bool {
+	return e.retry != nil || e.committed()
+}
+
+func (e *parentEditor) choosing() bool {
+	return !e.review && !e.locked()
 }
 
 func (m *model) openParent() {
 	row := m.selectedRow()
 	id := row.Session.Ref.SessionRef()
 	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
-	if editor := m.parkedParents[id]; editor != nil {
-		m.parentEditor = editor
-		delete(m.parkedParents, id)
-		if editor.unconfirmed {
-			editor.saveFocused = true
-			m.inform("parent change unconfirmed; reconcile or leave for later")
-		} else if editor.committed {
-			editor.saveFocused = true
-			m.inform("parent changed; settlement pending · ctrl-e review")
-		} else {
-			m.inform("previous parent change pending · ctrl-e review")
+	editor := m.parkedParents[id]
+	delete(m.parkedParents, id)
+	m.parentEditor = editor
+	if editor == nil || editor.applied != nil && !editor.committed() {
+		m.parentEditor = &parentEditor{
+			ref: row.Session.Ref.Reference, parent: row.Session.Parent,
+			expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision},
 		}
-		m.fold.ownsNotice = true
-	} else {
-		m.parentEditor = &parentEditor{ref: row.Session.Ref.Reference, expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}, parent: row.Session.Parent}
+		if editor != nil {
+			// The finished edit keeps its receipt. Only the grant carries forward.
+			m.parentEditor.pending = editor.pending
+		}
 		m.parentCandidate()
-		m.inform("")
 	}
+	switch {
+	case editor == nil:
+		m.inform("")
+		return
+	case editor.retry != nil:
+		m.inform("parent change unconfirmed; reconcile or leave for later")
+	case editor.committed():
+		m.inform("parent changed; settlement pending · ctrl-e review")
+	default:
+		m.inform("previous parent change pending · ctrl-e review")
+	}
+	m.fold.ownsNotice = true
 }
 
 // A parked draft belongs to its exact subject; it must not block independent
 // edits, including local clears that do not need the hub slot.
 func (m *model) parkParentEditor() {
 	e := m.parentEditor
-	if e != nil && (e.unconfirmed || e.committed || e.pending != nil) {
+	if e != nil && (e.retry != nil || e.pending != nil) {
 		if m.parkedParents == nil {
 			m.parkedParents = make(map[api.SessionRef]*parentEditor)
 		}
@@ -95,10 +114,7 @@ func (m *model) parentCandidate() {
 }
 func (m *model) editParentQuery(text string) {
 	e := m.parentEditor
-	if e.unconfirmed || e.committed || e.settling {
-		return
-	}
-	e.query, e.edit, e.unconfirmed = text, nil, false
+	e.query = text
 	if text == "" {
 		e.parent = nil
 	}
@@ -126,10 +142,10 @@ func (m *model) parentRefusal() string {
 	if !row.Available {
 		return m.rowRefusal(*row, "save")
 	}
-	if row.Session.ParentUnresolved && !e.unconfirmed {
+	if row.Session.ParentUnresolved && e.retry == nil {
 		return "parent unresolved; save disabled"
 	}
-	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && !e.unconfirmed {
+	if !(api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}).Equal(e.expected) && e.retry == nil {
 		return "parent changed; review again"
 	}
 	width := max(0, m.chrome().rowWidth-rowNameStart)
@@ -139,7 +155,7 @@ func (m *model) parentRefusal() string {
 	if api.SameParent(e.parent, e.expected.Parent) {
 		return "unchanged; save disabled"
 	}
-	if !e.unconfirmed && e.parent != nil && (m.parentRow(*e.parent) == nil || !slices.Contains(m.parentEditorChoices(), *e.parent)) {
+	if e.retry == nil && e.parent != nil && (m.parentRow(*e.parent) == nil || !slices.Contains(m.parentEditorChoices(), *e.parent)) {
 		return "selected parent unavailable"
 	}
 	return ""
@@ -162,9 +178,9 @@ func (m *model) parentKeys() []key {
 	}
 	entries := []key{{keys: []string{"esc"}, show: "esc", label: "close", keep: true, act: func(m *model) tea.Cmd {
 		m.fold = fold{}
-		if e.unconfirmed {
+		if e.retry != nil {
 			m.inform("parent change unconfirmed; reopen p to reconcile")
-		} else if e.committed {
+		} else if e.committed() {
 			m.inform("parent changed; settlement pending · reopen p to review")
 		} else if e.pending != nil {
 			m.inform("previous parent change pending; reopen p to review")
@@ -175,24 +191,26 @@ func (m *model) parentKeys() []key {
 	if e.pending != nil {
 		entries = append(entries, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "settle previous…", rank: 2, act: func(*model) tea.Cmd { e.settling = true; return nil }})
 	}
-	save := key{keys: []string{"ctrl+s"}, show: "ctrl-s", label: "save", rank: 1, can: (*model).parentRefusal, act: func(m *model) tea.Cmd {
-		if e.edit == nil {
-			e.edit = &api.ParentEdit{ID: fleetclient.NewBranchID(), Child: e.ref.SessionRef(), Expected: e.expected, Parent: e.parent}
-		}
-		return m.execute(fleetclient.Request{Operation: "set-parent", Ref: e.ref, ParentEdit: e.edit}, m.fold.name+" on "+m.fold.machine)
-	}}
-	if e.committed {
+	if e.committed() {
 		return entries
 	}
-	if e.unconfirmed {
-		save.keys = append(save.keys, "enter")
-		save.show, save.label = "enter", "reconcile"
-		return append(entries, save)
-	}
-	if e.saveFocused {
+	save := key{keys: []string{"ctrl+s"}, show: "ctrl-s", label: e.saveLabel(), rank: 1, can: (*model).parentRefusal, act: func(m *model) tea.Cmd {
+		edit := e.retry
+		if edit == nil {
+			// Earlier lost drafts keep the verdict for their own submission.
+			opening := *e
+			m.parentEditor = &opening
+			edit = &api.ParentEdit{ID: fleetclient.NewBranchID(), Child: e.ref.SessionRef(), Expected: e.expected, Parent: e.parent}
+		}
+		return m.execute(fleetclient.Request{Operation: "set-parent", Ref: e.ref, ParentEdit: edit}, m.fold.name+" on "+m.fold.machine)
+	}}
+	if !e.choosing() {
 		save.keys = append(save.keys, "enter")
 		save.show = "enter"
-		entries = append(entries, save, key{keys: []string{"shift+tab", "tab"}, show: "shift-tab", label: "back", rank: 2, act: func(*model) tea.Cmd { e.saveFocused = false; return nil }})
+		entries = append(entries, save)
+		if e.review {
+			entries = append(entries, key{keys: []string{"shift+tab", "tab"}, show: "shift-tab", label: "back", rank: 2, act: func(*model) tea.Cmd { e.review = false; return nil }})
+		}
 		return entries
 	}
 	entries = append(entries, save,
@@ -214,23 +232,18 @@ func (m *model) parentKeys() []key {
 				if choice != (api.SessionRef{}) {
 					parent = &choice
 				}
-				if !api.SameParent(e.parent, parent) {
-					e.edit = nil
-					e.unconfirmed = false
-				}
 				e.parent = parent
 			}
 			e.query = ""
-			if row := m.rowForReference(e.ref); row != nil && !e.unconfirmed {
+			if row := m.rowForReference(e.ref); row != nil {
 				current := api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}
 				if !current.Equal(e.expected) {
-					e.edit = nil
 					e.expected = current
 					m.inform("parent changed; review choice")
 					m.fold.ownsNotice = true
 				}
 			}
-			e.saveFocused = true
+			e.review = true
 			return nil
 		}},
 		key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
@@ -240,6 +253,102 @@ func (m *model) parentKeys() []key {
 	)
 	return entries
 }
+
+func (e *parentEditor) saveLabel() string {
+	if e.retry != nil {
+		return "reconcile"
+	}
+	return "save"
+}
+
+// The browser holds this opening until its request lands, even if the user
+// has parked the lost draft and moved on to another row or details.
+func (m *model) completeParent(subject string, result fleetclient.Result) {
+	e := m.parentEditor
+	closeLive := false
+	if m.pending.Operation == "settle-parent" {
+		e.settling = false
+		if !result.OK {
+			m.fail("previous parent change could not be settled")
+			m.fold.ownsNotice = m.fold.kind == foldParent
+			return
+		}
+		report := result.Value.(fleetclient.ParentEditResult)
+		if report.SettlementFailure != nil {
+			m.fail("previous parent change settlement pending; use ctrl-e to review")
+			m.fold.ownsNotice = true
+			return
+		}
+		closeLive = e.committed()
+		e.pending = nil
+		switch {
+		case closeLive && report.CleanupFailure != nil:
+			m.inform("parent changed · former parent cleanup pending")
+		case !closeLive && report.CleanupFailure != nil:
+			m.inform("previous parent change settled · former parent cleanup pending; review and save")
+		case !closeLive:
+			m.inform("previous parent change settled; review and save")
+			m.fold.ownsNotice = true
+		}
+	} else if !result.OK {
+		m.fail(subject + ": " + e.saveFailure(m.pending, *result.Error))
+		m.fold.ownsNotice = m.fold.kind == foldParent
+	} else {
+		report := result.Value.(fleetclient.ParentEditResult)
+		e.applied, e.retry, e.review = m.pending.ParentEdit, nil, false
+		closeLive = report.SettlementFailure == nil
+		text := subject + ": parent changed"
+		if report.CleanupFailure != nil {
+			text += " · former parent cleanup pending"
+		}
+		if !closeLive {
+			e.pending = report.PendingGrant
+			text += "; settlement pending · ctrl-e review"
+		}
+		if report.CleanupFailure != nil || !closeLive {
+			m.inform(text)
+			m.fold.ownsNotice = m.fold.kind == foldParent
+		}
+	}
+	if closeLive && m.fold.lost == nil && m.parkedWrite == nil {
+		m.fold = fold{}
+		m.parkParentEditor()
+	}
+}
+
+func (e *parentEditor) saveFailure(request fleetclient.Request, failure fleetclient.Failure) string {
+	if failure.ParentEditAborted {
+		e.retry, e.review = nil, false
+	}
+	if failure.Code == "ParentEditPending" && failure.PendingGrant != nil {
+		e.pending = failure.PendingGrant
+		switch {
+		case failure.ParentEditAborted:
+			return "parent change aborted; settlement pending · ctrl-e review"
+		case e.retry != nil:
+			return "parent change unconfirmed; previous change pending · ctrl-e review"
+		default:
+			return "previous parent change pending; use ctrl-e to review"
+		}
+	}
+	if failure.Dispatch == "unknown" {
+		e.retry, e.review = request.ParentEdit, false
+		return "parent change unconfirmed"
+	}
+	reason := fleetview.ErrorMessage(failure, request)
+	switch {
+	case e.retry != nil:
+		return "parent change unconfirmed · " + reason
+	case failure.ParentEditAborted:
+		return "parent change aborted · " + reason
+	case failure.Code == "BranchChanged":
+		e.review = false
+		return "parent changed; choose and review again"
+	default:
+		return reason
+	}
+}
+
 func (m *model) parentLines(width int) []line {
 	e := m.parentEditor
 	if e.settling {
@@ -258,18 +367,14 @@ func (m *model) parentLines(width int) []line {
 		return lines
 	}
 	var lines []line
-	if e.committed {
+	if e.committed() {
 		return []line{{{text: "parent changed", bold: true}}, {{text: "settlement pending", role: quietRole}}}
 	}
-	if e.saveFocused {
+	if !e.choosing() {
 		for _, part := range wrapped("parent  "+m.parentLabel(e.parent), width) {
 			lines = append(lines, line{{text: part}})
 		}
-		label := "save"
-		if e.unconfirmed {
-			label = "reconcile"
-		}
-		lines = append(lines, line{{text: label, bold: true}})
+		lines = append(lines, line{{text: e.saveLabel(), bold: true}})
 	} else {
 		value := e.query
 		if value == "" {

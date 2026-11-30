@@ -61,10 +61,10 @@ func (d actionDetail) closeSummary() string {
 	return d.name + " · " + strings.Join(parts, ", ")
 }
 
-func (d actionDetail) paragraphs() []string {
+func (d actionDetail) paragraphs(m *model) []string {
 	if d.draft != nil {
 		s := d.draft
-		lines := []string{s.field + " for " + s.name + " on " + s.host, s.verdict(), s.field + "  " + s.text, "session  " + d.request.Ref.Handle()}
+		lines := []string{s.field + " for " + s.name + " on " + s.host, s.verdict(m), s.field + "  " + s.text, "session  " + d.request.Ref.Handle()}
 		if s.field == "parent" {
 			lines = append(lines, "selected parent  "+s.selectedLabel)
 			if s.selected != nil {
@@ -130,7 +130,7 @@ func (d actionDetail) paragraphs() []string {
 func (m *model) detailRows(width int) []string {
 	entry := m.history[m.detailIndex]
 	rows := wrapped(fmt.Sprintf("%d of %d · #%d", len(m.history)-m.detailIndex, len(m.history), entry.id), width)
-	for _, text := range entry.paragraphs() {
+	for _, text := range entry.paragraphs(m) {
 		rows = append(rows, wrapped(text, width)...)
 	}
 	return rows
@@ -208,7 +208,7 @@ type lostDraft struct {
 	parent                          *parentEditor
 }
 
-func (d *lostDraft) verdict() string {
+func (d *lostDraft) verdict(m *model) string {
 	if e := d.metadata; e != nil && e.submitted {
 		if e.observed && e.acknowledged {
 			return "previous save observed"
@@ -221,10 +221,10 @@ func (d *lostDraft) verdict() string {
 		}
 	}
 	if e := d.parent; e != nil {
-		if e.committed || e.applied {
+		if e.applied != nil {
 			return "previous parent change committed"
 		}
-		if e.edit != nil || e.unconfirmed {
+		if e.retry != nil || e == m.parentEditor && m.busy && m.pending.Operation == "set-parent" {
 			return "save unconfirmed"
 		}
 	}
@@ -259,7 +259,7 @@ func (m *model) captureLostDraft() {
 			d.selectedLabel = previous.row.Session.Name + " on " + previous.row.Label
 		}
 	}
-	if choice := e.choice.choice; !e.saveFocused && choice != nil && !api.SameParent(d.selected, choice) {
+	if choice := e.choice.choice; e.choosing() && choice != nil && !api.SameParent(d.selected, choice) {
 		if label := m.parentLabel(choice); label != d.selectedLabel {
 			d.highlightedLabel = label
 		}

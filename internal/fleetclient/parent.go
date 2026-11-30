@@ -194,6 +194,10 @@ func (client *Client) settlePredecessor(ctx context.Context, grant api.ParentGra
 	if failure != nil {
 		return Result{Error: failure}
 	}
+	if slot.Settles(grant) {
+		// The slot acknowledges retirement independently of the edit verdict and former-parent cleanup.
+		return success(ParentEditResult{})
+	}
 	if slot.Grant == nil || !slot.Grant.Equal(grant) {
 		return Failed("BranchChanged", "not_sent")
 	}
