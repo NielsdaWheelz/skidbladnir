@@ -18,8 +18,8 @@ evidence (source-derived, not measured):
 - `terminal.js` refits on every `ResizeObserver` callback, coalesced per
   animation frame, and publishes `Resize` whenever the integer grid changes; it
   has no settle step (`terminal.js`: `refit` and its `ResizeObserver`).
-- `SkidbladnirController.resizeTerminal` forwards each published grid
-  unchanged; nothing coalesces natively.
+- `TerminalAttachment.resize` forwards each fitted grid unchanged while the
+  terminal is visible. Passage review holds the latest fit until it closes.
 - tmux makes the resizing client the window's latest before it recalculates
   sizes (tmux source), and skid's attachment requires `window-size latest`
   (`internal/tmux/attachment.go`), so every frame in the burst claims the window

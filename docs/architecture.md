@@ -3133,9 +3133,9 @@ replayed; terminal content stays transient.
 ### Phone terminal concepts
 
 - **Attempt**: one entry into the terminal screen for one `SessionTarget`
-  (machine handle, tmux ID, identity token). It is numbered and owns at most
-  one page, one connection and one notification visit (`TerminalAttachment`).
-  Every page and connection callback names its attempt; stale ones are ignored.
+  (machine handle, tmux ID, identity token). Its `TerminalAttachment` owns at
+  most one page, one connection and one notification visit. The page and socket
+  call that object directly. Leaving retires it, including pending callbacks.
 - **Page**: `assets/terminal` inside `LockedTerminalWebView`, one per attempt.
   A failed page never recovers.
 - **Page port**: the one web-message channel between native and page,
@@ -3152,7 +3152,8 @@ replayed; terminal content stays transient.
 
 | Owner | Owns |
 | --- | --- |
-| `SkidbladnirController` | Attempts, admission (connection × viewport), leave, text-size writes |
+| `SkidbladnirController` | Navigation, machine authority, attempt entry and retirement, text-size writes |
+| `TerminalAttachment` | Page readiness, viewport, connection status, admitted input and the first presented notification visit |
 | `TerminalConnection` | The wss: opening resize, frame order and bounds, the input queue |
 | `LockedTerminalWebView` | WebView lockdown, the port decoder, the output budget, IME requests, selection haptic and too-large toast |
 | `TerminalSelectionToolbar` | the floating passage actions, back handling and the clipboard write |
@@ -3180,11 +3181,15 @@ replayed; terminal content stays transient.
 5. The page publishes only whole-cell grids fitted to its measured box in the
    loaded font, capped at 1024 × 512 and never raised to a floor. The wss opens
    only after page `Ready` and the first fitted grid, which is its first client
-   frame. Below 20 × 5 the page keeps its last grid and publishes
+   frame. At socket creation the notification visit samples the latest admitted
+   active pane. The first output applied by the owned page acknowledges that
+   visit once. Below 20 × 5 the page keeps its last grid and publishes
    `ViewportTooSmall` once per episode; recovery republishes `Resize` even when
-   unchanged.
+   unchanged. Passage review holds fitted updates and sends the latest one on
+   close if it differs from the effective viewport.
 6. User ingress (touch, focus, typing, deck) needs `Connected` and `Fitted`.
-   Output and xterm's automatic replies never wait for either.
+   Output reaches the page independently. Once connected, xterm's automatic
+   replies continue even in a too-small viewport.
 7. Chrome never changes the terminal's box. Only the keyboard, rotation,
    window size and font scale do; text size changes only the grid. The rail is
    one row whose height depends only on font scale.
@@ -3207,7 +3212,11 @@ replayed; terminal content stays transient.
 12. Selection emits no terminal input. Only an explicit `Copy` writes the
     clipboard, at most once per selection, with exactly the release snapshot.
     Selected text leaves the page only in `SelectionAvailable`. Production
-    never reads the clipboard.
+    never reads the clipboard. Phone-screen review belongs to the attached
+    session lifetime and its frozen bytes. Passage actions keep the page's
+    original default target through inventory updates. The pane in that target
+    identifies a destination for other review actions and carries no pixel
+    provenance.
 13. Terminal bytes, keys, touch coordinates and selected or clipboard text
     stay out of logs, android activity state and analytics. keeping or quoting a passage writes its selected bytes to the private review store.
 14. The text size shown and applied is the committed one. Orientation,
@@ -3368,6 +3377,8 @@ system theme.
   SSH/mosh pane; `remote via macbook` when the destination is unknown. Presence
   is `preparing`, `connecting`, `input frozen` or `N client(s)`; only frozen
   input is coloured.
+- `Read` uses the session target rendered on the rail. The controller admits
+  the action only while that rail's attempt still owns the terminal screen.
 - The session sheet holds status and context and routes to existing owners:
   `rename`, `new terminal on <owner>` (create-here on a local pane, the
   source-scoped forge on an SSH/mosh pane), `text size · N`, then the card's
