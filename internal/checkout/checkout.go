@@ -148,10 +148,9 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 	candidates := 0
 	for _, standing := range standings {
 		relative, err := filepath.Rel(top, standing.Folder)
-		if err != nil || !filepath.IsLocal(relative) || candidates == maximumSharers {
+		if err != nil || !filepath.IsLocal(relative) {
 			continue
 		}
-		candidates++
 		// A folder below the top may hold a nested checkout. Observe each
 		// spelling once, after the session inventory, for all its occupants.
 		if _, seen := shared[standing.Folder]; !seen && relative != "." {
@@ -163,6 +162,9 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 		}
 		if relative == "." || shared[standing.Folder] {
 			repository.SharedWith = append(repository.SharedWith, standing.Ref)
+		}
+		if candidates++; candidates == maximumSharers {
+			break
 		}
 	}
 	return report, nil
