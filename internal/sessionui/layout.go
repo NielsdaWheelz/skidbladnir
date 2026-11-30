@@ -142,9 +142,9 @@ func (m *model) frame() frame {
 		}
 		caption = line{{text: ansi.Truncate(attention.SingleLine(progress), room, "…"), role: quietRole}}
 	case m.fold.kind == foldTerminal:
-		caption = line{{text: ansi.Truncate("new terminal on "+attention.SingleLine(m.fold.request.Machine), room, "…")}}
+		caption = line{{text: ansi.Truncate("new terminal on "+attention.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
-		caption = line{{text: ansi.Truncate("new session on "+attention.SingleLine(m.form.machine), room, "…")}}
+		caption = line{{text: ansi.Truncate("new session on "+attention.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.cursor >= 0:
 		caption = m.tableCaption(f, len(f.rows) < len(m.rows), room)
 	}

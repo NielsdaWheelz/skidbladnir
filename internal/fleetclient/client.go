@@ -147,8 +147,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	return result
 }
 
-func (client *Client) SearchDirectories(ctx context.Context, label string, terms []string) Result {
-	target, ok := client.peerByLabel(label)
+func (client *Client) SearchDirectories(ctx context.Context, handle string, terms []string) Result {
+	target, ok := client.peerByMachine(handle)
 	if !ok {
 		return Failed("machine_unknown", "not_sent")
 	}

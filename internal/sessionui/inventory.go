@@ -229,6 +229,9 @@ func (m *model) reconcileFleet() bool {
 	inventories := make([]*inventoryLane, len(machines))
 	usages := make([]usagePeer, len(machines))
 	for index, machine := range machines {
+		if m.form.machine.Handle == machine.Handle {
+			m.form.machine = machine
+		}
 		peers[index] = fleetclient.Peer{Label: machine.Label, Machine: machine.Handle}
 		usages[index] = usagePeer{machine: machine}
 		if old := m.peerIndex(machine.Handle); old >= 0 {

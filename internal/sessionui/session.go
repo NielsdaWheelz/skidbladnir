@@ -186,10 +186,8 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 	m.pending = request
 	m.busy = true
 	machine := request.Ref.Machine
-	if request.Ref.IsZero() {
-		if peer := m.peerLabeled(request.Machine); peer != nil {
-			machine = peer.Machine
-		}
+	if request.Operation == "start" {
+		machine = request.MachineID.String()
 	}
 	var owner *inventoryLane
 	if index := m.peerIndex(machine); index >= 0 {
@@ -362,10 +360,8 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 	if index >= 0 {
 		message.owner.writing = false
 	}
-	machine := message.machine
 	if operation == "start" && result.OK {
 		created := result.Value.(fleetclient.StartResult)
-		machine = created.Machine
 		if created.Failure != nil {
 			failure := *created.Failure
 			failure.Target = created.Target
@@ -374,36 +370,23 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 			result.Value = *created.Terminal
 		}
 	}
-	actual := index
-	if machine != message.machine {
-		actual = m.peerIndex(machine)
-	}
 	if !result.OK {
-		if actual >= 0 {
-			m.invalidateAccess(machine, result.Error)
+		if index >= 0 {
+			m.invalidateAccess(message.machine, result.Error)
 		}
 		m.onActionFailure(operation, message.subject, result.Error)
 		if m.fold.metadata() || m.fold.kind == foldParent {
 			m.fold.ownsNotice = true
 		}
-		refresh := m.refreshMutation(index)
-		if actual >= 0 && actual != index {
-			return tea.Batch(refresh, m.refreshInventory(actual, true))
-		}
-		return refresh
+		return m.refreshMutation(index)
 	}
 	switch operation {
 	case "start", "shell":
 		m.fold = fold{}
 		m.clearDirectorySearch()
 		value := result.Value.(fleetclient.ObservedSession)
-		if actual >= 0 {
-			visit := m.adoptCreated(actual, value)
-			refresh := tea.Batch(visit, m.refreshMutation(index))
-			if actual != index {
-				return tea.Batch(refresh, m.refreshInventory(actual, true))
-			}
-			return refresh
+		if index >= 0 {
+			return tea.Batch(m.adoptCreated(index, value), m.refreshMutation(index))
 		}
 		m.inform("terminal created on " + value.Label + ".")
 	case "group", "rename":
@@ -585,7 +568,7 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 }
 
 func (m *model) onSearch(message searchMsg) tea.Cmd {
-	if m.fold.kind != foldDraft || m.form.machine != message.machine || m.searchRevision != message.revision || m.blurred || !m.directoryAvailable() || m.ctx.Err() != nil {
+	if m.fold.kind != foldDraft || m.form.machine.Handle != message.machine || m.searchRevision != message.revision || m.blurred || !m.directoryAvailable() || m.ctx.Err() != nil {
 		return nil
 	}
 	if m.searchCancel != nil {
@@ -595,7 +578,7 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 	if !message.result.OK {
 		failure := message.result.Error
 		m.searchState, m.searchDirectories, m.directorySelection.choice = directorySearchFailed, nil, nil
-		problem := "directory search unavailable on " + message.machine
+		problem := "directory search unavailable on " + m.form.machine.Label
 		switch {
 		case failure != nil && failure.Code == "DirectorySearchTooLarge":
 			problem = "too many results; narrow your search"
@@ -603,7 +586,7 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 			problem = fleetview.ErrorMessage(*failure, fleetclient.Request{})
 		}
 		m.searchProblem = problem
-		m.invalidateAccess(m.peerLabeled(message.machine).Machine, failure)
+		m.invalidateAccess(message.machine, failure)
 		m.fail(problem)
 		return nil
 	}

@@ -248,12 +248,12 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldTerminal:
 		lines = []line{
 			{{text: "new terminal", bold: true}},
-			{{text: "machine  ", role: quietRole}, {text: "‹ " + m.fold.request.Machine + " ›", role: goldRole, bold: true}},
+			{{text: "machine  ", role: quietRole}, {text: "‹ " + m.form.machine.Label + " ›", role: goldRole, bold: true}},
 			{{text: "directory  ", role: quietRole}, {text: "~"}},
-			{{text: "group      ", role: quietRole}, {text: cmp.Or(m.fold.request.Group.String(), "—")}},
+			{{text: "group      ", role: quietRole}, {text: cmp.Or(m.form.group, "—")}},
 			{{text: "parent     ", role: quietRole}, {text: "—"}},
 		}
-		if refusal := m.terminalRefusal(); refusal != "" {
+		if _, refusal, _ := m.draftRequest(); refusal != "" {
 			lines = append(lines, line{{text: refusal, role: quietRole}})
 		}
 	case m.fold.kind == foldKeys:
@@ -329,7 +329,7 @@ func (m *model) draftLines(capacity, width int) []line {
 		managed += " unavailable"
 	}
 	names := [...]string{"machine", "launch", "managed", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine, m.form.launch.label(), managed, m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	values := [...]string{m.form.machine.Label, m.form.launch.label(), managed, m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""

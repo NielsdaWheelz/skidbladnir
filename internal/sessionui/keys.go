@@ -218,7 +218,8 @@ func (m *model) keys() []key {
 // The table is the authority for input, visible hints and the key map. Its
 // order is the key map's.
 func (m *model) tableKeys() []key {
-	defaultIndex := m.peerIndex(m.client.DefaultMachine().Handle)
+	defaultMachine := m.client.DefaultMachine()
+	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
 	entries := []key{
 		{keys: []string{"R", "f6"}, show: "R", label: "read", group: "session", rank: 4,
 			can: rowGuard("read", false), act: func(m *model) tea.Cmd { return m.openReader(m.selectedRef(), nil) }},
@@ -242,22 +243,19 @@ func (m *model) tableKeys() []key {
 			}},
 		{keys: []string{"N"}, show: "N", label: "new session…", group: "create", rank: 7,
 			can: func(m *model) string {
-				if defaultIndex < 0 {
-					return m.hostRefusal(m.client.DefaultMachine().Label)
+				if m.peerIndex(defaultMachine.Handle) < 0 {
+					return defaultMachine.Label + " is no longer listed; nothing was sent."
 				}
 				return m.foldRoom(fold{kind: foldDraft})
 			},
 			act: func(m *model) tea.Cmd {
-				peer := m.peers[defaultIndex]
-				return m.openDraft(createDraft{machine: peer.Label, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}, formMachine, false)
+				return m.openDraft(draft, formMachine, false)
 			}},
 		{keys: []string{"n"}, show: "n", label: "new terminal…", group: "create", rank: 8,
 			can: func(m *model) string { return m.foldRoom(fold{kind: foldTerminal}) },
 			act: func(m *model) tea.Cmd {
-				m.fold = fold{kind: foldTerminal, request: fleetclient.Request{
-					Operation: "start", Kind: fleetclient.LaunchTerminal, Machine: m.client.DefaultMachine().Label,
-					CWD: "~", Group: m.view.label,
-				}}
+				m.form = draft
+				m.fold = fold{kind: foldTerminal}
 				m.inform("")
 				return nil
 			}},
