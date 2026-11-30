@@ -123,12 +123,12 @@ internal class MachineLanes {
     operator fun get(handle: MachineHandle): MachineLane = lanes.getOrPut(handle, ::MachineLane)
 }
 
+/** Queued means the active read must be followed by one awaited read. */
+private enum class InventoryRead(val awaited: Boolean) { Idle(false), Periodic(false), Awaited(true), Queued(true) }
+
 /** One foreground span's polling of one credential; cancelling [scope] drops every read and completion it owns. */
 private class Poll(val credential: MachineCredential, val scope: CoroutineScope) {
-    var reading = false
-    var trailing = false
-    var started = 0L
-    var awaited: Long? = null
+    var read = InventoryRead.Idle
     var pressureReading = false
     var contexts: Job? = null
 }
@@ -166,7 +166,7 @@ internal class Machines(
     val all: List<MachineState> get() = states.values.sortedBy { it.machine.label.text.lowercase(Locale.ROOT) }
 
     /** An awaited read is outstanding. */
-    val refreshing: Boolean get() = polls.values.any { it.awaited != null }
+    val refreshing: Boolean get() = polls.values.any { it.read.awaited }
 
     /** No Ready machine is still on its first read. */
     val settled: Boolean get() = states.values.none {
@@ -231,19 +231,19 @@ internal class Machines(
         install(connected)
     }
 
-    /** Requests a read that starts after now and keeps [refreshing] until it lands. */
-    fun refresh(handle: MachineHandle): Boolean {
-        val poll = polls[handle] ?: return false
-        poll.awaited = requestRead(handle, poll, awaited = true)
-        listener.changed()
-        return true
+    /** Each listed machine owns one awaited read; publish their combined refresh state once. */
+    fun refresh(handles: Set<MachineHandle> = polls.keys): Boolean {
+        var requested = false
+        for (handle in handles) {
+            val poll = polls[handle] ?: continue
+            requestRead(poll, awaited = true)
+            requested = true
+        }
+        if (requested) listener.changed()
+        return requested
     }
 
-    fun refreshAll(): Boolean {
-        val handles = polls.keys.toList()
-        handles.forEach(::refresh)
-        return handles.isNotEmpty()
-    }
+    fun refresh(handle: MachineHandle) = refresh(setOf(handle))
 
     /** Callers admit through [canMutate] in the same main-thread step, so the poll exists. */
     fun <T> mutate(
@@ -280,7 +280,7 @@ internal class Machines(
     /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
     fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit): Job? {
         val poll = polls[handle] ?: return null
-        return poll.scope.launch { complete(readInLane(handle, poll)) }
+        return poll.scope.launch { complete(readInLane(poll)) }
     }
 
     /** A poll-scoped request outside the lane; access loss is routed before [complete]. Null when unpolled. */
@@ -359,13 +359,13 @@ internal class Machines(
         stopPoll(handle)
         val poll = Poll(credential, CoroutineScope(span.coroutineContext + Job(span.coroutineContext.job)))
         polls[handle] = poll
-        refresh(handle)
+        requestRead(poll, awaited = true)
         // The body suspends only in delay, so ticks keep a fixed rate; a tick during a read is dropped.
         poll.scope.launch {
             while (true) {
                 readPressure(handle, poll)
                 delay(CADENCE_MILLIS)
-                requestRead(handle, poll, awaited = false)
+                requestRead(poll, awaited = false)
             }
         }
     }
@@ -375,33 +375,26 @@ internal class Machines(
         metadataFences.remove(handle)
     }
 
-    /** Starts a read, or coalesces: a tick during a read is dropped; an awaited request queues one trailing read. */
-    private fun requestRead(handle: MachineHandle, poll: Poll, awaited: Boolean): Long? {
-        if (!poll.reading) {
-            poll.reading = true
-            val sequence = ++poll.started
-            launchRead(handle, poll, sequence)
-            return sequence
+    /** Cadence ticks drop during a read. Any number of explicit refreshes queue one trailing read. */
+    private fun requestRead(poll: Poll, awaited: Boolean) {
+        if (poll.read != InventoryRead.Idle) {
+            if (awaited) poll.read = InventoryRead.Queued
+            return
         }
-        if (!awaited) return null
-        poll.trailing = true
-        return poll.started + 1
+        poll.read = if (awaited) InventoryRead.Awaited else InventoryRead.Periodic
+        poll.scope.launch {
+            listener.inventoryReadStarting()
+            readInLane(poll)
+            val queued = poll.read == InventoryRead.Queued
+            poll.read = InventoryRead.Idle
+            if (queued) requestRead(poll, awaited = true)
+            listener.changed()
+        }
     }
 
-    private fun launchRead(handle: MachineHandle, poll: Poll, sequence: Long) = poll.scope.launch {
-        listener.inventoryReadStarting()
-        readInLane(handle, poll)
-        if (poll.awaited?.let { sequence >= it } == true) poll.awaited = null
-        poll.reading = false
-        if (poll.trailing) {
-            poll.trailing = false
-            requestRead(handle, poll, awaited = false)
-        }
-        listener.changed()
-    }
-
-    /** One inventory read in [handle]'s lane, applied. Access loss inside it cancels the poll, so it returns only while the poll lives. */
-    private suspend fun readInLane(handle: MachineHandle, poll: Poll): GatewayResult<SessionsResponse> {
+    /** Access loss inside the lane cancels the poll, so this returns only while the poll lives. */
+    private suspend fun readInLane(poll: Poll): GatewayResult<SessionsResponse> {
+        val handle = poll.credential.machine.handle
         val lane = lanes[handle]
         while (true) {
             val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.listSessions(poll.credential) }
