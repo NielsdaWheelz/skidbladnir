@@ -72,7 +72,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     fun load() {
         book = file.read()
         readable = true
-        book.editingMark?.let { open(it); note = book.editingNote ?: it.note; view = ReviewView.Note }
+        book.editingMark?.let { open(it, book.editingNote ?: it.note); view = ReviewView.Note }
         if (opening.source == null && book.editingMark == null) view = ReviewView.Fold
     }
 
@@ -90,9 +90,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         note = ""
     }
 
-    fun open(mark: PassageMark) {
+    fun open(mark: PassageMark, draft: String = mark.note) {
         passage = if (mark.revision > 0) mark else PassageMark(mark.id, 0, 0, mark.snapshot, "")
-        note = mark.note
+        note = draft
         conflict = null
     }
 
@@ -266,6 +266,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     suspend fun keep(): PassageMark {
         val selected = passage ?: throw ReviewCallFailure(null, "select a passage")
         if (selected.revision > 0 && selected.note == note) return selected
+        val version = selected.version
         val path = base + listOf("marks", selected.id)
         val submittedNote = note
         fun edit(snap: ReviewSnapshot) = buildJsonObject {
@@ -281,23 +282,20 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         } catch (error: ReviewCallFailure) {
             if (error.status == 409) {
                 val latest = api.read<PassageMark>(home.machine, "GET", path)
-                if (passage == selected) conflict = latest
+                if (passage?.version == version) conflict = latest
             }
             throw error
         }
         marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
-        val stillOpen = passage == selected
-        val latestNote = when {
-            stillOpen -> note
-            book.editingMark == selected -> book.editingNote
-            else -> return saved
+        val ownsNotebook = book.editingMark?.version == version
+        val stillOpen = passage?.version == version
+        // Reopening the old host revision can show its original note while another draft owns the notebook.
+        val newerLocal = note.takeIf { stillOpen && it != submittedNote && (ownsNotebook || it != selected.note) }
+        if (stillOpen) open(saved, newerLocal ?: saved.note)
+        if (ownsNotebook || book.editingMark == null && newerLocal != null) {
+            val newer = newerLocal ?: book.editingNote?.takeIf { it != submittedNote }
+            save(book.copy(editingMark = saved.takeIf { newer != null }, editingNote = newer))
         }
-        val newerNote = latestNote?.takeIf { it != submittedNote }
-        if (stillOpen) {
-            open(saved)
-            if (newerNote != null) note = newerNote
-        }
-        save(book.copy(editingMark = saved.takeIf { newerNote != null }, editingNote = newerNote))
         return saved
     }
 
@@ -310,7 +308,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         do {
             val start = minOf(entries.size, previous.size)
             val offered = previous.subList(start, minOf(start + 16, previous.size)).associate { (mark) ->
-                MarkVersion(mark.id, mark.revision) to mark
+                mark.version to mark
             }
             val query = buildMap {
                 next?.let { put("cursor", it) }
@@ -356,7 +354,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             put("session", productJson.encodeToJsonElement(home)); put("target", bound.target); put("mode", mode)
             if (mode != "insert") bound.currentRoot?.let { put("observedRoot", it) }
             if (mode == "insert") bound.editorRevision?.let { put("editorRevision", it) }
-            if (selected != null) put("marks", productJson.encodeToJsonElement(selected.map { MarkVersion(it.id, it.revision) }))
+            if (selected != null) put("marks", productJson.encodeToJsonElement(selected.map { it.version }))
             else put("literal", buildJsonObject {
                 put("revision", draft.revision); put("payload", literal)
             })

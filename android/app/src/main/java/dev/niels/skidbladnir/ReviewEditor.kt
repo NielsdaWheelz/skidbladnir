@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.*
 
 internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, direct: (() -> Unit)?, queue: (() -> Unit)?): Modifier =
@@ -50,7 +51,8 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 }
 
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
-    var field by remember(w.passage?.id, w.passage?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
+    val panel = rememberCoroutineScope()
+    var field by remember(w.passage?.version) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
     val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
@@ -65,7 +67,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
         ReviewBar {
             TextButton(onClick = { act {
                 val saved = w.keep()
-                if (w.view == ReviewView.Note && w.passage == saved) w.view = ReviewView.Reading
+                if (panel.isActive && w.view == ReviewView.Note && w.passage?.version == saved.version) w.view = ReviewView.Reading
             } }) { Text("Keep note") }
             TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         }
@@ -73,7 +75,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
             Text("revision ${latest.revision} · ${latest.note}", color = Gold)
             TextButton(onClick = {
                 val mine = field.text
-                w.open(latest); w.note = mine
+                w.open(latest, mine)
                 w.editLocal { w.save(w.book.copy(editingMark = latest, editingNote = mine)) }
             }) { Text("Edit from revision ${latest.revision}") }
         }
