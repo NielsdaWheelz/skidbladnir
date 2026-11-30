@@ -58,7 +58,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
         field = value
-        w.note = value.text
+        w.editedNote = value.text
         w.editLocal { w.save(w.book.copy(editingMark = requireNotNull(w.passage), editingNote = value.text)) }
     }
     Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(12.dp)) {

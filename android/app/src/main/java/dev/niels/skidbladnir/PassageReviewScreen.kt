@@ -276,7 +276,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
                 }) { Text("Replace with revision ${current.revision}") }
             }
             ReviewBar {
-                TextButton(onClick = { w.note = m.note; w.selectView(ReviewView.Note) }) { Text("Note [${m.number}]") }
+                TextButton(onClick = { w.editedNote = null; w.selectView(ReviewView.Note) }) { Text("Note [${m.number}]") }
                 TextButton(onClick = { w.selectView(ReviewView.Ask) }) { Text("Ask") }
                 TextButton(onClick = { w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(listOf(m)))); w.selectView(ReviewView.Draft) } }) { Text("Quote") }
             }

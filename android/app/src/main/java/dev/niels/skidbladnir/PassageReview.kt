@@ -42,7 +42,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var passage by mutableStateOf<PassageMark?>(null)
         private set
     val keptPassage get() = passage?.takeIf { it.revision > 0 }
-    var note by mutableStateOf("")
+    var editedNote by mutableStateOf<String?>(null)
+    val note get() = editedNote ?: passage?.note.orEmpty()
     var conflict by mutableStateOf<PassageMark?>(null)
     private var pageSource: PageSource = PageSource.Terminal
     var files by mutableStateOf(emptyList<PageSource.Diff>())
@@ -72,7 +73,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     fun load() {
         book = file.read()
         readable = true
-        book.editingMark?.let { open(it, book.editingNote ?: it.note); view = ReviewView.Note }
+        book.editingMark?.let { open(it, book.editingNote); view = ReviewView.Note }
         if (opening.source == null && book.editingMark == null) view = ReviewView.Fold
     }
 
@@ -87,12 +88,12 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     private fun startPassage(snapshot: ReviewSnapshot) {
         passage = PassageMark(reviewId(), 0, 0, snapshot, "")
-        note = ""
+        editedNote = null
     }
 
-    fun open(mark: PassageMark, draft: String = mark.note) {
+    fun open(mark: PassageMark, draft: String? = null) {
         passage = if (mark.revision > 0) mark else PassageMark(mark.id, 0, 0, mark.snapshot, "")
-        note = draft
+        editedNote = draft ?: mark.note.takeIf { mark.revision <= 0 && it.isNotEmpty() }
         conflict = null
     }
 
@@ -289,9 +290,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
         val ownsNotebook = book.editingMark?.version == version
         val stillOpen = passage?.version == version
-        // Reopening the old host revision can show its original note while another draft owns the notebook.
-        val newerLocal = note.takeIf { stillOpen && it != submittedNote && (ownsNotebook || it != selected.note) }
-        if (stillOpen) open(saved, newerLocal ?: saved.note)
+        val newerLocal = editedNote?.takeIf { stillOpen && it != submittedNote }
+        if (stillOpen) open(saved, newerLocal)
         if (ownsNotebook || book.editingMark == null && newerLocal != null) {
             val newer = newerLocal ?: book.editingNote?.takeIf { it != submittedNote }
             save(book.copy(editingMark = saved.takeIf { newer != null }, editingNote = newer))
