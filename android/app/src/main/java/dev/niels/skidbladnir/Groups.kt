@@ -176,7 +176,7 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     val hasUnresolvedParents = unresolved.isNotEmpty()
 
     private fun parentNotice(target: SessionTarget): String? = when {
-        target.lifetime in unresolved -> "parent relationship unresolved"
+        target.session.parentUnresolved || target.lifetime in unresolved -> "parent relationship unresolved"
         target.session.parent != null && parentOf(target) == null -> "parent unavailable"
         else -> null
     }
