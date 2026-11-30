@@ -43,9 +43,9 @@ func (collector *collector) collect() Signals {
 		swapFree, swapFreeKnown := memory["SwapFree"]
 		if swapTotalKnown && swapFreeKnown && swapFree <= swapTotal {
 			if swapTotal == 0 {
-				signals.SwapUsed = numericSignal{0, informational}
+				signals.SwapUsed = infoSignal{0, informational}
 			} else {
-				signals.SwapUsed = numericSignal{(swapTotal - swapFree) * 100 / swapTotal, informational}
+				signals.SwapUsed = infoSignal{(swapTotal - swapFree) * 100 / swapTotal, informational}
 			}
 		}
 	}
