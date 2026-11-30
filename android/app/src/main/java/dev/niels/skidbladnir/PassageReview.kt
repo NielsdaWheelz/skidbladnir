@@ -33,18 +33,19 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         private set
     var view by mutableStateOf(ReviewView.Reading)
     var source by mutableStateOf(opening.source)
+        private set
     var destination by mutableStateOf(opening.source)
     var pages by mutableStateOf(emptyList<ReviewPage>())
-    var continuation by mutableStateOf<String?>(null)
+        private set
+    val continuation get() = pages.lastOrNull()?.nextCursor
     var readingRange by mutableStateOf(TextRange.Zero)
     var snapshot by mutableStateOf<ReviewSnapshot?>(null)
     var activeMark by mutableStateOf<PassageMark?>(null)
     var note by mutableStateOf("")
     var conflict by mutableStateOf<PassageMark?>(null)
-    var sourceKind by mutableStateOf("terminal")
-    var checkoutFolder: String? = null
-    var fileRow by mutableStateOf<JsonObject?>(null)
-    var files by mutableStateOf(emptyList<JsonObject>())
+    private var pageSource: PageSource = PageSource.Terminal
+    var files by mutableStateOf(emptyList<PageSource.Diff>())
+        private set
     var marks by mutableStateOf(emptyList<MarkEntry>())
         private set
     var asides by mutableStateOf(emptyList<AsideRef>())
@@ -92,17 +93,31 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         markId = mark.id
     }
 
-    suspend fun readPage(kind: String, file: JsonObject? = null, cursor: String? = null, append: Boolean = false): ReviewPage {
+    suspend fun selectSource(next: SessionTarget) {
+        source = next
+        pages = emptyList()
+        files = emptyList()
+        readingRange = TextRange.Zero
+        snapshot = null
+        activeMark = null
+        readPage(PageSource.Terminal)
+    }
+
+    suspend fun nextPage(cursor: String) = readPage(pageSource, cursor = cursor, append = true)
+
+    suspend fun readPage(selected: PageSource, cursor: String? = null, append: Boolean = false): ReviewPage {
         val owner = source ?: throw ReviewCallFailure(null, "choose a live source")
         if (append && cursor == null && pages.lastOrNull()?.moreInCapture == true) {
             throw ReviewCallFailure(null, "next page to finish this capture")
         }
-        val released = if (kind == "phoneScreen") requireNotNull(capture) else null
+        val released = if (selected == PageSource.PhoneScreen) requireNotNull(capture) else null
         if (released != null && released.endByte - released.startByte > REVIEW_PAYLOAD_BYTES)
             throw ReviewCallFailure(413, "selection exceeds 32 kib")
         fun request(screen: ScreenCapture?) = buildJsonObject {
-            put("target", owner.reviewPane()); put("kind", kind)
-            file?.let { put("file", it); put("worktree", checkoutFolder) }
+            put("target", owner.reviewPane()); put("kind", selected.kind)
+            if (selected is PageSource.Diff) {
+                put("worktree", selected.worktree); put("file", productJson.encodeToJsonElement(selected.file))
+            }
             cursor?.let { put("cursor", it) }
             if (append && cursor == null) pages.lastOrNull()?.let { put("appendTo", it.id) }
             if (screen != null) {
@@ -122,7 +137,6 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         }
         val page = api.read<ReviewPage>(owner.machineHandle, "POST", listOf("review-pages"), body)
         if (submitted != null && cursor == null) capture = submitted
-        continuation = page.nextCursor
         val index = pages.indexOfFirst { it.id == page.id }
         val previous = pages.getOrNull(index)
         val newReading = !append || page.omittedBefore || pages.any { it.session != page.session }
@@ -139,8 +153,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             pages.toMutableList().apply { set(index, previous.copy(blocks = blocks, clippedAfter = page.clippedAfter, nextCursor = page.nextCursor, moreInCapture = page.moreInCapture)) }
         }
         if (newReading) readingRange = TextRange.Zero
-        sourceKind = kind
-        fileRow = file
+        if (selected is PageSource.Diff && cursor == null) files = emptyList()
+        pageSource = selected
         snapshot = null
         activeMark = null
         view = ReviewView.Reading
@@ -151,8 +165,10 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val owner = source ?: return
         val body = owner.reviewPane().filterKeys { it != "tmuxId" }
         val report = api.read<JsonObject>(owner.machineHandle, "POST", listOf("sessions", owner.session.tmuxId, "checkout"), JsonObject(body))
-        checkoutFolder = report.word("folder")
-        files = report["repository"]?.jsonObject?.get("files")?.jsonArray.orEmpty().map { it.jsonObject }
+        val folder = report.getValue("folder").jsonPrimitive.content
+        files = report["repository"]?.jsonObject?.get("files")?.jsonArray.orEmpty().map {
+            PageSource.Diff(folder, productJson.decodeFromJsonElement<ReviewFile>(it))
+        }
         if (files.isEmpty()) message = "no changed files"
     }
 
@@ -168,7 +184,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             val next = continuation
             if (next == null || pages.lastOrNull()?.moreInCapture != true) break
             from = maxOf(from, text.length - query.length + 1)
-            val fetched = readPage(sourceKind, fileRow, next, append = true)
+            val fetched = nextPage(next)
             if (fetched.omittedBefore) {
                 message = "search reached omitted output"
                 return null
