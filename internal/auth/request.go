@@ -43,3 +43,14 @@ func BindMachine(request *http.Request, handle string) AdmissionCode {
 	}
 	return ""
 }
+
+// Presented returns the single bearer credential in an HTTP request.
+func Presented(request *http.Request) (Credential, bool) {
+	headers := request.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return Credential{}, false
+	}
+	raw, present := strings.CutPrefix(headers[0], "Bearer ")
+	credential, err := ParseCredential(raw)
+	return credential, present && err == nil
+}
