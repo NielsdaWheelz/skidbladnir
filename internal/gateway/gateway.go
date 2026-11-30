@@ -212,7 +212,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 				writeError(tracked, errorInvalidRequest)
 				return
 			}
-		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/reviews/{r}/asides/{s}/turns/{a}", "/v1/review-input/{a}/result":
+		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/review-input/{a}/result":
 			if request.Method != http.MethodGet {
 				writeError(tracked, errorInvalidRequest)
 				return
