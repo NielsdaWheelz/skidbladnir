@@ -11,16 +11,18 @@ kept: rollback is reverting main. Adapted from atlas-kit's deploy/devbox/release
 """
 import fcntl
 import grp
+import io
 import os
 import re
 import shutil
 import sys
 import tarfile
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 SRV = Path("/srv/skid-web")
-RELEASES, CURRENT, INCOMING = SRV / "releases", SRV / "current", SRV / "incoming"
+RELEASES, CURRENT = SRV / "releases", SRV / "current"
 PORT, MAX_BYTES = 3490, 64 * 1024 * 1024
 PAGES = ("/", "/design/")
 
@@ -35,21 +37,13 @@ def sha_arg(value):
     return value
 
 
-def receive(sha):
-    """stdin -> incoming/<sha>.tar, at most MAX_BYTES."""
-    INCOMING.mkdir(mode=0o700, exist_ok=True)
-    path, total = INCOMING / f"{sha}.tar", 0
-    with open(path, "wb") as out:
-        while chunk := sys.stdin.buffer.read(1 << 20):
-            total += len(chunk)
-            if total > MAX_BYTES:
-                path.unlink()
-                die(f"archive larger than {MAX_BYTES >> 20} MB")
-            out.write(chunk)
-    if not total:
-        path.unlink()
+def read_archive(stream):
+    archive = stream.read(MAX_BYTES + 1)
+    if len(archive) > MAX_BYTES:
+        die(f"archive larger than {MAX_BYTES >> 20} MB")
+    if not archive:
         die("no archive on stdin; pipe `git archive --format=tar <sha> site` into this command")
-    return path
+    return archive
 
 
 def unpack(archive, sha):
@@ -60,7 +54,7 @@ def unpack(archive, sha):
         shutil.rmtree(stage)
     stage.mkdir(mode=0o750)
     files = 0
-    with tarfile.open(archive, mode="r:") as tar:
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
         for m in tar:
             parts = m.name.rstrip("/").split("/")
             if parts[0] != "site" or any(p in ("", ".", "..") or p.startswith(".") for p in parts):
@@ -93,6 +87,13 @@ def current():
     return CURRENT.resolve().name if CURRENT.is_symlink() else None
 
 
+def activate(sha):
+    tmp = SRV / ".current.next"
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(RELEASES / sha, target_is_directory=True)
+    tmp.replace(CURRENT)
+
+
 def check():
     sha = current()
     if not sha:
@@ -108,43 +109,55 @@ def check():
     print(f"skid site release: {sha[:12]} serves {', '.join(PAGES)}")
 
 
-def main():
-    if os.geteuid() != 0:
-        die("run as root (sudo)")
-    op, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
-    lock = open(SRV / ".lock", "w")  # one release at a time: the pull timer and release.sh may meet
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    if op == "install" and len(args) == 1:
-        sha = sha_arg(args[0])
-        if (RELEASES / sha).is_dir():
-            sys.stdin.buffer.read()
-            print(f"skid site release: {sha[:12]} already installed")
-        else:
-            archive = receive(sha)
-            try:
-                unpack(archive, sha)
-            except BaseException:
-                shutil.rmtree(RELEASES / f".{sha}.incoming", ignore_errors=True)
-                raise
-            finally:
-                archive.unlink(missing_ok=True)
-        tmp = SRV / ".current.next"
-        if tmp.is_symlink() or tmp.exists():
-            tmp.unlink()
-        tmp.symlink_to(RELEASES / sha, target_is_directory=True)
-        tmp.replace(CURRENT)
-        print(f"skid site release: {sha[:12]} is current")
-        for p in RELEASES.iterdir():  # every other release, and any leftover .<sha>.incoming stage
-            if p.name != sha:
-                shutil.rmtree(p)
+@contextmanager
+def locked():
+    with open(SRV / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def install(sha, stream):
+    if (RELEASES / sha).is_dir():
+        stream.read()
+        print(f"skid site release: {sha[:12]} already installed")
+    else:
+        try:
+            unpack(read_archive(stream), sha)
+        except BaseException:
+            shutil.rmtree(RELEASES / f".{sha}.incoming", ignore_errors=True)
+            raise
+    previous = current()
+    activate(sha)
+    try:
         if os.system("systemctl is-active --quiet skid-web.service 2>/dev/null") == 0:
             check()
         else:
             print("skid site release: skid-web.service is not running yet; start it: systemctl enable --now skid-web skid-web-tunnel")
-    elif op == "check" and not args:
-        check()
-    else:
-        die("usage: release.py install <sha> < archive.tar | check")
+    except BaseException:
+        if previous != sha:
+            if previous is None:
+                CURRENT.unlink()
+            else:
+                activate(previous)
+            shutil.rmtree(RELEASES / sha)
+        raise
+    print(f"skid site release: {sha[:12]} is current")
+    for p in RELEASES.iterdir():  # every other release, and any leftover .<sha>.incoming stage
+        if p.name != sha:
+            shutil.rmtree(p)
+
+
+def main():
+    if os.geteuid() != 0:
+        die("run as root (sudo)")
+    op, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    with locked():
+        if op == "install" and len(args) == 1:
+            install(sha_arg(args[0]), sys.stdin.buffer)
+        elif op == "check" and not args:
+            check()
+        else:
+            die("usage: release.py install <sha> < archive.tar | check")
 
 
 if __name__ == "__main__":
