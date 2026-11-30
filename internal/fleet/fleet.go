@@ -188,8 +188,20 @@ func ReadLocal(directory string) (Local, error) {
 	}
 	return d.local(), nil
 }
+
+// Resolve names against this roster, including settings written with a different case.
+func (d document) defaultMachineName(name string) string {
+	for _, m := range d.Fleet.State.Machines {
+		if strings.EqualFold(m.Name, name) {
+			return m.Name
+		}
+	}
+	return d.Name
+}
+
 func (d document) local() Local {
 	l := Local{Machine: d.Machine, Name: d.Name, LocalBearer: d.LocalBearer, FleetID: d.Fleet.State.FleetID, Hub: d.Fleet.State.Hub, Bearer: d.Fleet.Bearer, Machines: d.Fleet.State.Machines, Members: d.Fleet.State.Members, Settings: d.Applied.Settings}
+	l.Settings.DefaultMachine = d.defaultMachineName(l.Settings.DefaultMachine)
 	if d.Fleet.State.Settings != nil {
 		l.Push = d.Fleet.State.Settings.AndroidPush
 	}
