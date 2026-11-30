@@ -1,8 +1,11 @@
-# the 12,320-line runtime target
+# the 12,025-line runtime target
 
-skid opened at 61,600 first-party runtime lines across 282 files. one fifth is
-12,320 lines, a reduction of 49,280. the full tree had 80,311 tracked text
-lines. [opening revision](https://github.com/NielsdaWheelz/skidbladnir/commit/1e0c66821656d962dc811540e4b63bfd8c218318)
+the campaign began at 60,125 first-party runtime lines across 270 files.
+one fifth is 12,025 lines. [campaign baseline](https://github.com/NielsdaWheelz/skidbladnir/commit/fa88f45868073827cd88d503821f9bc66e8839b5)
+
+the second checkpoint had 61,600 runtime lines across 282 files, with 80,311
+tracked text lines in the full tree. one fifth of that checkpoint is 12,320
+lines, a reduction of 49,280. [second checkpoint](https://github.com/NielsdaWheelz/skidbladnir/commit/1e0c66821656d962dc811540e4b63bfd8c218318)
 
 count tracked physical lines from the named git revision, including comments,
 blank lines and an unterminated last line. include go, c, header and
@@ -11,7 +14,7 @@ objective-c sources in `cmd/` and `internal/`, kotlin under
 `android/app/src/main/assets/terminal/`. exclude tests, test data and vendored
 files.
 
-| opening runtime owner | counted directories | lines |
+| second checkpoint runtime owner | counted directories | lines |
 | --- | --- | ---: |
 | phone dashboard, terminal and reader | `android/` | 13,823 |
 | desktop browser, reader, compositor and terminal bridge | `sessionui`, `compositor`, `terminalclient` | 12,680 |
@@ -38,7 +41,7 @@ phone verify its saved answer before acknowledging it to the execution host.
 · [passage submission](https://github.com/NielsdaWheelz/skidbladnir/blob/4ed45200d165b0e56a9404ae28193a0d678d6b06/android/app/src/main/java/dev/niels/skidbladnir/PassageReview.kt#L341-L364)
 · [receipt reconciliation](https://github.com/NielsdaWheelz/skidbladnir/blob/4ed45200d165b0e56a9404ae28193a0d678d6b06/android/app/src/main/java/dev/niels/skidbladnir/ReviewData.kt#L129-L157)
 
-resolve when the same count on a merged revision reaches 12,320 and the
+resolve when the same count on a merged revision is at most 12,025 and the
 retained workflows pass through their public entries. record any deliberate
 workflow changes alongside the measurement. the context read and phone
 parent checks cover their individual workflows.
