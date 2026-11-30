@@ -83,7 +83,7 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 	case "draft":
 		return m.startSend(mode, "draft", nil)
 	case "fold":
-		return m.startSend(mode, "batch", m.pendingMarks())
+		return m.startSend(mode, "batch", slices.Collect(m.pendingMarks))
 	case "question":
 		return m.ask(mode)
 	}
@@ -91,6 +91,7 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 }
 func (m *reader) actions() []readerAction {
 	var a []readerAction
+	var payload string
 	add := func(label string, run func() tea.Cmd) { a = append(a, readerAction{label, run}) }
 	switch m.panel {
 	case "resume":
@@ -136,6 +137,7 @@ func (m *reader) actions() []readerAction {
 		add("find next", m.find)
 		add("back to passage", m.back)
 	case "draft":
+		payload = "draft"
 		add("edit draft", func() tea.Cmd { m.focus = "draft"; return nil })
 		if chip := m.caretMark(); chip != nil {
 			add("open capture", func() tea.Cmd { m.openMark(*chip, true); return nil })
@@ -146,6 +148,7 @@ func (m *reader) actions() []readerAction {
 		}
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
 	case "note":
+		payload = "just this"
 		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) })
 		add("edit note", func() tea.Cmd { m.focus = "note"; return nil })
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
@@ -173,20 +176,28 @@ func (m *reader) actions() []readerAction {
 	case "question":
 		a = append(a, m.asideActions()...)
 	}
-	if m.panel == "draft" || m.panel == "note" || m.panel == "fold" {
-		payload := map[string]string{"draft": "draft", "note": "just this", "fold": passageCount(len(m.pendingMarks()))}[m.panel]
-		for _, mode := range m.controls.AvailableModes {
-			label := ""
+	if payload != "" || m.panel == "fold" {
+		modes, busy := m.sendModes()
+		for _, mode := range modes {
+			label := mode
 			switch mode {
 			case "insert":
 				label = "insert into agent prompt"
-			case "queue":
-				label = "queue " + payload
-			case "direct":
-				label = "send " + payload
-				if m.controls.Activity == "working" || m.controls.CurrentRoot != "" {
-					label = "steer " + payload
+			case "direct", "queue":
+				if payload == "" {
+					n := 0
+					for range m.pendingMarks {
+						n++
+					}
+					payload = passageCount(n)
 				}
+				if mode == "direct" {
+					label = "send"
+					if busy {
+						label = "steer"
+					}
+				}
+				label += " " + payload
 			default:
 				continue
 			}
