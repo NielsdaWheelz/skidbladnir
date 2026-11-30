@@ -132,7 +132,12 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 
 @Serializable private data class WireCreatedSession(val session: TmuxSession)
 
-internal fun decodeSessionsResponse(encoded: String): SessionsResponse = productJson.decodeFromString<SessionsResponse>(encoded)
+internal fun decodeSessionsResponse(encoded: String): SessionsResponse {
+    val inventory = productJson.decodeFromString<SessionsResponse>(encoded)
+    val ids = HashSet<String>(inventory.sessions.size)
+    require(inventory.sessions.all { ids.add(it.tmuxId) }) { "duplicate tmux session id" }
+    return inventory
+}
 
 internal fun decodeCreatedSession(encoded: String): TmuxSession =
     productJson.decodeFromString<WireCreatedSession>(encoded).session
