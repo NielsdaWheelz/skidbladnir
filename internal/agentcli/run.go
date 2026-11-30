@@ -300,109 +300,103 @@ type command struct {
 	machines          []fleetclient.Machine
 }
 
-func parse(args []string) (command, error) {
-	var result command
+type optionValues map[string]string
+
+func (values optionValues) has(name string) bool {
+	_, ok := values[name]
+	return ok
+}
+
+// scan consumes option values in order, including values spelled "--".
+// A malformed typed value fails at its position, even on a help command.
+func (values optionValues) scan(args []string, request *fleetclient.Request) ([]string, error) {
 	var operands []string
-	var groupArgument, setArgument, refArgument, replyToArgument string
-	seen := map[string]bool{}
-	literal := false
-	for i := 0; i < len(args); i++ {
-		value := args[i]
-		if value == "--" && !literal {
-			literal = true
-			continue
+	for len(args) != 0 {
+		value := args[0]
+		args = args[1:]
+		if value == "--" {
+			operands = append(operands, args...)
+			break
 		}
-		if value == "-h" && !literal {
+		if value == "-h" {
 			value = "--help"
 		}
-		if !literal && strings.HasPrefix(value, "--") {
-			name, argument, hasValue := strings.Cut(value, "=")
-			if seen[name] {
-				return result, errors.New("duplicate option")
-			}
-			seen[name] = true
-			switch name {
-			case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--managed":
-				if hasValue {
-					return result, errors.New("boolean option takes no value")
-				}
-				switch name {
-				case "--managed":
-					result.request.Managed = true
-				case "--delegate":
-					result.delegate = true
-				case "--json":
-					result.json = true
-				case "--stdin":
-					result.stdin = true
-				case "--help":
-					result.help = true
-				case "--terminal-only":
-					result.request.TerminalOnly = true
-				case "--explain":
-					result.request.Explain = true
-				}
-			case "--config", "--machine", "--machine-id", "--ref", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent":
-				if !hasValue {
-					i++
-					if i >= len(args) {
-						return result, errors.New("missing option value")
-					}
-					argument = args[i]
-				}
-				if argument == "" {
-					return result, errors.New("empty option value")
-				}
-				switch name {
-				case "--parent":
-					result.request.ParentHandle = argument
-				case "--state":
-					result.request.State = argument
-				case "--timeout":
-					duration, err := time.ParseDuration(argument)
-					if err != nil || duration <= 0 || duration > time.Hour {
-						return result, errors.New("invalid wait timeout")
-					}
-					result.request.WaitTimeout = duration
-				case "--group":
-					groupArgument = argument
-				case "--set":
-					setArgument = argument
-				case "--config":
-					result.config = argument
-				case "--machine":
-					result.request.Machine = argument
-				case "--machine-id":
-					handle, err := machine.Parse(argument)
-					if err != nil {
-						return result, err
-					}
-					result.request.MachineID = handle
-				case "--ref":
-					refArgument = argument
-				case "--reply-to":
-					replyToArgument = argument
-				case "--model":
-					result.request.Model = &argument
-				case "--effort":
-					result.request.Effort = &argument
-				case "--profile":
-					result.request.Profile = argument
-				case "--cwd":
-					result.request.CWD = argument
-				case "--max-bytes":
-					n, err := strconv.Atoi(argument)
-					if err != nil || !api.ValidTerminalReadLimit(n) {
-						return result, errors.New("invalid read limit")
-					}
-					result.request.MaxBytes = n
-				}
-			default:
-				return result, errors.New("unknown option")
-			}
-		} else {
+		if !strings.HasPrefix(value, "--") {
 			operands = append(operands, value)
+			continue
 		}
+		name, argument, attached := strings.Cut(value, "=")
+		if values.has(name) {
+			return nil, errors.New("duplicate option")
+		}
+		switch name {
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--managed":
+			if attached {
+				return nil, errors.New("boolean option takes no value")
+			}
+		case "--config", "--machine", "--machine-id", "--ref", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent":
+			if !attached {
+				if len(args) == 0 {
+					return nil, errors.New("missing option value")
+				}
+				argument, args = args[0], args[1:]
+			}
+			if argument == "" {
+				return nil, errors.New("empty option value")
+			}
+		default:
+			return nil, errors.New("unknown option")
+		}
+		values[name] = argument
+		switch name {
+		case "--timeout":
+			duration, err := time.ParseDuration(argument)
+			if err != nil || duration <= 0 || duration > time.Hour {
+				return nil, errors.New("invalid wait timeout")
+			}
+			request.WaitTimeout = duration
+		case "--machine-id":
+			handle, err := machine.Parse(argument)
+			if err != nil {
+				return nil, err
+			}
+			request.MachineID = handle
+		case "--max-bytes":
+			n, err := strconv.Atoi(argument)
+			if err != nil || !api.ValidTerminalReadLimit(n) {
+				return nil, errors.New("invalid read limit")
+			}
+			request.MaxBytes = n
+		}
+	}
+	return operands, nil
+}
+
+func parse(args []string) (command, error) {
+	var result command
+	values := optionValues{}
+	operands, err := values.scan(args, &result.request)
+	result.json = values.has("--json") // preserve the format on a later parse error
+	if err != nil {
+		return result, err
+	}
+	result.config = values["--config"]
+	result.stdin = values.has("--stdin")
+	result.help = values.has("--help")
+	result.delegate = values.has("--delegate")
+	result.request.Managed = values.has("--managed")
+	result.request.TerminalOnly = values.has("--terminal-only")
+	result.request.Explain = values.has("--explain")
+	result.request.ParentHandle = values["--parent"]
+	result.request.State = values["--state"]
+	result.request.Machine = values["--machine"]
+	result.request.Profile = values["--profile"]
+	result.request.CWD = values["--cwd"]
+	if model := values["--model"]; model != "" {
+		result.request.Model = new(model)
+	}
+	if effort := values["--effort"]; effort != "" {
+		result.request.Effort = new(effort)
 	}
 	// skid help [COMMAND] and skid [COMMAND ...] --help name one help text.
 	if len(operands) > 0 && operands[0] == "help" {
@@ -424,7 +418,7 @@ func parse(args []string) (command, error) {
 		return result, nil
 	}
 	if len(operands) == 0 {
-		for option := range seen {
+		for option := range values {
 			if option != "--config" {
 				return result, errors.New("missing command")
 			}
@@ -435,7 +429,7 @@ func parse(args []string) (command, error) {
 	operands = operands[1:]
 	switch result.request.Operation {
 	case "reply":
-		if len(operands) != 1 || seen["--machine"] || seen["--ref"] || result.stdin {
+		if len(operands) != 1 || result.request.Machine != "" || values.has("--ref") || result.stdin {
 			return result, errors.New("reply takes one return address and reads stdin")
 		}
 		address, err := fleetclient.ParseReplyAddress(operands[0])
@@ -455,7 +449,7 @@ func parse(args []string) (command, error) {
 			result.request.Name = operands[0]
 		}
 	case "info", "enter", "read", "send", "keys", "text", "wait", "stop", "close", "group", "shell":
-		if !seen["--ref"] {
+		if !values.has("--ref") {
 			if len(operands) == 0 {
 				return result, errors.New("missing target")
 			}
@@ -484,71 +478,72 @@ func parse(args []string) (command, error) {
 	default:
 		return result, errors.New("unknown command")
 	}
-	operation := result.request.Operation
-	if (seen["--delegate"] || seen["--parent"]) && (operation != "start" || seen["--delegate"] && seen["--parent"]) {
+	request := &result.request
+	operation := request.Operation
+	if (result.delegate || request.ParentHandle != "") && (operation != "start" || result.delegate && request.ParentHandle != "") {
 		return result, errors.New("--delegate and --parent are exclusive start options")
 	}
-	if seen["--parent"] && !api.ValidSessionHandle(result.request.ParentHandle) {
+	if request.ParentHandle != "" && !api.ValidSessionHandle(request.ParentHandle) {
 		return result, errors.New("invalid parent handle")
 	}
-	if seen["--terminal"] && operation != "start" {
+	if values.has("--terminal") && operation != "start" {
 		return result, errors.New("terminal option is start-only")
 	}
-	if seen["--machine-id"] && operation != "start" {
+	if request.MachineID.String() != "" && operation != "start" {
 		return result, errors.New("--machine-id is start-only")
 	}
-	if seen["--terminal-only"] && operation != "close" || seen["--explain"] && operation != "info" || (seen["--state"] || seen["--timeout"]) && operation != "wait" {
+	if request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
 		return result, errors.New("option not supported by command")
 	}
 	if operation == "wait" {
-		if !seen["--state"] {
-			result.request.State = "idle"
+		if request.State == "" {
+			request.State = "idle"
 		}
-		if !seen["--timeout"] {
-			result.request.WaitTimeout = time.Minute
+		if request.WaitTimeout == 0 {
+			request.WaitTimeout = time.Minute
 		}
 	}
 	if operation == "start" {
-		result.request.Kind = fleetclient.LaunchAgent
-		if seen["--terminal"] {
-			result.request.Kind = fleetclient.LaunchTerminal
-			if result.stdin || result.request.Managed || seen["--model"] || seen["--effort"] {
+		request.Kind = fleetclient.LaunchAgent
+		if values.has("--terminal") {
+			request.Kind = fleetclient.LaunchTerminal
+			if result.stdin || request.Managed || request.Model != nil || request.Effort != nil {
 				return result, errors.New("terminal start rejects initial prompt and provider options")
 			}
 		}
 	}
-	if seen["--group"] {
-		if operation != "list" && operation != "start" || seen["--unassigned"] {
+	if argument := values["--group"]; argument != "" {
+		if operation != "list" && operation != "start" || values.has("--unassigned") {
 			return result, errors.New("group option not supported")
 		}
-		label, err := group.ParseDraft(groupArgument)
+		label, err := group.ParseDraft(argument)
 		if err != nil || label.IsUnassigned() {
 			return result, errors.New("invalid group")
 		}
 		if operation == "list" {
-			result.request.GroupFilter = &label
+			request.GroupFilter = &label
 		} else {
-			result.request.Group = label
+			request.Group = label
 		}
 	}
-	if seen["--unassigned"] {
+	if values.has("--unassigned") {
 		if operation != "list" {
 			return result, errors.New("unassigned is list-only")
 		}
-		result.request.GroupFilter = new(group.Label)
+		request.GroupFilter = new(group.Label)
 	}
 	if operation == "group" {
-		if seen["--set"] == seen["--clear"] {
+		if values.has("--set") == values.has("--clear") {
 			return result, errors.New("choose set or clear")
 		}
-		if seen["--set"] {
-			label, err := group.ParseDraft(setArgument)
+		if values.has("--set") {
+			label, err := group.ParseDraft(values["--set"])
 			if err != nil || label.IsUnassigned() {
 				return result, errors.New("invalid group")
 			}
-			result.request.Group = label
+			request.Group = label
 		}
-	} else if seen["--set"] || seen["--clear"] {
+	} else if values.has("--set") || values.has("--clear") {
 		return result, errors.New("assignment option not supported")
 	}
 	if result.stdin && operation != "send" && operation != "text" && operation != "start" && operation != "reply" || result.json && operation == "enter" {
@@ -556,17 +551,16 @@ func parse(args []string) (command, error) {
 	}
 	// Combinations the option loop admits; parse is the only request validator.
 	invalid := errors.New("invalid command arguments")
-	request := &result.request
-	if seen["--reply-to"] {
-		ref, err := fleetclient.DecodeReference(replyToArgument)
+	if argument := values["--reply-to"]; argument != "" {
+		ref, err := fleetclient.DecodeReference(argument)
 		if err != nil || (operation != "send" && !(operation == "start" && result.stdin)) {
 			return result, invalid
 		}
 		request.ReplyTo = ref
 	}
-	if seen["--ref"] {
-		ref, err := fleetclient.DecodeReference(refArgument)
-		if err != nil || operation == "list" || operation == "start" || seen["--machine"] {
+	if argument := values["--ref"]; argument != "" {
+		ref, err := fleetclient.DecodeReference(argument)
+		if err != nil || operation == "list" || operation == "start" || request.Machine != "" {
 			return result, invalid
 		}
 		request.Ref = ref
@@ -576,12 +570,12 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	}
-	if seen["--max-bytes"] && operation != "read" || (seen["--managed"] || seen["--profile"] || seen["--cwd"] || seen["--model"] || seen["--effort"]) && operation != "start" {
+	if request.MaxBytes != 0 && operation != "read" || (request.Managed || request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil) && operation != "start" {
 		return result, invalid
 	}
 	switch operation {
 	case "start":
-		if seen["--machine"] == seen["--machine-id"] || (request.Kind == fleetclient.LaunchAgent) != (request.Profile != "") {
+		if (request.Machine != "") == (request.MachineID.String() != "") || (request.Kind == fleetclient.LaunchAgent) != (request.Profile != "") {
 			return result, invalid
 		}
 	case "send", "text":
