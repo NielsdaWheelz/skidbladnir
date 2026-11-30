@@ -25,9 +25,6 @@ func (g *Gateway) reviewActor(ctx context.Context, t sessions.TerminalTarget) (s
 }
 
 func (g *Gateway) reviewInput(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "a") {
-		return
-	}
 	id := r.PathValue("a")
 	if r.Method == http.MethodGet {
 		receipt, err := g.currentReviewInput(r.Context(), id, false)
@@ -38,9 +35,7 @@ func (g *Gateway) reviewInput(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) discardReviewInput(w http.ResponseWriter, r *http.Request) {
-	if reviewPath(w, r, "a") {
-		g.putReviewInput(w, r, r.PathValue("a"), true)
-	}
+	g.putReviewInput(w, r, r.PathValue("a"), true)
 }
 
 func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id string, discard bool) {

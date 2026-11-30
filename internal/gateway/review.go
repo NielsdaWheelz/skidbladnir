@@ -89,28 +89,57 @@ func (g *Gateway) listReviews(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, out, err)
 }
 
-func reviewPath(w http.ResponseWriter, r *http.Request, keys ...string) bool {
-	if h := r.PathValue("r"); h != "" && !api.ValidSessionHandle(h) {
-		reviewError(w, review.ErrInvalid)
-		return false
+// The review collection and input routes share canonical path identities. All
+// their non-GET handlers admit mutations with a default not_sent dispatch.
+func (g *Gateway) registerReviewRoutes() {
+	handle := func(pattern string, next http.HandlerFunc) {
+		g.notSent[pattern] = !strings.HasPrefix(pattern, "GET ")
+		g.routes.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if h := r.PathValue("r"); h != "" && !api.ValidSessionHandle(h) {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
+			for _, slot := range [...]string{"m", "s", "a"} {
+				if id := r.PathValue(slot); id != "" {
+					if _, ok := api.JobIDBytes(id); !ok {
+						reviewError(w, review.ErrInvalid)
+						return
+					}
+				}
+			}
+			if r.Method == http.MethodGet && r.ContentLength != 0 {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
+			next(w, r)
+		})
 	}
-	for _, k := range keys {
-		if _, ok := api.JobIDBytes(r.PathValue(k)); !ok {
-			reviewError(w, review.ErrInvalid)
-			return false
-		}
-	}
-	if r.Method == http.MethodGet && r.ContentLength != 0 {
-		reviewError(w, review.ErrInvalid)
-		return false
-	}
-	return true
+	handle("GET /v1/reviews/{r}", g.reviewDetail)
+	handle("DELETE /v1/reviews/{r}", g.reviewDetail)
+	handle("GET /v1/reviews/{r}/marks/{m}", g.reviewMark)
+	handle("PUT /v1/reviews/{r}/marks/{m}", g.reviewMark)
+	handle("DELETE /v1/reviews/{r}/marks/{m}", g.reviewMark)
+	handle("GET /v1/reviews/{r}/deliveries/{a}", g.reviewDelivery)
+	handle("PUT /v1/reviews/{r}/deliveries/{a}", g.reviewDelivery)
+	handle("PUT /v1/reviews/{r}/receipts/{a}", g.reviewReceipt)
+	handle("GET /v1/review-input/{a}", g.reviewInput)
+	handle("PUT /v1/review-input/{a}", g.reviewInput)
+	handle("PUT /v1/review-input/{a}/discard", g.discardReviewInput)
+	handle("GET /v1/review-asides/{s}", g.reviewAsideLaunch)
+	handle("PUT /v1/review-asides/{s}", g.reviewAsideLaunch)
+	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}", g.reviewAsideTurn)
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(g.reviews.ReserveAside))
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(g.reviews.BindAside))
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", putAsideTurn(g.reviews.AsideReceipt))
+	handle("POST /v1/reviews/{r}/asides/{s}/turns/{a}/stop", g.reviewAsideStop)
+	handle("POST /v1/review-input/{a}/stop", g.reviewInputStop)
+	handle("GET /v1/review-input/{a}/result", g.reviewInputResult)
+	handle("DELETE /v1/review-input/{a}/result", g.reviewInputResult)
+	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
+	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
 }
 
 func (g *Gateway) reviewDetail(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r) {
-		return
-	}
 	h := r.PathValue("r")
 	if r.Method == http.MethodDelete {
 		if r.ContentLength != 0 {
@@ -135,9 +164,6 @@ func (g *Gateway) reviewDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) reviewMark(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "m") {
-		return
-	}
 	h, id := r.PathValue("r"), r.PathValue("m")
 	switch r.Method {
 	case http.MethodGet:
@@ -164,9 +190,6 @@ func (g *Gateway) reviewMark(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "a") {
-		return
-	}
 	h, id := r.PathValue("r"), r.PathValue("a")
 	if r.Method == http.MethodGet {
 		out, err := g.reviews.Delivery(h, id)
@@ -182,9 +205,6 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) reviewReceipt(w http.ResponseWriter, r *http.Request) {
-	if !reviewPath(w, r, "a") {
-		return
-	}
 	req, ok := decodeJSON[api.ReviewReceipt](w, r)
 	if !ok {
 		return
