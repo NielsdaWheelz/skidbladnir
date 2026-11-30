@@ -391,38 +391,7 @@ private fun DirectoryField(
 }
 
 private fun forgeMachineChoiceLabel(machine: MachineState): String =
-    machine.machine.label.text + availabilityWord(machineAvailability(machine))?.let { " · $it" }.orEmpty()
+    machine.machine.label.text + machineRestriction(machine)?.let { " · ${it.word}" }.orEmpty()
 
-/** The forge names the disabled draft fields in its own prose; the tone is availabilityTone's, so the strip and the forge agree on loudness. */
-private fun forgeUnavailableCopy(machine: MachineState): MachineNotice? {
-    val label = machine.machine.label.text
-    val availability = machineAvailability(machine)
-    val tone = availabilityTone(availability)
-    return when (availability) {
-        MachineAvailability.Ready -> null
-        MachineAvailability.Refreshing -> MachineNotice(
-            "$label is confirming its latest tmux inventory. Draft fields and Create are disabled.",
-            tone,
-        )
-        MachineAvailability.AuthRequired -> MachineNotice(
-            "$label needs the fleet reconnected. Draft fields and Create are disabled.",
-            tone,
-        )
-        MachineAvailability.IdentityChanged -> MachineNotice(
-            "$label identity changed. Fleet reset is required; draft fields and Create are disabled.",
-            tone,
-        )
-        MachineAvailability.Reading -> MachineNotice(
-            "$label is reading tmux sessions. Draft fields and Create are disabled until the inventory is fresh.",
-            tone,
-        )
-        is MachineAvailability.Stale -> MachineNotice(
-            "$label inventory is STALE. Draft fields and Create are disabled until a fresh read succeeds.",
-            tone,
-        )
-        is MachineAvailability.Unavailable -> MachineNotice(
-            "$label is unavailable. Draft fields and Create are disabled until it reconnects.",
-            tone,
-        )
-    }
-}
+private fun forgeUnavailableCopy(machine: MachineState): MachineNotice? =
+    machineRestriction(machine)?.let { MachineNotice("${machine.machine.label.text} ${it.forgeWarning}", it.tone) }
