@@ -9,13 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
-	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -31,36 +29,25 @@ const drainInstructions = "finish work, close the tmux sessions and pause new se
 const conflictInstructions = "the default tmux server was started outside the terminal service. finish work, close its sessions and pause new session creation. stop the empty server, then rerun the installer."
 
 func (i *installer) stopTerminal(ctx context.Context, s service, observed tmux.ServerObservation, present bool) error {
-	job, running, err := terminalservice.RuntimeProcess(ctx)
+	owned, err := terminalservice.Inspect(ctx, observed, present)
 	if err != nil {
 		return err
 	}
-	if running != present {
+	if owned.Unstable != nil {
+		return owned.Unstable
+	}
+	if owned.State != terminalservice.Managed && owned.State != terminalservice.Absent {
 		return errors.New("the drained terminal runtime changed before shutdown; " + drainInstructions)
 	}
-	var server process.Observation
-	if present {
-		pid, err := strconv.Atoi(observed.Identity.PID)
-		if err != nil {
-			return err
-		}
-		server, err = process.Observe(process.PID(pid))
-		if err != nil {
-			return err
-		}
-		owned := server.PID == job.PID && server.StartIdentity == job.StartIdentity
-		if runtime.GOOS == "darwin" {
-			owned = server.ParentPID == job.PID && server.ProcessGroup == job.ProcessGroup
-		}
-		if !owned {
-			return errors.New("the drained terminal runtime changed before shutdown; " + drainInstructions)
-		}
-	}
-	if err = i.stopService(ctx, s); err != nil {
+	return i.stopObservedTerminal(ctx, s, owned)
+}
+
+func (i *installer) stopObservedTerminal(ctx context.Context, s service, observed terminalservice.Observation) error {
+	if err := i.stopService(ctx, s); err != nil {
 		return err
 	}
-	if running {
-		return waitStopped(ctx, job, server)
+	if observed.State == terminalservice.Managed {
+		return waitStopped(ctx, observed.Job, observed.Server)
 	}
 	return nil
 }
@@ -86,7 +73,7 @@ func (i *installer) inspectTerminal(ctx context.Context, drain bool) (tmux.Serve
 	if err != nil {
 		return observed, present, fmt.Errorf("the terminal service cannot be inspected: %w", err)
 	}
-	switch state {
+	switch state.State {
 	case terminalservice.Unmanaged:
 		return observed, present, &ActionRequired{errors.New(conflictInstructions)}
 	case terminalservice.Unavailable:
@@ -139,7 +126,7 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 		observed, present, inspectErr := client.InspectServer(ready)
 		if inspectErr == nil {
 			state, stateErr := terminalservice.Inspect(ready, observed, present)
-			if stateErr == nil && state == terminalservice.Managed {
+			if stateErr == nil && state.State == terminalservice.Managed {
 				options, optionErr := client.Output(ready, "terminal-service-readiness", "display-message", "-p", "#{exit-empty}|#{exit-unattached}")
 				if optionErr == nil {
 					if strings.TrimSpace(options) != "0|0" {
@@ -151,7 +138,7 @@ func (i *installer) waitTerminal(ctx context.Context) error {
 					}
 				}
 				last = optionErr
-			} else if state == terminalservice.Unmanaged {
+			} else if state.State == terminalservice.Unmanaged {
 				return errors.New(conflictInstructions)
 			} else {
 				last = stateErr
