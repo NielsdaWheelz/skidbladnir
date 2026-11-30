@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -57,12 +56,12 @@ func (input terminalRequest) shaped(operation string) bool {
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "read":
 		return input.Text == nil && input.Keys == nil && input.Explain == nil &&
-			(input.MaxBytes == nil || *input.MaxBytes >= 1 && *input.MaxBytes <= 32768)
+			(input.MaxBytes == nil || api.ValidTerminalReadLimit(*input.MaxBytes))
 	case "send", "text":
 		return input.Keys == nil && input.MaxBytes == nil && input.Explain == nil && input.Text != nil &&
-			validTerminalText(*input.Text)
+			api.ValidTerminalText(*input.Text)
 	case "keys":
-		return input.Text == nil && input.MaxBytes == nil && input.Explain == nil && len(input.Keys) >= 1 && len(input.Keys) <= 16
+		return input.Text == nil && input.MaxBytes == nil && input.Explain == nil && api.ValidTerminalKeyCount(len(input.Keys))
 	}
 	return false
 }
@@ -243,10 +242,6 @@ func terminalFailure(err error) apiError {
 	return failure
 }
 
-func validTerminalText(text string) bool {
-	return text != "" && len(text) <= 32768 && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
-}
-
 func (gateway *Gateway) peerReply(writer http.ResponseWriter, request *http.Request) {
 	digest := request.PathValue("address")
 	if len(digest) != 16 {
@@ -263,7 +258,7 @@ func (gateway *Gateway) peerReply(writer http.ResponseWriter, request *http.Requ
 	if !ok {
 		return
 	}
-	if !validTerminalText(input.Text) {
+	if !api.ValidTerminalText(input.Text) {
 		writeError(writer, errorInvalidRequest)
 		return
 	}

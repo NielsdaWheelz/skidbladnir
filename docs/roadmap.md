@@ -71,8 +71,7 @@ Each removes a second owner or a needless hop:
 [terminal error copy](issues/terminal-error-copy.md),
 [attention helpers](issues/attention-shared-helpers.md),
 [inventory snapshot](issues/inventory-snapshot-wrapper.md),
-[picker nullables](issues/picker-model-nullables.md),
-[CLI input bounds](issues/cli-terminal-input-bounds.md).
+[picker nullables](issues/picker-model-nullables.md).
 
 ## Deferred by the owner
 

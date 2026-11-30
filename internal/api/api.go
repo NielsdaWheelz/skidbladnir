@@ -7,7 +7,11 @@
 // and workdir's Listing and SearchResult are declared by their producers.
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+	"unicode/utf8"
+)
 
 // Machine names the answering gateway; a client compares Handle with the machine it addressed.
 type Machine struct {
@@ -113,6 +117,16 @@ type Inspect struct {
 type Diagnostics struct {
 	Rules []string `json:"rules"`
 }
+
+const MaximumTerminalTextBytes = 32 << 10
+
+func ValidTerminalText(text string) bool {
+	return text != "" && len(text) <= MaximumTerminalTextBytes && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
+}
+
+func ValidTerminalReadLimit(n int) bool { return n >= 1 && n <= 32<<10 }
+
+func ValidTerminalKeyCount(n int) bool { return n >= 1 && n <= 16 }
 
 type ReadResult struct {
 	Text      string `json:"text"`

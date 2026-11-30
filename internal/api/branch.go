@@ -43,7 +43,6 @@ func ValidSessionHandle(handle string) bool {
 	return len(handle) == 18 && strings.HasPrefix(handle, "t-") && strings.Trim(handle[2:], "0123456789abcdef") == ""
 }
 
-// validText bounds terminal text from argv or stdin: 1-32768 bytes of utf-8 without NUL.
 type Relationship struct {
 	Parent   *SessionRef `json:"parent" required:"true"`
 	Revision string      `json:"revision"`

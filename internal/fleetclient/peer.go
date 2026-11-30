@@ -125,7 +125,7 @@ func (client *Client) withReplyAddress(ctx context.Context, request Request) (te
 	value := foundAddress.Value.(api.PeerAddress)
 	text = attention.SingleLine(value.Sender) + " on " + attention.SingleLine(target.Label) + " · skid reply " +
 		machineID[:prefixLength] + "." + value.Digest + "\n" + request.Text
-	if len(text) > 32768 {
+	if len(text) > api.MaximumTerminalTextBytes {
 		return "", false, Failed("input_limit", "not_sent").Error
 	}
 	return text, true, nil
