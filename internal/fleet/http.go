@@ -49,10 +49,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if request.Kind == "phone" {
-			reply = reply.public()
-		}
-		writeJSON(w, 201, reply)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(reply) // the hub committed the join; a disconnected client cannot be answered
 		return
 	}
 	member, err := s.Authenticate(r)
@@ -65,11 +64,8 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveParentEdit(w, r, member)
 	case r.Method == "GET" && r.URL.Path == "/v1/fleet":
 		s.mu.Lock()
-		current := s.doc.Fleet.State
+		current, _ := s.doc.Fleet.State.view(member.Kind)
 		s.mu.Unlock()
-		if member.Kind != "computer" {
-			current = current.public()
-		}
 		writeJSON(w, 200, current)
 	case r.Method == "GET" && r.URL.Path == "/v1/fleet/events":
 		s.events(w, r)
