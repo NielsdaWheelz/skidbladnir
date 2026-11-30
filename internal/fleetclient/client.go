@@ -58,8 +58,7 @@ type Client struct {
 	peers          []peer
 	defaultMachine Machine
 	editor         string
-	hub            string
-	self           fleet.Target
+	hub, self      fleet.Target
 	http           *http.Client
 	mu             sync.RWMutex
 	directory      string
