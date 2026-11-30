@@ -64,7 +64,7 @@ type Peer struct {
 	ObservedAt time.Time     `json:"observedAt,omitempty"`
 	ReceivedAt time.Time     `json:"-"`
 	Profiles   []api.Profile `json:"profiles,omitempty"`
-	Sessions   []Session     `json:"sessions,omitempty"` // numeric tmux id order, stable for equal ids
+	Sessions   []Session     `json:"sessions,omitempty"` // stable numeric tmux id order
 	Recovery   *api.Recovery `json:"recovery,omitempty"`
 	Error      *Failure      `json:"error,omitempty"`
 }
@@ -173,11 +173,13 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			value.Profiles = []api.Profile{}
 		}
 		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
+		ids := make(map[string]bool, len(value.Sessions))
 		for index, wire := range value.Sessions {
 			row, ok := clientSession(wire, target.Machine)
-			if !ok {
+			if !ok || ids[wire.TmuxID] {
 				return nil, false
 			}
+			ids[wire.TmuxID] = true
 			observed.Sessions[index] = row
 		}
 		slices.SortStableFunc(observed.Sessions, CompareSessions)
