@@ -219,11 +219,11 @@ func (client *Client) settleParentGrant(ctx context.Context, grant api.ParentGra
 	if failure != nil {
 		return failure
 	}
+	if slot.Settles(grant) {
+		return nil
+	}
 	if slot.Epoch != grant.Epoch {
 		return Failed("BranchUnresolved", "unknown").Error
-	}
-	if slot.Generation > grant.Generation {
-		return nil
 	}
 	if slot.Grant == nil || !slot.Grant.Equal(grant) {
 		return Failed("BranchChanged", "not_sent").Error
@@ -235,12 +235,15 @@ func (client *Client) settleParentGrant(ctx context.Context, grant api.ParentGra
 	if !completed.OK {
 		return completed.Error
 	}
-	_, failure = client.parentSlot(ctx, "parent_settle", api.ParentSettlement{Grant: grant, Child: receipt, Destination: completed.Value.(api.BranchReservation)})
-	if failure != nil {
-		// A later slot generation is the hub's durable settlement acknowledgement.
-		if latest, readFailure := client.parentSlot(ctx, "parent_slot", nil); readFailure == nil && latest.Epoch == grant.Epoch && latest.Generation > grant.Generation {
+	slot, failure = client.parentSlot(ctx, "parent_settle", api.ParentSettlement{Grant: grant, Child: receipt, Destination: completed.Value.(api.BranchReservation)})
+	if failure == nil {
+		if slot.Settles(grant) {
 			return nil
 		}
+		failure = Failed("BranchUnresolved", "unknown").Error
+	}
+	if latest, readFailure := client.parentSlot(ctx, "parent_slot", nil); readFailure == nil && latest.Settles(grant) {
+		return nil
 	}
 	return failure
 }

@@ -8,6 +8,11 @@ type ParentSlot struct {
 	Grant      *ParentGrant `json:"grant"`
 }
 
+// Settles reports whether this slot proves the hub advanced beyond the grant.
+func (s ParentSlot) Settles(grant ParentGrant) bool {
+	return s.Epoch == grant.Epoch && s.Generation > grant.Generation
+}
+
 type ParentSettlement struct {
 	Grant       ParentGrant       `json:"grant"`
 	Child       ParentEditReceipt `json:"child"`

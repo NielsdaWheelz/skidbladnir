@@ -1,6 +1,7 @@
 package fleetclient
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"time"
@@ -165,10 +166,13 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	return row, true
 }
 
-// decodeResponse reads one same-release gateway document with plain encoding/json: null is
-// absent, a missing key is zero and an unknown key is ignored. It checks only what the client
-// branches on: the answering machine, ids that form a reference, and the enums it switches over.
+// decodeResponse reads one same-release gateway object. Optional members may be null, missing
+// members take their zero value, and unknown members are ignored. Check identities and enums
+// only where the client relies on them.
 func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
+	if document := bytes.TrimLeft(encoded, " \t\r\n"); len(document) == 0 || document[0] != '{' {
+		return nil, false
+	}
 	switch operation {
 	case "list":
 		var value api.Inventory
