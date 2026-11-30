@@ -24,25 +24,16 @@ const (
 	readBatchSize        = 64
 )
 
-type ErrorCode string
+// Error classifies a directory failure without exposing its path or errno.
+type Error string
 
 const (
-	Invalid     ErrorCode = "Invalid"
-	Unavailable ErrorCode = "Unavailable"
-	TooLarge    ErrorCode = "TooLarge"
+	Invalid     Error = "Invalid"
+	Unavailable Error = "Unavailable"
+	TooLarge    Error = "TooLarge"
 )
 
-type operationError struct{ code ErrorCode }
-
-func (failure *operationError) Error() string { return "working directory operation failed" }
-
-func ErrorCodeOf(err error) (ErrorCode, bool) {
-	var failure *operationError
-	if !errors.As(err, &failure) {
-		return "", false
-	}
-	return failure.code, true
-}
+func (Error) Error() string { return "working directory operation failed" }
 
 // Listing is one browse token's child directories, in its wire shape.
 type Listing struct {
@@ -64,13 +55,13 @@ type Service struct {
 
 func New(home, zoxidePath string) (*Service, error) {
 	if !validPathText(home) || !filepath.IsAbs(home) || filepath.Clean(home) != home {
-		return nil, newError(Invalid)
+		return nil, Invalid
 	}
 	if CheckStart(home) != nil {
-		return nil, newError(Unavailable)
+		return nil, Unavailable
 	}
 	if zoxidePath != "" && (!validPathText(zoxidePath) || !filepath.IsAbs(zoxidePath) || filepath.Clean(zoxidePath) != zoxidePath) {
-		return nil, newError(Invalid)
+		return nil, Invalid
 	}
 	return &Service{home: home, zoxidePath: zoxidePath}, nil
 }
@@ -79,7 +70,7 @@ func New(home, zoxidePath string) (*Service, error) {
 // anything else must be absolute; filepath.Clean once. Fails Invalid.
 func (service *Service) ParseStart(value string) (string, error) {
 	if !validPathText(value) {
-		return "", newError(Invalid)
+		return "", Invalid
 	}
 	expanded := value
 	switch {
@@ -88,11 +79,11 @@ func (service *Service) ParseStart(value string) (string, error) {
 	case strings.HasPrefix(value, "~/"):
 		expanded = service.home + string(filepath.Separator) + value[2:]
 	case !filepath.IsAbs(value):
-		return "", newError(Invalid)
+		return "", Invalid
 	}
 	normalized := filepath.Clean(expanded)
 	if !validPathText(normalized) {
-		return "", newError(Invalid)
+		return "", Invalid
 	}
 	return normalized, nil
 }
@@ -102,7 +93,7 @@ func (service *Service) ParseStart(value string) (string, error) {
 func CheckStart(path string) error {
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() || syscall.Access(path, 1) != nil {
-		return newError(Unavailable)
+		return Unavailable
 	}
 	return nil
 }
@@ -112,7 +103,7 @@ func CheckStart(path string) error {
 func (service *Service) List(ctx context.Context, token string) (Listing, error) {
 	relative, nested := strings.CutPrefix(token, "~/")
 	if !validPathText(token) || !fs.ValidPath(token) || (!nested && token != "~") {
-		return Listing{}, newError(Invalid)
+		return Listing{}, Invalid
 	}
 	if !nested {
 		relative = "."
@@ -122,18 +113,18 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 	}
 	home, err := os.OpenRoot(service.home)
 	if err != nil {
-		return Listing{}, newError(Unavailable)
+		return Listing{}, Unavailable
 	}
 	defer home.Close()
 	// The final dot requires a directory this user may enter.
 	requested, err := home.OpenRoot(relative + "/.")
 	if err != nil {
-		return Listing{}, newError(Unavailable)
+		return Listing{}, Unavailable
 	}
 	defer requested.Close()
 	directory, err := requested.Open(".")
 	if err != nil {
-		return Listing{}, newError(Unavailable)
+		return Listing{}, Unavailable
 	}
 	defer directory.Close()
 
@@ -149,7 +140,7 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 		}
 		batch, readErr := directory.ReadDir(readBatchSize)
 		if scanned += len(batch); scanned > maximumScanned {
-			return Listing{}, newError(TooLarge)
+			return Listing{}, TooLarge
 		}
 		for _, entry := range batch {
 			if err := ctx.Err(); err != nil {
@@ -163,10 +154,10 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 			case !validPathText(canonical) || seen[canonical]:
 				listing.Omitted = true
 			case len(listing.Children) == maximumChildren:
-				return Listing{}, newError(TooLarge)
+				return Listing{}, TooLarge
 			default:
 				if textBytes += len(canonical); textBytes > maximumPathTextBytes {
-					return Listing{}, newError(TooLarge)
+					return Listing{}, TooLarge
 				}
 				seen[canonical] = true
 				listing.Children = append(listing.Children, Entry{Directory: canonical, Kind: kind})
@@ -176,7 +167,7 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 			break
 		}
 		if readErr != nil {
-			return Listing{}, newError(Unavailable)
+			return Listing{}, Unavailable
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -217,5 +208,3 @@ func validPathText(value string) bool {
 	return len(value) > 0 && len(value) <= maximumPathBytes && utf8.ValidString(value) &&
 		!strings.ContainsFunc(value, displaytext.IsControl)
 }
-
-func newError(code ErrorCode) *operationError { return &operationError{code: code} }

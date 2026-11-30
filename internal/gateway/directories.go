@@ -49,7 +49,7 @@ func (gateway *Gateway) searchDirectories(writer http.ResponseWriter, request *h
 // writeWorkdirFailure answers a List or Search failure. A canceled request answers
 // nothing: the client is gone and no Request.Completed line is logged.
 func writeWorkdirFailure(writer http.ResponseWriter, err error, unavailable, tooLarge apiError) {
-	switch code, _ := workdir.ErrorCodeOf(err); {
+	switch code, _ := errors.AsType[workdir.Error](err); {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 	case code == workdir.Invalid:
 		writeError(writer, errorInvalidRequest)
