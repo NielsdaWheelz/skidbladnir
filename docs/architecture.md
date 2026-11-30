@@ -3369,6 +3369,8 @@ system theme.
   SSH/mosh pane; `remote via macbook` when the destination is unknown. Presence
   is `preparing`, `connecting`, `input frozen` or `N client(s)`; only frozen
   input is coloured.
+- `Read` uses the session target rendered on the rail. The controller admits
+  the action only while that rail's attempt still owns the terminal screen.
 - The session sheet holds status and context and routes to existing owners:
   `rename`, `new terminal on <owner>` (create-here on a local pane, the
   source-scoped forge on an SSH/mosh pane), `text size · N`, then the card's
