@@ -11,10 +11,11 @@ rejected it as too large. the commands were never run. a 66-profile control
 produced a readable 2,122,145-byte computer view, even though its private
 fleet document exceeded 4 mib.
 
-resolved when every accepted revision can be fetched by its enrolled clients
-within their current limits. measure the encoded computer view, including
-its trailing newline, separately from the phone's smaller public projection
-and 1 mib limit. exercise apply, startup with a last good config, enrollment
-and re-enrollment, and an origin change near the boundary. a refused join
-must leave its invitation usable. an already oversized fleet must remain
-repairable, including through removals. check status replies independently.
+enrollment now measures its actual reply before consuming an invitation or
+replacing a computer. a phone can join when its own public view fits.
+
+resolved when an already enrolled client can fetch every newly accepted revision
+within its current limit. test local apply, startup with a last good config and
+origin changes near the boundary. distinguish the full computer view from the
+phone's smaller public view and its 1 mib limit. preserve repair through removal
+of members from an already oversized fleet. check status replies independently.
