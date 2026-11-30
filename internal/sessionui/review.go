@@ -560,9 +560,13 @@ func (m *reader) terminals(dest bool) tea.Cmd {
 	}
 	return nil
 }
+func (m *reader) pushReading() {
+	m.book.wrapped = nil
+	m.returns = append(m.returns, m.book)
+}
 func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 	if m.book.mark == nil {
-		m.returns = append(m.returns, m.book)
+		m.pushReading()
 	}
 	m.book = retained(mark)
 	m.mark = &mark

@@ -39,10 +39,17 @@ func (m *reader) geometry() (pageWidth, pageHeight, marginWidth int) {
 }
 func (m *reader) revealCaret() {
 	w, h, _ := m.geometry()
-	rows := m.book.rows(max(1, w-5))
-	i := m.book.rowOf(rows, m.book.caret)
-	m.book.top = max(0, min(m.book.top, i))
-	m.book.top = max(m.book.top, i-h+1)
+	rows := m.book.window(max(1, w-5), m.book.caret, h-1)
+	if len(rows) == 0 {
+		return
+	}
+	i := rows.rowOf(m.book.caret)
+	lo, hi := rows[max(0, i-h+1)].pos(), rows[i].pos()
+	if comparePos(m.book.top, lo) < 0 {
+		m.book.top = lo
+	} else if comparePos(m.book.top, hi) > 0 {
+		m.book.top = hi
+	}
 }
 func sourceLabel(s api.ReviewSource) string {
 	switch s.Kind {
@@ -63,9 +70,9 @@ func sourceLabel(s api.ReviewSource) string {
 
 func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 	b := &m.book
-	rows := b.rows(max(1, width-5))
+	rows := b.window(max(1, width-5), b.top, height-1)
 	result := make([]string, height)
-	top := min(b.top, max(0, len(rows)-height))
+	top := min(rows.rowOf(b.top), max(0, len(rows)-height))
 	a, z := b.sorted()
 	for y := 0; y < height && top+y < len(rows); y++ {
 		row := rows[top+y]
@@ -187,7 +194,7 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 		}
 		if m.aside.answer != "" && bodyTop < h-1 {
 			answer := reading{page: api.ReviewPage{Blocks: []api.ReviewBlock{{VisibleText: m.aside.answer}}}}
-			rows := answer.rows(w)
+			rows := answer.blockRows(w, 0)
 			room := min(len(rows), max(1, (h-bodyTop)/2))
 			offset := min(m.aside.scroll, max(0, len(rows)-room))
 			for i := 0; i < room; i++ {
@@ -360,9 +367,9 @@ func (m *reader) View() tea.View {
 			if w >= 100 {
 				anchor := 0
 				if m.panel == "question" || m.panel == "note" {
-					rows := m.book.rows(max(1, pw-5))
+					rows := m.book.window(max(1, pw-5), m.book.top, ph)
 					start, _ := m.book.sorted()
-					anchor = max(0, min(max(0, ph-7), m.book.rowOf(rows, start)-m.book.top))
+					anchor = max(0, min(max(0, ph-7), rows.rowOf(start)-rows.rowOf(m.book.top)))
 				}
 				margin := m.margin(mw, ph-anchor, pw+2, 2+anchor, &hits)
 				for j, s := range margin {
