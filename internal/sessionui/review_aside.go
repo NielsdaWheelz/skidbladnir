@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -191,13 +192,31 @@ type questionEditor struct {
 	text       string
 }
 
+// The home binds each exchange to its launched child and sealed answer.
+type asideExchange api.ReviewAsideTurnRef
+
+func (asideExchange) changedNotice() string { return "aside changed, choose again" }
+
+type questionSend struct {
+	asideExchange
+	mark                        api.ReviewMarkRef
+	revision                    int
+	mode, question, root, setup string
+	target                      api.ReviewTarget
+}
+
 func (m *reader) asideActions() []readerAction {
 	a := &m.aside
+	exchange := asideExchange{a.id, a.action}
 	editor := questionEditor{a.id, a.questionKey(), api.ReviewMarkRef{ID: a.markID, Revision: a.revision}, m.field}
 	actions := []readerAction{
 		{label: "back to passage", run: m.back},
-		{label: "edit question", run: func() tea.Cmd { m.focus.onActions = false; return nil }},
+		{label: "edit question", run: func() tea.Cmd { m.focus.onActions = false; return nil }, operand: exchange},
 		newline(m, editor, m.fieldCaret),
+	}
+	add := func(label string, run func() tea.Cmd) *readerAction {
+		actions = append(actions, readerAction{label: label, run: run, operand: exchange})
+		return &actions[len(actions)-1]
 	}
 	if a.action == "" {
 		if a.through != "" {
@@ -205,7 +224,7 @@ func (m *reader) asideActions() []readerAction {
 			if a.setup.Scope == "excerpt" {
 				label = "through turn " + a.through
 			}
-			actions = append(actions, readerAction{label: label, run: func() tea.Cmd {
+			add(label, func() tea.Cmd {
 				if a.setup.Scope == "through" {
 					a.setup.Scope = "excerpt"
 					a.setup.Origin = nil
@@ -213,10 +232,10 @@ func (m *reader) asideActions() []readerAction {
 					m.useHistory(m.mark.Snapshot)
 				}
 				return nil
-			}})
+			})
 		}
 		if a.setup.Scope == "excerpt" {
-			actions = append(actions, readerAction{label: "execution profile and directory", run: func() tea.Cmd {
+			add("execution profile and directory", func() tea.Cmd {
 				var c []reviewChoice
 				for _, r := range m.opening.Sessions {
 					for _, p := range m.opening.Profiles[r.Ref.Machine] {
@@ -229,7 +248,7 @@ func (m *reader) asideActions() []readerAction {
 				}
 				m.choose("execution profile and directory", c)
 				return nil
-			}})
+			})
 		}
 		supervisor := "choose live supervisor"
 		for _, r := range m.opening.Sessions {
@@ -238,7 +257,7 @@ func (m *reader) asideActions() []readerAction {
 				break
 			}
 		}
-		actions = append(actions, readerAction{label: supervisor, run: func() tea.Cmd {
+		add(supervisor, func() tea.Cmd {
 			var c []reviewChoice
 			for _, r := range m.opening.Sessions {
 				c = append(c, reviewChoice{label: r.label(), selectIt: func() tea.Cmd {
@@ -249,7 +268,7 @@ func (m *reader) asideActions() []readerAction {
 			}
 			m.choose("choose live supervisor", c)
 			return nil
-		}})
+		})
 	}
 	modes, busy := a.modes()
 	for _, mode := range modes {
@@ -263,21 +282,29 @@ func (m *reader) asideActions() []readerAction {
 		if mode == "queue" {
 			label = "queue follow-up"
 		}
-		actions = append(actions, readerAction{label: label, run: func() tea.Cmd { return m.ask(mode) }})
+		req := m.questionRequest(mode)
+		offer := questionSend{asideExchange: exchange, mark: editor.mark, revision: m.local.Questions[editor.key].Revision,
+			mode: mode, question: req.Question, root: req.ObservedRoot, target: a.controls.Target}
+		if req.Setup != nil {
+			// Encode only the bounded launch settings, including any origin by value.
+			setup, _ := json.Marshal(req.Setup)
+			offer.setup = string(setup)
+		}
+		add(label, func() tea.Cmd { return m.ask(req) }).operand = offer
 	}
 	if a.action != "" {
-		actions = append(actions, readerAction{label: "refresh answer", run: func() tea.Cmd { return m.observeAside(0) }})
+		add("refresh answer", func() tea.Cmd { return m.observeAside(0) })
 	}
 	t := a.turn
 	if p := m.local.pendingQuestion(a.id, a.action); p != nil {
-		actions = append(actions, readerAction{label: "resume same question", run: func() tea.Cmd { return m.submitQuestion(p, true) }})
+		add("resume same question", func() tea.Cmd { return m.submitQuestion(p, true) })
 	} else if t.AsideID == a.id && t.ActionID == a.action && t.ActionID != "" && t.Receipt == nil && t.Result == nil &&
 		(t.LaunchReceipt == nil || t.LaunchReceipt.State != "unknown" && t.LaunchReceipt.State != "refused") {
-		actions = append(actions, readerAction{label: "review saved question", run: func() tea.Cmd {
+		add("review saved question", func() tea.Cmd {
 			m.sharedTurn = &t
 			m.focus, m.index, m.control = resumePanel.body(), 0, 0
 			return nil
-		}})
+		})
 	}
 	if t := a.turn.Child; t != nil {
 		label := "open aside terminal"
@@ -287,7 +314,7 @@ func (m *reader) asideActions() []readerAction {
 		if a.approval() {
 			label = "needs approval · open aside"
 		}
-		actions = append(actions, readerAction{label: label, run: func() tea.Cmd {
+		add(label, func() tea.Cmd {
 			command, err := os.Executable()
 			if err != nil {
 				m.notice = reviewError(err)
@@ -306,19 +333,20 @@ func (m *reader) asideActions() []readerAction {
 					return m.observeAside(0)
 				})
 			})
-		}})
+		})
 	}
 	if r := a.turn.Receipt; r != nil && r.ActualRoot != "" && a.turn.Result == nil {
-		actions = append(actions, readerAction{label: "stop turn " + r.ActualRoot, run: func() tea.Cmd {
+		add("stop turn "+r.ActualRoot, func() tea.Cmd {
 			id, action, root, home := a.id, a.action, r.ActualRoot, m.home.Ref
 			return m.task(func() (reviewReply, error) {
 				out, err := m.client.StopAside(m.ctx, home.Machine, home.Handle(), id, action, root)
 				return func(m *reader) tea.Cmd { m.notice = out.State + " " + out.Reason; return m.observeAside(0) }, err
 			})
-		}})
+		})
 	}
 	if len(a.answer.page.Blocks) != 0 {
-		actions = append(actions, readerAction{label: "read answer", run: func() tea.Cmd { return m.answerPage(false) }}, readerAction{label: "quote answer", run: func() tea.Cmd { return m.answerPage(true) }})
+		add("read answer", func() tea.Cmd { return m.answerPage(false) })
+		add("quote answer", func() tea.Cmd { return m.answerPage(true) })
 	}
 	return actions
 }
@@ -329,14 +357,24 @@ func childRef(t api.ReviewAsideTurn) fleetclient.Reference {
 	}
 	return fleetclient.Reference{Machine: t.Launch.Setup.Machine, TmuxID: t.Child.TmuxID, IdentityToken: t.Child.IdentityToken, PaneID: t.Child.PaneID}
 }
-func (m *reader) ask(mode string) tea.Cmd {
-	if strings.TrimSpace(m.field) == "" || m.mark == nil {
+func (m *reader) questionRequest(mode string) api.ReviewAsideTurnRequest {
+	a := &m.aside
+	req := api.ReviewAsideTurnRequest{Mode: mode, Question: m.field, ObservedRoot: a.controls.CurrentRoot}
+	if a.turn.Child == nil && m.mark != nil {
+		setup, mark := a.setup, markRef(*m.mark)
+		req.Setup, req.Mark = &setup, &mark
+	}
+	return req
+}
+
+func (m *reader) ask(req api.ReviewAsideTurnRequest) tea.Cmd {
+	if strings.TrimSpace(req.Question) == "" || m.mark == nil {
 		return nil
 	}
 	a := &m.aside
 	modes, _ := a.modes()
-	if !slices.Contains(modes, mode) {
-		m.notice = "this aside does not offer " + mode
+	if !slices.Contains(modes, req.Mode) {
+		m.notice = "this aside does not offer " + req.Mode
 		return nil
 	}
 	q := m.local.Questions[a.questionKey()]
@@ -345,19 +383,16 @@ func (m *reader) ask(mode string) tea.Cmd {
 		m.notice = "this question revision already has a submission"
 		return nil
 	}
-	req := api.ReviewAsideTurnRequest{Mode: mode, Question: m.field, ObservedRoot: a.controls.CurrentRoot}
 	var firstMark *api.ReviewMark
-	if a.turn.Child == nil {
-		if a.setup.Profile == "" || a.setup.CWD == "" {
+	if req.Setup != nil {
+		if req.Setup.Profile == "" || req.Setup.CWD == "" {
 			m.notice = "choose an execution profile and directory"
 			return nil
 		}
-		if !slices.ContainsFunc(m.opening.Sessions, func(r reviewSession) bool { return r.Ref.SessionRef() == a.setup.Supervisor }) {
+		if !slices.ContainsFunc(m.opening.Sessions, func(r reviewSession) bool { return r.Ref.SessionRef() == req.Setup.Supervisor }) {
 			m.notice = "choose a live supervisor"
 			return nil
 		}
-		setup, mark := a.setup, markRef(*m.mark)
-		req.Setup, req.Mark = &setup, &mark
 		firstMark = m.mark
 	}
 	d := m.local

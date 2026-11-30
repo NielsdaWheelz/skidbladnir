@@ -130,16 +130,6 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 	}
 	return nil
 }
-func (m *reader) pendingMarks(yield func(api.ReviewMark) bool) {
-	for _, mark := range m.marks {
-		if state := m.states[markRef(mark)]; state != "" && state != "pending" {
-			continue
-		}
-		if !yield(mark) {
-			return
-		}
-	}
-}
 
 // The button and the wire request address the same displayed offer.
 type deliveryOffer struct {

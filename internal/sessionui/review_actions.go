@@ -41,9 +41,19 @@ type noteControl struct {
 
 func (noteControl) changedNotice() string { return "note changed, choose again" }
 
-type noteSend struct {
-	noteControl
+type readerSend struct {
 	deliveryOffer
+	note          noteControl
+	draftRevision int
+	batch         string
+	panel         reviewPanel
+}
+
+func (s readerSend) changedNotice() string {
+	if s.panel == notePanel {
+		return s.note.changedNotice()
+	}
+	return "submission changed, choose again"
 }
 
 // Each editor defines its contents and caret units. They must still identify
@@ -134,23 +144,23 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 	case draftPanel:
 		return m.startSend(mode, "draft", nil)
 	case foldPanel:
-		return m.startSend(mode, "batch", slices.Collect(m.pendingMarks))
+		return m.startSend(mode, "batch", m.pendingMarks)
 	case questionPanel:
-		return m.ask(mode)
+		return m.ask(m.questionRequest(mode))
 	}
 	return nil
 }
 func (m *reader) actions() []readerAction {
 	var a []readerAction
 	var payload string
-	var note noteControl
+	send := readerSend{panel: m.focus.panel}
 	add := func(label string, run func() tea.Cmd) *readerAction {
 		a = append(a, readerAction{label: label, run: run})
 		return &a[len(a)-1]
 	}
 	switch m.focus.panel {
 	case resumePanel:
-		return []readerAction{{label: "back to aside", run: m.back}, {label: "resume saved question", run: m.resumeShared}}
+		return []readerAction{{label: "back to aside", run: m.back}, {label: "resume saved question", run: m.resumeShared, operand: asideExchange{m.sharedTurn.AsideID, m.sharedTurn.ActionID}}}
 	case choosePanel:
 		if row := m.listItem(m.index); row.choice != nil {
 			add("open", m.openSelected).operand = row
@@ -199,6 +209,7 @@ func (m *reader) actions() []readerAction {
 		add("back to passage", m.back)
 	case draftPanel:
 		payload = "draft"
+		send.draftRevision = m.local.Draft.Revision
 		add("edit draft", func() tea.Cmd { m.focus.onActions = false; return nil })
 		if pos, chip := m.chipPosition(); chip != nil {
 			quote := draftQuote{position: pos, mark: markRef(*chip)}
@@ -216,7 +227,8 @@ func (m *reader) actions() []readerAction {
 		a = append(a, newline(m, m.local.Draft.Revision, m.local.Draft.Caret))
 	case notePanel:
 		payload = "just this"
-		note = noteControl{mark: markRef(*m.mark), text: m.field}
+		note := noteControl{mark: markRef(*m.mark), text: m.field}
+		send.note = note
 		var mark reviewOperand = noteControl{mark: note.mark}
 		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) }).operand = note
 		add("edit note", func() tea.Cmd { m.focus.onActions = false; return nil }).operand = mark
@@ -227,6 +239,7 @@ func (m *reader) actions() []readerAction {
 		}
 		add("back to passage", m.back)
 	case foldPanel:
+		send.batch = m.pendingOrder
 		if len(m.marks) > 0 {
 			add("open capture", m.openSelected).operand = m.listItem(m.index)
 			add("insert in draft", func() tea.Cmd {
@@ -254,11 +267,7 @@ func (m *reader) actions() []readerAction {
 				label = "insert into agent prompt"
 			case "direct", "queue":
 				if payload == "" {
-					n := 0
-					for range m.pendingMarks {
-						n++
-					}
-					payload = passageCount(n)
+					payload = passageCount(len(m.pendingMarks))
 				}
 				if mode == "direct" {
 					label = "send"
@@ -270,10 +279,8 @@ func (m *reader) actions() []readerAction {
 			default:
 				continue
 			}
-			a := add(label+" to "+m.dest.Name, func() tea.Cmd { return m.focusedSend(mode) })
-			if m.focus.panel == notePanel {
-				a.operand = noteSend{note, m.deliveryOffer(mode)}
-			}
+			send.deliveryOffer = m.deliveryOffer(mode)
+			add(label+" to "+m.dest.Name, func() tea.Cmd { return m.focusedSend(mode) }).operand = send
 		}
 		add("destination · "+m.dest.Name, func() tea.Cmd { return m.terminals(true) })
 		add("refresh controls", m.inspect)
@@ -321,7 +328,7 @@ func (m *reader) deleteMark() tea.Cmd {
 			return m.task(func() (reviewReply, error) {
 				err := m.client.Review(m.ctx, home, "DELETE", path, api.ReviewExpectedRevision{ExpectedRevision: mark.Revision}, nil)
 				return func(m *reader) tea.Cmd {
-					m.setMarks(slices.DeleteFunc(m.marks, func(s api.ReviewMark) bool { return s.ID == mark.ID }))
+					m.setMarks(slices.DeleteFunc(m.marks, func(s api.ReviewMark) bool { return s.ID == mark.ID }), m.states)
 					m.focus, m.index = foldPanel.body(), 0
 					m.mark = nil
 					return nil
