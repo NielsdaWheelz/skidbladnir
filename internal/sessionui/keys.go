@@ -13,28 +13,42 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// onPaste appends to the focused text: the search box, a metadata draft or a
-// create field.
-func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
-	if d := m.fold.lost; d != nil {
-		d.text += message.Content
+func (m *model) backspace() tea.Cmd {
+	return m.editText("", true)
+}
+
+// editText changes the active field. Erasing is a key action, so an empty
+// insertion leaves even an accepted parent and its candidate alone.
+func (m *model) editText(text string, erase bool) tea.Cmd {
+	if !erase && text == "" {
 		return nil
 	}
-	if m.busy {
-		return nil
+	change := func(previous string) string {
+		if erase {
+			_, size := utf8.DecodeLastRuneInString(previous)
+			return previous[:len(previous)-size]
+		}
+		return previous + text
 	}
-	if m.sessionSearch.typing {
-		m.activationDisarmed = false
-		m.editSearch(m.view.words + message.Content)
-	}
-	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused {
-		m.editMetadataText(m.metadata.draft + message.Content)
-	}
-	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && !m.parentEditor.unconfirmed && !m.parentEditor.committed && !m.parentEditor.settling {
-		m.editParentQuery(m.parentEditor.query + message.Content)
-	}
-	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate {
-		return m.setDraftText(m.draftText() + message.Content)
+	switch {
+	case m.fold.lost != nil:
+		draft := m.fold.lost
+		draft.text = change(draft.text)
+	case m.busy:
+	case m.fold.kind == foldNone && m.sessionSearch.typing:
+		if !erase {
+			m.activationDisarmed = false
+		}
+		m.editSearch(change(m.view.words))
+	case m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused:
+		m.editMetadataText(change(m.metadata.draft))
+	case m.fold.kind == foldParent && !m.parentEditor.saveFocused:
+		m.editParentQuery(change(m.parentEditor.query))
+	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
+		draft := m.draftText()
+		if value := change(draft); value != draft {
+			return m.setDraftText(value)
+		}
 	}
 	return nil
 }
@@ -79,30 +93,13 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	if pressed == "ctrl+r" {
 		return m.refreshManually()
 	}
-	if d := m.fold.lost; d != nil {
-		d.text += message.Text
-		return nil
-	}
 	// Any other key closes a question, so stray typing cannot hold it open for a
 	// later enter or y.
 	if m.fold.kind == foldConfirm || m.fold.kind == foldBranch {
 		m.closeFold()
 		return nil
 	}
-	if m.sessionSearch.typing && message.Text != "" {
-		m.activationDisarmed = false
-		m.editSearch(m.view.words + message.Text)
-	}
-	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
-		m.editMetadataText(m.metadata.draft + message.Text)
-	}
-	if m.fold.kind == foldParent && !m.parentEditor.saveFocused && !m.parentEditor.unconfirmed && !m.parentEditor.committed && !m.parentEditor.settling && message.Text != "" {
-		m.editParentQuery(m.parentEditor.query + message.Text)
-	}
-	if m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate && message.Text != "" {
-		return m.setDraftText(m.draftText() + message.Text)
-	}
-	return nil
+	return m.editText(message.Text, false)
 }
 
 // closeFold presses each open fold's escape until none is open, so every fold
@@ -206,11 +203,7 @@ func (m *model) keys() []key {
 			{keys: []string{"up"}, show: "↑↓", label: "move", rank: 3,
 				act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(-1); return nil }},
 			{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.sessionSearch.typing = false; m.move(1); return nil }},
-			{keys: []string{"backspace"}, act: func(m *model) tea.Cmd {
-				_, size := utf8.DecodeLastRuneInString(m.view.words)
-				m.editSearch(m.view.words[:len(m.view.words)-size])
-				return nil
-			}},
+			{keys: []string{"backspace"}, act: (*model).backspace},
 			{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
 				act: func(m *model) tea.Cmd { m.endSearch(); return nil }},
 		}

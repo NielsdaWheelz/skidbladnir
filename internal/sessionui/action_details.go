@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -307,10 +306,6 @@ func (m *model) lostKeys() []key {
 		{keys: []string{"up"}, show: "↑↓", label: "park and move", rank: 1, act: func(m *model) tea.Cmd { m.parkLostDraft(); m.move(-1); return nil }},
 		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.parkLostDraft(); m.move(1); return nil }},
 		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear field", rank: 2, act: func(*model) tea.Cmd { d.text = ""; return nil }},
-		{keys: []string{"backspace"}, act: func(*model) tea.Cmd {
-			_, n := utf8.DecodeLastRuneInString(d.text)
-			d.text = d.text[:len(d.text)-n]
-			return nil
-		}},
+		{keys: []string{"backspace"}, act: (*model).backspace},
 	}
 }

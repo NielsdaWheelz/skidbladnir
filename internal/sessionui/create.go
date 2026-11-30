@@ -438,14 +438,7 @@ func (m *model) draftKeys() []key {
 		)
 	}
 	if m.field >= formName && m.field < formCreate {
-		keys = append(keys, key{keys: []string{"backspace"}, act: func(m *model) tea.Cmd {
-			draft := m.draftText()
-			if draft != "" {
-				_, size := utf8.DecodeLastRuneInString(draft)
-				return m.setDraftText(draft[:len(draft)-size])
-			}
-			return nil
-		}})
+		keys = append(keys, key{keys: []string{"backspace"}, act: (*model).backspace})
 	}
 	switch m.field {
 	case formDirectory, formGroup, formParent:

@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"slices"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -149,11 +148,7 @@ func (m *model) metadataKeys() []key {
 				act: func(m *model) tea.Cmd { m.editMetadataText(""); return nil }})
 	}
 	return append(entries,
-		key{keys: []string{"backspace"}, act: func(m *model) tea.Cmd {
-			_, bytes := utf8.DecodeLastRuneInString(editor.draft)
-			m.editMetadataText(editor.draft[:len(editor.draft)-bytes])
-			return nil
-		}})
+		key{keys: []string{"backspace"}, act: (*model).backspace})
 }
 
 func (m *model) editMetadataText(draft string) {
