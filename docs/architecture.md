@@ -1087,8 +1087,11 @@ evidence and its frozen outbound input.
 before sending, the device saves its action id, payload digest and originating draft revision.
 for a private draft it sends the rendered text and revision. the caret and surrounding
 quotation context stay on the device. for shared marks it sends their ids and revisions.
-the home resolves those marks and freezes the exact outbound input for either send. the paired
-client carries it to the destination, which persists a claim before contacting
+the home resolves those marks and freezes the exact outbound input for either send.
+once the phone commits the home digest, it keeps only the target, mode and observed
+root or editor revision from its request. a missing home reservation can no longer
+be recreated. older witnessed actions shed the same bytes on the next notebook save.
+the paired client carries the frozen input to the destination, which persists a claim before contacting
 the actor. only the caller that confirms a new destination claim may dispatch
 the input or launch the aside. a retry observes any existing claim. another
 client can read both records using the same id. receipt

@@ -357,13 +357,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
                 save(book.copy(deliveries = book.deliveries.filterNot { it.id == id }))
             }
         }
-        if (local != null && (frozen.id != id || frozen.draftRevision != local.draftRevision ||
-            listOf("target", "mode", "observedRoot", "editorRevision").any { local.request[it] != frozen.input[it] })) {
-            throw ReviewCallFailure(null, "reservation differs from the private send")
-        }
-        if (local != null && local.inputDigest != frozen.digest) {
-            require(local.inputDigest == null) { "reservation digest changed" }
-            save(book.copy(deliveries = book.deliveries.map { if (it.id == id) it.copy(inputDigest = frozen.digest) else it }))
+        if (local != null) {
+            val confirmed = local.confirm(frozen)
+            if (confirmed !== local) save(book.copy(deliveries = book.deliveries.map { if (it.id == id) confirmed else it }))
         }
         val target = frozen.input.getValue("target").jsonObject.getValue("session").jsonObject
         val machine = MachineHandle(target.getValue("machine").jsonPrimitive.content)

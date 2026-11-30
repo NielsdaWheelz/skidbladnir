@@ -74,10 +74,24 @@ import kotlinx.serialization.json.put
     }
 }
 
+private val deliveryBindingFields = setOf("target", "mode", "observedRoot", "editorRevision")
+
 @Serializable internal data class PhoneDelivery(val id: String, val request: JsonObject,
     val requestDigest: String, val destination: MachineHandle, val name: String,
     val draftRevision: Long? = null, val inputDigest: String? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false,
-    val payloadDigest: String? = null)
+    val payloadDigest: String? = null) {
+    fun confirm(frozen: ReviewDelivery): PhoneDelivery {
+        if (id != frozen.id || draftRevision != frozen.draftRevision || deliveryBindingFields.any { request[it] != frozen.input[it] }) {
+            throw ReviewCallFailure(null, "reservation differs from the private send")
+        }
+        if (inputDigest == frozen.digest) return this
+        require(inputDigest == null) { "reservation digest changed" }
+        return pinned(frozen.digest)
+    }
+
+    // Once the home owns the input, keep the request fields used to verify its binding.
+    fun pinned(digest: String) = copy(inputDigest = digest, request = JsonObject(request.filterKeys(deliveryBindingFields::contains)))
+}
 
 // A saved private draft can retain quoted revisions. Only its literal belongs at home.
 internal fun PhoneDelivery.reservation(): JsonObject {
@@ -111,8 +125,9 @@ internal class ReviewDraftFile(context: Context, private val home: SessionLifeti
             if (file.baseFile.exists()) throw error
             return ReviewNotebook(home)
         }
-        return productJson.decodeFromString<ReviewNotebook>(bytes.decodeToString(throwOnInvalidSequence = true)).also {
-            require(it.session == home) { "private review identity differs" }
+        return productJson.decodeFromString<ReviewNotebook>(bytes.decodeToString(throwOnInvalidSequence = true)).let { book ->
+            require(book.session == home) { "private review identity differs" }
+            book.copy(deliveries = book.deliveries.map { action -> action.inputDigest?.let(action::pinned) ?: action })
         }
     }
 
