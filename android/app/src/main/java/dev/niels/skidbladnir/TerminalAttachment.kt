@@ -121,8 +121,8 @@ internal class TerminalAttachment(
 
     fun pageFailed() {
         if (detached) return
-        connection?.terminalUnavailable()
-        reconnectRequired()
+        status = TerminalUiStatus.ReconnectRequired()
+        connection?.terminalUnavailable() ?: detach()
     }
 
     fun reconnectRequired(message: String? = null) {
