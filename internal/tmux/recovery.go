@@ -203,7 +203,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 		var branch string
 		members := membersByGroup[session.NativeGroup]
 		if len(members) > 0 {
-			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}|#{window_index}", "-s", name, "-t", members[0])
+			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}", "-s", name, "-t", members[0])
 		} else {
 			window := recipe.Windows[0]
 			for _, candidate := range recipe.Windows {
@@ -216,7 +216,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			if err != nil {
 				return nil, err
 			}
-			args := []string{"-d", "-P", "-F", "#{session_id}|#{window_id}|#{window_index}", "-s", name, "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height), "-c", formatLiteral(window.Panes[0].CWD)}
+			args := []string{"-d", "-P", "-F", "#{session_id}|#{window_id}", "-s", name, "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height), "-c", formatLiteral(window.Panes[0].CWD)}
 			branch = commandText("new-session", append(args, terminal...)...)
 		}
 		branch += " ; " + commandText("set-option", "-t", "="+name+":", "renumber-windows", "off")
@@ -232,10 +232,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			return nil, err
 		}
 		fields := strings.Split(output, "|")
-		if len(fields) != 3 || !ValidID(fields[0], '$') || !ValidID(fields[1], '@') {
-			return nil, WorkspaceProtocolInvalid
-		}
-		if _, err := strconv.Atoi(fields[2]); err != nil {
+		if len(fields) != 2 || !ValidID(fields[0], '$') || !ValidID(fields[1], '@') {
 			return nil, WorkspaceProtocolInvalid
 		}
 		sessionIDs[session.Key], placeholders[fields[1]] = fields[0], true
@@ -262,52 +259,36 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	}
 	// tmux rejects linking between members of the same native group. One
 	// ungrouped source supports every link, including repeated indexed links.
-	first := recipe.Windows[0]
-	terminal, err := client.TerminalCommand(first.Panes[0].CWD, "")
-	if err != nil {
-		return nil, err
-	}
-	name := prefix + "-workspace"
-	args := []string{"-d", "-P", "-F", "#{session_id}|#{window_index}", "-s", name, "-x", strconv.Itoa(first.Width), "-y", strconv.Itoa(first.Height), "-c", formatLiteral(first.Panes[0].CWD)}
-	output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("new-session", append(args, terminal...)...)+" ; "+commandText("set-option", "-t", "="+name+":", "renumber-windows", "off"))
-	if err != nil {
-		return nil, err
-	}
-	fields := strings.Split(output, "|")
-	if len(fields) != 2 || !ValidID(fields[0], '$') {
-		return nil, WorkspaceProtocolInvalid
-	}
-	placeholderIndex, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return nil, WorkspaceProtocolInvalid
-	}
-	stagingID := fields[0]
-	creationIndices := make(map[string]int)
-	index := 0
+	var stagingID string
 	for _, window := range recipe.Windows {
-		if index == placeholderIndex {
-			index++
-		}
-		terminal, err := client.TerminalCommand(window.Panes[0].CWD, startupByPane[window.Panes[0].Key].Launch)
+		first := window.Panes[0]
+		terminal, err := client.TerminalCommand(first.CWD, startupByPane[first.Key].Launch)
 		if err != nil {
 			return nil, err
 		}
-		args := []string{"-d", "-P", "-F", "#{window_id}|#{pane_id}", "-t", stagingID + ":" + strconv.Itoa(index), "-n", prefix, "-c", formatLiteral(window.Panes[0].CWD)}
-		output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("new-window", append(args, terminal...)...))
+		command := "new-window"
+		args := []string{"-d", "-P", "-F", "#{session_id}|#{window_id}|#{pane_id}", "-n", prefix, "-c", formatLiteral(first.CWD)}
+		if stagingID == "" {
+			command = "new-session"
+			args = append(args, "-s", prefix+"-workspace", "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height))
+		} else {
+			args = append(args, "-t", stagingID+":")
+		}
+		output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText(command, append(args, terminal...)...))
 		if err != nil {
 			return nil, err
 		}
 		fields := strings.Split(output, "|")
-		if len(fields) != 2 || !ValidID(fields[0], '@') || !ValidID(fields[1], '%') {
+		if len(fields) != 3 || !ValidID(fields[0], '$') || !ValidID(fields[1], '@') || !ValidID(fields[2], '%') ||
+			stagingID != "" && fields[0] != stagingID {
 			return nil, WorkspaceProtocolInvalid
 		}
-		windowIDs[window.Key], paneIDs[window.Panes[0].Key] = fields[0], fields[1]
-		creationIndices[window.Key] = index
-		index++
-		if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("resize-window", "-t", fields[0], "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height))); err != nil {
+		stagingID = fields[0]
+		windowID, last := fields[1], fields[2]
+		windowIDs[window.Key], paneIDs[first.Key] = windowID, last
+		if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("resize-window", "-t", windowID, "-x", strconv.Itoa(window.Width), "-y", strconv.Itoa(window.Height))); err != nil {
 			return nil, err
 		}
-		last := fields[1]
 		for _, pane := range window.Panes[1:] {
 			size, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("display-message", "-p", "-t", last, "#{pane_width}|#{pane_height}"))
 			if err != nil {
@@ -331,7 +312,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 				return nil, err
 			}
 			args := []string{"-d", "-P", "-F", "#{pane_id}", direction, "-t", last, "-c", formatLiteral(pane.CWD)}
-			output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("split-window", append(args, terminal...)...)+" ; "+commandText("select-layout", "-t", windowIDs[window.Key], "tiled"))
+			output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("split-window", append(args, terminal...)...)+" ; "+commandText("select-layout", "-t", windowID, "tiled"))
 			if err != nil {
 				return nil, err
 			}
@@ -347,7 +328,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			continue
 		}
 		for _, link := range session.Links {
-			branch := commandText("link-window", "-k", "-s", stagingID+":"+strconv.Itoa(creationIndices[link.WindowKey]), "-t", owner+":"+strconv.Itoa(link.Index))
+			branch := commandText("link-window", "-k", "-s", stagingID+":"+windowIDs[link.WindowKey], "-t", owner+":"+strconv.Itoa(link.Index))
 			if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), branch); err != nil {
 				return nil, err
 			}
