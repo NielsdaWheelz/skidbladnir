@@ -156,22 +156,6 @@ func (client Client) Run(ctx context.Context, operation, commandName string, arg
 	return nil
 }
 
-func (client Client) ListSessionIDs(ctx context.Context) ([]string, error) {
-	var stdout, stderr bytes.Buffer
-	command := client.commandWithStderr(ctx, &stdout, &stderr, "list-sessions", "-F", "#{session_id}")
-	if err := command.Run(); err != nil {
-		if missingServer(err, stderr.String()) {
-			return []string{}, nil
-		}
-		return nil, fmt.Errorf("tmux list sessions failed: %w", err)
-	}
-	output := strings.TrimSuffix(stdout.String(), "\n")
-	if output == "" {
-		return []string{}, nil
-	}
-	return strings.Split(output, "\n"), nil
-}
-
 // EnsureServerIdentity stamps proposed on the server expected names when that
 // server has no epoch yet, and returns its stamped identity. expected is a
 // parsed identity and proposed a minted epoch. Errors: WorkspaceSourceChanged

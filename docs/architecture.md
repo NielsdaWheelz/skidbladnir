@@ -564,6 +564,9 @@ version counts as qualified only after requalification. See the
 2. One tmux client talks to one server for its life, so a script bracketed by
    equal server-identity records, printed first (`B`) and last (`E`), ran on that
    server; unequal records are `WorkspaceSourceChanged`.
+   a focused read admits only the exact session id in that queue. a row or
+   confirmed absence names this server lifetime. an absent server or a
+   failed read supplies no named absence to branch inspection.
 3. Names, titles, launch profiles, dwarves and groups never select or authorize a
    live terminal effect. Recovery alone uses title inference as private restart
    intent after proven loss. Rename, cwd change and agent replacement keep every lifetime-addressed
