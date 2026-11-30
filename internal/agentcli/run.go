@@ -770,9 +770,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(table, "machine\tsession\tterminal\tprovider/profile\tstate\tgroup\tdirectory")
 		rows := make(map[group.Label][]fleetclient.Row)
-		owners := make(map[string]fleetclient.Peer, len(list.Peers))
 		for _, peer := range list.Peers {
-			owners[peer.Machine] = peer
 			for _, session := range peer.Sessions {
 				rows[session.Group] = append(rows[session.Group], peer.Row(session))
 			}
@@ -785,7 +783,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		for _, label := range slices.SortedFunc(maps.Keys(rows), group.Compare) {
 			for _, entry := range rows[label] {
 				row := entry.Session
-				current := row.Current(owners[entry.Machine])
+				current := entry.Current()
 				machine, provider := entry.Label, "terminal"
 				if current.Kind == "remoteUnknown" {
 					provider = "remote context unknown"
@@ -871,7 +869,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			fmt.Fprintf(stdout, "created %s\nenter with: skid enter %s --machine %s\n", value.Session.Name, value.Session.TerminalHandle, machineArgument(value.Label))
 		} else {
 			row := value.Session
-			current := row.Current(fleetclient.Peer{Label: value.Label, Machine: value.Machine})
+			current := row.Execution
 			fmt.Fprintf(stdout, "session: %s\ngroup: %s\n", row.Name, fleetview.GroupHeading(row.Group))
 			if row.ParentUnresolved {
 				fmt.Fprintln(stdout, "parent: unresolved")

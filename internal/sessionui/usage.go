@@ -371,7 +371,7 @@ func (m *model) usageDeclarationState() string {
 }
 func (m *model) selectedProfile() string {
 	if row := m.selectedRow(); row != nil {
-		if agent := m.current(row).Agent; agent != nil {
+		if agent := row.Current().Agent; agent != nil {
 			return agent.Profile
 		}
 	}

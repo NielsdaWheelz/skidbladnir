@@ -117,7 +117,7 @@ func (m *model) openQuotaDetails() tea.Cmd {
 	m.quotaDetails = quotaDetails{generation: m.quotaDetails.generation + 1}
 	choices := m.quotaChoices()
 	if row := m.selectedRow(); row != nil {
-		current := m.current(row)
+		current := row.Current()
 		if current.Agent != nil {
 			target := quotaTarget{current.Machine, current.Agent.Profile, current.Agent.Provider}
 			if quotaTargetIndex(choices, target) >= 0 {

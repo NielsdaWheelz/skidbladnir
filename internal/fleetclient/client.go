@@ -291,10 +291,6 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 			if ref.IsZero() && row.TerminalHandle != request.Handle || !ref.IsZero() && !row.Ref.SessionEqual(ref) {
 				continue
 			}
-			if request.Operation == "info" && row.Connection == nil {
-				current := row.Current(peer)
-				row.Execution = &current
-			}
 			matches = append(matches, ObservedSession{Label: peer.Label, Machine: peer.Machine, ObservedAt: peer.ObservedAt.Format(time.RFC3339Nano), Session: row})
 		}
 	}
@@ -327,6 +323,9 @@ func (client *Client) info(ctx context.Context, resolved resolved, explain bool)
 		rows := []Session{observed.Session}
 		client.EnrichContexts(ctx, rows, nil)
 		observed.Session = rows[0]
+	} else {
+		current := Row{Label: observed.Label, Machine: observed.Machine, Session: observed.Session}.Current()
+		observed.Session.Execution = &current
 	}
 	if explain {
 		// The explained status replaces the inventory's, so the printed

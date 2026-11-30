@@ -9,14 +9,16 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (session Session) Current(peer Peer) ExecutionContext {
+// Current gives the observed execution context or derives it from this row.
+func (row Row) Current() ExecutionContext {
+	session := &row.Session
 	if session.Execution != nil {
 		return *session.Execution
 	}
 	if session.Connection != nil {
 		return ExecutionContext{Kind: "remoteUnknown"}
 	}
-	result := ExecutionContext{Kind: "local", Machine: peer.Machine, Label: peer.Label, CWD: session.CWD}
+	result := ExecutionContext{Kind: "local", Machine: row.Machine, Label: row.Label, CWD: session.CWD}
 	if session.Agent != nil {
 		result.Agent = &api.ContextAgent{Provider: session.Agent.Provider, Profile: session.Agent.Profile, Label: session.Agent.Label}
 	}
