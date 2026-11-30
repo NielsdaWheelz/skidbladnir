@@ -44,11 +44,8 @@ type Attachment struct {
 	startupOutput bytes.Buffer
 	clientTTY     string
 
-	ptyMutex        sync.Mutex
-	ptyClosed       bool
-	closePTYErr     error
-	closeClientOnce sync.Once
-	closeClientErr  error
+	ptyMutex  sync.Mutex
+	ptyClosed bool
 }
 
 func (client Client) StartAttachment(lifetimeCtx, startupCtx context.Context, spec AttachmentSpec) (*Attachment, error) {
@@ -68,7 +65,7 @@ func (client Client) StartAttachment(lifetimeCtx, startupCtx context.Context, sp
 	// command stdout carries only the closed startup failure marker, not the screen.
 	command := client.commandWithStderr(lifetimeCtx, &attachment.startupOutput, nil, "-T", "RGB", "if-shell", "-F", "-t", spec.SourceID,
 		andFormatConditions(sessionLifetimeConditions(spec.SourceID, spec.Server)), attach, commandText("display-message", "-p", "-l", identityMismatchMarker))
-	command.Env = attachmentEnvironment(command.Env)
+	command.Env = append(command.Env, "TERM=xterm-256color")
 	terminalPTY, err := pty.StartWithSize(command, &pty.Winsize{Cols: uint16(spec.Columns), Rows: uint16(spec.Rows)})
 	if err != nil {
 		return nil, fmt.Errorf("start tmux terminal client: %w", err)
@@ -80,9 +77,7 @@ func (client Client) StartAttachment(lifetimeCtx, startupCtx context.Context, sp
 		close(attachment.processDone)
 	}()
 	if err := attachment.awaitAttached(startupCtx); err != nil {
-		ptyErr := attachment.ClosePTY()
-		clientErr := attachment.CloseClient()
-		if cleanupErr := errors.Join(ptyErr, clientErr); cleanupErr != nil {
+		if cleanupErr := attachment.Close(); cleanupErr != nil {
 			return nil, errors.Join(err, ErrAttachmentCleanupFailed, cleanupErr)
 		}
 		return nil, err
@@ -195,42 +190,26 @@ func (attachment *Attachment) exitBeforeReadyError() error {
 	}
 }
 
-func (attachment *Attachment) ClosePTY() error {
+// Close releases the pty, then reaps the owned client. Startup closes on failure;
+// a successful caller owns the attachment and closes it once.
+func (attachment *Attachment) Close() error {
 	attachment.ptyMutex.Lock()
-	defer attachment.ptyMutex.Unlock()
-	if !attachment.ptyClosed {
-		attachment.ptyClosed = true
-		attachment.closePTYErr = attachment.pty.Close()
-	}
-	return attachment.closePTYErr
-}
+	attachment.ptyClosed = true
+	ptyErr := attachment.pty.Close()
+	attachment.ptyMutex.Unlock()
 
-func (attachment *Attachment) CloseClient() error {
-	attachment.closeClientOnce.Do(func() {
-		select {
-		case <-attachment.processDone:
-			return
-		case <-time.After(attachmentExitLimit):
-		}
-		if err := attachment.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			attachment.closeClientErr = fmt.Errorf("stop owned tmux terminal client: %w", err)
-			return
-		}
-		select {
-		case <-attachment.processDone:
-		case <-time.After(attachmentExitLimit):
-			attachment.closeClientErr = errors.New("owned tmux terminal client did not exit")
-		}
-	})
-	return attachment.closeClientErr
-}
-
-func attachmentEnvironment(environment []string) []string {
-	filtered := make([]string, 0, len(environment)+1)
-	for _, entry := range environment {
-		if !strings.HasPrefix(entry, "TERM=") {
-			filtered = append(filtered, entry)
-		}
+	select {
+	case <-attachment.processDone:
+		return ptyErr
+	case <-time.After(attachmentExitLimit):
 	}
-	return append(filtered, "TERM=xterm-256color")
+	if err := attachment.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return errors.Join(ptyErr, fmt.Errorf("stop owned tmux terminal client: %w", err))
+	}
+	select {
+	case <-attachment.processDone:
+		return ptyErr
+	case <-time.After(attachmentExitLimit):
+		return errors.Join(ptyErr, errors.New("owned tmux terminal client did not exit"))
+	}
 }
