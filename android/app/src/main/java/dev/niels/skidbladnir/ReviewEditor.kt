@@ -57,7 +57,9 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
     val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
+        val changed = value.text != field.text
         field = value
+        if (!changed) return
         w.editedNote = value.text
         w.editLocal { w.save(w.book.copy(editingMark = requireNotNull(w.passage), editingNote = value.text)) }
     }

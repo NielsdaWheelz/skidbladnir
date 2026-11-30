@@ -290,10 +290,10 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
         val ownsNotebook = book.editingMark?.version == version
         val stillOpen = passage?.version == version
-        val newerLocal = editedNote?.takeIf { stillOpen && it != submittedNote }
-        if (stillOpen) open(saved, newerLocal)
-        if (ownsNotebook || book.editingMark == null && newerLocal != null) {
-            val newer = newerLocal ?: book.editingNote?.takeIf { it != submittedNote }
+        val local = editedNote.takeIf { stillOpen }
+        if (stillOpen) open(saved, local?.takeUnless { it == submittedNote })
+        if (ownsNotebook || book.editingMark == null && local != null) {
+            val newer = (local ?: book.editingNote)?.takeUnless { it == submittedNote }
             save(book.copy(editingMark = saved.takeIf { newer != null }, editingNote = newer))
         }
         return saved
