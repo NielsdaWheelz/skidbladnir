@@ -251,7 +251,7 @@ internal class SkidbladnirController(
                     } else if (awaiting(current.close)) state = current.copy(close = null)
                     else -> Unit
                 }
-                outcome.plan.members.map { it.lifetime.machine }.distinct().forEach(machines::refresh)
+                machines.refresh(outcome.plan.members.mapTo(mutableSetOf()) { it.lifetime.machine })
             }
         }
         app.launch {
@@ -474,7 +474,7 @@ internal class SkidbladnirController(
         if (state !is SkidbladnirUiState.Dashboard) return
         // Only machines that still own live polling can be refreshed; a machine whose access
         // failed says so instead of silently dropping the request.
-        val requested = machines.refreshAll()
+        val requested = machines.refresh()
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         state = current.copy(
             refreshing = machines.refreshing,
