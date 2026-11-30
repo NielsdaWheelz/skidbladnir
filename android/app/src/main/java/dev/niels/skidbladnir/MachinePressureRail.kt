@@ -41,7 +41,7 @@ internal fun MachinePressureRail(
     modifier: Modifier = Modifier,
 ) {
     val (status, statusColor) = pressureHeader(state)
-    val response = state.response()
+    val response = state.response
     Surface(
         color = RaisedSurface,
         shape = NidavellirShapes.Card,
@@ -164,7 +164,7 @@ internal fun MachinePressureDetails(
     state: PressureState,
     onDismiss: () -> Unit,
 ) {
-    val response = state.response()
+    val response = state.response
     SheetForm {
         SheetTitle("${machine.label.text} pressure")
         Text(text = pressureSummary(state), color = Muted)
@@ -232,32 +232,28 @@ internal fun MachinePressureDetails(
     }
 }
 
-private fun pressureHeader(state: PressureState): Pair<String, Color> = when (state) {
-    PressureState.Reading -> "READING" to Gold
-    is PressureState.Unavailable -> "PRESSURE UNAVAILABLE" to Muted
-    is PressureState.Stale ->
-        "PRESSURE STALE · LAST ${state.response.current.level.name.uppercase(Locale.ROOT)}" to Muted
-    is PressureState.Fresh -> {
-        val current = state.response.current
-        val level = current.level.name.uppercase(Locale.ROOT)
-        val color = when (current.level) {
-            PressureLevel.Normal, PressureLevel.Unknown -> Muted
-            PressureLevel.Warm -> Gold
-            PressureLevel.Hot -> Ember
-        }
-        when {
-            current.level == PressureLevel.Unknown -> {
-                // the first missing metric in wire order, not the host's bytewise-sorted list
-                val missing = PressureMetric.entries.filter {
-                    it in current.missing && it != PressureMetric.CpuPercent && it != PressureMetric.SwapUsedPercent
-                }
-                val first = missing.firstOrNull()
-                if (first == null) "UNKNOWN" else "UNKNOWN · ${first.shortLabel} NO DATA${countSuffix(missing.size)}"
-            }
-            current.phase == PressurePhase.Recovering -> "RECOVERING FROM $level${causeSuffix(current.reasons)}"
-            else -> "$level${causeSuffix(current.reasons)}"
-        } to color
+private fun pressureHeader(state: PressureState): Pair<String, Color> {
+    val current = state.response?.current
+        ?: return if (state.failed) "PRESSURE UNAVAILABLE" to Muted else "READING" to Gold
+    val level = current.level.name.uppercase(Locale.ROOT)
+    if (state.failed) return "PRESSURE STALE · LAST $level" to Muted
+    val color = when (current.level) {
+        PressureLevel.Normal, PressureLevel.Unknown -> Muted
+        PressureLevel.Warm -> Gold
+        PressureLevel.Hot -> Ember
     }
+    return when {
+        current.level == PressureLevel.Unknown -> {
+            // the first missing metric in wire order, not the host's bytewise-sorted list
+            val missing = PressureMetric.entries.filter {
+                it in current.missing && it != PressureMetric.CpuPercent && it != PressureMetric.SwapUsedPercent
+            }
+            val first = missing.firstOrNull()
+            if (first == null) "UNKNOWN" else "UNKNOWN · ${first.shortLabel} NO DATA${countSuffix(missing.size)}"
+        }
+        current.phase == PressurePhase.Recovering -> "RECOVERING FROM $level${causeSuffix(current.reasons)}"
+        else -> "$level${causeSuffix(current.reasons)}"
+    } to color
 }
 
 private fun causeSuffix(reasons: List<PressureReason>): String =
@@ -265,21 +261,15 @@ private fun causeSuffix(reasons: List<PressureReason>): String =
 
 private fun countSuffix(count: Int): String = if (count > 1) " +${count - 1}" else ""
 
-private fun pressureSummary(state: PressureState): String = when (state) {
-    PressureState.Reading -> "Reading pressure."
-    is PressureState.Unavailable -> "Pressure unavailable."
-    is PressureState.Fresh -> with(state.response.current) {
-        when (phase) {
-            PressurePhase.Steady -> "Fresh pressure. Steady at ${level.name.lowercase(Locale.ROOT)}."
-            PressurePhase.Recovering -> "Fresh pressure. Recovering from ${level.name.lowercase(Locale.ROOT)}."
-        } + causesSentence(reasons)
+private fun pressureSummary(state: PressureState): String {
+    val current = state.response?.current
+        ?: return if (state.failed) "Pressure unavailable." else "Reading pressure."
+    val phase = when (current.phase) {
+        PressurePhase.Steady -> "Steady at"
+        PressurePhase.Recovering -> "Recovering from"
     }
-    is PressureState.Stale -> with(state.response.current) {
-        when (phase) {
-            PressurePhase.Steady -> "Stale pressure. Last steady at ${level.name.lowercase(Locale.ROOT)}."
-            PressurePhase.Recovering -> "Stale pressure. Last recovering from ${level.name.lowercase(Locale.ROOT)}."
-        } + causesSentence(reasons)
-    }
+    val prefix = if (state.failed) "Stale pressure. Last ${phase.lowercase(Locale.ROOT)}" else "Fresh pressure. $phase"
+    return "$prefix ${current.level.name.lowercase(Locale.ROOT)}." + causesSentence(current.reasons)
 }
 
 private fun causesSentence(reasons: List<PressureReason>): String = when (reasons.size) {
