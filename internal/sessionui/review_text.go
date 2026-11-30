@@ -93,6 +93,19 @@ func prevByte(s string, at int) int {
 	return prev
 }
 
+// Edits can join the graphemes on either side. The caret follows the joined
+// character when the requested byte is inside it.
+func fieldBoundary(text string, at int) int {
+	if at >= len(text) {
+		return len(text)
+	}
+	pos := 0
+	for pos < at {
+		pos = nextByte(text, pos)
+	}
+	return pos
+}
+
 type cellIndex []byte
 
 func (cells cellIndex) next(at int) int {
