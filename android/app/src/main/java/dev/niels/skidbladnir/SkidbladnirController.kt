@@ -35,7 +35,7 @@ internal sealed interface SkidbladnirUiState {
         val close: CloseState?,
         val groupEditor: SessionEdit? = null,
         val needsInputSettled: Boolean = true,
-        val terminalControlPending: Boolean = false,
+        val stop: TerminalStop? = null,
     ) : SkidbladnirUiState
 
     data class Terminal(
@@ -48,7 +48,7 @@ internal sealed interface SkidbladnirUiState {
         val textSize: TerminalTextSizeState,
         val close: CloseState?,
         val rename: SessionEdit? = null,
-        val terminalControlPending: Boolean = false,
+        val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
     ) : SkidbladnirUiState
 }
@@ -86,13 +86,33 @@ internal sealed interface ForgeRecovery {
     data class RefreshRequired(override val draft: ForgeDraft) : ForgeRecovery
     data class ReviewReady(override val draft: ForgeDraft) : ForgeRecovery
 }
+/** One stop admission. A callback can release only its own button. */
+internal class TerminalStop(val machine: MachineHandle)
+
 internal data class CloseState(
     val machine: PairedMachine,
     val target: SessionTarget,
     val pending: Boolean,
     val terminalOnly: Boolean = false,
     val plan: BranchPlan? = null,
-)
+) {
+    // An in-flight tree walk discovers its participants incrementally. A revoked host can rejoin before it ends.
+    private val retiredDuringPreview = mutableSetOf<MachineHandle>()
+
+    fun allowsPreview(handle: MachineHandle) = handle !in retiredDuringPreview
+
+    fun afterAuthorityChange(changed: Set<MachineHandle>): CloseState? {
+        if (plan == null) retiredDuringPreview += changed
+        return takeUnless { affectedBy(changed) }
+    }
+
+    fun reviewed(plan: BranchPlan): CloseState? = copy(plan = plan).takeUnless { it.affectedBy(retiredDuringPreview) }
+
+    private fun affectedBy(changed: Set<MachineHandle>): Boolean = target.machineHandle in changed || plan?.members?.any { member ->
+        member.lifetime.machine in changed || member.node.relationship.parent?.machine in changed ||
+            member.obsolete.any { it.child.machine in changed }
+    } == true
+}
 
 internal data class ForgeCarry(val forge: ForgeState?, val recovery: ForgeRecovery?)
 internal fun forgeCarry(state: SkidbladnirUiState): ForgeCarry {
@@ -109,21 +129,10 @@ internal fun forgeCarry(state: SkidbladnirUiState): ForgeCarry {
     else ForgeCarry(forge, dashboard.forgeRecovery)
 }
 
-private fun forgeAuthoritySurvives(
-    carry: ForgeCarry,
-    currentCredentials: Collection<MachineCredential>,
-    storedCredentials: Collection<MachineCredential>,
-): Boolean {
-    val handles = listOfNotNull(
-        carry.forge?.form?.machineHandle,
-        carry.recovery?.draft?.machineHandle,
-    ).distinct()
-    return handles.isNotEmpty() && handles.all { handle ->
-        sameAuthority(
-            currentCredentials.singleOrNull { it.machine.handle == handle },
-            storedCredentials.singleOrNull { it.machine.handle == handle },
-        )
-    }
+private fun ForgeCarry.retaining(changed: Set<MachineHandle>): ForgeCarry {
+    val notice = recovery?.takeUnless { it.draft.machineHandle in changed }
+    val draft = forge?.takeIf { it.form.machineHandle?.let { host -> host !in changed } ?: (notice != null) }
+    return ForgeCarry(draft, notice)
 }
 
 private fun machineAccessMessage(machine: MachineState): String = when (machine.access) {
@@ -219,8 +228,6 @@ internal class SkidbladnirController(
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
     private var attachment: TerminalAttachment? = null
-    /** The machine a dashboard stop is in flight on: that machine's access loss drops the stop's completion. */
-    private var dashboardStop: MachineHandle? = null
     private var nextAttempt = 1
     private var directorySearch: Job? = null
     private var fleetWatch: Job? = null
@@ -308,9 +315,7 @@ internal class SkidbladnirController(
                     phase = if (connectState.phase == FleetConnectPhase.Connecting) FleetConnectPhase.Failed else connectState.phase,
                 )
                 else -> {
-                    publishDashboard(carry = carry?.takeIf {
-                        forgeAuthoritySurvives(it, currentCredentials, stored.credentials)
-                    } ?: ForgeCarry(null, null))
+                    publishDashboard(carry = carry?.retaining(authorityChanges(currentCredentials, stored.credentials)) ?: ForgeCarry(null, null))
                     if (activeForge()?.surface == ForgeSurface.Quota) refreshForgeQuota()
                     watchFleet()
                 }
@@ -441,20 +446,30 @@ internal class SkidbladnirController(
             if (notificationChanged) notifications.fleetChanged()
             return
         }
-        val terminal = state as? SkidbladnirUiState.Terminal
-        val terminalSurvives = terminal != null && sameAuthority(
-            prior.singleOrNull { it.machine.handle == terminal.target.machineHandle },
-            next.singleOrNull { it.machine.handle == terminal.target.machineHandle },
-        )
-        if (terminal != null && !terminalSurvives) leaveTerminal()
-        machines.install(next)
-        notifications.fleetChanged()
+        val changed = authorityChanges(prior, next)
         val current = state
+        val leave = current is SkidbladnirUiState.Terminal && current.target.machineHandle in changed
+        if (leave) leaveTerminal()
+        // Retire approvals before install publishes the new roster to the open screen.
+        state = when (current) {
+            is SkidbladnirUiState.Dashboard -> {
+                val carry = ForgeCarry(current.forge, current.forgeRecovery).retaining(changed)
+                current.copy(
+                    forge = carry.forge,
+                    forgeRecovery = carry.recovery,
+                    groupEditor = current.groupEditor?.takeUnless { it.target.machineHandle in changed },
+                    close = current.close?.afterAuthorityChange(changed),
+                    stop = current.stop?.takeUnless { it.machine in changed },
+                )
+            }
+            is SkidbladnirUiState.Terminal -> current.copy(close = current.close?.afterAuthorityChange(changed))
+            else -> current
+        }
+        machines.install(next, changed)
+        notifications.fleetChanged()
         when {
             next.isEmpty() -> state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Install, FleetConnectPhase.Ready)
-            terminal != null && !terminalSurvives -> publishDashboard()
-            current is SkidbladnirUiState.Dashboard && !forgeAuthoritySurvives(forgeCarry(current), prior, next) ->
-                state = current.copy(forge = null, forgeRecovery = null)
+            leave -> publishDashboard()
         }
     }
 
@@ -1361,26 +1376,26 @@ internal class SkidbladnirController(
         val handle = target.machineHandle
         val machine = machines[handle] ?: return
         if (!machines.canMutate(handle)) return
+        val stop = TerminalStop(handle)
         val current = state
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> {
-                if (current.terminalControlPending || current.close != null || current.groupEditor != null || current.forge != null) return
-                dashboardStop = handle
-                current.copy(terminalControlPending = true)
+                if (current.stop != null || current.close != null || current.groupEditor != null || current.forge != null) return
+                current.copy(stop = stop)
             }
             is SkidbladnirUiState.Terminal -> {
-                if (current.terminalControlPending || current.close != null || current.rename != null ||
+                if (current.stop != null || current.close != null || current.rename != null ||
                     !terminalActionAdmissible(machine.canMutate, current.connection) || current.target.machineHandle != target.machineHandle ||
                     current.target.session.identityToken != target.session.identityToken) return
                 attachment?.page?.resetInputState()
-                current.copy(terminalControlPending = true)
+                current.copy(stop = stop)
             }
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
         }
         machines.mutate(handle, Reservation.None, { GatewayClient.stopTerminal(it, target) }) { _, result ->
             state = when (val latest = state) {
-                is SkidbladnirUiState.Dashboard -> latest.copy(terminalControlPending = false)
-                is SkidbladnirUiState.Terminal -> if (current is SkidbladnirUiState.Terminal && latest.attempt == current.attempt) latest.copy(terminalControlPending = false) else latest
+                is SkidbladnirUiState.Dashboard -> if (latest.stop === stop) latest.copy(stop = null) else latest
+                is SkidbladnirUiState.Terminal -> if (latest.stop === stop) latest.copy(stop = null) else latest
                 SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> latest
             }
             val message = when (result) {
@@ -1417,9 +1432,9 @@ internal class SkidbladnirController(
         if (closeActions.pending || machine.inventory.observedSession(target.session) == null) return
         val close = CloseState(machine.machine, target, false, terminalOnly)
         state = when (val current = state) {
-            is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && !current.terminalControlPending) current.copy(close = close) else return
+            is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && current.stop == null) current.copy(close = close) else return
             is SkidbladnirUiState.Terminal ->
-                if (current.close == null && !current.terminalControlPending && current.rename == null && terminalTextSizeSheet(current.textSize, current.connection) == null &&
+                if (current.close == null && current.stop == null && current.rename == null && terminalTextSizeSheet(current.textSize, current.connection) == null &&
                     terminalActionAdmissible(machine.canMutate, current.connection)
                 ) {
                     attachment?.page?.resetInputState()
@@ -1431,9 +1446,10 @@ internal class SkidbladnirController(
         }
         claimNavigation()
         foreground?.launch {
-            val result = branches.preview(target, terminalOnly)
+            val preview = Branches { handle -> machines.credential(handle)?.takeIf { close.allowsPreview(handle) } }
+            val result = preview.preview(target, terminalOnly)
             val current = state
-            val next = (result as? GatewayResult.Success)?.let { close.copy(plan = it.value) }
+            val next = (result as? GatewayResult.Success)?.let { close.reviewed(it.value) }
             state = when (current) {
                 is SkidbladnirUiState.Dashboard -> if (current.close === close) current.copy(close = next) else return@launch
                 is SkidbladnirUiState.Terminal -> if (current.close === close) current.copy(close = next) else return@launch
@@ -1515,9 +1531,9 @@ internal class SkidbladnirController(
                         },
                         directorySearch = DirectorySearchState.Idle,
                     ) ?: current.forge,
-                    close = current.close?.takeUnless { it.target.machineHandle == handle },
+                    close = current.close?.afterAuthorityChange(setOf(handle)),
                     groupEditor = current.groupEditor?.takeUnless { it.target.machineHandle == handle },
-                    terminalControlPending = current.terminalControlPending && dashboardStop != handle,
+                    stop = current.stop?.takeUnless { it.machine == handle },
                 )
             }
             is SkidbladnirUiState.Terminal -> if (current.target.machineHandle == handle) {
@@ -1533,6 +1549,7 @@ internal class SkidbladnirController(
                     close = null,
                 )
             } else {
+                state = current.copy(close = current.close?.afterAuthorityChange(setOf(handle)))
                 pendingDashboardNotice = message
             }
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> pendingDashboardNotice = message
