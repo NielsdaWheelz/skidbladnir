@@ -82,15 +82,7 @@ internal fun TerminalScreen(
     controller: SkidbladnirController,
     onDetach: () -> Unit,
 ) {
-    var modifiers by remember(state.attempt) {
-        mutableStateOf(
-            TerminalModifiers(
-                control = TerminalModifierPhase.Off,
-                alt = TerminalModifierPhase.Off,
-                shift = TerminalModifierPhase.Off,
-            ),
-        )
-    }
+    var modifiers by remember(state.attempt) { mutableStateOf(TerminalModifiers()) }
     val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
     var sessionSheet by sheet
     val inputAdmissible = terminalInputAdmissible(state.attempt.status, state.attempt.viewport)

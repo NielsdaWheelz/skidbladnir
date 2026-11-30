@@ -6,7 +6,7 @@
     var pageFailed = false;
     var fitScheduled = false;
     var fontsSettled = false;
-    var modifiers = { control: "Off", alt: "Off", shift: "Off" };
+    var modifiers = { control: false, alt: false, shift: false };
     var pendingProvenKey = null;
     var compositionActive = false;
     var imeContainmentScheduled = false;
@@ -100,7 +100,7 @@
             pageFailed = true;
             cancelGesture(false);
             clearProvenKey();
-            setModifiers("Off", "Off", "Off");
+            setModifiers(false, false, false);
         }
         send({ kind: "PageFailure" });
         pagePort = null;
@@ -124,7 +124,7 @@
     function resetInputState() {
         clearProvenKey();
         cancelGesture(true);
-        setModifiers("Off", "Off", "Off");
+        setModifiers(false, false, false);
     }
 
     function controlValue(value) {
@@ -138,9 +138,9 @@
 
     function acceptInput(value, keyProven) {
         var armed = modifiers;
-        setModifiers("Off", "Off", "Off");
-        if (keyProven && armed.control === "Armed") value = controlValue(value);
-        if (keyProven && armed.alt === "Armed") value = "\u001b" + value;
+        setModifiers(false, false, false);
+        if (keyProven && armed.control) value = controlValue(value);
+        if (keyProven && armed.alt) value = "\u001b" + value;
         if (value.length > maximumInputBytes || /[\ud800-\udfff]/u.test(value)) {
             failPage();
             return;
@@ -733,7 +733,7 @@
         var literals = {
             Escape: "\u001b",
             Slash: "/",
-            Tab: modifiers.shift === "Armed" ? "\u001b[Z" : "\t"
+            Tab: modifiers.shift ? "\u001b[Z" : "\t"
         };
         if (Object.prototype.hasOwnProperty.call(literals, key)) {
             return { value: literals[key], modifiersEligible: true };
@@ -747,13 +747,9 @@
             End: "F"
         };
         var pageParameters = { PageUp: "5", PageDown: "6" };
-        var controlArmed = modifiers.control === "Armed";
-        var altArmed = modifiers.alt === "Armed";
-        var shiftArmed = modifiers.shift === "Armed";
-        var modified = controlArmed || altArmed || shiftArmed;
-        var parameter = 1 + (shiftArmed ? 1 : 0) + (altArmed ? 2 : 0) + (controlArmed ? 4 : 0);
+        var parameter = 1 + (modifiers.shift ? 1 : 0) + (modifiers.alt ? 2 : 0) + (modifiers.control ? 4 : 0);
         if (Object.prototype.hasOwnProperty.call(suffixes, key)) {
-            if (modified) {
+            if (parameter !== 1) {
                 return { value: "\u001b[1;" + parameter + suffixes[key], modifiersEligible: false };
             }
             return {
@@ -764,7 +760,7 @@
         if (Object.prototype.hasOwnProperty.call(pageParameters, key)) {
             var page = pageParameters[key];
             return {
-                value: "\u001b[" + page + (modified ? ";" + parameter : "") + "~",
+                value: "\u001b[" + page + (parameter !== 1 ? ";" + parameter : "") + "~",
                 modifiersEligible: false
             };
         }
@@ -774,17 +770,17 @@
     function acceptAccessory(key) {
         clearProvenKey();
         if (key === "Control") {
-            setModifiers(modifiers.control === "Off" ? "Armed" : "Off", modifiers.alt, modifiers.shift);
+            setModifiers(!modifiers.control, modifiers.alt, modifiers.shift);
             focusTerminal();
             return;
         }
         if (key === "Alt") {
-            setModifiers(modifiers.control, modifiers.alt === "Off" ? "Armed" : "Off", modifiers.shift);
+            setModifiers(modifiers.control, !modifiers.alt, modifiers.shift);
             focusTerminal();
             return;
         }
         if (key === "Shift") {
-            setModifiers(modifiers.control, modifiers.alt, modifiers.shift === "Off" ? "Armed" : "Off");
+            setModifiers(modifiers.control, modifiers.alt, !modifiers.shift);
             focusTerminal();
             return;
         }

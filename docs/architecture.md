@@ -3214,7 +3214,7 @@ replayed; terminal content stays transient.
 7. Chrome never changes the terminal's box. Only the keyboard, rotation,
    window size and font scale do; text size changes only the grid. The rail is
    one row whose height depends only on font scale.
-8. The page alone owns Ctrl, Alt and Shift, each `Off` or `Armed`, and
+8. The page alone owns the armed flags for Ctrl, Alt and Shift, and
    publishes all three in one `ModifierState`: all-off before `Ready`, all-off
    before the input that consumes armed ones, never an unchanged snapshot.
    Every input consumes all three. Reset emits no input and happens on page
@@ -3289,7 +3289,7 @@ Native posts the handshake as a window message carrying the one port:
 | Binary `ArrayBuffer` | 0..1 MiB of UTF-8 input bytes |
 | `Resize{columns,rows}` | A fitted grid |
 | `ViewportTooSmall` | Below 20 × 5 |
-| `ModifierState{control,alt,shift}` | Each `Off` or `Armed` |
+| `ModifierState{control,alt,shift}` | Boolean flags, true when armed |
 | `ImeRequested` | A tap asks for the keyboard |
 | `OutputApplied{bytes}` | xterm wrote one frame; one per frame, in order |
 | `SelectionStarted` | A long press selected; native plays the long-press haptic |
@@ -3300,8 +3300,8 @@ Native posts the handshake as a window message carrying the one port:
 
 Both ends ship in one APK: no version, negotiation, alias or fallback, and
 neither end re-checks the bounds the other guarantees. Each end reads only the
-fields it uses; an unparseable message, an unknown kind, accessory key or
-modifier phase, or a missing or mistyped read field fails the receiving end for
+fields it uses; an unparseable message, an unknown kind or accessory key,
+or a missing or mistyped read field fails the receiving end for
 good, and extra fields are ignored. Each direction is FIFO, so no correlation
 token exists. Native admits at most 1 MiB of output posted and not yet
 acknowledged; more fails the page. The first acknowledgement while the app is

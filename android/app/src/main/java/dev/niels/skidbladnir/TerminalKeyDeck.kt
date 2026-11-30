@@ -29,31 +29,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private data class TerminalKeyDeckItem(
-    val accessory: TerminalAccessory,
-    val label: String,
-)
+// Declaration order places the keys on the deck. Their names travel over the page port.
+internal enum class TerminalAccessory(val label: String) {
+    Escape("Esc"),
+    Slash("/"),
+    Shift("Shift"),
+    Home("Home"),
+    Up("↑"),
+    End("End"),
+    PageUp("PgUp"),
+    Tab("Tab"),
+    Control("Ctrl"),
+    Alt("Alt"),
+    Left("←"),
+    Down("↓"),
+    Right("→"),
+    PageDown("PgDn"),
+}
 
-private val terminalKeyDeckRows = listOf(
-    listOf(
-        TerminalKeyDeckItem(TerminalAccessory.Escape, "Esc"),
-        TerminalKeyDeckItem(TerminalAccessory.Slash, "/"),
-        TerminalKeyDeckItem(TerminalAccessory.Shift, "Shift"),
-        TerminalKeyDeckItem(TerminalAccessory.Home, "Home"),
-        TerminalKeyDeckItem(TerminalAccessory.Up, "↑"),
-        TerminalKeyDeckItem(TerminalAccessory.End, "End"),
-        TerminalKeyDeckItem(TerminalAccessory.PageUp, "PgUp"),
-    ),
-    listOf(
-        TerminalKeyDeckItem(TerminalAccessory.Tab, "Tab"),
-        TerminalKeyDeckItem(TerminalAccessory.Control, "Ctrl"),
-        TerminalKeyDeckItem(TerminalAccessory.Alt, "Alt"),
-        TerminalKeyDeckItem(TerminalAccessory.Left, "←"),
-        TerminalKeyDeckItem(TerminalAccessory.Down, "↓"),
-        TerminalKeyDeckItem(TerminalAccessory.Right, "→"),
-        TerminalKeyDeckItem(TerminalAccessory.PageDown, "PgDn"),
-    ),
-)
+private val keyRows = TerminalAccessory.entries.chunked(COLUMN_COUNT)
 
 @Composable
 internal fun TerminalKeyDeck(
@@ -77,14 +71,19 @@ internal fun TerminalKeyDeck(
                     .padding(DECK_OUTER_PADDING),
                 verticalArrangement = Arrangement.spacedBy(DECK_GAP),
             ) {
-                terminalKeyDeckRows.forEach { row ->
+                keyRows.forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(DECK_GAP)) {
-                        row.forEach { item ->
-                            val armed = enabled && item.modifierPhase(modifiers) == TerminalModifierPhase.Armed
+                        row.forEach { key ->
+                            val armed = enabled && when (key) {
+                                TerminalAccessory.Control -> modifiers.control
+                                TerminalAccessory.Alt -> modifiers.alt
+                                TerminalAccessory.Shift -> modifiers.shift
+                                else -> false
+                            }
                             OutlinedButton(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onAccessory(item.accessory)
+                                    onAccessory(key)
                                 },
                                 enabled = enabled,
                                 modifier = Modifier
@@ -112,7 +111,7 @@ internal fun TerminalKeyDeck(
                                 contentPadding = PaddingValues(horizontal = KEY_CONTENT_PADDING),
                             ) {
                                 Text(
-                                    text = item.label,
+                                    text = key.label,
                                     style = keyTextStyle,
                                     maxLines = 1,
                                     softWrap = false,
@@ -135,9 +134,9 @@ private fun terminalKeyCellWidth(
 ): Dp {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val widestLabelPixels = terminalKeyDeckRows.flatten().maxOf { item ->
+    val widestLabelPixels = TerminalAccessory.entries.maxOf { key ->
         textMeasurer.measure(
-            text = item.label,
+            text = key.label,
             style = textStyle,
             maxLines = 1,
             softWrap = false,
@@ -149,14 +148,6 @@ private fun terminalKeyCellWidth(
     ) / COLUMN_COUNT.toFloat()
     return maxOf(MINIMUM_KEY_SIZE, labelCellWidth, viewportCellWidth)
 }
-
-private fun TerminalKeyDeckItem.modifierPhase(modifiers: TerminalModifiers): TerminalModifierPhase? =
-    when (accessory) {
-        TerminalAccessory.Control -> modifiers.control
-        TerminalAccessory.Alt -> modifiers.alt
-        TerminalAccessory.Shift -> modifiers.shift
-        else -> null
-    }
 
 private const val COLUMN_COUNT = 7
 private val MINIMUM_KEY_SIZE = 48.dp
