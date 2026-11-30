@@ -144,6 +144,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 		}
 		return Report{}, err
 	}
+	shared := make(map[string]bool)
 	candidates := 0
 	for _, standing := range standings {
 		relative, err := filepath.Rel(top, standing.Folder)
@@ -151,17 +152,18 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 			continue
 		}
 		candidates++
-		if relative != "." {
-			// A session below the top may stand in a nested checkout.
+		// A folder below the top may hold a nested checkout. Observe each
+		// spelling once, after the session inventory, for all its occupants.
+		if _, seen := shared[standing.Folder]; !seen && relative != "." {
 			theirs, exit, err := service.output(ctx, standing.Folder, nil, "rev-parse", "--path-format=absolute", "--show-toplevel")
 			if err != nil {
 				return Report{}, err
 			}
-			if exit != 0 || theirs != top+"\n" {
-				continue
-			}
+			shared[standing.Folder] = exit == 0 && theirs == top+"\n"
 		}
-		repository.SharedWith = append(repository.SharedWith, standing.Ref)
+		if relative == "." || shared[standing.Folder] {
+			repository.SharedWith = append(repository.SharedWith, standing.Ref)
+		}
 	}
 	return report, nil
 }

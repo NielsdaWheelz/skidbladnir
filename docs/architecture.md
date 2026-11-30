@@ -1384,9 +1384,10 @@ clean filters.
 - `sharedWith` names this host's other sessions whose pane stands in the same
   checkout. It costs one inventory read, in a repository only; when that read
   no longer lists the session under its `identityToken`, the answer is
-  `SessionIdentityMismatch`. Of the sessions under the folder the first eight
-  are asked, each below the top with one more `rev-parse`, so a read runs at
-  most twelve git processes; a nested checkout does not share.
+  `SessionIdentityMismatch`. The first eight sessions under the folder
+  count toward the limit. After the inventory, one `rev-parse` identifies each
+  distinct descendant folder for all its sessions. A nested checkout does not
+  share. A read runs at most twelve git processes.
 - `CheckoutUnavailable` carries one of four sentences: git was not found; the read
   took too long; the folder cannot be read, as for an ssh or mosh foreground,
   whose folder is not on this host; git failed in this folder.
