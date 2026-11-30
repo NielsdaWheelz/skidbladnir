@@ -106,10 +106,11 @@ type Session struct {
 	IdentityToken    string
 	LaunchProfile    agentruntime.ProfileKey
 	Agent            *agentruntime.Agent
+	AgentLabel       string             // configured label in the settings that attributed Agent.Profile
 	TerminalStatus   api.TerminalStatus // zero (invalid) until agentcontrol observes the session
 	TerminalUsage    *api.TerminalUsage
 	TerminalFooter   *api.TerminalFooter
-	Connection       *Connection
+	Connection       *api.Connection
 	Objective        string
 	Group            group.Label
 	Character        catalog.Entry
@@ -144,23 +145,6 @@ func (key ScreenKey) Activity() time.Time { return time.Unix(key.activity, 0) }
 // ScreenKey is defined only for a session with an Agent.
 func (session Session) ScreenKey() ScreenKey {
 	return ScreenKey{screen: session.screen, foreground: *session.foreground, provider: session.Agent.Provider, activity: session.activity}
-}
-
-type Connection struct {
-	Transport string
-	ID        string
-}
-
-type RemoteAgent struct {
-	Provider agentruntime.Provider
-	Profile  agentruntime.ProfileKey
-}
-
-type TerminalContext struct {
-	ObservedAt time.Time
-	CWD        string
-	Agent      *RemoteAgent
-	Connection *Connection
 }
 
 type Inventory struct {
