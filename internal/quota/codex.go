@@ -133,33 +133,16 @@ func readCodex(ctx context.Context, c *websocket.Conn, details bool) *api.QuotaR
 // The default bucket owns the compact 5h/7d projection. Each named bucket
 // keeps its own windows even when its durations match another bucket.
 func readMeters(fields map[string]json.RawMessage, report *api.QuotaReport) bool {
-	var fallback api.QuotaMeter
-	hasDefault := !absent(fields["rateLimits"])
-	if hasDefault {
-		var valid bool
-		var compact api.QuotaReport
-		fallback, valid = decodeMeter("", fields["rateLimits"], &compact)
-		if valid {
-			report.FiveHour, report.SevenDay, report.Plan = compact.FiveHour, compact.SevenDay, compact.Plan
-		} else {
-			hasDefault = false
-			fallback = api.QuotaMeter{}
-		}
-	}
+	fallback, hasDefault := decodeMeter("", fields["rateLimits"], report)
 	var named map[string]json.RawMessage
-	if json.Unmarshal(fields["rateLimitsByLimitId"], &named) != nil || len(named) == 0 {
-		if len(fallback.Windows) > 0 {
-			report.Meters = []api.QuotaMeter{fallback}
-		}
-		return hasDefault
-	}
-	for id, raw := range named {
-		if strings.TrimSpace(id) == "" || !cleanText(id) {
-			continue
-		}
-		meter, valid := decodeMeter(id, raw, nil)
-		if valid && len(meter.Windows) > 0 {
-			report.Meters = append(report.Meters, meter)
+	if json.Unmarshal(fields["rateLimitsByLimitId"], &named) == nil {
+		for id, raw := range named {
+			if strings.TrimSpace(id) == "" || !cleanText(id) {
+				continue
+			}
+			if meter, _ := decodeMeter(id, raw, nil); len(meter.Windows) > 0 {
+				report.Meters = append(report.Meters, meter)
+			}
 		}
 	}
 	if len(report.Meters) == 0 && len(fallback.Windows) > 0 {
@@ -174,8 +157,8 @@ func decodeMeter(id string, raw json.RawMessage, compact *api.QuotaReport) (api.
 	if json.Unmarshal(raw, &snapshot) != nil || snapshot == nil {
 		return api.QuotaMeter{}, false
 	}
+	var fiveHour, sevenDay *api.QuotaWindow
 	if compact != nil {
-		compact.Plan, _ = displayText(snapshot["planType"])
 		id, _ = displayText(snapshot["limitId"])
 		if strings.TrimSpace(id) == "" {
 			id = "codex"
@@ -189,18 +172,18 @@ func decodeMeter(id string, raw json.RawMessage, compact *api.QuotaReport) (api.
 			var slot **api.QuotaWindow
 			switch window.DurationMinutes {
 			case 300:
-				slot = &compact.FiveHour
+				slot = &fiveHour
 			case 10080:
-				slot = &compact.SevenDay
+				slot = &sevenDay
 			}
 			// A malformed duration cannot be assigned to a slot. Malformed data in
 			// an unrelated duration never invalidates the compact projection.
 			if !valid && (window.DurationMinutes == 0 || slot != nil) {
-				return m, false
+				return api.QuotaMeter{}, false
 			}
 			if slot != nil {
 				if *slot != nil {
-					return m, false
+					return api.QuotaMeter{}, false
 				}
 				*slot = &api.QuotaWindow{UsedPercent: window.UsedPercent, ResetsAt: window.ResetsAt}
 			}
@@ -208,6 +191,10 @@ func decodeMeter(id string, raw json.RawMessage, compact *api.QuotaReport) (api.
 		if valid && window.DurationMinutes > 0 {
 			m.Windows = append(m.Windows, window)
 		}
+	}
+	if compact != nil {
+		compact.FiveHour, compact.SevenDay = fiveHour, sevenDay
+		compact.Plan, _ = displayText(snapshot["planType"])
 	}
 	return m, true
 }
