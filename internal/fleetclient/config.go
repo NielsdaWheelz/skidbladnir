@@ -38,15 +38,20 @@ func New(directory string, local fleet.Local) *Client {
 // Adopt builds a new roster for each publication. Readers may keep the preceding roster.
 func (client *Client) Adopt(local fleet.Local) {
 	peers := make([]peer, 0, len(local.Machines))
+	var hub fleet.Target
 	defaultMachine := Machine{local.Name, local.Machine}
 	for _, m := range local.Machines {
-		peers = append(peers, peer{m.Name, local.Target(m.Machine)})
+		target := local.Target(m.Machine)
+		peers = append(peers, peer{m.Name, target})
+		if m.Machine == local.Hub {
+			hub = target
+		}
 		if m.Name == local.Settings.DefaultMachine {
 			defaultMachine = Machine{m.Name, m.Machine}
 		}
 	}
 	client.mu.Lock()
-	client.peers, client.defaultMachine, client.editor, client.hub, client.self = peers, defaultMachine, local.Settings.Editor, local.Hub, local.Target(local.Machine)
+	client.peers, client.defaultMachine, client.editor, client.hub, client.self = peers, defaultMachine, local.Settings.Editor, hub, local.Target(local.Machine)
 	client.mu.Unlock()
 }
 
