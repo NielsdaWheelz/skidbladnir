@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
@@ -17,47 +17,11 @@ import (
 
 func (g *Gateway) reviewActor(ctx context.Context, t sessions.TerminalTarget) (sessions.Session, api.ReviewTarget, error) {
 	session, err := g.sessions.ResolveTerminal(ctx, t)
-	target := api.ReviewTarget{Session: api.SessionRef{Machine: g.machine.String(), TmuxID: t.TmuxID, IdentityToken: t.IdentityToken}, PaneID: t.PaneID}
-	if err != nil || session.Agent == nil {
-		return session, target, err
-	}
-	a := session.Agent
-	profile, ok := g.sessions.Profile(a.Profile)
-	if !ok {
-		return session, target, nil
-	}
-	account, err := agentruntime.AccountScope(profile)
 	if err != nil {
-		return session, target, err
+		return session, api.ReviewTarget{}, err
 	}
-	target.Foreground = api.PeerForeground{Provider: a.Provider.String(), PID: int64(a.PID), StartIdentity: string(a.StartIdentity)}
-	target.Profile, target.Account = string(a.Profile), account
-	return session, target, nil
-}
-
-func (g *Gateway) reviewControls(ctx context.Context, t sessions.TerminalTarget) (api.ReviewControls, error) {
-	session, target, err := g.reviewActor(ctx, t)
-	controls := api.ReviewControls{Target: target, Activity: "unknown", AvailableModes: []string{}}
-	if err != nil || target.Profile == "" {
-		return controls, err
-	}
-	if session.Agent.WorkerSocket == "" {
-		return g.nativeReviewControls(ctx, session, target)
-	}
-	status, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
-	// An unavailable actor offers no review write.
-	if err != nil || status.Thread == "" {
-		return controls, nil
-	}
-	switch status.State {
-	case "idle", "working", "needs-input":
-		controls.Activity, controls.Target.Thread = status.State, status.Thread
-		controls.CurrentRoot, controls.EditorRevision = status.CurrentRoot, status.EditorRevision
-		if status.AvailableModes != nil {
-			controls.AvailableModes = status.AvailableModes
-		}
-	}
-	return controls, nil
+	target, err := g.agents.ReviewTarget(g.machine.String(), session)
+	return session, target, err
 }
 
 func (g *Gateway) reviewInput(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +112,20 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 
 // A read after gateway restart can recover an authoritative worker receipt.
 // It never issues another input operation.
+func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Session, in api.ReviewInput) (string, string) {
+	err := g.agents.NativeReviewInsert(ctx, session, in.EditorRevision, in.Payload)
+	if err == nil {
+		return "inserted", ""
+	}
+	if errors.Is(err, sessions.ErrTerminalWriteUnknown) {
+		return "unknown", "inspect the terminal before trying again"
+	}
+	if errors.Is(err, agentcontrol.ErrNativePasteUnverifiable) {
+		return "refused", "the native prompt cannot display this paste in full. use copy or a managed prompt."
+	}
+	return "refused", "open the native prompt and check its caret"
+}
+
 func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResult bool) (api.ReviewReceipt, error) {
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt

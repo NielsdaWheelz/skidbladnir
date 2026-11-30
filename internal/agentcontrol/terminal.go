@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -25,76 +24,6 @@ var (
 )
 
 func (err *TerminalInputBlockedError) Error() string { return "terminal input blocked: " + err.Reason }
-
-// unobserved is the status of a session whose screen is never read:
-// process_failed, remote_context or provider_unrecognized; false for a
-// recognized local agent. A failed foreground sample leaves Agent and
-// Connection unknown, not absent, so it is decided before them.
-func unobserved(session sessions.Session) (detection, bool) {
-	switch {
-	case session.ForegroundFailed():
-		return detection{status: api.UnknownStatus(api.ReasonProcessFailed)}, true
-	case session.Connection != nil:
-		return detection{status: api.UnknownStatus(api.ReasonRemoteContext)}, true
-	case session.Agent == nil:
-		return detection{status: api.UnknownStatus(api.ReasonProviderUnrecognized)}, true
-	}
-	return detection{}, false
-}
-
-// failedDetection is the unavailable status of a failed observation stage. An
-// expired ctx outranks the stage, whose error is then the deadline's doing.
-func failedDetection(ctx context.Context, err error) detection {
-	reason := api.ReasonCaptureFailed
-	switch {
-	case ctx.Err() != nil:
-		reason = api.ReasonObservationTimeout
-	case errors.Is(err, sessions.ErrTerminalObservationChanged):
-		reason = api.ReasonForegroundChanged
-	case errors.Is(err, sessions.ErrTerminalProcessFailed):
-		reason = api.ReasonProcessFailed
-	}
-	return detection{status: api.UnknownStatus(reason)}
-}
-
-// sample is the two-phase observation that inspect, guarded send and
-// enrichment's fallback share. Its only error is
-// sessions.ErrTerminalTargetChanged while ctx is live: enrichment reports it as
-// capture_failed and explicit operations return it.
-func (service *Service) sample(ctx context.Context, session sessions.Session) (detection, error) {
-	if read, ok := unobserved(session); ok {
-		return read, nil
-	}
-	if session.Agent.WorkerSocket != "" {
-		return sampleWorker(ctx, session.Agent.WorkerSocket), nil
-	}
-	observation, err := service.sessions.ObservePane(ctx, session)
-	switch {
-	case err == nil:
-		return detect(session.Agent.Provider, observation), nil
-	case ctx.Err() == nil && errors.Is(err, sessions.ErrTerminalTargetChanged):
-		return detection{}, err
-	}
-	return failedDetection(ctx, err), nil
-}
-
-// TerminalInspect resolves target fresh and observes it once under a
-// two-second deadline. Resolution admits the target: its errors, and a target
-// that changes during the capture, are errors. Every later failed stage is an
-// unavailable status. Its diagnostics name the rules of this same sample.
-func (service *Service) TerminalInspect(parent context.Context, target sessions.TerminalTarget) (api.TerminalStatus, api.Diagnostics, error) {
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-	defer cancel()
-	session, err := service.sessions.ResolveTerminal(ctx, target)
-	if err != nil {
-		return api.TerminalStatus{}, api.Diagnostics{}, err
-	}
-	read, err := service.sample(ctx, session)
-	if err != nil {
-		return api.TerminalStatus{}, api.Diagnostics{}, err
-	}
-	return read.status, api.Diagnostics{Rules: read.rules}, nil
-}
 
 // TerminalRead captures at most limit bytes of terminal text: the retained
 // history, or the visible screen of an alternate-screen program.

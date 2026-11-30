@@ -95,30 +95,11 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	case "inspect":
 		// TerminalInspect resolves the target itself, so a failure's duration includes resolution.
 		startedAt := time.Now()
-		var status api.TerminalStatus
-		var diagnostics api.Diagnostics
-		status, diagnostics, err = gateway.agents.TerminalInspect(ctx, target)
-		if err != nil {
-			break
-		}
-		if status.Source == api.SourceUnavailable {
+		var inspected api.Inspect
+		inspected, err = gateway.agents.TerminalInspect(ctx, target, gateway.machine.String(),
+			input.Review != nil && *input.Review, input.Explain != nil && *input.Explain)
+		if status := inspected.TerminalStatus; status.Source == api.SourceUnavailable {
 			gateway.logObservationFailure(id, status.Reason, time.Since(startedAt))
-		}
-		inspected := api.Inspect{TerminalStatus: status}
-		if input.Review != nil && *input.Review {
-			var controls api.ReviewControls
-			controls, err = gateway.reviewControls(ctx, target)
-			if err != nil {
-				break
-			}
-			inspected.Review = &controls
-		}
-		if input.Explain != nil && *input.Explain {
-			// A nil slice is zero rules, but encoding/json writes it as null.
-			if diagnostics.Rules == nil {
-				diagnostics.Rules = []string{}
-			}
-			inspected.Diagnostics = &diagnostics
 		}
 		result = inspected
 	case "read":
