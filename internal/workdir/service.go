@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textorder"
 )
 
@@ -245,23 +246,8 @@ func searchable(root *os.Root, relative string) bool {
 }
 
 func validPathText(value string) bool {
-	if len(value) == 0 || len(value) > maximumPathBytes || !utf8.ValidString(value) {
-		return false
-	}
-	for _, character := range value {
-		switch {
-		case character <= '\u001f',
-			character >= '\u007f' && character <= '\u009f',
-			character == '\u061c',
-			character >= '\u200e' && character <= '\u200f',
-			character == '\u2028',
-			character == '\u2029',
-			character >= '\u202a' && character <= '\u202e',
-			character >= '\u2066' && character <= '\u2069':
-			return false
-		}
-	}
-	return true
+	return len(value) > 0 && len(value) <= maximumPathBytes && utf8.ValidString(value) &&
+		!strings.ContainsFunc(value, displaytext.IsControl)
 }
 
 func newError(code ErrorCode) *operationError { return &operationError{code: code} }

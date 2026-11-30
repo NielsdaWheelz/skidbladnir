@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
@@ -26,9 +27,7 @@ func validateTmuxName(name string) error {
 
 func validateObjective(objective string) error {
 	if !utf8.ValidString(objective) || utf8.RuneCountInString(objective) > 240 || nfc.Normalize(objective) != objective ||
-		strings.ContainsFunc(objective, func(r rune) bool {
-			return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
-		}) {
+		strings.ContainsFunc(objective, displaytext.IsControl) {
 		return newSessionError(ErrorObjectiveInvalid, "Use 1–240 characters without terminal controls.")
 	}
 	return nil

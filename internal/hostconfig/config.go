@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"go.yaml.in/yaml/v3"
 )
@@ -171,9 +171,7 @@ func validateProfiles(profiles []Profile) error {
 			p.Label = p.Name
 		}
 		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || nfc.Normalize(p.Label) != p.Label ||
-			strings.IndexFunc(p.Label, func(r rune) bool {
-				return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
-			}) >= 0 {
+			strings.ContainsFunc(p.Label, displaytext.IsControl) {
 			return fmt.Errorf("%s.label: use 1–64 visible nfc characters without display controls", prefix)
 		}
 		if strings.TrimSpace(p.Command) == "" || !utf8.ValidString(p.Command) || strings.ContainsRune(p.Command, 0) {

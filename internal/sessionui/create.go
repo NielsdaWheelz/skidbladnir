@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -501,12 +502,7 @@ func parseDirectoryDraft(draft string) (path string, terms []string, problem str
 	if draft == "" {
 		return "~", nil, ""
 	}
-	if !utf8.ValidString(draft) || strings.IndexFunc(draft, func(character rune) bool {
-		return unicode.IsControl(character) || character == '\u061c' ||
-			character >= '\u200e' && character <= '\u200f' ||
-			character >= '\u2028' && character <= '\u202e' ||
-			character >= '\u2066' && character <= '\u2069'
-	}) >= 0 {
+	if !utf8.ValidString(draft) || strings.ContainsFunc(draft, displaytext.IsControl) {
 		return "", nil, "directory must not contain controls or directional formatting"
 	}
 	if strings.HasPrefix(draft, "/") || strings.HasPrefix(draft, "~") {

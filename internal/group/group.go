@@ -4,8 +4,10 @@ package group
 import (
 	"encoding/base64"
 	"errors"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"github.com/NielsdaWheelz/skidbladnir/internal/textorder"
 )
@@ -41,10 +43,7 @@ func Parse(text string) (Label, error) {
 		return Label{}, ErrInvalid
 	}
 	for _, value := range text {
-		if value <= 0x1f || value >= 0x7f && value <= 0x9f || value == 0x061c ||
-			value >= 0x200e && value <= 0x200f || value >= 0x2028 && value <= 0x202e ||
-			value >= 0x2066 && value <= 0x2069 || value == 0xa0 || value == 0x1680 ||
-			value >= 0x2000 && value <= 0x200a || value == 0x202f || value == 0x205f || value == 0x3000 {
+		if displaytext.IsControl(value) || value != ' ' && unicode.IsSpace(value) {
 			return Label{}, ErrInvalid
 		}
 	}
