@@ -279,13 +279,24 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val saved = try {
             api.read<PassageMark>(home.machine, "PUT", path, request)
         } catch (error: ReviewCallFailure) {
-            if (error.status == 409) conflict = api.read(home.machine, "GET", path)
+            if (error.status == 409) {
+                val latest = api.read<PassageMark>(home.machine, "GET", path)
+                if (passage == selected) conflict = latest
+            }
             throw error
         }
-        val newerNote = note.takeIf { it != submittedNote }
-        open(saved)
-        if (newerNote != null) note = newerNote
         marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
+        val stillOpen = passage == selected
+        val latestNote = when {
+            stillOpen -> note
+            book.editingMark == selected -> book.editingNote
+            else -> return saved
+        }
+        val newerNote = latestNote?.takeIf { it != submittedNote }
+        if (stillOpen) {
+            open(saved)
+            if (newerNote != null) note = newerNote
+        }
         save(book.copy(editingMark = saved.takeIf { newerNote != null }, editingNote = newerNote))
         return saved
     }

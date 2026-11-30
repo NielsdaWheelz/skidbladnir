@@ -50,7 +50,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 }
 
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
-    var field by remember(w.passage?.snapshot, w.keptPassage?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
+    var field by remember(w.passage?.id, w.passage?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
     val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
@@ -63,7 +63,10 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
         OutlinedTextField(field, ::update, label = { Text("Note") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
             { send("direct") }.takeIf { "direct" in modes }, { send("queue") }.takeIf { "queue" in modes && w.controls?.currentRoot != null }))
         ReviewBar {
-            TextButton(onClick = { act { w.keep(); w.view = ReviewView.Reading } }) { Text("Keep note") }
+            TextButton(onClick = { act {
+                val saved = w.keep()
+                if (w.view == ReviewView.Note && w.passage == saved) w.view = ReviewView.Reading
+            } }) { Text("Keep note") }
             TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         }
         w.conflict?.let { latest ->
