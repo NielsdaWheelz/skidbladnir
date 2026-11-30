@@ -92,9 +92,8 @@ func (g *Gateway) listReviews(w http.ResponseWriter, r *http.Request) {
 // The review collection and input routes share canonical path identities. All
 // their non-GET handlers admit mutations with a default not_sent dispatch.
 func (g *Gateway) registerReviewRoutes() {
-	handle := func(pattern string, next http.HandlerFunc) {
-		g.notSent[pattern] = !strings.HasPrefix(pattern, "GET ")
-		g.routes.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+	register := func(pattern string, next http.HandlerFunc, acceptsQuery bool) {
+		admitted := func(w http.ResponseWriter, r *http.Request) {
 			if h := r.PathValue("r"); h != "" && !api.ValidSessionHandle(h) {
 				reviewError(w, review.ErrInvalid)
 				return
@@ -112,9 +111,12 @@ func (g *Gateway) registerReviewRoutes() {
 				return
 			}
 			next(w, r)
-		})
+		}
+		g.routes.Handle(pattern, endpoint{HandlerFunc: admitted, notSent: !strings.HasPrefix(pattern, "GET "), query: acceptsQuery})
 	}
-	handle("GET /v1/reviews/{r}", g.reviewDetail)
+	handle := func(pattern string, next http.HandlerFunc) { register(pattern, next, false) }
+	query := func(pattern string, next http.HandlerFunc) { register(pattern, next, true) }
+	query("GET /v1/reviews/{r}", g.reviewDetail)
 	handle("DELETE /v1/reviews/{r}", g.reviewDetail)
 	handle("GET /v1/reviews/{r}/marks/{m}", g.reviewMark)
 	handle("PUT /v1/reviews/{r}/marks/{m}", g.reviewMark)
@@ -133,10 +135,10 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", putAsideTurn(g.reviews.AsideReceipt))
 	handle("POST /v1/reviews/{r}/asides/{s}/turns/{a}/stop", g.reviewAsideStop)
 	handle("POST /v1/review-input/{a}/stop", g.reviewInputStop)
-	handle("GET /v1/review-input/{a}/result", g.reviewInputResult)
+	query("GET /v1/review-input/{a}/result", g.reviewInputResult)
 	handle("DELETE /v1/review-input/{a}/result", g.reviewInputResult)
-	handle("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
-	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
+	query("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
+	query("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)
 }
 
 func (g *Gateway) reviewDetail(w http.ResponseWriter, r *http.Request) {
