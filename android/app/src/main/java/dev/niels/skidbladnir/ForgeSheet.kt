@@ -101,7 +101,7 @@ private fun ForgeFormContent(
     val selected = forge.form.machineHandle?.let { handle ->
         machines.singleOrNull { it.machine.handle == handle }
     }
-    val inventory = selected?.inventory?.lastSnapshot()?.inventory
+    val inventory = selected?.inventory?.lastSnapshot()
     val fieldsEnabled = !forge.pending && selected?.canMutate == true
     val rejection = (forge.failure as? ForgeFailure.Definite)?.rejection
 
@@ -238,7 +238,7 @@ private fun ForgeFormContent(
             modifier = Modifier.focusRequester(groupFocus),
         )
         val choices = machines.filter { it.canMutate }.flatMap { machine ->
-            machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
+            machine.inventory.lastSnapshot()?.sessions.orEmpty().filterNot { it.parentUnresolved }.map { session ->
                 ParentChoice(SessionTarget(machine.machine.handle, session).lifetime, "${session.tmuxName} on ${machine.machine.label.text}")
             }
         }.sortedBy { it.label }

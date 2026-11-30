@@ -65,7 +65,7 @@ internal fun DashboardViewSelection.creationDraft(): GroupDraft = when (this) {
 }
 
 internal fun observedGroups(machines: List<MachineState>): List<GroupLabel> = machines
-    .flatMap { it.inventory.lastSnapshot()?.inventory?.sessions.orEmpty() }
+    .flatMap { it.inventory.lastSnapshot()?.sessions.orEmpty() }
     .mapNotNull(TmuxSession::group).distinct()
     .sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
 
@@ -83,7 +83,7 @@ internal fun dashboardViews(machines: List<MachineState>, selected: DashboardVie
             add(selectedGroup)
         }
         if (selected == DashboardViewSelection.Unassigned || machines.any { machine ->
-                machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().any { it.group == null }
+                machine.inventory.lastSnapshot()?.sessions.orEmpty().any { it.group == null }
             }) add(DashboardViewSelection.Unassigned)
     }
 }
@@ -140,7 +140,7 @@ internal class SessionTree(machines: List<MachineState>) {
         it.access == MachineAccess.Ready && (it.inventory is InventoryState.Fresh || it.inventory is InventoryState.Superseded)
     }.map { it.machine.handle }.toSet()
     val sessions = machines.flatMap { state ->
-        state.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().map { session ->
+        state.inventory.lastSnapshot()?.sessions.orEmpty().map { session ->
             val target = SessionTarget(state.machine.handle, session)
             VisibleSession(state.machine, target, state.executionContext(session), sessionStatusContent(state, target))
         }

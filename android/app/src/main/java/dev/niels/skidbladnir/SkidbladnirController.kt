@@ -1239,7 +1239,7 @@ internal class SkidbladnirController(
             }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
                 // Never retarget a pane: only the same lifetime on the same pane adopts the fresh session.
-                val session = (machine.inventory as? InventoryState.Fresh)?.snapshot?.inventory?.sessions?.singleOrNull {
+                val session = (machine.inventory as? InventoryState.Fresh)?.snapshot?.sessions?.singleOrNull {
                     it.sameLifetime(current.target.session) && it.activePaneId == current.target.session.activePaneId
                 }
                 current.copy(
@@ -1256,7 +1256,7 @@ internal class SkidbladnirController(
     /** Every installed machine projection pairs its current facts with its admitted attention outcome. */
     private fun projected(machine: MachineState): MachineState {
         val unavailable = notificationView.state == null
-        return machine.copy(notifications = machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().associate { session ->
+        return machine.copy(notifications = machine.inventory.lastSnapshot()?.sessions.orEmpty().associate { session ->
             val key = NotificationKey(SessionTarget(machine.machine.handle, session))
             key to NotificationPresentation(
                 pendingReady = notificationView.hasPendingReady(key, session),
