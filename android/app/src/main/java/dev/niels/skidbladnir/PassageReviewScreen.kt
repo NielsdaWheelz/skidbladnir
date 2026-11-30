@@ -38,7 +38,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
     val before = book
     try {
         change()
-        if (book != before) claimNavigation()
+        if (book !== before) claimNavigation()
     } catch (e: IOException) { message = "could not save private draft · ${e.localizedMessage}" }
 }
 
