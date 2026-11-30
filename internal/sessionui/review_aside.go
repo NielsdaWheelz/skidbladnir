@@ -146,7 +146,25 @@ func (m *reader) showQuestion() tea.Cmd {
 	return m.observeAside(0)
 }
 
-func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
+// Reopen the active editor for this exact revision, or the latest saved
+// exchange that edited it. A new question has no exchange to resume.
+func (m *reader) questionFor(mark api.ReviewMarkRef) asidePassage {
+	visit := asidePassage{mark: mark}
+	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
+		visit.asideExchange = asideExchange{m.aside.id, m.aside.action}
+		return visit
+	}
+	var revision int
+	for key, q := range m.local.Questions {
+		if key != mark.ID && q.Mark == mark && (q.Revision > revision || q.Revision == revision && key > visit.ActionID) {
+			visit.asideExchange = asideExchange{q.AsideID, key}
+			revision = q.Revision
+		}
+	}
+	return visit
+}
+
+func (m *reader) openQuestion(mark api.ReviewMark, visit asidePassage) tea.Cmd {
 	if m.aside.has(mark.ID) && m.aside.revision == mark.Revision {
 		return m.showQuestion()
 	}
@@ -159,18 +177,9 @@ func (m *reader) openQuestion(mark api.ReviewMark) tea.Cmd {
 		m.aside.through = parts[len(parts)-1].Source.Turn
 		m.useHistory(mark.Snapshot)
 	}
-	// The mark can reopen its edited question after a late receipt and a
-	// reader restart. The aside list still opens each exact home action.
-	var last questionDraft
-	var action string
-	for key, q := range m.local.Questions {
-		if key != mark.ID && q.Mark == markRef(mark) && (q.Revision > last.Revision || q.Revision == last.Revision && key > action) {
-			last, action = q, key
-		}
-	}
-	if action != "" {
-		m.aside.id, m.aside.action = last.AsideID, action
-		if p := m.local.pendingQuestion(last.AsideID, action); p != nil && p.Request.Setup != nil {
+	if visit.ActionID != "" {
+		m.aside.id, m.aside.action = visit.AsideID, visit.ActionID
+		if p := m.local.pendingQuestion(visit.AsideID, visit.ActionID); p != nil && p.Request.Setup != nil {
 			m.aside.setup = *p.Request.Setup
 		}
 	}

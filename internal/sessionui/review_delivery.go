@@ -121,7 +121,7 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 		m.focus = draftPanel.body()
 		return m.inspect()
 	case "ask":
-		return m.openQuestion(mark)
+		return m.openQuestion(mark, m.questionFor(markRef(mark)))
 	case "direct", "queue", "insert":
 		return m.startSend(action, "note", []api.ReviewMark{mark})
 	default:

@@ -202,7 +202,8 @@ func (m *reader) actions() []readerAction {
 			add("terminal capture", func() tea.Cmd { return m.capture(m.source, pageRequest(m.source.Ref, "terminal", nil, "")) })
 		}
 		if m.mark != nil && m.mark.Revision > 0 && m.aside.has(m.mark.ID) {
-			add("open aside", func() tea.Cmd { return m.openQuestion(*m.mark) }).operand = asidePassage{asideExchange{m.aside.id, m.aside.action}, markRef(*m.mark)}
+			visit := m.questionFor(markRef(*m.mark))
+			add("open aside", func() tea.Cmd { return m.openQuestion(*m.mark, visit) }).operand = visit
 		}
 	case searchPanel:
 		add("find next", m.find)
