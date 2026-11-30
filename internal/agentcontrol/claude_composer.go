@@ -627,11 +627,14 @@ func claudeTokenInstance(label, token string, prefix bool) bool {
 			return prefix
 		}
 		if rest, count := strings.CutPrefix(label, "<n>"); count {
-			digits := claudeDigits(token)
-			if digits == 0 {
+			width := claudeDigits(token)
+			if width == 0 {
 				return false
 			}
-			token, label = strings.TrimPrefix(token[digits:], "+"), rest
+			if strings.HasPrefix(token, "99+") {
+				width = len("99+")
+			}
+			token, label = token[width:], rest
 			continue
 		}
 		if label[0] != token[0] {
