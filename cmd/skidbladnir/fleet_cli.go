@@ -173,18 +173,21 @@ func statusText(status fleet.Status) []byte {
 	fmt.Fprintf(&text, "fleet %s; service %s\n", status.FleetID, status.Version)
 	table := tabwriter.NewWriter(&text, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "device\tkind\tname\tversion\torigin\tconfiguration")
+	applications := make(map[string]*fleet.Application, len(status.Applications))
+	for i := range status.Applications {
+		app := &status.Applications[i]
+		applications[app.DeviceID] = app
+	}
 	for _, member := range status.Members {
 		kind, name, version, origin, configuration := member.Kind, "", "", "", ""
 		if member.Machine == status.Hub {
 			kind = "hub"
 		}
-		for _, application := range status.Applications {
-			if application.DeviceID == member.DeviceID {
-				report := application.SelfReport
-				name, version, origin, configuration = application.Name, report.Version, report.Origin, report.ApplyStatus.Status
-				if report.ApplyStatus.Reason != "" {
-					configuration += ": " + report.ApplyStatus.Reason
-				}
+		if app := applications[member.DeviceID]; app != nil {
+			report := app.SelfReport
+			name, version, origin, configuration = app.Name, report.Version, report.Origin, report.ApplyStatus.Status
+			if report.ApplyStatus.Reason != "" {
+				configuration += ": " + report.ApplyStatus.Reason
 			}
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", member.DeviceID, kind, name, version, origin, configuration)

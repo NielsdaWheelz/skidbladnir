@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -255,17 +254,26 @@ func (s *Service) selfReport() SelfReport {
 // status uses this installation's observation or the hub's last report for the enrolled device.
 func (s *Service) status() Status {
 	current := s.doc.Fleet.State
-	result := Status{Version: s.options.Version, FleetID: current.FleetID, Hub: current.Hub, StateRevision: current.StateRevision, ConfigRevision: current.ConfigRevision, Members: []Member{}, Applications: []Application{}}
-	for _, m := range current.Members {
-		result.Members = append(result.Members, Member{DeviceID: m.DeviceID, Kind: m.Kind, Machine: m.Machine})
+	result := Status{
+		Version: s.options.Version, FleetID: current.FleetID, Hub: current.Hub,
+		StateRevision: current.StateRevision, ConfigRevision: current.ConfigRevision,
+		Members: make([]Member, len(current.Members)), Applications: make([]Application, 0, min(len(current.Members), len(current.Machines))),
+		Message: "removed from the fleet; run skid join with a fresh invitation",
+	}
+	if len(current.Members) == 0 {
+		return result
+	}
+	names := make(map[string]string, len(current.Machines))
+	for _, entry := range current.Machines {
+		names[entry.Machine] = entry.Name
+	}
+	for i, m := range current.Members {
+		result.Members[i] = Member{DeviceID: m.DeviceID, Kind: m.Kind, Machine: m.Machine}
+		if m.DeviceID == s.doc.Fleet.DeviceID {
+			result.Message = ""
+		}
 		if m.Kind != "computer" {
 			continue
-		}
-		name := ""
-		for _, entry := range current.Machines {
-			if entry.Machine == m.Machine {
-				name = entry.Name
-			}
 		}
 		report := SelfReport{ApplyStatus: ApplyStatus{DesiredConfigRevision: current.ConfigRevision, Status: "unknown"}}
 		if m.DeviceID == s.doc.Fleet.DeviceID && m.Machine == s.doc.Machine {
@@ -275,10 +283,7 @@ func (s *Service) status() Status {
 				report = stored
 			}
 		}
-		result.Applications = append(result.Applications, Application{m.DeviceID, name, report})
-	}
-	if !slices.ContainsFunc(current.Members, func(m Member) bool { return m.DeviceID == s.doc.Fleet.DeviceID }) {
-		result.Message = "removed from the fleet; run skid join with a fresh invitation"
+		result.Applications = append(result.Applications, Application{m.DeviceID, names[m.Machine], report})
 	}
 	return result
 }
