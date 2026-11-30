@@ -181,9 +181,7 @@ func (s *Service) resolve(d *document) {
 	if err != nil {
 		return
 	}
-	if !slices.ContainsFunc(accepted.Machines, func(m Machine) bool { return strings.EqualFold(m.Name, settings.DefaultMachine) }) {
-		settings.DefaultMachine = d.Name
-	}
+	settings.DefaultMachine = d.defaultMachineName(settings.DefaultMachine)
 	d.Applied = applied{settings, ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: accepted.ConfigRevision, Status: "applied"}}
 }
 

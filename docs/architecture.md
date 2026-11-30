@@ -430,7 +430,7 @@ profiles:                    # ordered; [] is valid and the installed default
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
-   self ([case defect](issues/default-machine-case.md)).
+   self. a matched name uses the spelling in the fleet roster.
 5. Each host resolves accepted settings itself (`hostconfig.Resolve`): the shell
    is the configured one or the account's login shell and must be an executable
    bash or zsh; terminal defaults to `apple-terminal`; provider homes default to

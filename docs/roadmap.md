@@ -51,8 +51,7 @@ workspaces.
 - Design language: [fret angle](issues/fret-angle-spec.md),
   [wordmark tracking](issues/wordmark-tracking.md).
 - Desktop: [SIGTERM hang](issues/tui-sigterm-hang.md),
-  [canceled input race](issues/bubbletea-canceled-input-race.md),
-  [default machine case](issues/default-machine-case.md).
+  [canceled input race](issues/bubbletea-canceled-input-race.md).
 - Host: [directory listing FIFO hang](issues/directory-listing-fifo-hang.md),
   [NFC validation](issues/xtext-nfc-validation.md),
   [invisible label characters](issues/group-label-invisible-characters.md),
