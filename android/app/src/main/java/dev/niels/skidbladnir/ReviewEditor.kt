@@ -50,14 +50,14 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 }
 
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
-    var field by remember(w.snapshot, w.activeMark?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
+    var field by remember(w.passage?.snapshot, w.keptPassage?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
     val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
         field = value
         w.note = value.text
-        w.editLocal { w.save(w.book.copy(editingMark = w.editingPassage(), editingNote = value.text)) }
+        w.editLocal { w.save(w.book.copy(editingMark = requireNotNull(w.passage), editingNote = value.text)) }
     }
     Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(12.dp)) {
         OutlinedTextField(field, ::update, label = { Text("Note") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,

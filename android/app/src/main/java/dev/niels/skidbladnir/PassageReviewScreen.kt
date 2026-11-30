@@ -261,10 +261,9 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
             Text("${diff.file.code}  ${diff.file.path}")
         }
     }
-    val selected = w.snapshot
-    if (selected != null) {
+    if (w.passage != null) {
         CaptureWindow(w, false)
-        w.activeMark?.let { m ->
+        w.keptPassage?.let { m ->
             if (w.returnToDraft) {
                 val current = w.marks.find { it.mark.id == m.id && it.mark.revision > m.revision }?.mark
                 val at = w.chipOffset
@@ -282,7 +281,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
                 TextButton(onClick = { w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(listOf(m)))); w.selectView(ReviewView.Draft) } }) { Text("Quote") }
             }
         }
-        if (w.pages.isNotEmpty()) TextButton(onClick = { w.snapshot = null; w.activeMark = null }) { Text("Continue reading") }
+        if (w.pages.isNotEmpty()) TextButton(onClick = w::continueReading) { Text("Continue reading") }
         return
     }
     val text = w.text
@@ -347,7 +346,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
 }
 
 @Composable internal fun CaptureWindow(w: PassageReview, compact: Boolean) {
-    val snap = w.snapshot ?: return
+    val snap = w.passage?.snapshot ?: return
     var expanded by remember(snap) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(12.dp)) {
         Text(listOfNotNull(snap.workspaceLabel, snap.tabLabel).joinToString(" · "),

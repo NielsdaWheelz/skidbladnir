@@ -39,8 +39,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         private set
     val continuation get() = pages.lastOrNull()?.nextCursor
     var readingRange by mutableStateOf(TextRange.Zero)
-    var snapshot by mutableStateOf<ReviewSnapshot?>(null)
-    var activeMark by mutableStateOf<PassageMark?>(null)
+    var passage by mutableStateOf<PassageMark?>(null)
+        private set
+    val keptPassage get() = passage?.takeIf { it.revision > 0 }
     var note by mutableStateOf("")
     var conflict by mutableStateOf<PassageMark?>(null)
     private var pageSource: PageSource = PageSource.Terminal
@@ -59,7 +60,6 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var asideResponse by mutableStateOf<JsonObject?>(null)
     var answerAction: String? = null
     var answer by mutableStateOf("")
-    private var markId = reviewId()
 
     suspend fun report(failurePrefix: String = "", action: suspend () -> Unit) {
         val failure = try { action(); return } catch (e: CancellationException) { throw e }
@@ -83,14 +83,17 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         book = updated
     }
 
-    fun editingPassage() = activeMark ?: PassageMark(markId, 0, 0, requireNotNull(snapshot), "")
+    fun continueReading() { passage = null }
+
+    private fun startPassage(snapshot: ReviewSnapshot) {
+        passage = PassageMark(reviewId(), 0, 0, snapshot, "")
+        note = ""
+    }
 
     fun open(mark: PassageMark) {
-        activeMark = mark.takeIf { it.revision > 0 }
-        snapshot = mark.snapshot
+        passage = if (mark.revision > 0) mark else PassageMark(mark.id, 0, 0, mark.snapshot, "")
         note = mark.note
         conflict = null
-        markId = mark.id
     }
 
     suspend fun selectSource(next: SessionTarget) {
@@ -98,8 +101,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         pages = emptyList()
         files = emptyList()
         readingRange = TextRange.Zero
-        snapshot = null
-        activeMark = null
+        continueReading()
         readPage(PageSource.Terminal)
     }
 
@@ -155,8 +157,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         if (newReading) readingRange = TextRange.Zero
         if (selected is PageSource.Diff && cursor == null) files = emptyList()
         pageSource = selected
-        snapshot = null
-        activeMark = null
+        continueReading()
         view = ReviewView.Reading
         return page
     }
@@ -206,11 +207,8 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         if (parts.isEmpty()) throw ReviewCallFailure(null, "select words on the frozen page")
         val kept = api.read<ReviewSnapshot>(owner.machineHandle, "POST", listOf("review-pages", parts.first().pageId, "excerpt"),
             buildJsonObject { put("parts", productJson.encodeToJsonElement(parts)) })
-        snapshot = kept
-        activeMark = null
+        startPassage(kept)
         conflict = null
-        markId = reviewId()
-        note = ""
         when (action) {
             PassageAction.Quote -> {
                 val mark = keep()
@@ -258,30 +256,26 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val part = ReviewReading(listOf(page)).ranges(span.start, span.end).single()
         if (part.endByte - part.startByte > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "select up to 32 kib of the answer")
         val window = answer.encodeToByteArray().decodeToString(part.startByte, part.endByte, true)
-        snapshot = ReviewSnapshot(session, tabLabel = page.tabLabel, parts = listOf(KeptPart(page.id, aside.action, part.startByte,
-            part.endByte, page.blocks.single().source, part.startByte, window, part.startByte > 0, span.max < answer.length)))
-        activeMark = null
-        markId = reviewId()
-        note = ""
+        startPassage(ReviewSnapshot(session, tabLabel = page.tabLabel, parts = listOf(KeptPart(page.id, aside.action, part.startByte,
+            part.endByte, page.blocks.single().source, part.startByte, window, part.startByte > 0, span.max < answer.length))))
         val mark = keep()
         save(book.copy(draft = book.draft.insert(listOf(mark))))
         view = ReviewView.Draft
     }
 
     suspend fun keep(): PassageMark {
-        val old = activeMark
-        val selected = snapshot ?: throw ReviewCallFailure(null, "select a passage")
-        if (old != null && old.note == note) return old
-        val path = base + listOf("marks", markId)
+        val selected = passage ?: throw ReviewCallFailure(null, "select a passage")
+        if (selected.revision > 0 && selected.note == note) return selected
+        val path = base + listOf("marks", selected.id)
         val submittedNote = note
         fun edit(snap: ReviewSnapshot) = buildJsonObject {
-            put("session", productJson.encodeToJsonElement(home)); put("expectedRevision", old?.revision ?: 0)
-            if (old == null) put("snapshot", productJson.encodeToJsonElement(snap))
+            put("session", productJson.encodeToJsonElement(home)); put("expectedRevision", selected.revision)
+            if (selected.revision == 0) put("snapshot", productJson.encodeToJsonElement(snap))
             put("note", submittedNote)
         }
-        val full = edit(selected)
-        val request = if (old == null && full.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES)
-            edit(selected.selectionOnly()) else full
+        val full = edit(selected.snapshot)
+        val request = if (selected.revision == 0 && full.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES)
+            edit(selected.snapshot.selectionOnly()) else full
         val saved = try {
             api.read<PassageMark>(home.machine, "PUT", path, request)
         } catch (error: ReviewCallFailure) {
