@@ -607,6 +607,9 @@ has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profi
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
+inventory only displays objectives that meet the creation rules below. reading an
+invalid objective leaves its original tmux option intact.
+
 inventory rows, creation receipts and remote terminal contexts take an observed
 agent’s profile key and label from the same settings snapshot. a later observation
 can show a renamed profile or omit a profile that no longer matches the process.
@@ -623,8 +626,8 @@ profile/model/effort;
    home, else absolute, cleaned, at most 4,096 bytes, no C0/C1, U+2028/2029 or
    bidi controls, an existing searchable directory), a profile of this host's
    current settings, a name matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` and unused,
-   an objective of 1–240 NFC scalars without C0/C1, U+2028/2029 or bidi controls
-   ([NFC defect](issues/xtext-nfc-validation.md)), and a canonical group label. A present but empty name, objective or group is
+   an objective of 1–240 unicode scalar values in NFC, excluding C0/C1 controls,
+   U+2028, U+2029 and bidi controls, and a canonical group label. A present but empty name, objective or group is
    invalid; null is absent. Optional model (1–255 UTF-8 bytes) and effort (1–64)
    reject controls and edge whitespace. With either option, the session manager
    requires a codex/claude profile and one plain executable command that forwards
