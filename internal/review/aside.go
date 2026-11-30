@@ -148,13 +148,24 @@ func (s *Store) removeAsideResults(handle string) error {
 	return os.RemoveAll(filepath.Join(filepath.Dir(s.path), "review-results", handle))
 }
 
+func (t *asideTurn) result() *api.ReviewAsideResult {
+	if t.Sealed {
+		return t.Transfer
+	}
+	return nil
+}
+
+func (t *asideTurn) progress(revision uint64) api.ReviewAsideProgress {
+	return api.ReviewAsideProgress{Revision: revision, NextOffset: t.NextOffset, Result: t.result(), Acknowledged: t.Acknowledged}
+}
+
 func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsideTurn {
 	payloadDigest := sha256.Sum256([]byte(t.Payload))
 	out := api.ReviewAsideTurn{
 		AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark,
 		SourceSnapshot: a.SourceSnapshot, Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
 		Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt,
-		NextOffset: t.NextOffset, Acknowledged: t.Acknowledged, PayloadDigest: hex.EncodeToString(payloadDigest[:]),
+		NextOffset: t.NextOffset, Result: t.result(), Acknowledged: t.Acknowledged, PayloadDigest: hex.EncodeToString(payloadDigest[:]),
 	}
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child
@@ -165,9 +176,6 @@ func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsi
 		input := t.input(*a.Target)
 		out.Input = &input
 		out.InputDigest = digest(input)
-	}
-	if t.Sealed {
-		out.Result = t.Transfer
 	}
 	return out
 }
@@ -568,14 +576,14 @@ func pageData(p api.ReviewAsidePage) ([]byte, error) {
 
 // PutAsidePage makes each contiguous prefix durable. Only a reopened, exact
 // length and digest publish an answer and authorize acknowledging the remote file.
-func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (out api.ReviewAsideTurn, err error) {
+func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (out api.ReviewAsideProgress, err error) {
 	data, err := pageData(p)
 	if err != nil {
 		return out, err
 	}
 	badHash := false
 	err = s.update(func(d *document) error {
-		c, a, t, err := d.aside(handle, id, action)
+		c, _, t, err := d.aside(handle, id, action)
 		if err != nil {
 			return err
 		}
@@ -597,7 +605,7 @@ func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (
 			if !bytes.Equal(data, prior) {
 				return ErrStale
 			}
-			out = a.view(id, t, c.Revision)
+			out = t.progress(c.Revision)
 			return nil
 		}
 		if p.Offset == 0 {
@@ -635,7 +643,7 @@ func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (
 			}
 		}
 		d.changed(c)
-		out = a.view(id, t, c.Revision)
+		out = t.progress(c.Revision)
 		return nil
 	})
 	if err == nil && badHash {
