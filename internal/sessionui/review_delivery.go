@@ -121,7 +121,7 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 		m.focus = draftPanel.body()
 		return m.inspect()
 	case "ask":
-		return m.openQuestion(mark)
+		return m.openQuestion(mark, m.questionFor(markRef(mark)))
 	case "direct", "queue", "insert":
 		return m.startSend(action, "note", []api.ReviewMark{mark})
 	default:
@@ -129,16 +129,6 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 		m.notice = fmt.Sprintf("kept passage %d", mark.Number)
 	}
 	return nil
-}
-func (m *reader) pendingMarks(yield func(api.ReviewMark) bool) {
-	for _, mark := range m.marks {
-		if state := m.states[markRef(mark)]; state != "" && state != "pending" {
-			continue
-		}
-		if !yield(mark) {
-			return
-		}
-	}
 }
 
 // The button and the wire request address the same displayed offer.

@@ -171,8 +171,8 @@ type reader struct {
 	book                    reading
 	readingID               uint64
 	returns                 []reading
-	marks                   []api.ReviewMark
-	markOrder               string
+	marks, pendingMarks     []api.ReviewMark
+	markOrder, pendingOrder string
 	states                  map[api.ReviewMarkRef]string
 	deliveries              []api.ReviewDeliverySummary
 	receiptRevision         uint64
@@ -403,8 +403,8 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 					}
 				}
 			}
-			m.setMarks(marks)
-			m.states, m.deliveries, m.turns = states, deliveries, turns
+			m.setMarks(marks, states)
+			m.deliveries, m.turns = deliveries, turns
 			if m.focus.panel == choosePanel && m.chooser != nil && m.chooser.deliveryMenu {
 				m.deliveryChoices(false)
 			}
@@ -629,13 +629,26 @@ func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 
 // Mark ids and revisions identify immutable captures. Keep their exact order
 // once per publication so a painted control need not retain old capture bodies.
-func (m *reader) setMarks(marks []api.ReviewMark) {
+func orderedMarkIDs(marks []api.ReviewMark) string {
 	var order []byte
 	for _, mark := range marks {
 		order = strconv.AppendQuote(order, mark.ID)
 		order = strconv.AppendInt(order, int64(mark.Revision), 10)
 	}
-	m.marks, m.markOrder = marks, string(order)
+	return string(order)
+}
+
+func (m *reader) setMarks(marks []api.ReviewMark, states map[api.ReviewMarkRef]string) {
+	m.marks, m.states, m.markOrder = marks, states, orderedMarkIDs(marks)
+	m.pendingMarks, m.pendingOrder = marks, m.markOrder
+	settled := func(mark api.ReviewMark) bool {
+		state := states[markRef(mark)]
+		return state != "" && state != "pending"
+	}
+	if slices.ContainsFunc(marks, settled) {
+		m.pendingMarks = slices.DeleteFunc(slices.Clone(marks), settled)
+		m.pendingOrder = orderedMarkIDs(m.pendingMarks)
+	}
 }
 
 func (m *reader) remember(mark api.ReviewMark) {
@@ -646,7 +659,7 @@ func (m *reader) remember(mark api.ReviewMark) {
 	} else {
 		marks[i] = mark
 	}
-	m.setMarks(marks)
+	m.setMarks(marks, m.states)
 	m.mark = &mark
 }
 
