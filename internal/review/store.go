@@ -40,6 +40,8 @@ type Store struct {
 	// A claim without a live dispatcher is reconciled only by observation.
 	dispatching map[string]bool
 	launching   map[string]bool
+	// Held result reads reuse the retirement index decoded during input admission.
+	resultRetirements map[string]string
 }
 
 func New(dir, machine string) *Store {

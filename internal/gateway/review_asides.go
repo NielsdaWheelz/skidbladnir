@@ -411,51 +411,20 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	ack, err := g.reviews.AsideAcknowledged(id)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
 	if r.Method == http.MethodDelete {
 		m, ok := decodeJSON[api.ReviewAsideResult](w, r)
 		if !ok {
 			return
 		}
-		if ack == "" {
-			p, err := g.jobs.ReviewResult(receipt, 0)
-			if err != nil {
-				// Concurrent acknowledgements may have already removed the file.
-				if !errors.Is(err, jobs.ErrPending) {
-					writeJobError(w, err)
-					return
-				}
-				ack, err = g.reviews.AsideAcknowledged(id)
-				if err != nil {
-					reviewError(w, err)
-					return
-				}
-				if ack == "" {
-					writeJobError(w, jobs.ErrPending)
-					return
-				}
-			} else if m.ActualRoot != receipt.ActualRoot || m.State != p.State || m.Reason != p.Reason || m.SHA256 != p.SHA256 || m.Length != p.Length {
-				reviewError(w, review.ErrStale)
-				return
+		if err := g.reviews.AckAsideResult(receipt, m); err != nil {
+			if errors.Is(err, jobs.ErrPending) {
+				writeJobError(w, err)
+			} else {
+				reviewError(w, err)
 			}
-		}
-		if err := g.reviews.AckAsideResult(id, m); err != nil {
-			reviewError(w, err)
-			return
-		}
-		if err := g.jobs.RemoveReviewResult(id); err != nil {
-			reviewError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if ack != "" {
-		writeJobError(w, jobs.ErrAcknowledged)
 		return
 	}
 	ctx, done, ok := g.asideWait(w, r)
@@ -468,7 +437,7 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 	ticks := time.NewTicker(350 * time.Millisecond)
 	defer ticks.Stop()
 	for {
-		p, err := g.jobs.ReviewResult(receipt, int(offset))
+		p, err := g.reviews.InputResult(receipt, int(offset))
 		if err == nil {
 			v := api.ReviewAsidePage{
 				JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason,
