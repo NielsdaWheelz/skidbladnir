@@ -15,7 +15,7 @@ import kotlinx.serialization.json.*
 
 @Composable internal fun AsidePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>,
     controller: SkidbladnirController, act: ReviewAction) {
-    val mark = w.activeMark ?: return
+    val mark = w.keptPassage ?: return
     val a = w.book.aside?.takeIf { it.mark.id == mark.id && it.mark.revision == mark.revision }
     val turn = w.asideResponse?.takeIf { it.word("actionId") == a?.action }
     val childRef = turn?.objectAt("child")

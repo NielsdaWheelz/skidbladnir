@@ -60,7 +60,9 @@ internal sealed class PageSource(val kind: String) {
     val text get() = parts.joinToString("\n") { it.selected }
 }
 @Serializable internal data class PassageMark(val id: String, val number: Int, val revision: Int,
-    val snapshot: ReviewSnapshot, val note: String)
+    val snapshot: ReviewSnapshot, val note: String) {
+    val version get() = MarkVersion(id, revision)
+}
 @Serializable internal data class MarkVersion(val id: String, val revision: Int)
 internal data class MarkEntry(val mark: PassageMark, val state: String)
 @Serializable internal data class CollectionMark(val mark: PassageMark? = null,

@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.*
 
 internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, direct: (() -> Unit)?, queue: (() -> Unit)?): Modifier =
@@ -50,27 +51,33 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 }
 
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
-    var field by remember(w.snapshot, w.activeMark?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
+    val panel = rememberCoroutineScope()
+    var field by remember(w.passage?.version) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
     val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
+        val changed = value.text != field.text
         field = value
-        w.note = value.text
-        w.editLocal { w.save(w.book.copy(editingMark = w.editingPassage(), editingNote = value.text)) }
+        if (!changed) return
+        w.editedNote = value.text
+        w.editLocal { w.save(w.book.copy(editingMark = requireNotNull(w.passage), editingNote = value.text)) }
     }
     Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(12.dp)) {
         OutlinedTextField(field, ::update, label = { Text("Note") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
             { send("direct") }.takeIf { "direct" in modes }, { send("queue") }.takeIf { "queue" in modes && w.controls?.currentRoot != null }))
         ReviewBar {
-            TextButton(onClick = { act { w.keep(); w.view = ReviewView.Reading } }) { Text("Keep note") }
+            TextButton(onClick = { act {
+                val saved = w.keep()
+                if (panel.isActive && w.view == ReviewView.Note && w.passage?.version == saved.version) w.view = ReviewView.Reading
+            } }) { Text("Keep note") }
             TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         }
         w.conflict?.let { latest ->
             Text("revision ${latest.revision} · ${latest.note}", color = Gold)
             TextButton(onClick = {
                 val mine = field.text
-                w.open(latest); w.note = mine
+                w.open(latest, mine)
                 w.editLocal { w.save(w.book.copy(editingMark = latest, editingNote = mine)) }
             }) { Text("Edit from revision ${latest.revision}") }
         }

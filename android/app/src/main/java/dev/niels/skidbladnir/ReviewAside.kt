@@ -47,7 +47,7 @@ internal suspend fun PassageReview.ask(mark: PassageMark, execution: MachineHand
         put("question", question); put("mode", mode)
         root?.let { put("observedRoot", it) }
         if (follow == null) {
-            put("mark", productJson.encodeToJsonElement(MarkVersion(mark.id, mark.revision)))
+            put("mark", productJson.encodeToJsonElement(mark.version))
             put("setup", buildJsonObject {
                 put("machine", execution.encoded); put("scope", scope); put("profile", profile); put("cwd", cwd)
                 put("supervisor", productJson.encodeToJsonElement(supervisor))
