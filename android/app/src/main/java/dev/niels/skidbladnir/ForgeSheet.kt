@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -270,7 +271,7 @@ private fun ForgeFormContent(
                 keyboard?.hide()
             }
             item { SuggestionTextChoice("top-level") { choose(null) } }
-            itemsIndexed(choices.filter { it.label.contains(query, ignoreCase = true) }) { _, parent ->
+            items(choices.filter { it.label.contains(query, ignoreCase = true) }, key = { dashboardCardKey(it.lifetime).encoded }) { parent ->
                 SuggestionTextChoice(parent.label) { choose(parent) }
             }
         }

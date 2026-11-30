@@ -260,11 +260,11 @@ internal data class VisibleSession(
     val context: ExecutionContext,
     val status: SessionStatusContent,
 ) {
-    val cardKey: DashboardCardKey = dashboardCardKey(target)
+    val cardKey: DashboardCardKey = dashboardCardKey(target.lifetime)
 }
 
-internal fun dashboardCardKey(target: SessionTarget) = DashboardCardKey(
-    dashboardFingerprint("skidbladnir.dashboard-card.v1", target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken),
+internal fun dashboardCardKey(lifetime: SessionLifetime) = DashboardCardKey(
+    dashboardFingerprint("skidbladnir.dashboard-card.v1", lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken),
 )
 
 internal enum class ApiErrorCode {
