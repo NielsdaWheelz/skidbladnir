@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
-	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -15,14 +13,10 @@ var (
 	ErrTerminalConfigurationUnsupported = tmuxclient.ErrAttachmentConfigurationUnsupported
 )
 
-type TerminalAttachment struct {
-	runtime *tmuxclient.Attachment
-}
-
 // OpenTerminal attaches to the token's lifetime; the attachment's own tmux queue
 // enforces it, and one read classifies a refusal or failure whose session is
 // gone.
-func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, input OpenTerminalInput) (*TerminalAttachment, error) {
+func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, input OpenTerminalInput) (*tmuxclient.Attachment, error) {
 	server, err := parseLifetime(input.TmuxID, input.IdentityToken)
 	if err != nil {
 		return nil, err
@@ -56,57 +50,5 @@ func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, in
 		}
 		return nil, classified
 	}
-	return &TerminalAttachment{runtime: runtime}, nil
-}
-
-type TerminalGreeting struct {
-	AttachedClients int
-	PaneID          string
-	Foreground      *agentruntime.Agent // never profile-attributed
-}
-
-// Greeting samples the owned client's final pane without inventory or account
-// environment reads. Optional kernel uncertainty never refuses entry.
-func (attachment *TerminalAttachment) Greeting(ctx context.Context) (TerminalGreeting, error) {
-	before, err := attachment.runtime.ObserveClient(ctx)
-	if err != nil {
-		return TerminalGreeting{}, err
-	}
-	a, aErr := paneForeground(processinfo.PID(before.PanePID))
-	after, err := attachment.runtime.ObserveClient(ctx)
-	if err != nil {
-		return TerminalGreeting{}, err
-	}
-	b, bErr := paneForeground(processinfo.PID(after.PanePID))
-	greeting := TerminalGreeting{AttachedClients: after.AttachedClients, PaneID: after.PaneID}
-	if before.PaneID == after.PaneID && before.PanePID == after.PanePID && aErr == nil && bErr == nil && a != nil && b != nil && *a == *b {
-		if foreground, found := agentruntime.Classify(*b); found {
-			greeting.Foreground = &foreground
-		}
-	}
-	return greeting, nil
-}
-
-func (attachment *TerminalAttachment) Read(contents []byte) (int, error) {
-	return attachment.runtime.Read(contents)
-}
-
-func (attachment *TerminalAttachment) Write(contents []byte) (int, error) {
-	return attachment.runtime.Write(contents)
-}
-
-func (attachment *TerminalAttachment) Resize(columns, rows int) error {
-	return attachment.runtime.Resize(columns, rows)
-}
-
-func (attachment *TerminalAttachment) AttachedClients(ctx context.Context) (int, error) {
-	return attachment.runtime.AttachedClients(ctx)
-}
-
-func (attachment *TerminalAttachment) ClosePTY() error {
-	return attachment.runtime.ClosePTY()
-}
-
-func (attachment *TerminalAttachment) CloseClient() error {
-	return attachment.runtime.CloseClient()
+	return runtime, nil
 }

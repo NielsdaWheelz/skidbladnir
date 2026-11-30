@@ -107,55 +107,45 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 	return pty.Setsize(attachment.pty, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
 }
 
-type AttachmentClient struct {
-	AttachedClients int
-	PaneID          string
-	PanePID         int
+// AttachedClients samples the same client and session lifetime that startup admitted.
+func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
+	count, tty, err := attachment.observeClient(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if tty != attachment.clientTTY {
+		return 0, ErrAttachmentIdentityMismatch
+	}
+	return count, nil
 }
 
-func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
-	row, err := attachment.ObserveClient(ctx)
-	return row.AttachedClients, err
-}
-func (attachment *Attachment) ObserveClient(ctx context.Context) (AttachmentClient, error) {
-	row, tty, found, err := attachment.observeClient(ctx)
-	if err != nil {
-		return AttachmentClient{}, err
-	}
-	if !found || tty != attachment.clientTTY {
-		return AttachmentClient{}, ErrAttachmentIdentityMismatch
-	}
-	return row, nil
-}
-func (attachment *Attachment) observeClient(ctx context.Context) (AttachmentClient, string, bool, error) {
+// observeClient returns an empty tty while the owned client is absent.
+func (attachment *Attachment) observeClient(ctx context.Context) (count int, tty string, err error) {
 	output, err := attachment.client.Output(ctx, "read-terminal-client", "list-clients", "-F",
-		"#{client_pid}|#{client_tty}|#{"+ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}|#{session_attached}|#{pane_id}|#{pane_pid}")
+		"#{client_pid}|#{client_tty}|#{"+ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}|#{session_attached}")
 	if err != nil {
-		return AttachmentClient{}, "", false, err
+		return 0, "", err
 	}
-	return parseAttachmentClient(output, attachment.command.Process.Pid, attachment.spec)
-}
-func parseAttachmentClient(output string, pid int, spec AttachmentSpec) (AttachmentClient, string, bool, error) {
+	pid := strconv.Itoa(attachment.command.Process.Pid)
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Split(line, "|")
-		if fields[0] != strconv.Itoa(pid) {
+		if fields[0] != pid {
 			continue
 		}
-		if len(fields) != 9 || fields[1] == "" {
-			return AttachmentClient{}, "", false, errors.New("tmux terminal client observation is invalid")
+		if len(fields) != 7 || fields[1] == "" {
+			return 0, "", errors.New("tmux terminal client observation is invalid")
 		}
 		server := ServerIdentity{Epoch: fields[2], PID: fields[3], StartTime: fields[4]}
-		if server != spec.Server || fields[5] != spec.SourceID {
-			return AttachmentClient{}, "", false, ErrAttachmentIdentityMismatch
+		if server != attachment.spec.Server || fields[5] != attachment.spec.SourceID {
+			return 0, "", ErrAttachmentIdentityMismatch
 		}
 		count, err := strconv.Atoi(fields[6])
-		panePID, pidErr := strconv.Atoi(fields[8])
-		if err != nil || count < 1 || !ValidID(fields[7], '%') || pidErr != nil || panePID < 0 {
-			return AttachmentClient{}, "", false, errors.New("tmux terminal client anchor is invalid")
+		if err != nil || count < 1 {
+			return 0, "", errors.New("tmux attached client count is invalid")
 		}
-		return AttachmentClient{AttachedClients: count, PaneID: fields[7], PanePID: panePID}, fields[1], true, nil
+		return count, fields[1], nil
 	}
-	return AttachmentClient{}, "", false, nil
+	return 0, "", nil
 }
 
 func (attachment *Attachment) awaitAttached(parent context.Context) error {
@@ -171,7 +161,7 @@ func (attachment *Attachment) awaitAttached(parent context.Context) error {
 			return attachment.exitBeforeReadyError()
 		default:
 		}
-		_, tty, found, err := attachment.observeClient(ctx)
+		_, tty, err := attachment.observeClient(ctx)
 		if err != nil {
 			select {
 			case <-attachment.processDone:
@@ -180,7 +170,7 @@ func (attachment *Attachment) awaitAttached(parent context.Context) error {
 				return err
 			}
 		}
-		if found {
+		if tty != "" {
 			attachment.clientTTY = tty
 			return nil
 		}

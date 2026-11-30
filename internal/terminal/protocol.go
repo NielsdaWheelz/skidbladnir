@@ -45,17 +45,7 @@ type ServerFrame interface {
 	isServerFrame()
 }
 
-type HelloFrame struct {
-	AttachedClients int
-	PaneID          string
-	Foreground      *Foreground
-}
-
-type Foreground struct {
-	Provider      string `json:"provider"`
-	PID           int64  `json:"pid"`
-	StartIdentity string `json:"startIdentity"`
-}
+type HelloFrame struct{ AttachedClients int }
 type PresenceFrame struct{ AttachedClients int }
 type ErrorFrame struct {
 	Code    ErrorCode `json:"code"`
@@ -70,21 +60,14 @@ func ValidSize(columns, rows int) bool {
 	return columns >= MinimumColumns && columns <= MaximumColumns && rows >= MinimumRows && rows <= MaximumRows
 }
 
-func EncodeHello(frame HelloFrame) []byte {
-	payload, _ := json.Marshal(struct {
-		Kind            string      `json:"kind"`
-		AttachedClients int         `json:"attachedClients"`
-		PaneID          string      `json:"paneId"`
-		Foreground      *Foreground `json:"foreground,omitempty"`
-	}{"Hello", frame.AttachedClients, frame.PaneID, frame.Foreground})
-	return payload
-}
+func EncodeHello(attachedClients int) []byte    { return encodeCount("Hello", attachedClients) }
+func EncodePresence(attachedClients int) []byte { return encodeCount("Presence", attachedClients) }
 
-func EncodePresence(attachedClients int) []byte {
+func encodeCount(kind string, attachedClients int) []byte {
 	payload, _ := json.Marshal(struct {
 		Kind            string `json:"kind"`
 		AttachedClients int    `json:"attachedClients"`
-	}{"Presence", attachedClients})
+	}{kind, attachedClients})
 	return payload
 }
 
@@ -132,18 +115,16 @@ func ParseClientText(encoded []byte) (ClientFrame, error) {
 // is the gateway's copy and is shown as sent.
 func ParseServerText(encoded []byte) (ServerFrame, error) {
 	var frame struct {
-		Kind            string      `json:"kind"`
-		AttachedClients int         `json:"attachedClients"`
-		PaneID          string      `json:"paneId"`
-		Foreground      *Foreground `json:"foreground"`
-		Error           ErrorFrame  `json:"error"`
+		Kind            string     `json:"kind"`
+		AttachedClients int        `json:"attachedClients"`
+		Error           ErrorFrame `json:"error"`
 	}
 	if json.Unmarshal(encoded, &frame) != nil {
 		return nil, ErrInvalidFrame
 	}
 	switch frame.Kind {
 	case "Hello":
-		return HelloFrame{AttachedClients: frame.AttachedClients, PaneID: frame.PaneID, Foreground: frame.Foreground}, nil
+		return HelloFrame{AttachedClients: frame.AttachedClients}, nil
 	case "Presence":
 		return PresenceFrame{AttachedClients: frame.AttachedClients}, nil
 	case "Error":

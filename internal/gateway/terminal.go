@@ -10,6 +10,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"github.com/coder/websocket"
 )
 
@@ -97,18 +98,12 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 		workers.Wait()
 	}()
 
-	greeting, err := attachment.Greeting(startup)
+	attachedClients, err := attachment.AttachedClients(startup)
 	if err != nil {
 		writeTerminalErrorAndClose(runtime, connection, terminal.ErrorReconnectRequired)
 		return nil
 	}
-	hello := terminal.HelloFrame{AttachedClients: greeting.AttachedClients, PaneID: greeting.PaneID}
-	if foreground := greeting.Foreground; foreground != nil {
-		hello.Foreground = &terminal.Foreground{
-			Provider: foreground.Provider.String(), PID: int64(foreground.PID), StartIdentity: string(foreground.StartIdentity),
-		}
-	}
-	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(hello)) != nil {
+	if connection.Write(startup, websocket.MessageText, terminal.EncodeHello(attachedClients)) != nil {
 		return nil
 	}
 	cancelStartup()
@@ -132,7 +127,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 	go func() { defer workers.Done(); endings <- pumpInput(runtime, connection, attachment) }()
 	go func() {
 		defer workers.Done()
-		endings <- watchPresence(runtime, attachment, greeting.AttachedClients, send)
+		endings <- watchPresence(runtime, attachment, attachedClients, send)
 	}()
 	go func() { defer workers.Done(); endings <- pingPeer(runtime, connection) }()
 	var code terminal.ErrorCode
@@ -156,7 +151,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 	return nil
 }
 
-func pumpPTY(attachment *sessions.TerminalAttachment, send func(websocket.MessageType, []byte) bool) terminal.ErrorCode {
+func pumpPTY(attachment *tmux.Attachment, send func(websocket.MessageType, []byte) bool) terminal.ErrorCode {
 	buffer := make([]byte, terminalPTYReadBufferBytes)
 	for {
 		count, err := attachment.Read(buffer)
@@ -172,7 +167,7 @@ func pumpPTY(attachment *sessions.TerminalAttachment, send func(websocket.Messag
 	}
 }
 
-func pumpInput(ctx context.Context, connection *websocket.Conn, attachment *sessions.TerminalAttachment) terminal.ErrorCode {
+func pumpInput(ctx context.Context, connection *websocket.Conn, attachment *tmux.Attachment) terminal.ErrorCode {
 	for {
 		kind, payload, oversized, err := readMessage(ctx, connection)
 		if err != nil {
@@ -205,7 +200,7 @@ func pumpInput(ctx context.Context, connection *websocket.Conn, attachment *sess
 // watchPresence polls tmux for attached clients, which it does not stream, and sends each change.
 func watchPresence(
 	ctx context.Context,
-	attachment *sessions.TerminalAttachment,
+	attachment *tmux.Attachment,
 	previous int,
 	send func(websocket.MessageType, []byte) bool,
 ) terminal.ErrorCode {

@@ -167,7 +167,8 @@ owner-approved.
 
 - Presence: one `list-clients` every 2 s per attached web terminal (0.5 execs/s); it
   bounds handoff and revocation lag.
-- Attach readiness: every 25 ms for at most 5 s, once per attach.
+- Attach readiness polls every 25 ms for at most 5 s. One further `list-clients`
+  samples the confirmed client for its greeting.
 - recovery checkpoint: every 30 s, five steady execs: two server inspections,
   inventory and two workspace captures. the final capture fences graph/process/
   settings changes during provider discovery outside the gate; retain it.

@@ -683,11 +683,10 @@ header names.
 3. Startup and lifetime contexts are distinct: admission and readiness (25 ms
    polls, at most 5 s) use startup; cancelling a finished startup never kills the
    owned client.
-4. `Hello {attachedClients, paneId, foreground?}` precedes terminal bytes: the owned
-   client's pane is read twice with a foreground sample after each, and
-   `foreground` appears only when pane and pane PID held and the samples are equal
-   and recognized. Its uncertainty never refuses a valid terminal
-   ([unused identity](issues/terminal-hello-identity.md)).
+4. Before sending terminal bytes, the gateway reads the owned tmux client's
+   attached count. The client must still have its pinned tty, server lifetime
+   and session. A failed read sends `ReconnectRequired`. A successful read sends
+   `Hello {attachedClients}` and supplies the initial count for presence.
 5. Presence reads the owned client every 2 s and sends `Presence` on change; a
    session switch closes the connection on detection, not atomically. Detach, loss
    or shutdown closes only the owned PTY and client; the session and its processes
@@ -3054,7 +3053,7 @@ and `Skidbladnir-Session-Identity: <identityToken>`.
   20..1024 × 5..512, first and within 5 s; binary input in frames of at most
   64 KiB; `{"kind":"Detach"}` then close 1000 on leave. More than 1 MiB of
   queued input fails the connection.
-- Gateway → phone: `Hello{attachedClients,paneId,foreground?}` once and first,
+- Gateway → phone: `Hello{attachedClients}` once and first,
   then `Presence{attachedClients}` and binary output of at most 64 KiB, and at
   most one final `Error{error{code,message}}`.
 - The phone decodes each text frame once, tolerantly
@@ -3315,7 +3314,6 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
   [resize churn](issues/terminal-resize-churn.md),
   [landscape keyboard](issues/terminal-landscape-keyboard.md),
   [IME reshow](issues/terminal-ime-reshow-selection.md),
-  [hello identity](issues/terminal-hello-identity.md),
   [error copy](issues/terminal-error-copy.md).
 
 ## 15. Operations
