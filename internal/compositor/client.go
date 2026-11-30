@@ -50,49 +50,25 @@ type Client struct {
 	tmux      string
 	command   string
 	config    string
-	woken     <-chan struct{}
-	closeWake func()
+	woken     chan os.Signal
 	nextVisit int
 }
 
 func Open(directory, tmux, command, config string) (*Client, error) {
 	client := &Client{directory: directory, tmux: tmux, command: command, config: config}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGUSR1)
+	// The rail rereads tmux state. One pending signal covers every change before that read.
+	client.woken = make(chan os.Signal, 1)
+	signal.Notify(client.woken, syscall.SIGUSR1)
 	if _, err := client.run("set-option", "-s", "@skid_ready", "1"); err != nil {
-		signal.Stop(signals)
+		client.Close()
 		return nil, err
-	}
-
-	woken := make(chan struct{}, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-signals:
-				select {
-				case woken <- struct{}{}:
-				default:
-				}
-			}
-		}
-	}()
-	client.woken = woken
-	client.closeWake = func() {
-		signal.Stop(signals)
-		cancel()
-		<-done
 	}
 	return client, nil
 }
 
-func (client *Client) Close() { client.closeWake() }
+func (client *Client) Close() { signal.Stop(client.woken) }
 
-func (client *Client) Woken() <-chan struct{} { return client.woken }
+func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
