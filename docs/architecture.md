@@ -1168,7 +1168,10 @@ the restore algorithm and the failure vocabulary. The contract:
    checkpoint captures then read without mutations and preserve actual tmux names.
    Automatic naming belongs to inventory. Provider reads run outside the manager
    gate within a 2 s sub-budget of the existing checkpoint deadline. Final source/graph/process/settings
-   validation and durable publication run under it. A checkpoint failure never
+   validation and durable publication run under it. capture compares sessions and
+   windows by native id, links by slot and target, and panes by native index.
+   renaming a session can reorder tmux’s listing without changing that graph.
+   A checkpoint failure never
    changes a confirmed mutation's outcome.
 5. Every inventory carries `recovery {state:"tracking"|"recovered"|"delayed"|"broken",
    savedAt?, failure?{at,phase,cause}, resume?{requestedPanes,inferredPanes,

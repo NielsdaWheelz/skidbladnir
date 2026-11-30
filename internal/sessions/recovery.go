@@ -331,7 +331,7 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 		manager.failRecovery(failure, api.RecoveryDelayed)
 		return
 	}
-	if fresh.Source != saved.Source || !sameRecoveryGraph(saved.workspace(), fresh.workspace()) {
+	if fresh.Source != saved.Source || !saved.workspace().SameTopology(fresh.workspace()) {
 		manager.failRecovery(&recoveryFailure{phase: api.RecoveryPhaseCapture, cause: api.RecoveryCauseChanged, operation: "capture"}, api.RecoveryDelayed)
 		return
 	}
@@ -711,32 +711,6 @@ func observeRecoveryAgents(ctx context.Context, workspace tmuxclient.Workspace, 
 		}
 	}
 	return observations
-}
-
-// Captured names, labels, cwd and raw process/title facts may advance during
-// discovery. Membership, links, layout and selection must remain unchanged.
-func sameRecoveryGraph(before, after tmuxclient.Workspace) bool {
-	if len(before.Sessions) != len(after.Sessions) || len(before.Windows) != len(after.Windows) {
-		return false
-	}
-	for i, left := range before.Sessions {
-		right := after.Sessions[i]
-		if left.Key != right.Key || left.Character != right.Character || left.Family != right.Family || left.NativeGroup != right.NativeGroup || left.ActiveWindowIndex != right.ActiveWindowIndex || !slices.Equal(left.Links, right.Links) {
-			return false
-		}
-	}
-	for i, left := range before.Windows {
-		right := after.Windows[i]
-		if left.Key != right.Key || left.Width != right.Width || left.Height != right.Height || left.Layout != right.Layout || left.ActivePaneKey != right.ActivePaneKey || left.Zoomed != right.Zoomed || len(left.Panes) != len(right.Panes) {
-			return false
-		}
-		for j, pane := range left.Panes {
-			if pane.Key != right.Panes[j].Key {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[string]tmuxclient.WorkspaceStartup, map[string]checkpointAgent, api.RecoveryResume) {

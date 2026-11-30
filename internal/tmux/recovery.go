@@ -86,6 +86,42 @@ type WorkspacePane struct {
 	Title string `json:"-"`
 }
 
+func (s WorkspaceSession) nativeKey() string { return s.Key }
+func (w WorkspaceWindow) nativeKey() string  { return w.Key }
+
+// A native key belongs to one workspace. Enumeration order can change on rename.
+func byNativeKey[T interface{ nativeKey() string }](rows []T) map[string]*T {
+	indexed := make(map[string]*T, len(rows))
+	for i := range rows {
+		indexed[rows[i].nativeKey()] = &rows[i]
+	}
+	return indexed
+}
+
+// SameTopology compares two captures of one lifetime. Names, group labels,
+// pane cwds and process facts may advance during provider discovery.
+func (w Workspace) SameTopology(other Workspace) bool {
+	if len(w.Sessions) != len(other.Sessions) || len(w.Windows) != len(other.Windows) {
+		return false
+	}
+	sessions, windows := byNativeKey(other.Sessions), byNativeKey(other.Windows)
+	for _, a := range w.Sessions {
+		b := sessions[a.Key]
+		if b == nil || a.Character != b.Character || a.NativeGroup != b.NativeGroup || a.Family != b.Family ||
+			a.ActiveWindowIndex != b.ActiveWindowIndex || !slices.Equal(a.Links, b.Links) {
+			return false
+		}
+	}
+	for _, a := range w.Windows {
+		b := windows[a.Key]
+		if b == nil || a.Width != b.Width || a.Height != b.Height || a.Layout != b.Layout || a.ActivePaneKey != b.ActivePaneKey || a.Zoomed != b.Zoomed ||
+			!slices.EqualFunc(a.Panes, b.Panes, func(a, b WorkspacePane) bool { return a.Key == b.Key }) {
+			return false
+		}
+	}
+	return true
+}
+
 // WorkspaceStartup is opaque encoded shell startup for one saved pane. Only resume
 // requests may change directory before restoration verifies the fresh graph.
 type WorkspaceStartup struct {
@@ -198,6 +234,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	sessionIDs, windowIDs, paneIDs := make(map[string]string), make(map[string]string), make(map[string]string)
 	membersByGroup := make(map[string][]string)
 	placeholders := make(map[string]bool)
+	savedWindows := byNativeKey(recipe.Windows)
 	for index, session := range recipe.Sessions {
 		name := prefix + "-" + strconv.Itoa(index)
 		var branch string
@@ -205,13 +242,7 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 		if len(members) > 0 {
 			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}", "-s", name, "-t", members[0])
 		} else {
-			window := recipe.Windows[0]
-			for _, candidate := range recipe.Windows {
-				if candidate.Key == session.Links[0].WindowKey {
-					window = candidate
-					break
-				}
-			}
+			window := savedWindows[session.Links[0].WindowKey]
 			terminal, err := client.TerminalCommand(window.Panes[0].CWD, "")
 			if err != nil {
 				return nil, err
@@ -423,11 +454,8 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 	if len(expected.Sessions) != len(actual.Sessions) || len(expected.Windows) != len(actual.Windows) {
 		return invalid
 	}
-	sessions := make(map[string]WorkspaceSession)
-	for _, session := range actual.Sessions {
-		sessions[session.Key] = session
-	}
-	groups := make(map[string]string)
+	sessions, windows := byNativeKey(actual.Sessions), byNativeKey(actual.Windows)
+	groups, oldGroups := make(map[string]string), make(map[string]string)
 	for _, session := range expected.Sessions {
 		fresh, exists := sessions[sessionIDs[session.Key]]
 		if !exists || fresh.Name != session.Name || fresh.Character != session.Character || fresh.Group != session.Group || fresh.Family != session.Family || fresh.ActiveWindowIndex != session.ActiveWindowIndex || len(fresh.Links) != len(session.Links) || (session.NativeGroup == "") != (fresh.NativeGroup == "") {
@@ -438,21 +466,12 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 				return invalid
 			}
 		}
-		if session.NativeGroup != "" {
-			if previous, exists := groups[session.NativeGroup]; exists && previous != fresh.NativeGroup {
+		if old, new := session.NativeGroup, fresh.NativeGroup; old != "" {
+			if groups[old] != "" && groups[old] != new || oldGroups[new] != "" && oldGroups[new] != old {
 				return invalid
 			}
-			for old, current := range groups {
-				if old != session.NativeGroup && current == fresh.NativeGroup {
-					return invalid
-				}
-			}
-			groups[session.NativeGroup] = fresh.NativeGroup
+			groups[old], oldGroups[new] = new, old
 		}
-	}
-	windows := make(map[string]WorkspaceWindow)
-	for _, window := range actual.Windows {
-		windows[window.Key] = window
 	}
 	for _, window := range expected.Windows {
 		fresh, exists := windows[windowIDs[window.Key]]
