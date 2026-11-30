@@ -3,11 +3,10 @@ package dev.niels.skidbladnir
 import java.time.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 
 @Serializable internal data class ProfileQuotaSummary(
     val machine: MachineSummary,
@@ -147,13 +146,7 @@ internal data class QuotaConfirmation(
         put("accountScope", accountScope)
         put("seat", seat)
         put("requestId", requestId)
-        putJsonObject("grant") {
-            put("id", grant.id)
-            put("type", grant.type)
-            put("title", grant.title)
-            put("description", grant.description)
-            put("expiresAt", grant.expiresAt?.let { JsonPrimitive(it.toString()) } ?: JsonNull)
-        }
+        put("grant", Json.encodeToJsonElement(grant)) // expiresAt must be present even when null
     }.toString()
 }
 
