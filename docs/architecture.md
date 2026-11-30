@@ -3064,8 +3064,12 @@ and `Skidbladnir-Session-Identity: <identityToken>`.
   most one final `Error{error{code,message}}`.
 - The phone decodes each text frame once, tolerantly
   ([rules](rules.md#trust-boundaries)), and reads only `kind`, `attachedClients`
-  and `error.code`: `Hello` and `Presence` both report the count, and an unknown
-  code reads as `InternalError`. It re-checks no frame order, count or size.
+  and an error's `code` and `message`. `Hello` and `Presence` both report the count.
+  A gateway error frame or refused upgrade with a gateway error envelope keeps
+  its code and message. Authentication and identity failures enter machine
+  recovery. The reconnect panel displays the gateway's wording for other
+  failures, including an unfamiliar code.
+  The gateway owns frame ordering, counts and size bounds.
 - An undecodable text frame, an unknown kind, a missing read field, a close, or
   a transport failure is `ReconnectRequired`.
 
@@ -3267,9 +3271,9 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
   HTTP error, a renderer crash, 10 s without `Ready`) and every connection
   failure end the attempt as `ReconnectRequired`. The panel says no input will
   be replayed and offers `Reattach` (a fresh attempt) and `Back to Dwarves`.
-- A server `Error` shows its code's fixed message;
-  `TerminalConfigurationUnsupported` names the three tmux options, which skid
-  never changes.
+- The reconnect panel shows the gateway's message when available and
+  `Reconnect required.` on local loss. For `TerminalConfigurationUnsupported`
+  the gateway names the three tmux options the owner needs to change.
 - An upgrade answered `Unauthenticated` or `MachineIdentityMismatch` ends that
   machine's access, not only the terminal.
 - A text-size read failure blocks the page with `Retry` (a reread); a write
@@ -3319,8 +3323,7 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 - Open records: [stock xterm phone acceptance](issues/stock-xterm-phone-acceptance.md),
   [resize churn](issues/terminal-resize-churn.md),
   [landscape keyboard](issues/terminal-landscape-keyboard.md),
-  [IME reshow](issues/terminal-ime-reshow-selection.md),
-  [error copy](issues/terminal-error-copy.md).
+  [IME reshow](issues/terminal-ime-reshow-selection.md).
 
 ## 15. Operations
 

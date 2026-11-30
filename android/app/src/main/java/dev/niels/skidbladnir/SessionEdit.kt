@@ -265,7 +265,7 @@ internal fun RenameSheet(edit: SessionEdit, terminal: SkidbladnirUiState.Termina
     val actionsAdmissible = terminalActionAdmissible(terminal.machine.canMutate, terminal.connection)
     val canSubmit = edit.renameAdmits(SessionNaming.Manual(edit.draft), terminal.target, actionsAdmissible)
     val errorMessage = edit.error ?: if (!isValidTmuxName(edit.draft)) {
-        apiErrorMessage(ApiErrorCode.SessionNameInvalid)
+        "use 1–64 letters, numbers, underscores, or hyphens; start with a letter or number."
     } else null
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {

@@ -308,39 +308,6 @@ internal enum class ApiErrorCode {
     TerminalConfigurationUnsupported,
 }
 
-internal fun apiErrorMessage(code: ApiErrorCode): String = when (code) {
-    ApiErrorCode.Unauthenticated -> "Authentication required."
-    ApiErrorCode.InvalidRequest -> "The request is not valid."
-    ApiErrorCode.RequestTooLarge -> "The request is too large."
-    ApiErrorCode.WorkingDirectoryInvalid -> "Choose a valid working directory."
-    ApiErrorCode.WorkingDirectoryUnavailable -> "That directory does not exist or cannot be opened."
-    ApiErrorCode.DirectoryListingUnavailable ->
-        "This directory cannot be browsed. Enter the path instead."
-    ApiErrorCode.DirectoryListingTooLarge ->
-        "This directory has too many folders to show. Enter the path instead."
-    ApiErrorCode.DirectorySearchUnavailable -> "Directory search is unavailable on this machine."
-    ApiErrorCode.DirectorySearchTooLarge -> "Too many directory search results. Narrow the search."
-    ApiErrorCode.TerminalContextUnavailable -> "Remote context is unavailable."
-    ApiErrorCode.TerminalTargetChanged -> "the terminal changed. refresh before trying again."
-    ApiErrorCode.TerminalUnavailable -> "the terminal is unavailable. open it to inspect before trying again."
-    ApiErrorCode.TerminalInputBlocked -> "send unavailable for this screen. open the terminal or use text/keys."
-    ApiErrorCode.ProfileUnknown -> "Choose an available profile."
-    ApiErrorCode.SessionNameInvalid -> "use 1–64 letters, numbers, underscores, or hyphens; start with a letter or number."
-    ApiErrorCode.GroupInvalid -> "use 1–64 nfc characters; only interior ordinary spaces, without display controls."
-    ApiErrorCode.ObjectiveInvalid -> "Use 1–240 characters without terminal controls."
-    ApiErrorCode.SessionNameConflict -> "another session on this machine uses that name."
-    ApiErrorCode.SessionNameChanged -> RENAME_STALE_EDIT
-    ApiErrorCode.SessionNotFound -> "That session no longer exists."
-    ApiErrorCode.BranchChanged -> "the branch changed. review it again."
-    ApiErrorCode.BranchProtocolMismatch -> "upgrade required for session branches."
-    ApiErrorCode.SessionIdentityMismatch -> "The session changed. Refresh and try again."
-    ApiErrorCode.MachineIdentityMismatch -> "The machine identity changed. Fleet reset is required."
-    ApiErrorCode.InternalError -> "Skíðblaðnir could not complete the request."
-    ApiErrorCode.ReconnectRequired -> "Reconnect required."
-    ApiErrorCode.TerminalConfigurationUnsupported ->
-        "tmux requires window-size latest, destroy-unattached off, and detach-on-destroy on."
-}
-
 /** Declared in needs-input order: the first four queue. The host never sends Ready. */
 @Serializable internal enum class SessionSign {
     @SerialName("request") Request,

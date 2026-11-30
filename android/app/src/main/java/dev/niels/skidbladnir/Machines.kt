@@ -529,5 +529,5 @@ internal class Machines(
     }
 
     private fun identityMismatch() =
-        GatewayFailure.Api(code = ApiErrorCode.MachineIdentityMismatch, message = apiErrorMessage(ApiErrorCode.MachineIdentityMismatch))
+        GatewayFailure.Api(code = ApiErrorCode.MachineIdentityMismatch, message = "The machine identity changed. Fleet reset is required.")
 }

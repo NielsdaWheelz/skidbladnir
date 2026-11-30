@@ -896,13 +896,16 @@ internal class SkidbladnirController(
                 val terminal = state as? SkidbladnirUiState.Terminal ?: return
                 state = terminal.copy(connection = TerminalUiStatus.Connected(attachedClients))
             }
-            override fun onFailure(code: ApiErrorCode) {
+            override fun onFailure(failure: GatewayFailure) {
                 if (attachment !== owned) return
-                val failure = GatewayFailure.Api(code = code, message = apiErrorMessage(code))
                 if (machines.accessFailure(handle, failure)) return
                 val terminal = state as? SkidbladnirUiState.Terminal ?: return
                 leaveTerminal()
-                state = terminal.copy(connection = TerminalUiStatus.ReconnectRequired(apiErrorMessage(code)))
+                val status = when (failure) {
+                    is GatewayFailure.Api -> TerminalUiStatus.ReconnectRequired(failure.message)
+                    GatewayFailure.Transport -> TerminalUiStatus.ReconnectRequired()
+                }
+                state = terminal.copy(connection = status)
             }
         })
     }
@@ -929,7 +932,7 @@ internal class SkidbladnirController(
         if (current.attempt != attempt) return
         attachment?.connection?.terminalUnavailable()
         leaveTerminal()
-        state = current.copy(connection = TerminalUiStatus.ReconnectRequired("Reconnect required."))
+        state = current.copy(connection = TerminalUiStatus.ReconnectRequired())
     }
     fun terminalPageDisposed(attempt: Int, page: TerminalPage) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
