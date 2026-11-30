@@ -42,20 +42,18 @@ internal fun notificationHealthMessage(health: NotificationHealth): String = whe
     NotificationHealth.PermissionBlocked -> "notifications are blocked in system settings."
     NotificationHealth.DeliveryUnavailable -> "notification delivery unavailable."
 }
-internal data class NotificationPresentation(val ready: Boolean = false, val unavailable: Boolean = false)
+internal data class NotificationPresentation(val pendingReady: Boolean = false, val unavailable: Boolean = false)
 
 /** The last hub state this process read (null: the read failed) and the health line. */
 internal data class NotificationView(val state: HubNotifications?, val health: NotificationHealth) {
     val rows: Map<NotificationKey, NotificationRow> = state?.machines.orEmpty().flatMap { it.sessions }
         .mapNotNull { row -> notificationReference(row.ref)?.let { it to row } }.toMap()
 
-    /** The hub's pending ready, qualified by current direct evidence for the same agent lifetime. */
-    fun presentsReady(key: NotificationKey, session: TmuxSession): Boolean {
+    /** Matches the hub's pending ready to the current pane and local foreground. */
+    fun hasPendingReady(key: NotificationKey, session: TmuxSession): Boolean {
         val row = rows[key] ?: return false
         return row.readyGeneration != 0L && session.connection == null &&
-            row.foreground == session.agent?.let(::NotificationForeground) &&
-            session.terminalStatus.source == TerminalStatusSource.Terminal &&
-            session.terminalStatus.activity == TerminalActivity.Idle && session.terminalStatus.interaction == TerminalInteraction.None
+            row.foreground == session.agent?.let(::NotificationForeground)
     }
 }
 

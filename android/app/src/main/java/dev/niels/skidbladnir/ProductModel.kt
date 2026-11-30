@@ -316,7 +316,7 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged, MachineAvailability.Reading,
         is MachineAvailability.Stale, is MachineAvailability.Unavailable -> false
     }
-    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.ready
+    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.pendingReady
     return SessionStatusContent(
         sign = when {
             !held -> SessionSign.Unknown

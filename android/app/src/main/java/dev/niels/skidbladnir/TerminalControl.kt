@@ -3,28 +3,13 @@ package dev.niels.skidbladnir
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable internal enum class TerminalActivity {
-    @SerialName("starting") Starting, @SerialName("working") Working, @SerialName("idle") Idle, @SerialName("unknown") Unknown,
-}
 @Serializable internal enum class TerminalInteraction {
     @SerialName("none") None, @SerialName("permission") Permission, @SerialName("question") Question,
     @SerialName("confirmation") Confirmation, @SerialName("setup") Setup, @SerialName("input") Input,
     @SerialName("menu") Menu, @SerialName("unknown") Unknown,
 }
-@Serializable internal enum class TerminalNotice {
-    @SerialName("none") None, @SerialName("interrupted") Interrupted, @SerialName("error") Error,
-}
-@Serializable internal enum class TerminalStatusSource {
-    @SerialName("terminal") Terminal, @SerialName("unavailable") Unavailable,
-}
-
-/** One screen observation, as the host sent it; api.TerminalStatus owns the legal combinations. */
-@Serializable internal data class TerminalStatus(
-    val activity: TerminalActivity,
-    val interaction: TerminalInteraction,
-    val notice: TerminalNotice,
-    val source: TerminalStatusSource,
-)
+/** The aside uses the observed interaction to distinguish permission from other requests. */
+@Serializable internal data class TerminalStatus(val interaction: TerminalInteraction)
 @Serializable internal enum class TerminalWriteOutcome {
     @SerialName("written") Written, @SerialName("unknown") Unknown,
 }

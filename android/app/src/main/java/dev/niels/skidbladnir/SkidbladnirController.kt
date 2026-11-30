@@ -1259,7 +1259,7 @@ internal class SkidbladnirController(
         return machine.copy(notifications = machine.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().associate { session ->
             val key = NotificationKey(SessionTarget(machine.machine.handle, session))
             key to NotificationPresentation(
-                ready = !unavailable && notificationView.presentsReady(key, session),
+                pendingReady = notificationView.hasPendingReady(key, session),
                 unavailable = session.agent != null && unavailable,
             )
         })
