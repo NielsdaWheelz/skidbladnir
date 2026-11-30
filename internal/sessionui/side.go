@@ -227,9 +227,7 @@ func (m *model) sideLines() []line {
 		}
 		node := m.tree[row.Session.Ref.SessionRef()]
 		for _, peer := range m.peers {
-			sessions := slices.Clone(peer.Sessions)
-			slices.SortStableFunc(sessions, fleetclient.CompareSessions) // the rail's order
-			for _, session := range sessions {
+			for _, session := range peer.Sessions {
 				if id := session.Parent; !session.ParentUnresolved && id != nil && m.tree[*id] == node {
 					children = append(children, link(m.tree[session.Ref.SessionRef()]))
 				}

@@ -76,7 +76,7 @@ type Peer struct {
 	ObservedAt time.Time     `json:"observedAt,omitempty"`
 	ReceivedAt time.Time     `json:"-"`
 	Profiles   []Profile     `json:"profiles,omitempty"`
-	Sessions   []Session     `json:"sessions,omitempty"`
+	Sessions   []Session     `json:"sessions,omitempty"` // numeric tmux id order, stable for equal ids
 	Recovery   *api.Recovery `json:"recovery,omitempty"`
 	Error      *Failure      `json:"error,omitempty"`
 }
