@@ -65,7 +65,6 @@ workspaces.
 ## Queued simplifications
 
 Each removes a second owner or a needless hop:
-[phone ready eligibility](issues/phone-ready-eligibility.md),
 [attention helpers](issues/attention-shared-helpers.md),
 [inventory snapshot](issues/inventory-snapshot-wrapper.md).
 
