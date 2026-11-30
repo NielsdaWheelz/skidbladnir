@@ -26,28 +26,10 @@ internal fun terminalStopMessage(result: TerminalWriteResult): String = when (re
     TerminalWriteOutcome.Unknown -> TERMINAL_INPUT_UNKNOWN
 }
 internal const val TERMINAL_INPUT_UNKNOWN = "could not confirm terminal input. inspect the terminal before trying again."
-internal const val TERMINAL_CLOSE_UNKNOWN = "could not confirm terminal closure. refresh before trying again."
 internal const val TERMINAL_SHARED_WORK = "work shared elsewhere or running remotely may continue."
 internal const val TERMINAL_STOP_ACTION = "send interrupt"
 internal const val TERMINAL_CLOSE_ACTION = "interrupt and close terminal"
 internal const val TERMINAL_ONLY_CLOSE_ACTION = "close terminal only"
-
-internal fun terminalCloseMessage(result: TerminalCloseResult): String = when (result.terminal) {
-    TerminalClosure.Closed -> when (result.interrupt) {
-        TerminalInterrupt.Written -> "interrupt key sent; stopping is unconfirmed. terminal closed. $TERMINAL_SHARED_WORK"
-        TerminalInterrupt.NotSent, TerminalInterrupt.Unknown -> "terminal closed; interruption unconfirmed."
-    }
-    TerminalClosure.NotClosed -> when (result.interrupt) {
-        TerminalInterrupt.Written -> "interrupt key sent; stopping is unconfirmed. terminal left open."
-        TerminalInterrupt.NotSent -> "interrupt not sent; terminal left open. refresh before trying again."
-        TerminalInterrupt.Unknown -> "interruption unconfirmed; terminal left open. inspect the terminal before trying again."
-    }
-    TerminalClosure.Unknown -> when (result.interrupt) {
-        TerminalInterrupt.Written -> "interrupt key sent; stopping is unconfirmed. $TERMINAL_CLOSE_UNKNOWN"
-        TerminalInterrupt.NotSent -> "interrupt not sent. $TERMINAL_CLOSE_UNKNOWN"
-        TerminalInterrupt.Unknown -> "interruption unconfirmed. $TERMINAL_CLOSE_UNKNOWN"
-    } + " $TERMINAL_SHARED_WORK"
-}
 
 internal fun closeConfirmationBody(label: MachineLabel, target: SessionTarget, terminalOnly: Boolean): String {
     val effect = if (terminalOnly) "close this entire session without sending an interrupt."
