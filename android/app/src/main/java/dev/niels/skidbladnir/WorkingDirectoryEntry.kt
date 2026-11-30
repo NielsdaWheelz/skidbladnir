@@ -89,8 +89,8 @@ internal sealed interface DirectorySearchState {
     data class Failed(val failure: GatewayFailure) : DirectorySearchState
 }
 
-internal fun workingDirectoryChoices(forge: ForgeState, machine: MachineState?): List<WorkingDirectoryPath> {
-    if (forge.pending || forge.surface != ForgeSurface.Form || machine?.canMutate != true ||
+internal fun workingDirectoryChoices(forge: ForgeState, machine: MachineState): List<WorkingDirectoryPath> {
+    if (forge.pending || forge.surface != ForgeSurface.Form || !machine.canMutate ||
         machine.machine.handle != forge.form.machineHandle) return emptyList()
     return when (classifyWorkingDirectory(forge.form.cwd)) {
         WorkingDirectoryInput.Home -> {

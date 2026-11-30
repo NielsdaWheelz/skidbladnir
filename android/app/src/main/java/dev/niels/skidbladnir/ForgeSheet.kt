@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -323,7 +322,6 @@ private fun DirectoryField(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val input = classifyWorkingDirectory(forge.form.cwd)
-    val paths = workingDirectoryChoices(forge, machine)
     SuggestionField(
         text = forge.form.cwd,
         label = machine?.let { "directory on ${it.machine.label.text}" } ?: "directory",
@@ -338,7 +336,11 @@ private fun DirectoryField(
             is WorkingDirectoryInput.Literal -> input.path.encoded
             WorkingDirectoryInput.Invalid, is WorkingDirectoryInput.Query -> null
         },
-        onAccept = { controller.chooseWorkingDirectory(requireNotNull(WorkingDirectoryPath.parse(it))) },
+        onAccept = { value ->
+            machine != null && controller.chooseWorkingDirectory(
+                machine.machine.handle, requireNotNull(WorkingDirectoryPath.parse(value)),
+            )
+        },
         onNext = onNext,
         onFocus = controller::focusWorkingDirectory,
         maxSuggestionsHeight = maxSuggestionsHeight,
@@ -364,13 +366,17 @@ private fun DirectoryField(
             }
             status?.let { item(key = "status") { Text(it, color = Muted) } }
         }
-        // Keys carry no paths; acceptance uses the exact domain value.
-        itemsIndexed(paths, key = { ordinal, _ -> "path:$ordinal" }) { _, path ->
-            if (path.encoded == "~") {
-                SuggestionTextChoice("home (~)", { choose(path.encoded) })
-            } else {
-                SuggestionChoice({ choose(path.encoded) }) {
-                    WorkingDirectoryPathLine(path.encoded, Modifier.fillMaxWidth())
+        if (machine != null) {
+            val handle = machine.machine.handle
+            items(workingDirectoryChoices(forge, machine), key = { path ->
+                dashboardFingerprint("skidbladnir.forge-directory.v1", handle.encoded, path.encoded)
+            }) { path ->
+                if (path.encoded == "~") {
+                    SuggestionTextChoice("home (~)", { choose(path.encoded) })
+                } else {
+                    SuggestionChoice({ choose(path.encoded) }) {
+                        WorkingDirectoryPathLine(path.encoded, Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

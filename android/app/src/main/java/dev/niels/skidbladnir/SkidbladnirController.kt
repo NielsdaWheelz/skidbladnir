@@ -585,10 +585,11 @@ internal class SkidbladnirController(
         directorySearch = null
     }
 
-    fun chooseWorkingDirectory(directory: WorkingDirectoryPath): Boolean {
+    fun chooseWorkingDirectory(handle: MachineHandle, directory: WorkingDirectoryPath): Boolean {
         val current = state as? SkidbladnirUiState.Dashboard ?: return false
         val forge = current.forge ?: return false
-        val machine = forge.form.machineHandle?.let { machines[it] } ?: return false
+        if (forge.form.machineHandle != handle) return false
+        val machine = machines[handle] ?: return false
         if (foreground == null || !machine.canMutate || forge.pending || forge.surface != ForgeSurface.Form) return false
         val literal = when (val input = classifyWorkingDirectory(forge.form.cwd)) {
             WorkingDirectoryInput.Home -> directory.encoded == "~"
