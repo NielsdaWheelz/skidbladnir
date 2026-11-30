@@ -1,9 +1,9 @@
 // Package api declares the gateway's json documents and the vocabulary they carry:
 // terminal status, displayed usage and footer, name mode, recovery and account quota, with
 // the host's copy of status and recovery. It is the one shape the gateway encodes and go
-// clients decode, and it imports no internal package. A struct's field order is its key
-// order on the wire; instants are UTC. Producers own the values' invariants; consumers
-// decode tolerantly and check only what they branch on (see cross-cutting invariants in docs/architecture.md).
+// clients decode. A struct's field order is its key order on the wire; instants are UTC.
+// Producers own the values' invariants; consumers decode tolerantly and check only what
+// they branch on (see cross-cutting invariants in docs/architecture.md).
 // pressure.Snapshot and workdir's Listing and SearchResult are declared by their producers.
 package api
 
