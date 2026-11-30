@@ -1052,7 +1052,9 @@ for a private draft it sends the rendered text and revision. the caret and surro
 quotation context stay on the device. for shared marks it sends their ids and revisions.
 the home resolves those marks and freezes the exact outbound input for either send. the paired
 client carries it to the destination, which persists a claim before contacting
-the actor. another client can read both records using the same id. receipt
+the actor. only the caller that confirms a new destination claim may dispatch
+the input or launch the aside. a retry observes any existing claim. another
+client can read both records using the same id. receipt
 custody, provider acceptance and ambiguous contact have different effects.
 queueing preserves the draft. provider acceptance clears only the exact
 submitted revision. a lost reply permits observation of the existing action.

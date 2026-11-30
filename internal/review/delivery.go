@@ -266,30 +266,22 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		return out, false, err
 	}
 	expected := digest(input)
-	err = s.update(func(d *document) error {
+	owned, err = s.claim(id, s.dispatching, func(d *document) (bool, error) {
 		if r, exists := d.Inputs[id]; exists {
 			if r.Receipt.Digest != expected {
-				return ErrStale
+				return false, ErrStale
 			}
 			out = r.Receipt
-			return nil
+			return false, nil
 		}
 		out = api.ReviewReceipt{ActionID: id, Target: input.Target, Digest: expected, State: "claimed"}
 		if discard {
 			out.State, out.Reason = "refused", "discarded before dispatch"
-		} else {
-			owned = true
-			s.dispatching[id] = true
 		}
 		d.Inputs[id] = InputClaim{Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
-		return nil
+		return !discard, nil
 	})
-	if err != nil && owned {
-		s.mu.Lock()
-		delete(s.dispatching, id)
-		s.mu.Unlock()
-	}
-	return out, owned && err == nil, err
+	return
 }
 
 // BindWorker records where to observe the worker before it can receive input.
