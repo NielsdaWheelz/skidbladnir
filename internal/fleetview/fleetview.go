@@ -5,6 +5,7 @@ package fleetview
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -84,6 +85,19 @@ func RecoveryNotice(peer fleetclient.Peer) (text string, failure bool) {
 	return text, peer.Recovery.State == api.RecoveryBroken
 }
 
+// NamingErrorMessage returns the gateway's wording for a confirmed naming refusal.
+func NamingErrorMessage(failure fleetclient.Failure) string {
+	if failure.Dispatch != "not_sent" {
+		return ""
+	}
+	switch failure.Code {
+	case "SessionNameInvalid", "SessionNameConflict", "SessionNameChanged":
+		return strings.TrimSpace(attention.SingleLine(failure.Message))
+	default:
+		return ""
+	}
+}
+
 // ErrorMessage is shared by command output and the desktop browser.
 func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) string {
 	if (request.Operation == "start" || request.Operation == "shell") && !failure.Target.IsZero() {
@@ -113,13 +127,10 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 		}
 		return "could not confirm terminal input. inspect the terminal before trying again."
 	}
+	if message := NamingErrorMessage(failure); message != "" {
+		return message
+	}
 	switch failure.Code {
-	case "SessionNameInvalid":
-		return "use 1–64 letters, numbers, underscores, or hyphens; start with a letter or number."
-	case "SessionNameConflict":
-		return "another session on this machine uses that name."
-	case "SessionNameChanged":
-		return "the session name changed. review and save again."
 	case "TerminalTargetChanged", "SessionIdentityMismatch", "SessionNotFound":
 		return "the terminal changed. refresh before trying again."
 	case "TerminalInputBlocked":
