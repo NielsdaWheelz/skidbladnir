@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -37,13 +36,6 @@ internal typealias ReviewAction = (suspend () -> Unit) -> Unit
 
 internal fun PassageReview.editLocal(change: () -> Unit) {
     try { change() } catch (e: IOException) { message = "could not save private draft · ${e.localizedMessage}" }
-}
-
-internal suspend fun PassageReview.report(action: suspend () -> Unit) {
-    try { action() } catch (e: CancellationException) { throw e }
-    catch (e: ReviewCallFailure) { message = e.message }
-    catch (e: IOException) { message = "private review unavailable · ${e.localizedMessage}" }
-    catch (_: IllegalArgumentException) { message = "could not read review data" }
 }
 
 @Composable internal fun ReviewHistory(machines: List<MachineState>, controller: SkidbladnirController) {
@@ -97,7 +89,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
     val act: ReviewAction = { block ->
         if (!work.busy) {
             work.busy = true
-            scope.launch { try { work.message = null; work.report(block) } finally { work.busy = false } }
+            scope.launch { try { work.message = null; work.report(action = block) } finally { work.busy = false } }
         }
     }
     LaunchedEffect(work) {

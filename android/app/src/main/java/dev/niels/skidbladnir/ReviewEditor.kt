@@ -52,7 +52,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
 @Composable internal fun NotePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
     var field by remember(w.snapshot, w.activeMark?.revision) { mutableStateOf(TextFieldValue(w.note, TextRange(w.note.length))) }
     val focus = LocalFocusManager.current
-    val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())); w.refreshCollection() } }
+    val send: (String) -> Unit = { mode -> act { w.send(mode, listOf(w.keep())) } }
     val modes = w.controls?.availableModes.orEmpty()
     fun update(value: TextFieldValue) {
         field = value
@@ -182,7 +182,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                     TextButton(onClick = { w.open(m); w.view = ReviewView.Ask }) { Text("Ask") }
                     TextButton(onClick = { delete = m }) { Text("Delete") }
                     if (state == "pending" && "direct" in w.controls?.availableModes.orEmpty())
-                        TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)); w.refreshCollection() } }) { Text("Send just this") }
+                        TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)) } }) { Text("Send just this") }
                 }
             }
         }
@@ -199,7 +199,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
         }
         Destination(w, machines, live, act)
         if (pending.isNotEmpty()) SendButtons(w, true, "Send ${pending.size} to ${w.destination?.session?.tmuxName.orEmpty()}") {
-            act { w.send(it, pending); w.refreshCollection() }
+            act { w.send(it, pending) }
         }
         ReceiptControls(w, act)
     }
@@ -229,7 +229,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
             if (receipt == null) TextButton(onClick = { act { w.relay(id, resume = true) } }) { Text("Resume same action") }
         }
         if (receipt == null || receipt.state == "unknown" && local != null) TextButton(onClick = {
-            act { w.relay(id, resume = false, discard = true); w.refreshCollection() }
+            act { w.relay(id, resume = false, discard = true) }
         }) { Text("Discard this send") }
     }
 }

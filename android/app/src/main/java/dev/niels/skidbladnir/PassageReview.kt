@@ -45,6 +45,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         private set
     var asides by mutableStateOf(emptyList<AsideRef>())
     var deliveries by mutableStateOf(emptyList<DeliveryRow>())
+        private set
     var controls by mutableStateOf<ReviewControls?>(null)
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
@@ -54,6 +55,14 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var answerAction: String? = null
     var answer by mutableStateOf("")
     private var markId = reviewId()
+
+    suspend fun report(failurePrefix: String = "", action: suspend () -> Unit) {
+        val failure = try { action(); return } catch (e: CancellationException) { throw e }
+        catch (e: ReviewCallFailure) { e.message.orEmpty() }
+        catch (e: IOException) { "private review unavailable · ${e.localizedMessage}" }
+        catch (_: IllegalArgumentException) { "could not read review data" }
+        message = failurePrefix + failure
+    }
 
     fun load() {
         book = file.read()
@@ -359,9 +368,12 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             save(book.copy(draft = draft, deliveries = book.deliveries.map { if (it.id == id) it.copy(receipt = result,
                 discarded = it.discarded || discard && result.state in setOf("unknown", "refused")) else it }))
         }
-        deliveries = deliveries.filter { it.id != id } + DeliveryRow(id, result)
-        message = result.label(local?.name ?: machine.encoded) +
+        val status = result.label(local?.name ?: machine.encoded) +
             if (local?.draftRevision != null && local.draftRevision != book.draft.revision && book.draft.segments.isNotEmpty() &&
                 result.state in setOf("accepted","steered")) " · earlier revision sent" else ""
+        message = status
+        if (deliveries.none { it.id == id && it.receipt == result }) {
+            report("$status · could not refresh passages · ") { refreshCollection() }
+        }
     }
 }
