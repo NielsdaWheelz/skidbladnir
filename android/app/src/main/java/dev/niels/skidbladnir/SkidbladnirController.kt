@@ -191,6 +191,10 @@ internal class SkidbladnirController(
     fun read(target: SessionTarget, action: PassageAction? = null, capture: ScreenCapture? = null) =
         openReview(ReviewOpening(target.lifetime, target, action, capture))
 
+    fun readTerminal(attempt: TerminalAttachment, target: SessionTarget) {
+        if (attachment === attempt) read(target)
+    }
+
     fun openReview(opening: ReviewOpening) {
         reviewHistory = false
         review = opening

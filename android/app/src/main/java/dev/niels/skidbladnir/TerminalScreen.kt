@@ -94,9 +94,10 @@ internal fun TerminalScreen(
     var sessionSheet by sheet
     val inputAdmissible = terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
     val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
+    val target = state.target
     val inventory = state.machine.inventory
-    val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(state.target.session) else null
-    val execution = state.machine.executionContext(state.target.session, observed)
+    val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(target.session) else null
+    val execution = state.machine.executionContext(target.session, observed)
     val owner = state.machine.machine.label.text
     // Where typed input runs, which is the rail's one safety fact: an ssh/mosh
     // pane executes on its destination, never on the machine owning the pane.
@@ -119,13 +120,13 @@ internal fun TerminalScreen(
     ) {
         TerminalRail(
             controller = controller,
-            name = state.target.session.tmuxName,
+            name = target.session.tmuxName,
             place = place,
             presence = presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = if (controller.asideReturn != null) controller::returnFromAside else onDetach,
             detachLabel = if (controller.asideReturn != null) "Back to passage" else "Detach",
-            onRead = { controller.read(state.target) },
+            onRead = { controller.readTerminal(state.attempt, target) },
             onSession = { sessionSheet = true },
         )
 
