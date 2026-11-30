@@ -94,7 +94,7 @@ func (gateway *Gateway) runTerminal(ctx context.Context, connection *websocket.C
 	defer func() {
 		cancel()
 		_ = connection.CloseNow()
-		cleanupErr = errors.Join(attachment.ClosePTY(), attachment.CloseClient())
+		cleanupErr = attachment.Close()
 		workers.Wait()
 	}()
 
