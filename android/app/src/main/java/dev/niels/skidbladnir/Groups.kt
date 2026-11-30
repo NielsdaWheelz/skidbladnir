@@ -129,7 +129,7 @@ internal sealed interface DashboardItem {
     data class Session(
         val visible: VisibleSession,
         val childCount: Int = 0,
-        val parentUnavailable: Boolean = false,
+        val parentNotice: String? = null,
         val context: Boolean = false,
     ) : DashboardItem { override val key = visible.cardKey }
 }
@@ -155,8 +155,39 @@ internal class SessionTree(machines: List<MachineState>) {
             for (old in row.target.session.previous) put(old, row)
         }
     }
-    fun parentOf(session: TmuxSession): VisibleSession? =
-        session.parent?.takeIf { it.machine in available }?.let(byLifetime::get)
+    // Independent host samples may span opposite sides of a parent edit. Every
+    // member of a reported cycle has an unverified parent; children outside it
+    // keep their observed edges. Previous lifetimes name the same visible row.
+    private val cyclic = buildSet {
+        val visited = mutableSetOf<SessionLifetime>()
+        for (start in sessions) {
+            if (start.target.lifetime in visited || start.target.session.parent == null) continue
+            val path = linkedSetOf<SessionLifetime>()
+            var row: VisibleSession? = start
+            while (row != null && visited.add(row.target.lifetime)) {
+                path.add(row.target.lifetime)
+                row = byLifetime[row.target.session.parent]
+            }
+            val end = row?.target?.lifetime ?: continue
+            if (end in path) addAll(path.dropWhile { it != end })
+        }
+    }
+
+    fun parentOf(target: SessionTarget): VisibleSession? =
+        if (target.lifetime in cyclic) null
+        else target.session.parent?.takeIf { it.machine in available }?.let(byLifetime::get)
+
+    val hasUnresolvedParents = cyclic.isNotEmpty() || sessions.any { it.target.session.parentUnresolved }
+
+    private fun parentNotice(target: SessionTarget): String? = when {
+        target.session.parentUnresolved || target.lifetime in cyclic -> "parent relationship unresolved"
+        target.session.parent != null && parentOf(target) == null -> "parent unavailable"
+        else -> null
+    }
+
+    fun parentDescription(target: SessionTarget): String? = parentOf(target)?.let {
+        "parent: ${it.target.session.tmuxName} on ${it.machine.label.text}"
+    } ?: parentNotice(target)
 
     fun items(view: DashboardViewSelection, branch: SessionLifetime? = null): List<DashboardItem> {
         if (view == DashboardViewSelection.NeedsInput) {
@@ -167,13 +198,13 @@ internal class SessionTree(machines: List<MachineState>) {
         for (match in sessions) {
             if (!view.matchesGroup(match.target.session.group)) continue
             var ancestor: VisibleSession? = match
-            while (ancestor != null && included.add(ancestor.target.lifetime)) ancestor = parentOf(ancestor.target.session)
+            while (ancestor != null && included.add(ancestor.target.lifetime)) ancestor = parentOf(ancestor.target)
         }
-        val branches = sessions.filter { it.target.lifetime in included }.groupBy { parentOf(it.target.session)?.target?.lifetime }
+        val branches = sessions.filter { it.target.lifetime in included }.groupBy { parentOf(it.target)?.target?.lifetime }
         val rows = branches[branch].orEmpty().map { row ->
             DashboardItem.Session(
                 row, branches[row.target.lifetime]?.size ?: 0,
-                row.target.session.parent != null && parentOf(row.target.session) == null,
+                parentNotice(row.target),
                 !view.matchesGroup(row.target.session.group),
             )
         }

@@ -97,7 +97,7 @@ internal fun DashboardScreen(
     var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
-    val tree = SessionTree(machines)
+    val tree = remember(machines) { SessionTree(machines) }
     val branch = entry.branch
     val items = tree.items(view, branch?.lifetime)
     val backFromChildren = {
@@ -185,13 +185,9 @@ internal fun DashboardScreen(
                     if (row == null) Text("session unavailable") else {
                         Text(row.machine.label.text)
                         Text(listOfNotNull(row.status.label, row.status.detail, row.status.evidence).joinToString(" · "))
-                        if (row.target.session.parentUnresolved) Text("parent relationship unresolved")
-                        else if (row.target.session.parent != null) {
-                            val parent = tree.parentOf(row.target.session)
-                            Text(if (parent == null) "parent unavailable" else "parent: ${parent.target.session.tmuxName} on ${parent.machine.label.text}")
-                        }
-                        val count = tree.sessions.count { tree.parentOf(it.target.session)?.target?.lifetime == captured.lifetime }
-                        if (tree.sessions.any { it.target.session.parentUnresolved }) Text("observed children: $count")
+                        tree.parentDescription(row.target)?.let { Text(it) }
+                        val count = tree.sessions.count { tree.parentOf(it.target)?.target?.lifetime == captured.lifetime }
+                        if (tree.hasUnresolvedParents) Text("observed children: $count")
                         else Text(if (count == 1) "1 child" else "$count children")
                     }
                 }
@@ -354,7 +350,7 @@ private fun DwarfCollection(
                                     machine,
                                     needsInputView = needsInputView,
                                     childCount = item.childCount,
-                                    parentUnavailable = item.parentUnavailable,
+                                    parentNotice = item.parentNotice,
                                     contextOnly = item.context,
                                     onChildren = {
                                         controller.claimNavigation()

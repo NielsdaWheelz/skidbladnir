@@ -35,7 +35,7 @@ internal fun SessionCard(
     machine: MachineState,
     needsInputView: Boolean,
     childCount: Int,
-    parentUnavailable: Boolean,
+    parentNotice: String?,
     contextOnly: Boolean,
     onChildren: () -> Unit,
     actions: List<MenuAction>,
@@ -136,7 +136,7 @@ internal fun SessionCard(
                         }
                     }
                 }
-                if (parentUnavailable) CardFact("parent unavailable", Muted)
+                parentNotice?.let { CardFact(it, Muted) }
                 if (contextOnly) CardFact("parent of a session in this view", Muted)
                 availability?.let { CardFact(it.label, noticeToneColor(it.tone)) }
                 status.secondary?.let { CardFact(it, Muted) }

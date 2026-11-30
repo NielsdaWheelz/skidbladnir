@@ -331,11 +331,7 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         },
         detail = status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
-        secondary = when {
-            session.parentUnresolved -> "parent relationship unresolved"
-            session.isTopLevel && notification.unavailable -> "notifications unavailable"
-            else -> null
-        },
+        secondary = if (session.isTopLevel && notification.unavailable) "notifications unavailable" else null,
     )
 }
 
