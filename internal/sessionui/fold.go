@@ -123,7 +123,7 @@ func (m *model) foldRoom(f fold) string {
 func (m *model) confirmRefusal() string {
 	f := m.fold
 	current := m.rowForReference(f.request.Ref)
-	if !m.rowAvailable(*current) {
+	if !current.Available {
 		return f.name + " on " + f.machine + " is " + m.rowUnavailability(*current) + "; nothing was sent."
 	}
 	return m.foldRoom(f)

@@ -181,7 +181,7 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 	if current == nil {
 		return request, "session no longer listed; save disabled", false
 	}
-	if !m.rowAvailable(*current) {
+	if !current.Available {
 		return request, m.rowRefusal(*current, "save"), false
 	}
 	if m.fold.kind == foldGroup {

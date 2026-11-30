@@ -394,7 +394,7 @@ func rowGuard(action string, attach bool) func(*model) string {
 		if attach {
 			return m.attachGuard(*row)
 		}
-		if m.rowAvailable(*row) {
+		if row.Available {
 			return ""
 		}
 		return m.rowRefusal(*row, action)
@@ -458,7 +458,7 @@ func (m *model) nextQueued(direction int) int {
 	count := len(m.rows)
 	for distance := 1; distance < count; distance++ {
 		index := (m.cursor + count + direction*distance) % count
-		if m.queued(m.rows[index]) {
+		if m.tree[m.rows[index].Session.Ref.SessionRef()].queueRank >= 0 {
 			return index
 		}
 	}
@@ -617,7 +617,7 @@ func (m *model) rowRefusal(row fleetclient.Row, action string) string {
 }
 
 func (m *model) rowUnavailability(row fleetclient.Row) string {
-	if m.rowChecking(row) {
+	if m.hostChecking(row) {
 		return "being checked"
 	}
 	return "unavailable"
