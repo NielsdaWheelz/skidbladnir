@@ -369,6 +369,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 			m.rows = append(m.rows, &node.row)
 		}
 	}
+	m.extent = m.measureExtent()
 }
 
 func (m *model) toggleDisclosure() tea.Cmd {
