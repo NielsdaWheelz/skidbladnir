@@ -62,21 +62,13 @@ func (s Session) MarshalJSON() ([]byte, error) {
 	}{plain(s), s.Group.String()})
 }
 
-type Profile struct {
-	Managed      bool   `json:"managed"`
-	Key          string `json:"key"`
-	Label        string `json:"label"`
-	Provider     string `json:"provider,omitempty"`
-	AccountScope string `json:"accountScope,omitempty"`
-}
-
 type Peer struct {
 	Label      string        `json:"label"`
 	Machine    string        `json:"machine"`
 	OK         bool          `json:"ok"`
 	ObservedAt time.Time     `json:"observedAt,omitempty"`
 	ReceivedAt time.Time     `json:"-"`
-	Profiles   []Profile     `json:"profiles,omitempty"`
+	Profiles   []api.Profile `json:"profiles,omitempty"`
 	Sessions   []Session     `json:"sessions,omitempty"` // numeric tmux id order, stable for equal ids
 	Recovery   *api.Recovery `json:"recovery,omitempty"`
 	Error      *Failure      `json:"error,omitempty"`
@@ -97,7 +89,7 @@ func (p Peer) MarshalJSON() ([]byte, error) {
 		Machine    string        `json:"machine"`
 		OK         bool          `json:"ok"`
 		ObservedAt time.Time     `json:"observedAt"`
-		Profiles   []Profile     `json:"profiles"`
+		Profiles   []api.Profile `json:"profiles"`
 		Sessions   []Session     `json:"sessions"`
 		Recovery   *api.Recovery `json:"recovery"`
 	}{p.Label, p.Machine, true, p.ObservedAt, p.Profiles, p.Sessions, p.Recovery})
@@ -140,10 +132,8 @@ type WaitResult struct {
 	TerminalStatus *api.TerminalStatus `json:"terminalStatus,omitempty"`
 }
 
-// clientProfile admits a profile whose provider the client knows.
-func clientProfile(wire api.Profile) (Profile, bool) {
-	return Profile{Managed: wire.Managed, Key: wire.Key, Label: wire.Label, Provider: wire.Provider, AccountScope: wire.AccountScope},
-		wire.Provider == "" || wire.Provider == "Codex" || wire.Provider == "Claude"
+func knownProfileProvider(provider string) bool {
+	return provider == "" || provider == "Codex" || provider == "Claude"
 }
 
 // clientSession projects one gateway session. It keeps only what the client depends on: ids that
@@ -179,14 +169,15 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || !value.Recovery.Known() {
 			return nil, false
 		}
-		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: make([]Profile, len(value.Profiles)), Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
-		for index, wire := range value.Profiles {
-			profile, ok := clientProfile(wire)
-			if !ok {
+		for _, profile := range value.Profiles {
+			if !knownProfileProvider(profile.Provider) {
 				return nil, false
 			}
-			observed.Profiles[index] = profile
 		}
+		if value.Profiles == nil {
+			value.Profiles = []api.Profile{}
+		}
+		observed := Peer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, Sessions: make([]Session, len(value.Sessions)), Recovery: &value.Recovery.Recovery}
 		for index, wire := range value.Sessions {
 			row, ok := clientSession(wire, target.Machine)
 			if !ok {
@@ -213,12 +204,11 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		observed := ProfileUsagePeer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: make([]ProfileUsage, len(value.Profiles)), ClaudeAccounts: value.ClaudeAccounts}
 		for index, wire := range value.Profiles {
-			profile, ok := clientProfile(wire.Profile)
-			signedOut := profile.Provider == "Claude" && wire.ReadState == "no_login"
-			if !ok || wire.ReadState != "ok" && wire.ReadState != "unavailable" && !signedOut {
+			signedOut := wire.Provider == "Claude" && wire.ReadState == "no_login"
+			if !knownProfileProvider(wire.Provider) || wire.ReadState != "ok" && wire.ReadState != "unavailable" && !signedOut {
 				return nil, false
 			}
-			observed.Profiles[index] = ProfileUsage{Profile: profile, ReadState: wire.ReadState, Report: wire.Report, ClaudeAccount: wire.ClaudeAccount}
+			observed.Profiles[index] = ProfileUsage{Profile: wire.Profile, ReadState: wire.ReadState, Report: wire.Report, ClaudeAccount: wire.ClaudeAccount}
 		}
 		return observed, true
 	case "usage_detail":
