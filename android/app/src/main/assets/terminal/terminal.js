@@ -11,6 +11,7 @@
     var compositionActive = false;
     var imeContainmentScheduled = false;
     var maximumInputBytes = 1024 * 1024;
+    var encoder = new TextEncoder();
     var maximumSelectionBytes = 256 * 1024;
     // The gateway's Resize bounds; the page fits down to them and never up.
     var minimumColumns = 20;
@@ -125,26 +126,6 @@
         setModifiers("Off", "Off", "Off");
     }
 
-    function utf8ByteCount(value, maximumBytes) {
-        if (value.length > maximumBytes) return null;
-        var count = 0;
-        for (var index = 0; index < value.length; index += 1) {
-            var first = value.charCodeAt(index);
-            var code = first;
-            if (first >= 0xd800 && first <= 0xdbff) {
-                var second = value.charCodeAt(index + 1);
-                if (second < 0xdc00 || second > 0xdfff) return null;
-                code = value.codePointAt(index);
-                index += 1;
-            } else if (first >= 0xdc00 && first <= 0xdfff) {
-                return null;
-            }
-            count += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-            if (count > maximumBytes) return null;
-        }
-        return count;
-    }
-
     function controlValue(value) {
         if (value.length !== 1) return value;
         var code = value.charCodeAt(0);
@@ -159,42 +140,16 @@
         setModifiers("Off", "Off", "Off");
         if (keyProven && armed.control === "Armed") value = controlValue(value);
         if (keyProven && armed.alt === "Armed") value = "\u001b" + value;
-        if (utf8ByteCount(value, maximumInputBytes) === null) {
+        if (value.length > maximumInputBytes || /[\ud800-\udfff]/u.test(value)) {
             failPage();
             return;
         }
-        send({ kind: "Input", value: value });
-    }
-
-    function pasteInput(value) {
-        acceptInput(
-            terminal.modes.bracketedPasteMode ? "\u001b[200~" + value + "\u001b[201~" : value,
-            false
-        );
-    }
-
-    function sanitizePaste(value) {
-        value = String(value);
-        if (value.length > maximumInputBytes) return null;
-        var sanitized = "";
-        var byteCount = 0;
-        for (var index = 0; index < value.length; index += 1) {
-            var code = value.codePointAt(index);
-            var character = String.fromCodePoint(code);
-            if (code > 0xffff) index += 1;
-            if (code === 0x0d) {
-                if (value.charCodeAt(index + 1) === 0x0a) index += 1;
-                code = 0x0a;
-                character = "\n";
-            }
-            if (code >= 0xd800 && code <= 0xdfff) continue;
-            if (code === 0x09 || code === 0x0a || (code > 0x1f && code < 0x7f) || code > 0x9f) {
-                byteCount += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-                if (byteCount > maximumInputBytes) return null;
-                sanitized += character;
-            }
+        var bytes = encoder.encode(value);
+        if (bytes.length > maximumInputBytes) {
+            failPage();
+            return;
         }
-        return sanitized;
+        if (pagePort) pagePort.postMessage(bytes.buffer);
     }
 
     // Whole cells at the native-chosen font, capped downward at the gateway
@@ -490,7 +445,6 @@
         var rows = [];
         var bytes = 0;
         var startByte, endByte;
-        var encoder = new TextEncoder();
         for (var r = top; r <= bottom; r++) {
             var line = buffer.getLine(r);
             var rowText = line.translateToString(true);
@@ -732,12 +686,14 @@
         clearProvenKey();
         event.preventDefault();
         event.stopImmediatePropagation();
-        var sanitized = sanitizePaste(event.clipboardData ? event.clipboardData.getData("text/plain") : "");
-        if (sanitized === null) {
+        var text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+        if (text.length > maximumInputBytes) {
             failPage();
-        } else {
-            pasteInput(sanitized);
+            return;
         }
+        text = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/gu, "");
+        if (terminal.modes.bracketedPasteMode) text = "\u001b[200~" + text + "\u001b[201~";
+        acceptInput(text, false);
     }, true);
 
     // Terminal text leaves the page only in SelectionAvailable; xterm's own

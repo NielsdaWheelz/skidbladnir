@@ -3153,8 +3153,8 @@ replayed; terminal content stays transient.
 3. The bearer, machine pin and identity header stay in Kotlin. The page has no
    network, file, storage, navigation or JavaScript-bridge capability.
 4. One ordered ingress: typed, IME, dictation, paste, deck, wheel and tap
-   reports and xterm's automatic replies all leave the page as `Input`
-   messages, in order, and the connection sends them unchanged.
+   reports and xterm's automatic replies all leave the page as UTF-8 bytes,
+   in order, and the connection sends them unchanged.
 5. The page publishes only whole-cell grids fitted to its measured box in the
    loaded font, capped at 1024 × 512 and never raised to a floor. The wss opens
    only after page `Ready` and the first fitted grid, which is its first client
@@ -3168,8 +3168,8 @@ replayed; terminal content stays transient.
    one row whose height depends only on font scale.
 8. The page alone owns Ctrl, Alt and Shift, each `Off` or `Armed`, and
    publishes all three in one `ModifierState`: all-off before `Ready`, all-off
-   before the `Input` that consumes armed ones, never an unchanged snapshot.
-   Every `Input` consumes all three. Reset emits no input and happens on page
+   before the input that consumes armed ones, never an unchanged snapshot.
+   Every input consumes all three. Reset emits no input and happens on page
    failure, disable, window-focus loss, rotation, opening a sheet or
    confirmation, sending an interrupt, and leave. Compose mirrors the current
    attempt's snapshot and never toggles optimistically.
@@ -3234,7 +3234,7 @@ Native posts the handshake as a window message carrying the one port:
 | Page → native | Meaning |
 | --- | --- |
 | `Ready` | Port bound; once |
-| `Input{value}` | At most 1 MiB of UTF-8 |
+| Binary `ArrayBuffer` | 0..1 MiB of UTF-8 input bytes |
 | `Resize{columns,rows}` | A fitted grid |
 | `ViewportTooSmall` | Below 20 × 5 |
 | `ModifierState{control,alt,shift}` | Each `Off` or `Armed` |
@@ -3284,10 +3284,11 @@ evaluator. Gboard supplies hyphen and capitals.
 
 Gboard owns typing, dictation (editable, never auto-sent) and the paste UI;
 Enter is CR. Paste drops C0 except tab and newline, DEL and C1, turns CR and
-CRLF into LF, and wraps the result in bracketed paste when the application
-asked. Only a tap and deck keys focus xterm's helper textarea, so page-sent
-input never fakes a focus-in. IME composition is clipped to the terminal edge,
-and page and WebView both pin scroll at the origin.
+CRLF into LF, drops unpaired surrogates, and wraps the result in bracketed
+paste when the application asked. An unpaired surrogate in other input fails
+the page before sending that input. Only a tap and deck keys focus xterm's
+helper textarea, so page-sent input never fakes a focus-in. IME composition is
+clipped to the terminal edge, and page and WebView both pin scroll at the origin.
 
 ### Touch and selection
 
