@@ -10,6 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // Offsets refer to the immutable block bytes. Wraps, gutter numbers and terminal
@@ -382,7 +383,7 @@ func segmentSize(seg draftSegment) int {
 		return 0
 	}
 	n := 0
-	for i := 0; i < len(*seg.Text); i = nextByte(*seg.Text, i) {
+	for clusters := graphemes.FromString(*seg.Text); clusters.Next(); {
 		n++
 	}
 	return n
@@ -404,10 +405,11 @@ func splitSegments(parts []draftSegment, at int) (left, right []draftSegment) {
 			continue
 		}
 		if at > 0 && p.Text != nil {
-			j := 0
+			clusters := graphemes.FromString(*p.Text)
 			for range at {
-				j = nextByte(*p.Text, j)
+				clusters.Next()
 			}
+			j := clusters.End()
 			left = append(left, textSegment((*p.Text)[:j]))
 			right = append(right, textSegment((*p.Text)[j:]))
 			i++
@@ -434,12 +436,14 @@ func compactText(parts []draftSegment) []draftSegment {
 	return out
 }
 func editSegments(d editorDraft, lo, hi int, insert ...draftSegment) editorDraft {
-	left, _ := splitSegments(d.Segments, lo)
-	_, right := splitSegments(d.Segments, hi)
+	left, right := splitSegments(d.Segments, lo)
+	if hi != lo {
+		_, right = splitSegments(d.Segments, hi)
+	}
 	left = compactText(append(left, insert...))
+	// The suffix can extend the last prefix grapheme. Its ordinal remains valid.
 	d.Caret = draftSize(left)
 	d.Segments = compactText(append(left, right...))
-	d.Caret = min(d.Caret, draftSize(d.Segments))
 	d.Revision++
 	return d
 }
