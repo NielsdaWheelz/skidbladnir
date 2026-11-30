@@ -30,7 +30,7 @@ import kotlinx.serialization.json.*
     var historical by remember(mark.id) { mutableStateOf(through != null) }
     var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home }) }
     var machine by remember(mark.id, historical) { mutableStateOf(if (historical) mark.snapshot.session.machine else parent?.machineHandle ?: w.home.machine) }
-    val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.inventory?.profiles.orEmpty().filter { it.managed }
+    val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.profiles.orEmpty().filter { it.managed }
     val origin = live.find { it.lifetime == mark.snapshot.session }
     var profile by remember(machine, historical, mark.id) { mutableStateOf(if (historical) history?.profile.orEmpty() else origin?.session?.agent?.profile?.encoded.orEmpty()) }
     var cwd by remember(machine, historical, mark.id) {

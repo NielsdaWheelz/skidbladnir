@@ -96,7 +96,7 @@ internal fun workingDirectoryChoices(forge: ForgeState, machine: MachineState?):
         WorkingDirectoryInput.Home -> {
             val home = checkNotNull(WorkingDirectoryPath.parse("~"))
             // canMutate guarantees Fresh; Kotlin cannot narrow through the derived property.
-            val inventory = (machine.inventory as InventoryState.Fresh).snapshot.inventory
+            val inventory = (machine.inventory as InventoryState.Fresh).snapshot
             listOf(home) + inventory.sessions.asSequence()
                 .filter { it.connection == null }
                 .mapNotNull(TmuxSession::cwd)

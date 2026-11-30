@@ -64,9 +64,7 @@ workspaces.
 
 ## Queued simplifications
 
-Each removes a second owner or a needless hop:
-[attention helpers](issues/attention-shared-helpers.md),
-[inventory snapshot](issues/inventory-snapshot-wrapper.md).
+find a lower-level owner for the [attention helpers](issues/attention-shared-helpers.md).
 
 ## Deferred by the owner
 

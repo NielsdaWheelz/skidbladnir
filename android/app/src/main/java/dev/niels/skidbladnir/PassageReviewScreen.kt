@@ -72,7 +72,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
                 if (entries.isEmpty()) Text("no retained passages on this phone")
                 entries.forEach { entry ->
                     val m = machines.find { it.machine.handle == entry.session.machine }
-                    val live = m?.inventory?.lastSnapshot()?.inventory?.sessions?.find { it.identityToken == entry.session.identityToken && it.tmuxId == entry.session.tmuxId }
+                    val live = m?.inventory?.lastSnapshot()?.sessions?.find { it.identityToken == entry.session.identityToken && it.tmuxId == entry.session.tmuxId }
                     TextButton(onClick = { controller.openReview(ReviewOpening(entry.session, live?.let { SessionTarget(entry.session.machine, it) })) }) {
                         Text("${live?.tmuxName ?: entry.handle} · ${m?.machine?.label?.text} · ${passageCount(entry.markCount)}")
                     }
@@ -146,7 +146,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
         }
     }
     val live = machines.flatMap { m ->
-        m.inventory.lastSnapshot()?.inventory?.sessions.orEmpty().map { SessionTarget(m.machine.handle, it) }
+        m.inventory.lastSnapshot()?.sessions.orEmpty().map { SessionTarget(m.machine.handle, it) }
     }
     val back = {
         when {

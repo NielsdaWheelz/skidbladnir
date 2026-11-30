@@ -241,7 +241,7 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
 
 internal fun workspaceRecoveryNotice(machine: MachineState): MachineNotice? {
     if (machine.access != MachineAccess.Ready) return null
-    val recovery = (machine.inventory as? InventoryState.Fresh)?.snapshot?.inventory?.recovery ?: return null
+    val recovery = (machine.inventory as? InventoryState.Fresh)?.snapshot?.recovery ?: return null
     val notice = recovery.notice ?: return null
     val label = machine.machine.label.text
     val tone = if (recovery.state == WorkspaceRecoveryState.Broken) NoticeTone.Failure else NoticeTone.Degraded
