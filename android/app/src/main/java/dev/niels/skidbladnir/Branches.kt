@@ -343,11 +343,14 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                     if (inspectChild(stale, member) != null) refuse("the branch changed. review the targets again.")
                 }
             }
+            // Prune every obsolete registration before the first interrupt or terminal close.
+            for (member in plan.members) {
+                for (stale in member.obsolete) {
+                    change(member.lifetime, BranchRequest("unlink", member.lifetime.identityToken, registration = stale, closeId = closeId))
+                }
+            }
             for (member in plan.members) {
                 val ref = member.lifetime
-                for (stale in member.obsolete) {
-                    change(ref, BranchRequest("unlink", ref.identityToken, registration = stale, closeId = closeId))
-                }
                 val host = credential(ref.machine)
                 val result = changeInventory(ref.machine) {
                     if (plan.terminalOnly) {
