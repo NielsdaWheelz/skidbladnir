@@ -183,8 +183,7 @@ func (client *Client) InventoryMachine(ctx context.Context, handle string) Resul
 	return client.call(ctx, target, "list", "", nil)
 }
 
-// inventory reads every peer, or only the labelled one, concurrently. Its
-// envelope, before any filter or enrichment, is bounded like a list's.
+// inventory reads the selected peers concurrently.
 func (client *Client) inventory(ctx context.Context, label string) Result {
 	peers := client.peerSnapshot()
 	if label != "" {
@@ -213,11 +212,7 @@ func (client *Client) inventory(ctx context.Context, label string) Result {
 			result.Partial = true
 		}
 	}
-	reply := success(result)
-	if _, err := reply.Encode("list"); err != nil {
-		return Failed("output_limit", "not_sent")
-	}
-	return reply
+	return success(result)
 }
 
 // list is the inventory filtered by group, with each remote row's display

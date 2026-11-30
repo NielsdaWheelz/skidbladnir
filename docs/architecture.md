@@ -1651,8 +1651,10 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   delivery, partial list or close, or unmatched wait; 2 for invalid input or a
   missing TTY. `--json` writes one envelope, `{ok:true, result}` or
   `{ok:false, error{code, dispatch, target?}}`, with full refs; control results
-  are bounded at 64 KiB and list at 1 MiB, over which a result becomes
-  `output_limit` ([list limit](issues/list-json-output-limit.md)). Ordinary output
+  other than close reports are bounded at 64 KiB. For list, the 1 MiB limit
+  includes the final newline and applies after filtering and enrichment.
+  An oversized list exits 1 in either mode. JSON returns `output_limit` with
+  dispatch `not_sent`. Human output reports the error on stderr. Ordinary output
   uses handles and machine labels; `read` prints text on stdout and its metadata on
   stderr.
 - **Groups**: `list --group LABEL | --unassigned` filters locally after decoding and
