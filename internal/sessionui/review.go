@@ -350,8 +350,8 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 				return failed(err), nil
 			}
 			for _, entry := range detail.Marks {
-				if entry.Mark == nil {
-					return failed(errors.New("home omitted a requested mark")), nil
+				if entry.Mark == nil || entry.Retained != nil {
+					return failed(errors.New("home returned an invalid mark entry")), nil
 				}
 				marks = append(marks, *entry.Mark)
 				states[markRef(*entry.Mark)] = entry.State
