@@ -3281,7 +3281,7 @@ Native posts the handshake as a window message carrying the one port:
 | `Accessory{key}` | One of `Escape Slash Shift Home Up End PageUp Tab Control Alt Left Down Right PageDown` |
 | `ResetInputState` | Reset modifiers and gesture, dropping any selection |
 | `FontSize{fontSizeCssPx}` | A committed text size |
-| `ClearSelection` | The toolbar closed or could not open; drops only a released selection |
+| `ClearSelection{releaseId}` | The toolbar closed or could not open; drops the matching page-local release id |
 
 | Page → native | Meaning |
 | --- | --- |
@@ -3293,7 +3293,7 @@ Native posts the handshake as a window message carrying the one port:
 | `ImeRequested` | A tap asks for the keyboard |
 | `OutputApplied{bytes}` | xterm wrote one frame; one per frame, in order |
 | `SelectionStarted` | A long press selected; native plays the long-press haptic |
-| `SelectionAvailable{anchorX,anchorY,capture}` | frozen rows, first row, selected utf-8 offsets and clipping flags. anchors are fractions of the window. the selected text can be copied locally up to 256 kib |
+| `SelectionAvailable{releaseId,anchorX,anchorY,capture}` | frozen rows, first row, selected utf-8 offsets and clipping flags. anchors are fractions of the window. the selected text can be copied locally up to 256 kib |
 | `SelectionCleared` | The page dropped a selection it held |
 | `SelectionTooLarge` | The release text exceeded 256 KiB and was cleared |
 | `PageFailure` | The page is dead |
@@ -3521,7 +3521,7 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
   leaves it in the old grid. Word bounds differ from xterm's own at soft-wrap
   separators and exact cell boundaries. There are no post-release handles, and
   clearing after `Copy` prevents an immediate re-copy. A `ClearSelection`
-  crossing a newer selection clears it; no wrong text is copied.
+  crossing a newer selection leaves its highlight and toolbar intact.
 - The system preview shows copied text and Android may retain or sync the
   clip; the remote-device extra is a rendering hint, not a guarantee.
 - Output frames queued on a stalled UI thread are uncounted until it runs.

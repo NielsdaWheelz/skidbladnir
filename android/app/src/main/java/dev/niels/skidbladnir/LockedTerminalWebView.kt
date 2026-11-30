@@ -91,10 +91,8 @@ internal class LockedTerminalWebView(
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
     private val main = Handler(Looper.getMainLooper())
-    private val selectionToolbar = TerminalSelectionToolbar(this, { action, capture ->
+    private val selectionToolbar = TerminalSelectionToolbar(this) { action, capture ->
         if (attempt.owns(this)) onPassage(action, capture)
-    }) {
-        postCommand(JSONObject().put("kind", "ClearSelection"))
     }
     private var pagePort: WebMessagePortCompat? = null
     private var ready = false
@@ -376,6 +374,7 @@ internal class LockedTerminalWebView(
                         "ImeRequested" -> requestTerminalIme()
                         "SelectionStarted" -> performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         "SelectionAvailable" -> {
+                            val releaseId = decoded.opt("releaseId") as? Number ?: return markUnavailable()
                             val anchorX = (decoded.opt("anchorX") as? Number)?.toDouble() ?: return markUnavailable()
                             val anchorY = (decoded.opt("anchorY") as? Number)?.toDouble() ?: return markUnavailable()
                             val capture = try {
@@ -385,11 +384,11 @@ internal class LockedTerminalWebView(
                             } catch (_: JSONException) {
                                 return markUnavailable()
                             }
-                            if (isEnabled && hasWindowFocus()) {
-                                selectionToolbar.show(capture, anchorX, anchorY)
-                            } else {
-                                postCommand(JSONObject().put("kind", "ClearSelection"))
+                            val clearRelease = {
+                                postCommand(JSONObject().put("kind", "ClearSelection").put("releaseId", releaseId))
                             }
+                            if (isEnabled && hasWindowFocus()) selectionToolbar.show(capture, anchorX, anchorY, clearRelease)
+                            else clearRelease()
                         }
                         "SelectionCleared" -> selectionToolbar.hide()
                         "SelectionTooLarge" ->
