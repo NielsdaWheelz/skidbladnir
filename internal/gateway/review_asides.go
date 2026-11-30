@@ -150,9 +150,8 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 			}
 		}
 		observed, err := g.sessions.Create(ctx, input)
-		if observed.Session.IdentityToken != "" {
-			s := observed.Session
-			child.Child = &api.Target{TmuxID: s.TmuxID, IdentityToken: s.IdentityToken, PaneID: s.ActivePaneID}
+		if target := observed.Target(); target != nil {
+			child.Child = target
 			child.State = "created"
 		}
 		return err
