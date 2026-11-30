@@ -25,76 +25,79 @@ const (
 	Unmanaged   State = "unmanaged"
 )
 
-// Inspect brackets the native job PID with kernel process identities. It does
-// not start a service, stamp tmux options, or infer loss of a checkpoint source.
-// The caller must separately establish loss of any previously known lifetime.
-func Inspect(ctx context.Context, observed tmux.ServerObservation, present bool) (State, error) {
-	var server process.Observation
+// Observation binds a stable ownership decision to the processes it describes.
+// A transient loss is unavailable to admission; shutdown can report its cause.
+type Observation struct {
+	State       State
+	Job, Server process.Observation
+	Unstable    error
+}
+
+// Inspect brackets the native job sample with the observed tmux process. It
+// neither starts a service nor proves a previously known server is gone.
+func Inspect(ctx context.Context, observed tmux.ServerObservation, present bool) (Observation, error) {
+	sample := Observation{State: Unavailable}
+	var err error
 	if present {
-		pid, err := strconv.Atoi(observed.Identity.PID)
-		if err != nil {
-			return Unavailable, fmt.Errorf("terminal server pid: %w", err)
+		pid, e := strconv.Atoi(observed.Identity.PID)
+		if e != nil {
+			return sample, fmt.Errorf("terminal server pid: %w", e)
 		}
-		server, err = process.Observe(process.PID(pid))
+		sample.Server, err = observeProcess(process.PID(pid), terminalJob)
 		if err != nil {
-			return observationFailure(err)
+			return unavailable(err)
 		}
 	}
-	pid, err := nativePID(ctx, terminalJob)
+	sample.Job, _, err = jobProcess(ctx, terminalJob)
 	if err != nil {
-		return Unavailable, err
-	}
-	var job process.Observation
-	if pid != 0 {
-		job, err = process.Observe(pid)
-		if err != nil {
-			return observationFailure(err)
-		}
-	}
-	closingPID, err := nativePID(ctx, terminalJob)
-	if err != nil {
-		return Unavailable, err
-	}
-	if closingPID != pid {
-		return Unavailable, nil
-	}
-	if pid != 0 {
-		after, err := process.Observe(pid)
-		if err != nil {
-			return observationFailure(err)
-		}
-		if after != job {
-			return Unavailable, nil
-		}
+		return unavailable(err)
 	}
 	if !present {
-		if pid == 0 {
-			return Absent, nil
+		if sample.Job.PID == 0 {
+			sample.State = Absent
 		}
-		return Unavailable, nil
+		return sample, nil
 	}
-	after, err := process.Observe(server.PID)
+	after, err := observeProcess(sample.Server.PID, terminalJob)
 	if err != nil {
-		return observationFailure(err)
+		return unavailable(err)
 	}
-	if after != server {
-		return Unavailable, nil
+	if after != sample.Server {
+		return unavailable(errKernelChanged)
 	}
-	if pid == 0 || !ownsServer(job, server) {
-		return Unmanaged, nil
+	sample.State = Unmanaged
+	if sample.Job.PID != 0 && ownsServer(sample.Job, sample.Server) {
+		sample.State = Managed
 	}
-	return Managed, nil
+	return sample, nil
+}
+
+var (
+	errJobChanged    = errors.New("native service process changed during observation")
+	errKernelChanged = errors.New("native kernel identity changed during observation")
+)
+
+func unavailable(err error) (Observation, error) {
+	sample := Observation{State: Unavailable}
+	if errors.Is(err, process.ErrProcessAbsent) || err == errJobChanged || err == errKernelChanged {
+		sample.Unstable = err
+		return sample, nil
+	}
+	return sample, err
+}
+
+func observeProcess(pid process.PID, job string) (process.Observation, error) {
+	value, err := process.Observe(pid)
+	if job == terminalJob && err != nil && !errors.Is(err, process.ErrProcessAbsent) {
+		return value, fmt.Errorf("observe terminal service process: %w", err)
+	}
+	return value, err
 }
 
 // GatewayProcess observes the fixed gateway job for installation readiness and
 // shutdown. A changing job or kernel lifetime is an observation failure.
 func GatewayProcess(ctx context.Context) (process.Observation, bool, error) {
 	return jobProcess(ctx, gatewayJob)
-}
-
-// RuntimeProcess observes the fixed runtime job before installer shutdown.
-func RuntimeProcess(ctx context.Context) (process.Observation, bool, error) {
-	return jobProcess(ctx, terminalJob)
 }
 
 func jobProcess(ctx context.Context, job string) (process.Observation, bool, error) {
@@ -104,7 +107,7 @@ func jobProcess(ctx context.Context, job string) (process.Observation, bool, err
 	}
 	var before process.Observation
 	if pid != 0 {
-		before, err = process.Observe(pid)
+		before, err = observeProcess(pid, job)
 		if err != nil {
 			return process.Observation{}, false, err
 		}
@@ -114,24 +117,17 @@ func jobProcess(ctx context.Context, job string) (process.Observation, bool, err
 		return process.Observation{}, false, err
 	}
 	if afterPID != pid {
-		return process.Observation{}, false, errors.New("native service process changed during observation")
+		return process.Observation{}, false, errJobChanged
 	}
 	if pid == 0 {
 		return process.Observation{}, false, nil
 	}
-	after, err := process.Observe(pid)
+	after, err := observeProcess(pid, job)
 	if err != nil {
 		return process.Observation{}, false, err
 	}
 	if after != before {
-		return process.Observation{}, false, errors.New("native kernel identity changed during observation")
+		return process.Observation{}, false, errKernelChanged
 	}
 	return before, true, nil
-}
-
-func observationFailure(err error) (State, error) {
-	if errors.Is(err, process.ErrProcessAbsent) {
-		return Unavailable, nil
-	}
-	return Unavailable, fmt.Errorf("observe terminal service process: %w", err)
 }
