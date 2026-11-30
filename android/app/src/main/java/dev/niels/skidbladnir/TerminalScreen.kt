@@ -58,7 +58,7 @@ internal sealed interface TerminalUiStatus {
     data object Preparing : TerminalUiStatus
     data object Connecting : TerminalUiStatus
     data class Connected(val attachedClients: Int) : TerminalUiStatus
-    data class ReconnectRequired(val message: String) : TerminalUiStatus
+    data class ReconnectRequired(val message: String = "Reconnect required.") : TerminalUiStatus
 }
 
 /** The page's last fitted grid, retained independently of the connection. */

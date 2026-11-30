@@ -43,6 +43,17 @@ internal fun gatewayFailureMessage(failure: GatewayFailure): String = when (fail
 internal fun gatewayRefusedBeforeDispatch(failure: GatewayFailure): Boolean =
     failure is GatewayFailure.Api && failure.dispatch == MutationDispatch.NotSent
 
+internal fun gatewayApiFailure(wireCode: String, message: String, dispatch: MutationDispatch? = null, status: Int? = null): GatewayFailure.Api {
+    val code = ApiErrorCode.entries.firstOrNull { it.name == wireCode } ?: ApiErrorCode.InternalError
+    return GatewayFailure.Api(code, message, dispatch, status, wireCode)
+}
+
+internal fun Response.readGatewayBody(limit: Int = MAXIMUM_HTTP_BODY_BYTES): String {
+    val bytes = body?.byteStream()?.readNBytes(limit + 1) ?: ByteArray(0)
+    if (bytes.size > limit) throw IOException("gateway response exceeds its byte limit")
+    return bytes.decodeToString(throwOnInvalidSequence = true)
+}
+
 @Serializable private class ErrorEnvelope(val code: String, val message: String, val dispatch: String? = null)
 
 /**
@@ -59,8 +70,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
             "unknown" -> MutationDispatch.Unknown
             else -> null
         }
-        val code = ApiErrorCode.entries.firstOrNull { it.name == envelope.code } ?: ApiErrorCode.InternalError
-        GatewayFailure.Api(code, envelope.message, dispatch, status, envelope.code)
+        gatewayApiFailure(envelope.code, envelope.message, dispatch, status)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
     }
@@ -246,11 +256,7 @@ internal object GatewayClient {
             override fun onResponse(call: Call, response: Response) {
                 val result: GatewayResult<Value> = try {
                     response.use {
-                        // One byte past the bound tells an exact-limit body from a larger one without buffering it.
-                        val limit = if (it.isSuccessful) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES
-                        val bytes = it.body?.byteStream()?.readNBytes(limit + 1) ?: ByteArray(0)
-                        if (bytes.size > limit) return@use GatewayResult.Failure(GatewayFailure.Transport)
-                        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+                        val text = it.readGatewayBody(if (it.isSuccessful) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
                         if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
                         else GatewayResult.Failure(decodeGatewayHttpFailure(it.code, text))
                     }
