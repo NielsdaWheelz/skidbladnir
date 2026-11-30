@@ -279,22 +279,34 @@ to restore an unversioned observer backup on macos, work on a disposable copy
 of the hub's config and state. keep its machine handle, fleet document, member
 roster and settings together. confirm the observer's `fleetId` matches
 `fleet.state.fleetId` in both the copied fleet document and the destination.
-use an isolated home with every xdg directory pointing into the copy and tmux
-available. verify the darwin arm64 v0.34.0 archive's digest against its
+set `restore_root` to the absolute path of the disposable copy under
+`/private/tmp`, with `config/skidbladnir` and `state/skidbladnir` inside.
+make tmux available on the path. verify the darwin arm64 v0.34.0 archive's digest against its
 [release pin](https://github.com/NielsdaWheelz/skidbladnir/blob/02181e588e81d5101a6548e08f7fd5a1ff0a6c19/release-pin.json)
 and its detached signature against the release public key. extract the binary
-and run it once from the archive directory:
+and run this from the directory containing the extracted binary.
 
 ```sh
-/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' ./skidbladnir serve
+(
+  set -eu
+  case "${restore_root:?set restore_root to the disposable copy}" in /private/tmp/?*) ;; *) exit 1 ;; esac
+  export HOME="$restore_root" XDG_CONFIG_HOME="$restore_root/config" XDG_STATE_HOME="$restore_root/state"
+  export XDG_DATA_HOME="$restore_root/data" XDG_CACHE_HOME="$restore_root/cache" TMPDIR="$restore_root/tmp"
+  test -s "$XDG_CONFIG_HOME/skidbladnir/machine-handle"
+  test -s "$XDG_STATE_HOME/skidbladnir/fleet.json"
+  test -s "$XDG_STATE_HOME/skidbladnir/notification-observer-v2.json"
+  mkdir -p "$TMPDIR"
+  exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' ./skidbladnir serve
+)
 ```
 
 the expected loopback bind denial occurs after the atomic observer save and
 before inventory polling. verify format 2, fleet identity, every receiver and
 every record against the original, including attention and acknowledgement
 counters. the conversion replaces each old promotion flag with its relationship
-revision when set. restore only the verified observer file while the destination
-hub is stopped. keep the original backup until the hub resumes its records.
+revision when set. after verification, stop the destination hub before replacing
+its observer file with the converted copy. keep the original backup until the
+hub resumes its records.
 
 ### Fleet invariants
 
