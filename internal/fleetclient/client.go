@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -217,24 +218,17 @@ func (client *Client) inventory(ctx context.Context, label string) Result {
 
 // list is the inventory filtered by group, with each remote row's display
 // context: a complete listing waits for every source's enrichment.
-func (client *Client) list(ctx context.Context, label string, filter group.Filter) Result {
+func (client *Client) list(ctx context.Context, label string, filter *group.Label) Result {
 	result := client.inventory(ctx, label)
 	if !result.OK {
 		return result
 	}
 	value := result.Value.(Inventory)
-	for index := range value.Peers {
-		peer := &value.Peers[index]
-		if !peer.OK {
-			continue
+	if filter != nil {
+		for index := range value.Peers {
+			peer := &value.Peers[index]
+			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
 		}
-		rows := make([]Session, 0, len(peer.Sessions))
-		for _, row := range peer.Sessions {
-			if filter.Matches(row.Group) {
-				rows = append(rows, row)
-			}
-		}
-		peer.Sessions = rows
 	}
 	// value.Peers stays read-only while the passes run; each writes only its own slot.
 	enriched := make([]Peer, len(value.Peers))
