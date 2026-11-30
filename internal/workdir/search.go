@@ -1,7 +1,6 @@
 package workdir
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os/exec"
@@ -24,7 +23,7 @@ type SearchResult struct {
 }
 
 type searchOutput struct {
-	buffer   bytes.Buffer
+	buffer   strings.Builder
 	tooLarge bool
 }
 
