@@ -40,24 +40,23 @@ func Run(ctx context.Context, configPath, skidPath string) error {
 	if !filepath.IsAbs(configPath) || !filepath.IsAbs(skidPath) {
 		return errors.New("notification app paths must be absolute")
 	}
-	listener, lock, err := listenSocket()
+	state, err := setupEndpoint(true)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer state.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	app := &app{configPath: configPath, skidPath: skidPath, alerted: make(map[string]int64), hints: make(chan struct{}, 1)}
 	var workers sync.WaitGroup
-	workers.Go(func() { serve(ctx, listener) })
 	workers.Go(func() { app.loop(ctx, cancel) })
 	stop := context.AfterFunc(ctx, nativeStop)
-	nativeLoop()
+	err = nativeLoop(state)
 	stop()
 	cancel()
 	bridge.close()
 	workers.Wait()
-	return nil
+	return err
 }
 
 // loop is the app's single owner: it syncs after every hint and native event,
@@ -77,7 +76,6 @@ func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 		client := app.client
 		workers.Go(func() { app.stream(streamCtx, client) })
 	}
-	open()
 	for {
 		due := false
 		select {
@@ -88,7 +86,6 @@ func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 		case <-bridge.wake:
 			for _, event := range bridge.drain() {
 				switch event.Kind {
-				case "ready": // the app finished launching
 				case "permission":
 					var result struct {
 						ErrorDomain string `json:"errorDomain"`
@@ -98,7 +95,7 @@ func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 					if app.authorizationFailed {
 						fmt.Fprintf(os.Stderr, "notification authorization failed: %s (%d)\n", result.ErrorDomain, result.ErrorCode)
 					}
-				case "wake", "setup":
+				case "ready", "wake", "setup":
 					open()
 				case "dismiss", "click":
 					if event.Kind == "click" {

@@ -16,8 +16,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
+	"syscall"
+	"time"
 	"unsafe"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 )
 
 type nativeEvent struct {
@@ -139,6 +144,53 @@ func (native *nativeBridge) call(ctx context.Context, operation string, value, r
 	}
 }
 
-func nativeLoop() { C.skid_native_run() }
+// The private owner file stays open through the app lifetime or setup call.
+// Its identity follows directory aliases and renames. Only one app may own it.
+func setupEndpoint(owner bool) (*os.File, error) {
+	directory, err := attention.StateDirectory()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(directory, "notifications.sock.lock")
+	if !owner {
+		return os.Open(path)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// Setup waits for the running app to present the window for this state directory.
+func Setup(ctx context.Context) error {
+	state, err := setupEndpoint(false)
+	if err != nil {
+		return attention.ErrUnavailable
+	}
+	defer state.Close()
+	timeout := 3 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	if ctx.Err() != nil || timeout <= 0 || C.skid_native_setup(C.int(state.Fd()), C.double(timeout.Seconds())) == 0 {
+		return attention.ErrUnavailable
+	}
+	return nil
+}
+
+func nativeLoop(state *os.File) error {
+	if C.skid_native_run(C.int(state.Fd())) == 0 {
+		return attention.ErrUnavailable
+	}
+	return nil
+}
 
 func nativeStop() { C.skid_native_stop() }

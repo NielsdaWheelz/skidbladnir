@@ -2641,7 +2641,10 @@ Mac app: the signed `Skid.app` in the Mac archive, one instance per state
 directory, run by its own launch agent. One loop syncs on stream hints, wake,
 permission, setup, dismiss and click; a hint during a fetch discards that
 result; the stream reconnects with 1-30 s backoff. `skid notifications setup`
-asks it over `notifications.sock` to show its setup window. A click runs
+asks the running app to present its setup window on the main thread and waits
+up to three seconds for acknowledgement. the private owner file identifies
+the message port across directory aliases and admits one app per state directory.
+A click runs
 `skid --config STATE enter --ref REF` in a new Ghostty window or Apple Terminal
 `do script`, per the accepted `terminal`.
 
