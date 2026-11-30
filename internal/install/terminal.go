@@ -179,21 +179,3 @@ func (i *installer) runtimeChanged(ctx context.Context, payload string, s servic
 	}
 	return !sameRuntime || !bytes.Equal(installed, []byte(s.text)), nil
 }
-
-func (i *installer) replaceRuntime(payload, stage string) error {
-	if runtime.GOOS != "darwin" {
-		return nil
-	}
-	path := filepath.Join(i.dirs.Data, "terminal-runtime")
-	previous := filepath.Join(stage, "previous-runtime")
-	if err := os.Rename(path, previous); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(filepath.Join(payload, "terminal-runtime"), path); err != nil {
-		if restore := os.Rename(previous, path); !errors.Is(restore, os.ErrNotExist) {
-			err = errors.Join(err, restore)
-		}
-		return err
-	}
-	return nil
-}
