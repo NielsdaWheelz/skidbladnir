@@ -196,7 +196,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.selectVisit(current.ref)
 	}
 	if read && state.Live && current != nil && state.ReviewVisit == current.id {
-		return m.openReader(current.ref, nil)
+		return m.openReader(current.ref, "", nil)
 	}
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {

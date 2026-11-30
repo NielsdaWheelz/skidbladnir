@@ -27,7 +27,7 @@ import (
 type side struct {
 	lane    lane             // the checkout read; trailing owes the session shown one
 	visit   *visit           // whose report and reason these are
-	report  *checkout.Report // nil: not read
+	report  *sideReport      // nil: not read
 	reason  string           // why not, once a read has failed
 	readAt  time.Time        // the last reply kept
 	state   compositor.State // as paintSide last saw it
@@ -38,7 +38,13 @@ type side struct {
 	popup   bool             // a reader is open or capturing
 }
 
+type sideReport struct {
+	checkout.Report
+	ref fleetclient.Reference // the pane whose folder was read
+}
+
 type checkoutMsg struct {
+	ref        fleetclient.Reference
 	generation uint64
 	result     fleetclient.Result
 }
@@ -129,7 +135,7 @@ func (m *model) paintSide() tea.Cmd {
 			ref = row.Session.Ref.Reference
 		}
 		read = s.lane.read(m.ctx, false, func(ctx context.Context, generation uint64) tea.Msg {
-			return checkoutMsg{generation: generation, result: client.Checkout(ctx, ref)}
+			return checkoutMsg{generation: generation, ref: ref, result: client.Checkout(ctx, ref)}
 		})
 	}
 
@@ -171,7 +177,7 @@ func (m *model) acceptCheckout(message checkoutMsg) {
 	s.readAt = m.now
 	if message.result.OK {
 		report := message.result.Value.(checkout.Report)
-		s.report, s.reason = &report, ""
+		s.report, s.reason = &sideReport{Report: report, ref: message.ref}, ""
 		return
 	}
 	failure := message.result.Error
@@ -267,9 +273,9 @@ func (m *model) sideLines() []line {
 		editor = []line{quiet("no editor for other machines")}
 		if current.ref.Machine == m.client.Self() {
 			editor = []line{quiet("editor not set")}
-			if m.client.Editor() != "" {
+			if command := m.client.Editor(); command != "" {
 				button := line{{text: "   "}, {text: "open in editor", role: ink, under: ansi.UnderlineSingle, underRole: ink}}
-				button[1:].mark(pointerTarget{kind: pointerEditor})
+				button[1:].mark(pointerTarget{kind: pointerEditor, folder: report.Folder, editor: command})
 				editor = []line{button}
 			}
 		}
@@ -342,7 +348,7 @@ func (m *model) sideLines() []line {
 				path := displaytext.SingleLine(file.Path)
 				at := strings.LastIndex(strings.TrimSuffix(path, "/"), "/")
 				l := line{{text: " "}, {text: file.Code, role: quietRole}, {text: " "}, {text: cutName(path[at+1:], "", sideText), role: ink}}
-				l[3:].mark(pointerTarget{kind: pointerFile, file: file})
+				l[3:].mark(pointerTarget{kind: pointerFile, ref: report.ref, folder: report.Folder, file: file})
 				if note := pathTail(path[:max(at, 0)], sideText-l[3:].width()-2); note != "" {
 					l = append(l, span{text: "  " + note, role: quietRole})
 				}
@@ -470,14 +476,14 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 // openEditor starts the editor command once and waits for it. The folder is
 // "$1", never part of the shell text. The child has its own session and no
 // terminal, and is never signalled: quitting abandons the wait and leaves it.
-func (m *model) openEditor() tea.Cmd {
+func (m *model) openEditor(editor, folder string) tea.Cmd {
 	s := &m.side
 	if s.editing {
 		return nil
 	}
 	s.editing = true
 	subject := s.visit.subject()
-	command := exec.Command("/bin/sh", "-c", m.client.Editor(), "sh", s.report.Folder)
+	command := exec.Command("/bin/sh", "-c", editor, "sh", folder)
 	command.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "TMUX=") || strings.HasPrefix(value, "TMUX_PANE=")
 	})
@@ -499,9 +505,4 @@ func (m *model) onEditor(message editorMsg) {
 	default:
 		m.fail(message.subject + ": editor command could not be started.")
 	}
-}
-
-// The source host re-admits the row before reading its diff.
-func (m *model) openDiff(file checkout.File) tea.Cmd {
-	return m.openReader(m.side.visit.ref, &api.ReviewFile{Code: file.Code, Path: file.Path, From: file.From})
 }

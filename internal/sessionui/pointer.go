@@ -96,9 +96,9 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	m.activationDisarmed = false
 	switch target.kind {
 	case pointerEditor:
-		return m.openEditor()
+		return m.openEditor(target.editor, target.folder)
 	case pointerFile:
-		return m.openDiff(target.file)
+		return m.openReader(target.ref, target.folder, &target.file)
 	case pointerAttach, pointerDisclose:
 		if target.kind == pointerDisclose {
 			target.ref = m.tree[target.parent].row.Session.Ref.Reference

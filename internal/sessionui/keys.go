@@ -220,8 +220,8 @@ func (m *model) tableKeys() []key {
 	draft := createDraft{machine: defaultMachine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: m.view.label.String()}
 	entries := []key{
 		{keys: []string{"R", "f6"}, show: "R", label: "read", group: "session", rank: 4,
-			can: rowGuard("read", false), act: func(m *model) tea.Cmd { return m.openReader(m.selectedRef(), nil) }},
-		{keys: []string{"P"}, show: "P", label: "retained passages", group: "browser", act: func(m *model) tea.Cmd { return m.openReader(fleetclient.Reference{}, nil) }},
+			can: rowGuard("read", false), act: func(m *model) tea.Cmd { return m.openReader(m.selectedRef(), "", nil) }},
+		{keys: []string{"P"}, show: "P", label: "retained passages", group: "browser", act: func(m *model) tea.Cmd { return m.openReader(fleetclient.Reference{}, "", nil) }},
 		{keys: []string{"enter"}, show: "enter", label: "attach", group: "session", rank: 1,
 			can: rowGuard("attach", true), act: (*model).attach},
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,

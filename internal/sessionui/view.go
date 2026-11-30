@@ -44,6 +44,8 @@ type pointerTarget struct {
 	parent api.SessionRef
 	view   selectedView
 	file   checkout.File
+	folder string
+	editor string
 }
 
 type pointerHit struct {
