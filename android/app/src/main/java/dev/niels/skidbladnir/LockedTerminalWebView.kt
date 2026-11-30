@@ -345,6 +345,10 @@ internal class LockedTerminalWebView(
                     message: WebMessageCompat?,
                 ) {
                     if (unavailable) return
+                    if (message?.type == WebMessageCompat.TYPE_ARRAY_BUFFER) {
+                        listener.onInput(message.arrayBuffer ?: return markUnavailable())
+                        return
+                    }
                     val data = message?.takeIf { it.type == WebMessageCompat.TYPE_STRING }?.data
                         ?: return markUnavailable()
                     val decoded = try {
@@ -357,10 +361,6 @@ internal class LockedTerminalWebView(
                             ready = true
                             main.removeCallbacks(pageReadinessDeadline)
                             listener.onReady(this@LockedTerminalWebView)
-                        }
-                        "Input" -> {
-                            val value = decoded.opt("value") as? String ?: return markUnavailable()
-                            listener.onInput(value.toByteArray(Charsets.UTF_8))
                         }
                         "Resize" -> {
                             val columns = decoded.opt("columns") as? Int ?: return markUnavailable()
