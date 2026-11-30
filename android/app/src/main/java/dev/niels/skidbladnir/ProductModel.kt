@@ -1,8 +1,8 @@
 package dev.niels.skidbladnir
 
-import java.nio.charset.StandardCharsets
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Arrays
 import java.util.Locale
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -14,31 +14,6 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
         codePoint in 0x200e..0x200f ||
         codePoint in 0x2028..0x202e ||
         codePoint in 0x2066..0x2069
-}
-
-internal fun String.utf8ByteCountWithin(maximum: Int): Int? {
-    if (length > maximum) return null
-    var byteCount = 0
-    var index = 0
-    while (index < length) {
-        val character = this[index]
-        val increment = when {
-            character.code <= 0x7f -> 1
-            character.code <= 0x7ff -> 2
-            character.isHighSurrogate() &&
-                index + 1 < length &&
-                this[index + 1].isLowSurrogate() -> {
-                index += 1
-                4
-            }
-            character.isSurrogate() -> return null
-            else -> 3
-        }
-        byteCount += increment
-        if (byteCount > maximum) return null
-        index += 1
-    }
-    return byteCount
 }
 
 internal sealed interface LaunchChoice {
@@ -57,32 +32,18 @@ internal data class ForgeDraft(
 )
 
 internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
-    val folded = compareAsciiFoldedUtf8(first, second)
-    return if (folded != 0) folded else compareUtf8(first, second)
-}
-
-private fun compareAsciiFoldedUtf8(first: String, second: String): Int {
-    val firstBytes = first.toByteArray(StandardCharsets.UTF_8)
-    val secondBytes = second.toByteArray(StandardCharsets.UTF_8)
+    val firstBytes = first.encodeToByteArray()
+    val secondBytes = second.encodeToByteArray()
     for (index in 0 until minOf(firstBytes.size, secondBytes.size)) {
         val firstByte = asciiLowercase(firstBytes[index].toInt() and 0xff)
         val secondByte = asciiLowercase(secondBytes[index].toInt() and 0xff)
         if (firstByte != secondByte) return firstByte - secondByte
     }
-    return firstBytes.size - secondBytes.size
+    if (firstBytes.size != secondBytes.size) return firstBytes.size - secondBytes.size
+    return Arrays.compareUnsigned(firstBytes, secondBytes)
 }
 
 private fun asciiLowercase(byte: Int): Int = if (byte in 0x41..0x5a) byte + 0x20 else byte
-
-private fun compareUtf8(first: String, second: String): Int {
-    val firstBytes = first.toByteArray(StandardCharsets.UTF_8)
-    val secondBytes = second.toByteArray(StandardCharsets.UTF_8)
-    for (index in 0 until minOf(firstBytes.size, secondBytes.size)) {
-        val difference = (firstBytes[index].toInt() and 0xff) - (secondBytes[index].toInt() and 0xff)
-        if (difference != 0) return difference
-    }
-    return firstBytes.size - secondBytes.size
-}
 
 internal data class ParentChoice(val lifetime: SessionLifetime, val label: String)
 

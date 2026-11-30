@@ -2,13 +2,14 @@ package dev.niels.skidbladnir
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
+import okio.utf8Size
 
 internal const val MAXIMUM_WORKING_DIRECTORY_BYTES = 4_096
 
 internal class WorkingDirectoryPath private constructor(val encoded: String) {
     companion object {
         fun parse(candidate: String): WorkingDirectoryPath? {
-            if (candidate.utf8ByteCountWithin(MAXIMUM_WORKING_DIRECTORY_BYTES) == null) return null
+            if (candidate.length > MAXIMUM_WORKING_DIRECTORY_BYTES || candidate.utf8Size() > MAXIMUM_WORKING_DIRECTORY_BYTES) return null
             if (candidate.hasDisplayUnsafeCodePoint()) return null
             if (candidate != "~" && !candidate.startsWith("~/") && !candidate.startsWith('/')) return null
             return WorkingDirectoryPath(candidate)
@@ -61,22 +62,22 @@ internal fun classifyWorkingDirectory(draft: String): WorkingDirectoryInput {
         return WorkingDirectoryPath.parse(draft)?.let(WorkingDirectoryInput::Literal)
             ?: WorkingDirectoryInput.Invalid
     }
-    val trimmed = draft.trimStart()
-    if (trimmed.startsWith('/') || trimmed.startsWith('~') || draft.hasDisplayUnsafeCodePoint()) {
+    val first = draft.firstOrNull { !it.isWhitespace() }
+    if (first == '/' || first == '~' || draft.hasDisplayUnsafeCodePoint()) {
         return WorkingDirectoryInput.Invalid
     }
     val terms = mutableListOf<String>()
-    var bytes = 0
+    var bytes = 0L
     var index = 0
     while (index < draft.length) {
         while (index < draft.length && draft[index].isWhitespace()) index++
         if (index == draft.length) break
         val start = index
         while (index < draft.length && !draft[index].isWhitespace()) index++
-        val term = draft.substring(start, index)
-        bytes += term.utf8ByteCountWithin(256) ?: return WorkingDirectoryInput.Invalid
-        if (terms.size == 8 || bytes > 256) return WorkingDirectoryInput.Invalid
-        terms += term
+        if (terms.size == 8 || index - start > 256 - bytes) return WorkingDirectoryInput.Invalid
+        bytes += draft.utf8Size(start, index)
+        if (bytes > 256) return WorkingDirectoryInput.Invalid
+        terms += draft.substring(start, index)
     }
     return if (terms.isEmpty()) WorkingDirectoryInput.Invalid else WorkingDirectoryInput.Query(terms)
 }
