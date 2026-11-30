@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,6 +172,7 @@ type reader struct {
 	readingID               uint64
 	returns                 []reading
 	marks                   []api.ReviewMark
+	markOrder               string
 	states                  map[api.ReviewMarkRef]string
 	deliveries              []api.ReviewDeliverySummary
 	receiptRevision         uint64
@@ -401,7 +403,8 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 					}
 				}
 			}
-			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
+			m.setMarks(marks)
+			m.states, m.deliveries, m.turns = states, deliveries, turns
 			if m.focus.panel == choosePanel && m.chooser != nil && m.chooser.deliveryMenu {
 				m.deliveryChoices(false)
 			}
@@ -623,13 +626,27 @@ func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 	m.focus = pagePanel.body()
 	m.draftReturn = fromDraft
 }
-func (m *reader) remember(mark api.ReviewMark) {
-	i := slices.IndexFunc(m.marks, func(v api.ReviewMark) bool { return v.ID == mark.ID })
-	if i < 0 {
-		m.marks = append(m.marks, mark)
-	} else {
-		m.marks[i] = mark
+
+// Mark ids and revisions identify immutable captures. Keep their exact order
+// once per publication so a painted control need not retain old capture bodies.
+func (m *reader) setMarks(marks []api.ReviewMark) {
+	var order []byte
+	for _, mark := range marks {
+		order = strconv.AppendQuote(order, mark.ID)
+		order = strconv.AppendInt(order, int64(mark.Revision), 10)
 	}
+	m.marks, m.markOrder = marks, string(order)
+}
+
+func (m *reader) remember(mark api.ReviewMark) {
+	marks := m.marks
+	i := slices.IndexFunc(marks, func(v api.ReviewMark) bool { return v.ID == mark.ID })
+	if i < 0 {
+		marks = append(marks, mark)
+	} else {
+		marks[i] = mark
+	}
+	m.setMarks(marks)
 	m.mark = &mark
 }
 

@@ -59,6 +59,13 @@ func newline[T comparable](m *reader, editor T, caret int) readerAction {
 	return readerAction{label: "newline", run: func() tea.Cmd { m.typeText("\n"); return nil }, operand: insertionPoint[T]{editor, caret}}
 }
 
+type collectionInsert struct {
+	order string
+	draft insertionPoint[int]
+}
+
+func (collectionInsert) changedNotice() string { return "passages or draft changed, choose again" }
+
 type readerAction struct {
 	label   string
 	run     func() tea.Cmd
@@ -228,7 +235,7 @@ func (m *reader) actions() []readerAction {
 				}
 				m.focus = draftPanel.body()
 				return m.inspect()
-			})
+			}).operand = collectionInsert{m.markOrder, insertionPoint[int]{m.local.Draft.Revision, m.local.Draft.Caret}}
 		}
 		add("refresh passages", m.loadCollection)
 		add("deliveries", m.priorDeliveries)
@@ -314,7 +321,7 @@ func (m *reader) deleteMark() tea.Cmd {
 			return m.task(func() (reviewReply, error) {
 				err := m.client.Review(m.ctx, home, "DELETE", path, api.ReviewExpectedRevision{ExpectedRevision: mark.Revision}, nil)
 				return func(m *reader) tea.Cmd {
-					m.marks = slices.DeleteFunc(m.marks, func(s api.ReviewMark) bool { return s.ID == mark.ID })
+					m.setMarks(slices.DeleteFunc(m.marks, func(s api.ReviewMark) bool { return s.ID == mark.ID }))
 					m.focus, m.index = foldPanel.body(), 0
 					m.mark = nil
 					return nil
