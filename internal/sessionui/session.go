@@ -556,18 +556,7 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 		m.peers[index].Sessions = append(m.peers[index].Sessions, value.Session)
 		slices.SortStableFunc(m.peers[index].Sessions, fleetclient.CompareSessions)
 	}
-	for id := value.Session.Parent; id != nil; {
-		if m.expanded == nil {
-			m.expanded = make(map[api.SessionRef]bool)
-		}
-		m.expanded[*id] = true
-		parent := m.tree[*id]
-		if parent == nil {
-			break
-		}
-		id = parent.row.Session.Parent
-	}
-	m.rebuild()
+	m.rebuildRevealing(created)
 	if row := m.rowIndex(created); row >= 0 {
 		m.selectRow(row)
 	}

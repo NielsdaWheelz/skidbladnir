@@ -64,13 +64,11 @@ func (m *model) parkParentEditor() {
 // parentMoveExcluded follows observed relationships across all filters. A held
 // ancestor or repeated lifetime cannot establish a safe destination.
 func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
-	seen := map[api.SessionRef]bool{}
 	for node := m.tree[id]; node != nil; {
 		ref := node.row.Session.Ref.SessionRef()
-		if node.row.Session.ParentUnresolved || ref == root || seen[ref] {
+		if node.row.Session.ParentUnresolved || ref == root || node.cyclic {
 			return true
 		}
-		seen[ref] = true
 		if node.row.Session.Parent == nil {
 			break
 		}

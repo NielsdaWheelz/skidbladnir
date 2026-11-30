@@ -1774,6 +1774,11 @@ outside skid acknowledge nothing. `all` groups the roots and shows children unde
 their parent in stable order. a group view keeps matching children reachable,
 including when their parent is outside the filter, and identifies that parent.
 unavailable parents leave their children visible with `parent unavailable`.
+the desktop reads each host independently. during a transfer, those reads can
+disagree about which session is the ancestor. if the observed parent links form
+a cycle, the browser shows each member with `parent unresolved`. other children
+stay under their observed parents. the next coherent inventory restores the
+ordinary tree. the needs-input queue continues to use the host's relationship.
 counts describe observed children, with incomplete inventory indicated.
 a selected browser guest can remain in a view it has left. group choices come
 from complete retained inventory. A hub read

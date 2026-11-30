@@ -56,7 +56,9 @@ func (m *model) endSearch() {
 	m.editSearch("")
 }
 
-func (m *model) rebuild() {
+func (m *model) rebuild() { m.rebuildRevealing(fleetclient.Reference{}) }
+
+func (m *model) rebuildRevealing(created fleetclient.Reference) {
 	previous, previousRows, selected := m.cursor, m.rows, m.selectedRow()
 	var retained *fleetclient.Row
 	lostMachine := ""
@@ -69,7 +71,7 @@ func (m *model) rebuild() {
 	}
 	m.reconcileRowLoss(lostMachine)
 
-	m.buildTree(retained)
+	m.buildTree(retained, created)
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
 	if selected == nil {
@@ -199,15 +201,17 @@ func (m *model) selectRow(index int) {
 type treeNode struct {
 	row       fleetclient.Row
 	children  []*treeNode
-	count     int
+	cyclic    bool
+	walk      int // starting index + 1 of the walk that checked this node
 	queueRank int
+	count     int
 	parent    *treeNode
 	depth     int
 	heading   group.Label
 	context   string
 }
 
-func (m *model) buildTree(selected *fleetclient.Row) {
+func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Reference) {
 	m.tree = make(map[api.SessionRef]*treeNode)
 	m.firstQueued = ""
 	firstRank := math.MaxInt
@@ -237,6 +241,39 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 			delete(m.expanded, id)
 		}
 	}
+	// Each peer publishes separately. Temporarily contradictory ancestry is
+	// possible even though every committed fleet state is a forest.
+	for _, node := range nodes {
+		session := node.row.Session
+		if session.ParentUnresolved {
+			node.context = "parent unresolved"
+		} else if session.Parent != nil {
+			node.parent = m.tree[*session.Parent]
+			if node.parent == nil && m.view.kind != viewSearch {
+				node.context = "parent unavailable"
+			}
+		}
+	}
+	for index, node := range nodes {
+		walk := index + 1
+		for node != nil && node.walk == 0 {
+			node.walk = walk
+			node = node.parent
+		}
+		if node != nil && node.walk == walk {
+			// Only the repeated segment has ambiguous edges. Its children
+			// and ordinary roots keep their original relationships.
+			for node.parent != nil {
+				next := node.parent
+				node.parent, node.cyclic, node.context = nil, true, "parent unresolved"
+				node = next
+			}
+		}
+	}
+	// A newly created session remembers its ancestors even across view filters.
+	for node := m.tree[created.SessionRef()]; node != nil && node.parent != nil; node = node.parent {
+		m.expanded[node.parent.row.Session.Ref.SessionRef()] = true
+	}
 	inView := func(node *treeNode) bool { return m.view.kind != viewGroup || m.view.label == node.row.Session.Group }
 	if m.view.kind == viewSearch {
 		words := strings.Fields(strings.ToLower(m.view.words))
@@ -254,19 +291,13 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	}
 	var roots []*treeNode
 	for _, node := range nodes {
-		p := node.row.Session.Parent
-		if node.row.Session.ParentUnresolved {
-			node.context = "parent unresolved"
-			p = nil
-		}
-		if p != nil {
-			parent := m.tree[*p]
-			if parent != nil {
-				parent.count++
-			}
+		parent := node.parent
+		node.parent = nil
+		if parent != nil {
+			parent.count++
 			switch {
 			case m.view.kind == viewSearch: // flat: every match is a root without a parent's context
-			case parent == nil || !m.rowAttachable(parent.row):
+			case !m.rowAttachable(parent.row):
 				node.context = "parent unavailable"
 			case !inView(parent):
 				node.context = "under " + parent.row.Session.Name + " on " + parent.row.Label

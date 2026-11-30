@@ -217,7 +217,8 @@ func (m *model) sideLines() []line {
 	if row != nil {
 		name, mode, label = attention.SingleLine(row.Session.Name), row.Session.NameMode, attention.SingleLine(row.Label)
 		// Parent and children come from inventory, independent of the browser view.
-		if row.Session.ParentUnresolved {
+		node := m.tree[row.Session.Ref.SessionRef()]
+		if row.Session.ParentUnresolved || node.cyclic {
 			parent = []line{quiet("parent unresolved")}
 		} else if id := row.Session.Parent; id != nil {
 			parent = []line{quiet("parent unavailable")}
@@ -225,11 +226,13 @@ func (m *model) sideLines() []line {
 				parent = []line{quiet("parent"), link(node)}
 			}
 		}
-		node := m.tree[row.Session.Ref.SessionRef()]
 		for _, peer := range m.peers {
 			for _, session := range peer.Sessions {
 				if id := session.Parent; !session.ParentUnresolved && id != nil && m.tree[*id] == node {
-					children = append(children, link(m.tree[session.Ref.SessionRef()]))
+					child := m.tree[session.Ref.SessionRef()]
+					if !child.cyclic {
+						children = append(children, link(child))
+					}
 				}
 			}
 		}
