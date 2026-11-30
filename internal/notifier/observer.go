@@ -128,9 +128,14 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 			observer.fail("decode", errors.New("invalid observer format or fleet identity"))
 			return
 		}
-		if slices.ContainsFunc(file.Records, func(stored record) bool { return !stored.valid() }) {
-			observer.fail("admit", errors.New("notification observer file holds an unknown record"))
-			return
+		slots := make(map[api.SessionRef]bool, len(file.Records))
+		for _, stored := range file.Records {
+			slot := stored.Key.SessionRef()
+			if !stored.valid() || slots[slot] {
+				observer.fail("admit", errors.New("invalid or duplicate notification record"))
+				return
+			}
+			slots[slot] = true
 		}
 	}
 	if file.FleetID != observer.fleetID {

@@ -56,11 +56,7 @@ func (r record) valid() bool {
 
 // slotID names one session lifetime: the native notice identifier.
 func slotID(ref fleetclient.Reference) string {
-	data, _ := json.Marshal(struct {
-		Machine       string `json:"machine"`
-		TmuxID        string `json:"tmuxId"`
-		IdentityToken string `json:"identityToken"`
-	}{ref.Machine, ref.TmuxID, ref.IdentityToken}) // string fields always encode
+	data, _ := json.Marshal(ref.SessionRef()) // string fields always encode
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
