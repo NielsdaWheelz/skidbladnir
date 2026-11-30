@@ -18,4 +18,4 @@ resolved when an already enrolled client can fetch every newly accepted revision
 within its current limit. test local apply, startup with a last good config and
 origin changes near the boundary. distinguish the full computer view from the
 phone's smaller public view and its 1 mib limit. preserve repair through removal
-of members from an already oversized fleet. check status replies independently.
+of members from an already oversized fleet. [status replies](fleet-status-size.md) have a separate size limit.
