@@ -297,10 +297,13 @@ func trimField(text string, room int, focused bool) string {
 }
 
 func (m *model) metadataDraftDisplay() string {
-	draft := m.metadata.draft
 	if m.fold.kind == foldGroup {
-		return groupDraftDisplay(draft)
+		return groupDraftDisplay(m.metadata.draft)
 	}
+	return sessionNameDraftDisplay(m.metadata.draft)
+}
+
+func sessionNameDraftDisplay(draft string) string {
 	if !fleetclient.ValidSessionName(draft) {
 		return strconv.QuoteToASCII(draft)
 	}
@@ -334,8 +337,12 @@ func (m *model) draftLines(capacity, width int) []line {
 	if !m.managedAvailable() {
 		managed += " unavailable"
 	}
+	nameDraft := m.form.name
+	if nameDraft != "" {
+		nameDraft = sessionNameDraftDisplay(nameDraft)
+	}
 	names := [...]string{"machine", "launch", "managed", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine.Label, m.form.launch.label(), managed, m.form.name, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	values := [...]string{m.form.machine.Label, m.form.launch.label(), managed, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""

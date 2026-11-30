@@ -11,7 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -386,7 +385,7 @@ func (m *model) draftText() string {
 func (m *model) setDraftText(value string) tea.Cmd {
 	switch m.field {
 	case formName:
-		m.form.name = attention.SingleLine(value)
+		m.form.name = value
 	case formDirectory:
 		m.form.directory = value
 		return m.searchDirectory()
