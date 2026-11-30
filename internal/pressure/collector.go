@@ -14,15 +14,15 @@ type collector struct {
 
 // observeCPU records usage since the previous counters; the first sample and a
 // counter reset leave cpu unobserved.
-func (collector *collector) observeCPU(signals Signals, current cpuCounters) {
+func (collector *collector) observeCPU(current cpuCounters) numericSignal {
 	previous, hadPrevious := collector.previousCPU, collector.hasPreviousCPU
 	collector.previousCPU, collector.hasPreviousCPU = current, true
 	if !hadPrevious || current.total <= previous.total || current.idle < previous.idle {
-		return
+		return numericSignal{}
 	}
 	total, idle := current.total-previous.total, current.idle-previous.idle
 	if idle > total {
-		return
+		return numericSignal{}
 	}
-	signals.record(cpuPercent, float64(total-idle)*100/float64(total))
+	return numericSignal{float64(total-idle) * 100 / float64(total), informational}
 }
