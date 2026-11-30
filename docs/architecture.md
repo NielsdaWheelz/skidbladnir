@@ -1939,6 +1939,10 @@ eligible while that machine declares it. the shell and a declared profile named
 launch seeds terminal. a missing launch needs a choice before create. a seeded
 draft with a known launch opens on create.
 
+the chooser and draft capture the selected machine's handle. a rename changes
+its displayed label. directory searches and creation still address that handle.
+while the machine is absent, creation requires selecting another destination.
+
 drafts keep machine, launch, name, directory, group, parent and create in focus
 order. parent starts blank, including for seeded drafts, and searches exact
 sessions across the fleet by name or machine.

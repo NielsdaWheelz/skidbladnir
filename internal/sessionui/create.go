@@ -14,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
 
 type directorySearchState uint8
@@ -38,11 +39,12 @@ const (
 )
 
 type createDraft struct {
-	machine, name, directory, group string
-	launch                          launchChoice
-	managed                         bool
-	parent                          *api.SessionRef
-	parentQuery                     string
+	machine                fleetclient.Machine
+	name, directory, group string
+	launch                 launchChoice
+	managed                bool
+	parent                 *api.SessionRef
+	parentQuery            string
 }
 
 type launchChoice struct {
@@ -61,11 +63,9 @@ func (choice launchChoice) label() string {
 	}
 }
 
-func (m *model) peerLabeled(label string) *fleetclient.Peer {
-	for index := range m.peers {
-		if m.peers[index].Label == label {
-			return &m.peers[index]
-		}
+func (m *model) draftPeer() *fleetclient.Peer {
+	if index := m.peerIndex(m.form.machine.Handle); index >= 0 {
+		return &m.peers[index]
 	}
 	return nil
 }
@@ -74,8 +74,9 @@ func (m *model) peerLabeled(label string) *fleetclient.Peer {
 // unobserved, or invalidated by a write until its next inventory.
 func checking(peer fleetclient.Peer) bool { return !peer.OK && peer.Error == nil }
 
-func (m *model) hostRefusal(label string) string {
-	peer := m.peerLabeled(label)
+func (m *model) hostRefusal() string {
+	label := m.form.machine.Label
+	peer := m.draftPeer()
 	switch {
 	case label == "":
 		return "no destination machine is selected; nothing was sent."
@@ -91,7 +92,7 @@ func (m *model) hostRefusal(label string) string {
 }
 
 func (m *model) directoryAvailable() bool {
-	peer := m.peerLabeled(m.form.machine)
+	peer := m.draftPeer()
 	return peer != nil && peer.OK
 }
 
@@ -115,7 +116,7 @@ func (m *model) seededDraft() tea.Cmd {
 	session := row.Session
 	launch := launchChoice{}
 	switch {
-	case declaresLaunch(m.peerLabeled(row.Label), session.LaunchProfile):
+	case declaresLaunch(&m.peers[m.peerIndex(row.Machine)], session.LaunchProfile):
 		launch = launchChoice{kind: fleetclient.LaunchAgent, profile: session.LaunchProfile}
 	case session.LaunchProfile == "" && session.Agent == nil:
 		launch = launchChoice{kind: fleetclient.LaunchTerminal}
@@ -124,7 +125,7 @@ func (m *model) seededDraft() tea.Cmd {
 	if launch.kind == "" {
 		field = formLaunch
 	}
-	return m.openDraft(createDraft{machine: row.Label, launch: launch, directory: session.CWD, group: session.Group.String()}, field, true)
+	return m.openDraft(createDraft{machine: fleetclient.Machine{Label: row.Label, Handle: row.Machine}, launch: launch, directory: session.CWD, group: session.Group.String()}, field, true)
 }
 
 // The choice is provisional until tab or enter accepts it.
@@ -138,7 +139,7 @@ func (m *model) defaultDirectories() {
 	if own != "~" {
 		choices = append(choices, "~")
 	}
-	if peer := m.peerLabeled(m.form.machine); peer != nil {
+	if peer := m.draftPeer(); peer != nil {
 		counts := make(map[string]int)
 		var paths []string
 		for _, session := range peer.Sessions {
@@ -201,17 +202,17 @@ func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
 }
 
 func (m *model) draftRequest() (fleetclient.Request, string, int) {
-	machine := m.form.machine
+	label := m.form.machine.Label
 	cwd, terms, problem := parseDirectoryDraft(m.form.directory)
 	if problem == "" && len(terms) != 0 {
 		problem = "choose a matching directory"
 	}
 	if problem != "" {
-		return fleetclient.Request{}, machine + ": " + problem + "; nothing was sent.", formDirectory
+		return fleetclient.Request{}, label + ": " + problem + "; nothing was sent.", formDirectory
 	}
-	label, err := group.ParseDraft(m.form.group)
+	groupLabel, err := group.ParseDraft(m.form.group)
 	if err != nil {
-		return fleetclient.Request{}, machine + ": " + group.ErrInvalid.Error() + "; nothing was sent.", formGroup
+		return fleetclient.Request{}, label + ": " + group.ErrInvalid.Error() + "; nothing was sent.", formGroup
 	}
 	if m.form.parentQuery != "" {
 		if len(m.parentChoices(m.form.parentQuery, nil)) > 0 {
@@ -222,12 +223,12 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if m.form.parent != nil && m.parentRow(*m.form.parent) == nil {
 		return fleetclient.Request{}, "selected parent is unavailable. choose a parent or clear the field.", formParent
 	}
-	if refusal := m.hostRefusal(machine); refusal != "" {
+	if refusal := m.hostRefusal(); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
 	}
 	launch := m.form.launch
-	if launch.kind != fleetclient.LaunchTerminal && !declaresLaunch(m.peerLabeled(machine), launch.profile) {
-		return fleetclient.Request{}, machine + ": choose a launch; nothing was sent.", formCreate
+	if launch.kind != fleetclient.LaunchTerminal && !declaresLaunch(m.draftPeer(), launch.profile) {
+		return fleetclient.Request{}, label + ": choose a launch; nothing was sent.", formCreate
 	}
 	if refusal := m.foldRoom(m.fold); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
@@ -238,11 +239,15 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if m.form.managed && !m.managedAvailable() {
 		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formManaged
 	}
-	return fleetclient.Request{Operation: "start", Managed: m.form.managed, Kind: launch.kind, Machine: machine, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: label, Parent: m.form.parent}, "", formCreate
+	id, err := machine.Parse(m.form.machine.Handle)
+	if err != nil {
+		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
+	}
+	return fleetclient.Request{Operation: "start", Managed: m.form.managed, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
 }
 
 func (m *model) managedAvailable() bool {
-	peer := m.peerLabeled(m.form.machine)
+	peer := m.draftPeer()
 	return peer != nil && m.form.launch.kind == fleetclient.LaunchAgent && slices.ContainsFunc(peer.Profiles, func(p fleetclient.Profile) bool { return p.Key == m.form.launch.profile && p.Managed })
 }
 
@@ -338,7 +343,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 	case formGroup:
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
 	case formLaunch:
-		if peer := m.peerLabeled(m.form.machine); peer != nil && peer.OK {
+		if peer := m.draftPeer(); peer != nil && peer.OK {
 			options := make([]launchChoice, 0, len(peer.Profiles)+1)
 			for _, profile := range peer.Profiles {
 				options = append(options, launchChoice{kind: fleetclient.LaunchAgent, profile: profile.Key})
@@ -347,19 +352,14 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			m.form.launch = cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
 		}
 	case formMachine:
-		var labels []string
-		for _, peer := range m.peers {
-			if peer.OK {
-				labels = append(labels, peer.Label)
-			}
-		}
-		label := cycleChoice(labels, m.form.machine, direction)
-		if label != m.form.machine {
+		previous := m.form.machine.Handle
+		m.cycleMachine(direction)
+		if m.form.machine.Handle != previous {
 			m.form.managed = false
-			m.form.machine, m.form.directory = label, ""
+			m.form.directory = ""
 			if m.form.launch.kind != fleetclient.LaunchTerminal {
 				m.form.launch = launchChoice{kind: fleetclient.LaunchTerminal}
-				if peer := m.peerLabeled(label); len(peer.Profiles) != 0 {
+				if peer := m.draftPeer(); len(peer.Profiles) != 0 {
 					m.form.launch = launchChoice{kind: fleetclient.LaunchAgent, profile: peer.Profiles[0].Key}
 				}
 			}
@@ -431,7 +431,7 @@ func (m *model) draftKeys() []key {
 				m.field = field
 				m.startCandidate()
 			},
-			act: func(m *model) tea.Cmd { return m.execute(request, request.Machine) }})
+			act: func(m *model) tea.Cmd { return m.execute(request, m.form.machine.Label) }})
 	case formMachine, formLaunch, formDirectory, formGroup, formParent:
 		keys = append(keys,
 			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2,
@@ -464,45 +464,38 @@ func (m *model) draftKeys() []key {
 }
 
 func (m *model) terminalKeys() []key {
+	request, refusal, _ := m.draftRequest()
 	return []key{
 		{keys: []string{"p"}, show: "p", label: "choose parent", rank: 3,
 			act: func(m *model) tea.Cmd {
-				r := m.fold.request
-				return m.openDraft(createDraft{machine: r.Machine, launch: launchChoice{kind: fleetclient.LaunchTerminal}, group: r.Group.String()}, formParent, false)
+				return m.openDraft(m.form, formParent, false)
 			}},
 
-		{keys: []string{"enter"}, show: "enter", label: "create", rank: 1, can: (*model).terminalRefusal,
+		{keys: []string{"enter"}, show: "enter", label: "create", rank: 1, can: func(*model) string { return refusal },
 			act: func(m *model) tea.Cmd {
-				request := m.fold.request
 				m.fold = fold{}
-				return m.execute(request, request.Machine)
+				return m.execute(request, m.form.machine.Label)
 			}},
 		{keys: []string{"left"}, show: "←→", label: "machine", rank: 2,
-			act: func(m *model) tea.Cmd { m.chooseTerminalHost(-1); return nil }},
+			act: func(m *model) tea.Cmd { m.cycleMachine(-1); return nil }},
 		{keys: []string{"right"},
-			act: func(m *model) tea.Cmd { m.chooseTerminalHost(1); return nil }},
+			act: func(m *model) tea.Cmd { m.cycleMachine(1); return nil }},
 		{keys: []string{"esc", "q"}, show: "esc", label: "cancel", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{}; return nil }},
 	}
 }
 
-func (m *model) terminalRefusal() string {
-	if refusal := m.hostRefusal(m.fold.request.Machine); refusal != "" {
-		return refusal
+func (m *model) cycleMachine(direction int) {
+	var choices []int
+	for index, peer := range m.peers {
+		if peer.OK || m.fold.kind == foldTerminal {
+			choices = append(choices, index)
+		}
 	}
-	if refusal := m.foldRoom(m.fold); refusal != "" {
-		return refusal
+	if index := cycleChoice(choices, m.peerIndex(m.form.machine.Handle), direction); index >= 0 {
+		peer := m.peers[index]
+		m.form.machine = fleetclient.Machine{Label: peer.Label, Handle: peer.Machine}
 	}
-	return m.attachRefusal()
-}
-
-func (m *model) chooseTerminalHost(direction int) {
-	machines := m.client.Machines()
-	labels := make([]string, len(machines))
-	for index, machine := range machines {
-		labels[index] = machine.Label
-	}
-	m.fold.request.Machine = cycleChoice(labels, m.fold.request.Machine, direction)
 }
 
 // Exactly one of path, terms or problem is present. This is lexical admission;
@@ -560,14 +553,14 @@ func (m *model) searchDirectory() tea.Cmd {
 	if problem != "" || len(terms) == 0 || m.blurred {
 		return nil
 	}
-	if refusal := m.hostRefusal(m.form.machine); refusal != "" {
+	if refusal := m.hostRefusal(); refusal != "" {
 		m.inform(refusal)
 		return nil
 	}
 	m.searchState = directorySearchLoading
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.searchCancel = cancel
-	client, machine, revision := m.client, m.form.machine, m.searchRevision
+	client, machine, revision := m.client, m.form.machine.Handle, m.searchRevision
 	return func() tea.Msg {
 		defer cancel()
 		timer := time.NewTimer(150 * time.Millisecond)
@@ -605,7 +598,7 @@ func (m *model) directoryStatus() string {
 	if problem != "" || len(terms) == 0 {
 		return problem
 	}
-	if refusal := m.hostRefusal(m.form.machine); refusal != "" {
+	if refusal := m.hostRefusal(); refusal != "" {
 		return refusal
 	}
 	switch m.searchState {
