@@ -2702,6 +2702,8 @@ Copy follows the [product language](#product-language).
    dismisses before it acts. Destructive rows follow a rule and are
    failure-toned; both closures confirm, and only the confirmation's commit
    button carries the [Cleft](design-language.md#6-shape-grammar).
+   a press on a machine, its launch profile, a session or a retained passage
+   keeps that choice through a refresh. if it disappears, the press cancels.
 6. Pull over the collection is the only manual refresh. It asks every live
    poller, whatever the view, for one inventory read that starts after the
    pull; a read already in flight cannot end it. Pressure is not refreshed. A

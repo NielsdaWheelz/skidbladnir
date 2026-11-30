@@ -57,12 +57,20 @@ import kotlinx.serialization.json.*
                 TextButton(onClick = { historical = false }) { Text("Excerpt only") }
             }
             if (!historical) ReviewBar {
-                machines.forEach { m -> FilterChip(selected = m.machine.handle == machine, onClick = { machine = m.machine.handle },
-                    label = { Text(m.machine.label.text) }) }
+                machines.forEach { m ->
+                    key(m.machine.handle) {
+                        FilterChip(selected = m.machine.handle == machine, onClick = { machine = m.machine.handle },
+                            label = { Text(m.machine.label.text) })
+                    }
+                }
             }
             PickSession("Supervisor", parent, machines, live, !w.busy) { parent = it }
             if (!historical) ReviewBar {
-                choices.forEach { p -> FilterChip(selected = p.key.encoded == profile, onClick = { profile = p.key.encoded }, label = { Text(p.label) }) }
+                choices.forEach { p ->
+                    key(machine, p.key) {
+                        FilterChip(selected = p.key.encoded == profile, onClick = { profile = p.key.encoded }, label = { Text(p.label) })
+                    }
+                }
             }
             if (!historical) OutlinedTextField(cwd, { cwd = it }, label = { Text("Working directory") }, singleLine = true)
         }
