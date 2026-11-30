@@ -348,7 +348,7 @@ func (draft editorDraft) literal() (string, error) {
 			text.WriteString(*s.Text)
 		} else {
 			m := s.Reference
-			if _, ok := api.JobIDBytes(m.ID); !ok || m.Revision <= 0 || m.Number <= 0 {
+			if !api.ValidUUID(m.ID) || m.Revision <= 0 || m.Number <= 0 {
 				return "", review.ErrInvalid
 			}
 			if err := review.ValidateSnapshot(m.Snapshot); err != nil {

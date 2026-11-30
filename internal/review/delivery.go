@@ -87,7 +87,7 @@ func (d *document) reserved(id string) bool {
 
 // Reserve freezes exactly the shown revisions and their destination in one durable edit.
 func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
-	if _, ok := api.JobIDBytes(id); !ok || (len(req.Marks) > 0) == (req.Literal != nil) {
+	if !api.ValidUUID(id) || (len(req.Marks) > 0) == (req.Literal != nil) {
 		return out, ErrInvalid
 	}
 	err = s.update(func(d *document) error {
@@ -259,7 +259,7 @@ func (s *Store) DiscardInput(id string, input api.ReviewInput) (api.ReviewReceip
 }
 
 func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out api.ReviewReceipt, owned bool, err error) {
-	if _, ok := api.JobIDBytes(id); !ok || input.Target.Session.Machine != s.machine {
+	if !api.ValidUUID(id) || input.Target.Session.Machine != s.machine {
 		return out, false, ErrInvalid
 	}
 	if err := validateInput(input); err != nil {

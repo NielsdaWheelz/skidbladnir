@@ -83,7 +83,7 @@ func (result outcome) close() {
 }
 
 func Validate(id string, request api.JobRequest) error {
-	if _, ok := api.JobIDBytes(id); !ok || request.Brief == "" || len(request.Brief) > api.JobPageSize ||
+	if !api.ValidUUID(id) || request.Brief == "" || len(request.Brief) > api.JobPageSize ||
 		!utf8.ValidString(request.Brief) || strings.ContainsRune(request.Brief, 0) {
 		return ErrInvalid
 	}
@@ -93,15 +93,18 @@ func Validate(id string, request api.JobRequest) error {
 		}
 		return nil
 	}
-	if _, ok := api.JobIDBytes(request.After); !ok || id == request.After || request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil {
+	if !api.ValidUUID(request.After) || id == request.After || request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil {
 		return ErrInvalid
 	}
 	return nil
 }
 
-func (store *Store) socket(id string) string {
-	data, _ := api.JobIDBytes(id) // request and receipt owners admit canonical job IDs
-	return managedworker.SocketPath(store.stateDir, data)
+func (store *Store) workerSocket(id string) (string, []byte) {
+	if !api.ValidUUID(id) {
+		return "", nil
+	}
+	key, _ := hex.DecodeString(strings.ReplaceAll(id, "-", ""))
+	return managedworker.SocketPath(store.stateDir, key), key
 }
 
 func (store *Store) read(id string) (record, error) {
@@ -194,9 +197,8 @@ func (store *Store) Submit(ctx context.Context, id string, request api.JobReques
 }
 
 func (store *Store) dispatch(ctx context.Context, value *record, request api.JobRequest) (api.JobState, string) {
+	socket, key := store.workerSocket(value.Worker)
 	if request.After == "" {
-		socket := store.socket(value.Worker)
-		key, _ := api.JobIDBytes(value.Worker)
 		created, err := store.sessions.Create(ctx, sessions.CreateInput{
 			Kind: sessions.LaunchAgent, CWD: request.CWD, Profile: request.Profile,
 			Model: request.Model, Effort: request.Effort, Worker: &sessions.WorkerLaunch{Key: key},
@@ -236,7 +238,6 @@ func (store *Store) dispatch(ctx context.Context, value *record, request api.Job
 	if value.Terminal == nil {
 		return api.JobFailed, "unavailable"
 	}
-	socket := store.socket(value.Worker)
 	session, err := store.sessions.ResolveTerminal(ctx, sessions.TerminalTarget{
 		TmuxID: value.Terminal.TmuxID, IdentityToken: value.Terminal.IdentityToken, PaneID: value.Terminal.PaneID,
 	})
@@ -356,7 +357,8 @@ func (store *Store) Result(ctx context.Context, id string, offset int) (api.JobR
 		if value.Agent != nil {
 			// The worker registers this waiter before checking the file, and
 			// signals after replacing it. Closure also requires a fresh read.
-			response, err := managedworker.Call(ctx, store.socket(value.Worker), managedworker.Request{Op: "wait", JobID: id})
+			socket, _ := store.workerSocket(value.Worker)
+			response, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "wait", JobID: id})
 			if ctx.Err() != nil {
 				return api.JobResult{}, ErrPending
 			}

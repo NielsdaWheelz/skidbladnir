@@ -1,9 +1,6 @@
 package api
 
-import (
-	"encoding/hex"
-	"strings"
-)
+import "strings"
 
 const (
 	JobAnswerLimit = 16 * 1024 * 1024
@@ -54,13 +51,10 @@ type JobResult struct {
 	Page   []byte `json:"page"`
 }
 
-// JobIDBytes accepts the canonical lowercase UUID spelling used by the action owner.
-func JobIDBytes(value string) ([]byte, bool) {
-	if len(value) != 36 || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' || strings.ToLower(value) != value {
-		return nil, false
-	}
-	data, err := hex.DecodeString(strings.ReplaceAll(value, "-", ""))
-	return data, err == nil && len(data) == 16
+// ValidUUID accepts the canonical lowercase spelling without imposing a version or variant.
+func ValidUUID(id string) bool {
+	return len(id) == 36 && id[8] == '-' && id[13] == '-' && id[18] == '-' && id[23] == '-' &&
+		strings.Count(id, "-") == 4 && strings.Trim(id, "0123456789abcdef-") == ""
 }
 
 type PeerForeground struct {

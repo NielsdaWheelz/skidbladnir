@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 )
 
@@ -27,7 +28,7 @@ func readClaudeRegistry(budget *conversationBudget, home string, pid processinfo
 		return "", errConversationMetadata
 	}
 	id := strings.ToLower(record.SessionID)
-	if !ValidConversationID(id) {
+	if !api.ValidUUID(id) {
 		return "", errConversationMetadata
 	}
 	return id, nil
@@ -54,7 +55,7 @@ func claudeConversationCandidates(budget *conversationBudget, home string) ([]co
 		}
 		for _, entry := range entries {
 			id := strings.ToLower(strings.TrimSuffix(entry.Name(), ".jsonl"))
-			if !strings.HasSuffix(entry.Name(), ".jsonl") || !ValidConversationID(id) || !entry.Type().IsRegular() {
+			if !strings.HasSuffix(entry.Name(), ".jsonl") || !api.ValidUUID(id) || !entry.Type().IsRegular() {
 				continue
 			}
 			candidate, sidechain, err := readClaudeConversation(budget, filepath.Join(project, entry.Name()), id)
