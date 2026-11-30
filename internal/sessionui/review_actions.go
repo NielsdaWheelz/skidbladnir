@@ -34,6 +34,19 @@ type draftQuote struct {
 
 func (draftQuote) changedNotice() string { return "quote changed, choose again" }
 
+type noteControl struct {
+	mark  api.ReviewMarkRef
+	text  string
+	caret int
+}
+
+func (noteControl) changedNotice() string { return "note changed, choose again" }
+
+type noteSend struct {
+	noteControl
+	deliveryOffer
+}
+
 type readerAction struct {
 	label   string
 	run     func() tea.Cmd
@@ -111,6 +124,7 @@ func (m *reader) focusedSend(mode string) tea.Cmd {
 func (m *reader) actions() []readerAction {
 	var a []readerAction
 	var payload string
+	var note noteControl
 	add := func(label string, run func() tea.Cmd) *readerAction {
 		a = append(a, readerAction{label: label, run: run})
 		return &a[len(a)-1]
@@ -183,12 +197,14 @@ func (m *reader) actions() []readerAction {
 		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
 	case notePanel:
 		payload = "just this"
-		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) })
-		add("edit note", func() tea.Cmd { m.focus.onActions = false; return nil })
-		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
+		note = noteControl{mark: markRef(*m.mark), text: m.field}
+		var mark reviewOperand = noteControl{mark: note.mark}
+		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) }).operand = note
+		add("edit note", func() tea.Cmd { m.focus.onActions = false; return nil }).operand = mark
+		add("newline", func() tea.Cmd { m.typeText("\n"); return nil }).operand = noteControl{mark: note.mark, text: m.field, caret: m.fieldCaret}
 		if m.mark.Revision > 0 {
-			add("compare latest note", m.compareNote)
-			add("delete shared mark", m.deleteMark)
+			add("compare latest note", m.compareNote).operand = mark
+			add("delete shared mark", m.deleteMark).operand = mark
 		}
 		add("back to passage", m.back)
 	case foldPanel:
@@ -235,7 +251,10 @@ func (m *reader) actions() []readerAction {
 			default:
 				continue
 			}
-			add(label+" to "+m.dest.Name, func() tea.Cmd { return m.focusedSend(mode) })
+			a := add(label+" to "+m.dest.Name, func() tea.Cmd { return m.focusedSend(mode) })
+			if m.focus.panel == notePanel {
+				a.operand = noteSend{note, m.deliveryOffer(mode)}
+			}
 		}
 		add("destination · "+m.dest.Name, func() tea.Cmd { return m.terminals(true) })
 		add("refresh controls", m.inspect)
