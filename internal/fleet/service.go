@@ -15,7 +15,6 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
@@ -175,9 +174,6 @@ func (s *Service) resolve(d *document) {
 	accepted := d.Fleet.State
 	d.Applied.ApplyStatus = ApplyStatus{DesiredConfigRevision: accepted.ConfigRevision, AppliedConfigRevision: d.Applied.ApplyStatus.AppliedConfigRevision, Status: "invalid_host", Reason: "settings unavailable on this host; fix its shell or local paths"}
 	settings, err := hostconfig.Resolve(*accepted.Settings, d.Name, s.options.Home, s.options.LoginShell)
-	if err == nil {
-		_, err = agentruntime.ResolveProfiles(settings.Profiles)
-	}
 	if err != nil {
 		return
 	}

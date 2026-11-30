@@ -85,10 +85,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 	if lookupErr != nil {
 		git = "" // a checkout read then answers that git was not found
 	}
-	profiles, err := agentruntime.ResolveProfiles(local.Settings.Profiles)
-	if err != nil {
-		return err
-	}
+	profiles := agentruntime.ResolveProfiles(local.Settings, home)
 	workingDirectories, err := workdir.New(home, zoxide)
 	if err != nil {
 		return err
@@ -146,10 +143,8 @@ func serveStandalone(stdout io.Writer) (result error) {
 					gatewayHandler.CloseDevice(member.DeviceID)
 				}
 			}
-			profiles, err := agentruntime.ResolveProfiles(next.Settings.Profiles)
-			if err == nil {
-				err = manager.ApplySettings(ctx, profiles, next.Settings.Shell)
-			}
+			profiles := agentruntime.ResolveProfiles(next.Settings, home)
+			err := manager.ApplySettings(ctx, profiles, next.Settings.Shell)
 			if err != nil {
 				if ctx.Err() != nil {
 					err = nil // shutdown interrupted the apply; nothing failed
