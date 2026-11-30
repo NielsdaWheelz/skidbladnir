@@ -74,8 +74,7 @@ type storeFailure struct {
 type host struct {
 	machine  string
 	cancel   context.CancelFunc // non-nil while this roster entry owns its poller
-	fresh    bool
-	sessions []seen // the last fresh inventory, in inventory order
+	sessions []seen             // nil during a gap, otherwise the fresh inventory in order
 }
 
 func (current *host) stop() {
@@ -229,18 +228,21 @@ func (observer *Observer) save(file observerFile) error {
 // only the current lane of a healthy observer.
 func (observer *Observer) commit(current *host, result fleetclient.Result) {
 	if !result.OK {
-		current.fresh, current.sessions = false, nil
+		if current.sessions == nil {
+			return
+		}
+		current.sessions = nil
 		observer.publish(false)
 		return
 	}
 	peer := result.Value.(fleetclient.Peer)
 	file := observer.file
 	file.Revision++
-	before := map[string]record{}
+	before := map[api.SessionRef]record{}
 	records := make([]record, 0, len(file.Records)+len(peer.Sessions))
 	for _, stored := range file.Records {
 		if stored.Key.Machine == current.machine {
-			before[slotID(stored.Key)] = stored
+			before[stored.Key.SessionRef()] = stored
 		} else {
 			records = append(records, stored)
 		}
@@ -251,7 +253,7 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 	for _, session := range peer.Sessions {
 		ref := session.Ref.Reference
 		slot := slotID(ref)
-		previous, present := before[slot]
+		previous, present := before[ref.SessionRef()]
 		next, qualified := observe(previous, present, ref, session, file.Revision)
 		changed = changed || !present || !reflect.DeepEqual(previous, next)
 		allocated = allocated || next.Cause != nil && next.AttentionEpisode == file.Revision
@@ -264,10 +266,13 @@ func (observer *Observer) commit(current *host, result fleetclient.Result) {
 	// allocates above all of them.
 	if !changed {
 		observer.file = file
+		if !allocated && current.sessions != nil && slices.Equal(current.sessions, observed) {
+			return
+		}
 	} else if err := observer.save(file); err != nil {
 		return
 	}
-	current.fresh, current.sessions = true, observed
+	current.sessions = observed
 	observer.publish(allocated)
 }
 
@@ -308,7 +313,7 @@ func (observer *Observer) publish(allocated bool) {
 	}
 	next := attention.State{Machines: []attention.Machine{}}
 	for _, current := range observer.hosts {
-		if !current.fresh {
+		if current.sessions == nil {
 			next.Machines = append(next.Machines, attention.Machine{Machine: current.machine, Availability: attention.Gap})
 			continue
 		}
