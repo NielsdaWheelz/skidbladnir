@@ -19,7 +19,7 @@ type reviewHit struct {
 	kind    string
 	item    reviewListItem
 	index   int
-	row     bookLine
+	row     blockSpan
 	mark    *api.ReviewMark
 }
 
