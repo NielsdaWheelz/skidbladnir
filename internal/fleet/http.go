@@ -122,8 +122,8 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveLocal admits only the installed local credential: the cli on this host.
 func (s *Service) serveLocal(w http.ResponseWriter, r *http.Request) {
-	headers := r.Header.Values("Authorization")
-	if len(headers) != 1 || !s.local.Verify(headers[0]) {
+	credential, ok := auth.Presented(r)
+	if !ok || !s.local.Equal(credential) {
 		writeError(w, &Error{Code: "Unauthenticated", Message: "installed local credential required", Status: 401})
 		return
 	}

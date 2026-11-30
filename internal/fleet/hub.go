@@ -151,9 +151,13 @@ func (s *Service) join(request joinRequest, now time.Time) ([]byte, error) {
 			}
 		}
 	}
-	used := slices.IndexFunc(next.Authority.Invites, func(v invite) bool {
-		return now.Unix() < v.ExpiresAt && auth.VerifyDigest(v.Verifier, "Bearer "+request.Token)
-	})
+	used := -1
+	if token, err := auth.ParseCredential(request.Token); err == nil {
+		verifier := token.Verifier()
+		used = slices.IndexFunc(next.Authority.Invites, func(v invite) bool {
+			return now.Unix() < v.ExpiresAt && auth.EqualVerifiers(v.Verifier, verifier)
+		})
+	}
 	if used < 0 {
 		return nil, &Error{Code: "PairingInviteRejected", Message: "this fleet invite is invalid, expired, or already used", Status: 401}
 	}

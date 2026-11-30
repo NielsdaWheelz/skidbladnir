@@ -233,13 +233,13 @@ func (s *Service) Authenticate(r *http.Request) (Member, error) {
 	return s.authenticate(r)
 }
 func (s *Service) authenticate(r *http.Request) (Member, error) {
-	headers := r.Header.Values("Authorization")
-	if len(headers) == 1 && !strings.ContainsRune(headers[0], ',') {
-		if s.local.Verify(headers[0]) {
-			return Member{DeviceID: "local-" + s.local.Verifier(), Kind: "computer", Machine: s.machine.String(), Verifier: s.local.Verifier()}, nil
+	if credential, ok := auth.Presented(r); ok {
+		verifier := credential.Verifier()
+		if s.local.Equal(credential) {
+			return Member{DeviceID: "local-" + verifier, Kind: "computer", Machine: s.machine.String(), Verifier: verifier}, nil
 		}
 		for _, m := range s.doc.Fleet.State.Members {
-			if auth.VerifyDigest(m.Verifier, headers[0]) {
+			if auth.EqualVerifiers(m.Verifier, verifier) {
 				return m, nil
 			}
 		}
