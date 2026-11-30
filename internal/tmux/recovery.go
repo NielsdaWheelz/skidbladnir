@@ -196,15 +196,14 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 	rand.Read(entropy[:]) // never fails since go 1.24
 	prefix := "skid-recovery-" + hex.EncodeToString(entropy[:])
 	sessionIDs, windowIDs, paneIDs := make(map[string]string), make(map[string]string), make(map[string]string)
-	leaders, representatives := make(map[string]string), make(map[string]string)
+	membersByGroup := make(map[string][]string)
 	placeholders := make(map[string]bool)
 	for index, session := range recipe.Sessions {
 		name := prefix + "-" + strconv.Itoa(index)
 		var branch string
-		leader := leaders[session.NativeGroup]
-		if session.NativeGroup != "" && leader != "" {
-			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}|#{window_index}", "-s", name, "-t", leader)
-			representatives[session.Key] = leader
+		members := membersByGroup[session.NativeGroup]
+		if len(members) > 0 {
+			branch = commandText("new-session", "-d", "-P", "-F", "#{session_id}|#{window_id}|#{window_index}", "-s", name, "-t", members[0])
 		} else {
 			window := recipe.Windows[0]
 			for _, candidate := range recipe.Windows {
@@ -240,26 +239,17 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			return nil, WorkspaceProtocolInvalid
 		}
 		sessionIDs[session.Key], placeholders[fields[1]] = fields[0], true
-		if representatives[session.Key] == "" {
-			representatives[session.Key] = fields[0]
-			if session.NativeGroup != "" {
-				leaders[session.NativeGroup] = fields[0]
-			}
+		if session.NativeGroup != "" {
+			membersByGroup[session.NativeGroup] = append(members, fields[0])
 		}
 	}
 	// A native singleton group needs a temporary second member to establish
 	// membership. Close only that fresh auxiliary id after synchronization.
-	for group, leader := range leaders {
-		count := 0
-		for _, session := range recipe.Sessions {
-			if session.NativeGroup == group {
-				count++
-			}
-		}
-		if count != 1 {
+	for _, members := range membersByGroup {
+		if len(members) != 1 {
 			continue
 		}
-		output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("new-session", "-d", "-P", "-F", "#{session_id}", "-s", prefix+"-aux", "-t", leader))
+		output, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), commandText("new-session", "-d", "-P", "-F", "#{session_id}", "-s", prefix+"-aux", "-t", members[0]))
 		if err != nil {
 			return nil, err
 		}
@@ -351,13 +341,11 @@ func (client Client) RestoreWorkspace(ctx context.Context, server ServerIdentity
 			paneIDs[pane.Key], last = output, output
 		}
 	}
-	linked := make(map[string]bool)
 	for _, session := range recipe.Sessions {
-		owner := representatives[session.Key]
-		if linked[owner] {
+		owner := sessionIDs[session.Key]
+		if members := membersByGroup[session.NativeGroup]; len(members) > 0 && members[0] != owner {
 			continue
 		}
-		linked[owner] = true
 		for _, link := range session.Links {
 			branch := commandText("link-window", "-k", "-s", stagingID+":"+strconv.Itoa(creationIndices[link.WindowKey]), "-t", owner+":"+strconv.Itoa(link.Index))
 			if _, err := client.recoveryQueue(ctx, serverLifetimeConditions(server), branch); err != nil {
