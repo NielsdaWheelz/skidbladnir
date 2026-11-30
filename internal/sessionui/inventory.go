@@ -142,14 +142,14 @@ func (m *model) forgetContext(index int) {
 // readContext enriches a snapshot of the peer's current rows.
 func (m *model) readContext(index int) tea.Cmd {
 	owner := m.inventoryLanes[index]
-	if !m.observing() || !owner.contextRead.trailing {
+	if !m.observing() || !owner.contextRead.trailing || owner.contextRead.flight != 0 {
 		return nil
 	}
-	source := m.peers[index]
-	source.Sessions = slices.Clone(source.Sessions)
+	rows := slices.Clone(m.peers[index].Sessions)
 	peers, client := slices.Clone(m.peers), m.client
 	return owner.contextRead.read(m.ctx, true, func(ctx context.Context, generation uint64) tea.Msg {
-		return contextMsg{owner: owner, generation: generation, peer: client.EnrichContexts(ctx, source, peers)}
+		client.EnrichContexts(ctx, rows, peers)
+		return contextMsg{owner: owner, generation: generation, rows: rows}
 	})
 }
 
@@ -167,7 +167,7 @@ func (m *model) acceptContext(message contextMsg) tea.Cmd {
 		return nil
 	}
 	if current && m.peers[index].OK && m.observing() {
-		m.peers[index].Sessions = message.peer.Sessions
+		m.peers[index].Sessions = message.rows
 		m.rebuild()
 	}
 	return m.readContext(index)

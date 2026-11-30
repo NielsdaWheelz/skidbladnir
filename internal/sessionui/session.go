@@ -27,7 +27,7 @@ type inventoryMsg struct {
 type contextMsg struct {
 	owner      *inventoryLane
 	generation uint64
-	peer       fleetclient.Peer
+	rows       []fleetclient.Session
 }
 type notificationMsg struct {
 	generation uint64
