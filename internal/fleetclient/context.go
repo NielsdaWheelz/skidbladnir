@@ -23,15 +23,17 @@ func (session Session) Current(peer Peer) ExecutionContext {
 	return result
 }
 
-// EnrichContexts returns source with display context on each remote row: where
+// EnrichContexts writes display context into each remote row: where
 // its connection chain ends (≤8 hops, cycle stop, 2 s), else remoteUnknown.
-// peers supplies the peers not to query (a failed read). A failed source is
-// returned as is. Each connection id is asked once per pass. It never changes
-// its arguments.
-func (client *Client) EnrichContexts(parent context.Context, source Peer, peers []Peer) Peer {
-	if !source.OK {
-		return source
+// The caller gives this pass exclusive access to rows until it returns. Only
+// Execution changes. The peer headers supply availability and are read-only;
+// their session slices are never read. Each connection id is asked once per pass.
+func (client *Client) EnrichContexts(parent context.Context, rows []Session, peers []Peer) {
+	first := slices.IndexFunc(rows, func(row Session) bool { return row.Connection != nil })
+	if first < 0 {
+		return
 	}
+	rows = rows[first:]
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	var lookups sync.Map // connection id -> func() (peer, *api.TerminalContext)
@@ -39,15 +41,14 @@ func (client *Client) EnrichContexts(parent context.Context, source Peer, peers 
 	for _, peer := range peers {
 		skip[peer.Machine] = peer.Error != nil && !peer.OK
 	}
-	source.Sessions = slices.Clone(source.Sessions)
 	var pending sync.WaitGroup
-	for index, session := range source.Sessions {
+	for index, session := range rows {
 		if session.Connection == nil {
 			continue
 		}
 		pending.Go(func() {
 			execution := ExecutionContext{Kind: "remoteUnknown"}
-			defer func() { source.Sessions[index].Execution = &execution }()
+			defer func() { rows[index].Execution = &execution }()
 			seen := make(map[string]bool)
 			id := session.Connection.ID
 			for depth := 0; depth < 8 && id != ""; depth++ {
@@ -78,7 +79,6 @@ func (client *Client) EnrichContexts(parent context.Context, source Peer, peers 
 		})
 	}
 	pending.Wait()
-	return source
 }
 
 // lookupContext asks every peer not skipped for one connection id. Exactly one

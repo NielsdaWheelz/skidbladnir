@@ -236,14 +236,14 @@ func (client *Client) list(ctx context.Context, label string, filter *group.Labe
 			peer.Sessions = slices.DeleteFunc(peer.Sessions, func(row Session) bool { return row.Group != *filter })
 		}
 	}
-	// value.Peers stays read-only while the passes run; each writes only its own slot.
-	enriched := make([]Peer, len(value.Peers))
+	// Each decoded peer owns a distinct session slice; all passes read only the peer headers.
 	var pending sync.WaitGroup
-	for index, peer := range value.Peers {
-		pending.Go(func() { enriched[index] = client.EnrichContexts(ctx, peer, value.Peers) })
+	for _, peer := range value.Peers {
+		if peer.OK {
+			pending.Go(func() { client.EnrichContexts(ctx, peer.Sessions, value.Peers) })
+		}
 	}
 	pending.Wait()
-	value.Peers = enriched
 	return success(value)
 }
 
@@ -323,8 +323,11 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 // status with one fresh sample and that sample's evidence.
 func (client *Client) info(ctx context.Context, resolved resolved, explain bool) Result {
 	observed := resolved.observed
-	source := Peer{Label: observed.Label, Machine: observed.Machine, OK: true, Sessions: []Session{observed.Session}}
-	observed.Session = client.EnrichContexts(ctx, source, []Peer{source}).Sessions[0]
+	if observed.Session.Connection != nil {
+		rows := []Session{observed.Session}
+		client.EnrichContexts(ctx, rows, nil)
+		observed.Session = rows[0]
+	}
 	if explain {
 		// The explained status replaces the inventory's, so the printed
 		// status and its evidence come from one sample. The inspect
