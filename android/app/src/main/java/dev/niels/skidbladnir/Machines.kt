@@ -167,6 +167,7 @@ internal class Machines(
     operator fun get(handle: MachineHandle): MachineState? = states[handle]
     fun credential(handle: MachineHandle): MachineCredential? = credentials[handle]
     fun credentials(): List<MachineCredential> = credentials.values.toList()
+    fun polled(handle: MachineHandle): Boolean = handle in polls
     fun canMutate(handle: MachineHandle): Boolean = handle in polls && states[handle]?.canMutate == true
 
     /** Polls every Ready machine with an origin. */
@@ -242,13 +243,14 @@ internal class Machines(
         handle: MachineHandle,
         reservation: Reservation,
         call: suspend (MachineCredential) -> GatewayResult<T>,
+        beforeAccessLoss: ((GatewayFailure.Api) -> Unit)? = null,
         complete: (fence: Long, result: GatewayResult<T>) -> Unit,
     ) {
         val poll = checkNotNull(polls[handle])
         val (fence, outcome) = dispatch(handle, reservation) { call(poll.credential) }
         poll.scope.launch {
             val result = outcome.await()
-            if (result is GatewayResult.Failure && accessFailure(handle, result.failure)) return@launch
+            if (result is GatewayResult.Failure && accessFailure(handle, result.failure, beforeAccessLoss)) return@launch
             complete(fence, result)
         }
     }
@@ -289,13 +291,16 @@ internal class Machines(
     }
 
     /** Unauthenticated and machine identity mismatch end the machine's access and its polling. */
-    fun accessFailure(handle: MachineHandle, failure: GatewayFailure): Boolean {
+    fun accessFailure(
+        handle: MachineHandle, failure: GatewayFailure, beforeDrop: ((GatewayFailure.Api) -> Unit)? = null,
+    ): Boolean {
         val api = failure as? GatewayFailure.Api ?: return false
         val access = when (api.code) {
             ApiErrorCode.Unauthenticated -> MachineAccess.AuthRequired
             ApiErrorCode.MachineIdentityMismatch -> MachineAccess.IdentityChanged
             else -> return false
         }
+        beforeDrop?.invoke(api)
         stopPoll(handle)
         update(handle) {
             it.copy(access = access, inventory = it.inventory.downgraded(failure), pressure = it.pressure.downgraded(failure))

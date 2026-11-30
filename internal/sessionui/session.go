@@ -109,6 +109,9 @@ type model struct {
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ProfileUsage
 	usageNext             time.Time
+	bankReads             map[quotaTarget]*bankRead
+	quotaDetails          quotaDetails
+	quotaReceipts         map[quotaTarget]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -283,7 +286,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case fleetMsg:
-		command = m.onFleet()
+		command = tea.Batch(m.onFleet(), m.reconcileQuotaDetail())
 	case checkoutMsg:
 		m.acceptCheckout(message)
 	case editorMsg:
@@ -291,9 +294,27 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case reviewClosed:
 		command = m.readerClosed(message)
 	case usageMsg:
-		command = m.acceptUsage(message)
+		command = tea.Batch(m.acceptUsage(message), m.reconcileQuotaDetail())
+	case bankReadMsg:
+		if m.bankReads[message.target] == message.read {
+			message.read.detail = message.detail
+			message.read.receivedAt = message.receivedAt
+			m.invalidateAccess(message.target.machine, message.failure)
+		}
+	case quotaReadMsg:
+		m.acceptQuotaDetail(message)
+	case quotaRedeemMsg:
+		command = m.acceptQuotaRedemption(message)
+	case quotaHandoffMsg:
+		d := &m.quotaDetails
+		if d.target == message.target && d.generation == message.generation {
+			d.handoff = "opened claude usage settings · verify the browser login there"
+			if message.err != nil {
+				d.handoff = "could not open the browser · use the address above"
+			}
+		}
 	case inventoryMsg:
-		command = m.acceptInventory(message)
+		command = tea.Batch(m.acceptInventory(message), m.reconcileQuotaDetail())
 	case contextMsg:
 		command = m.acceptContext(message)
 	case notificationMsg:
@@ -319,13 +340,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
-	m.settle()
-	return m, tea.Batch(command, m.paintSide())
-}
-
-// settle follows every message so the table keeps the cursor in view.
-func (m *model) settle() {
-	m.top = m.frame().top
+	frame := m.frame()
+	m.top = frame.top
+	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads))
 }
 
 func (m *model) onFleet() tea.Cmd {

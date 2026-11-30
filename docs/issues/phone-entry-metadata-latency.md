@@ -14,7 +14,9 @@ gateway checks the lifetime at attach.
 the latest valid notification owns this read until the user changes screen or
 edits a form, the phone stops, or the machine leaves. failure preserves the
 current terminal or draft and uses the existing dashboard notice or toast.
-there is no immediate progress indicator while the read is pending.
+a notification arriving during a confirmed usage reset reports that the reset
+is in progress and leaves its result visible. there is no immediate progress
+indicator while a notification read is pending.
 
 the owner held the opening dialog separately (2026-11-29, commit
 `65c33142bef5b25dbcafae88a16327f5f3702bd4`). first presentation on the

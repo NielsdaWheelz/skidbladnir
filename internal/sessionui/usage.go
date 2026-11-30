@@ -248,73 +248,60 @@ func (m *model) nativeUsage(profile fleetclient.Profile) usageRow {
 		return usageRow{profile: profile, state: "checking"}
 	}
 }
-func (m *model) codexTerminalUsage(profile fleetclient.Profile) usageRow {
-	var terminal *fleetclient.Session
-	var machine string
+func (m *model) codexUsage(profile fleetclient.Profile) usageRow {
+	native := m.nativeUsage(profile)
+	nativeSome, nativeFresh := native.windows()
+	if nativeFresh {
+		return native
+	}
+
+	var terminal *api.TerminalUsage
 	var receivedAt time.Time
-	unavailable, absent := false, false
+	var machine string
 	for _, peer := range m.peers {
-		declared := false
-		for _, local := range peer.Profiles {
-			declared = declared || local.Key == profile.Key && local.Provider == profile.Provider
-		}
-		if !declared {
-			unavailable = unavailable || peer.Profiles == nil && peer.Error != nil
+		if peer.Error != nil || terminal != nil && !usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine) {
 			continue
 		}
-		if peer.Error != nil {
-			unavailable = true
+		if !slices.ContainsFunc(peer.Profiles, func(local fleetclient.Profile) bool {
+			return local.Key == profile.Key && local.Provider == profile.Provider
+		}) {
 			continue
 		}
-		absent = true
-		var candidate *fleetclient.Session
-		count := 0
-		for index := range peer.Sessions {
-			session := &peer.Sessions[index]
-			if session.Agent == nil {
-				unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
-				continue
-			}
-			if session.Agent.Provider != profile.Provider || session.Agent.Profile != profile.Key || session.Connection != nil {
-				continue
-			}
-			unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
-			usage := session.TerminalUsage
-			if usage == nil {
-				continue
-			}
-			known := 0
-			if usage.FiveHour != nil {
-				known++
-			}
-			if usage.SevenDay != nil {
-				known++
-			}
-			if candidate == nil || known > count || known == count && fleetclient.CompareSessions(*session, *candidate) < 0 {
-				candidate, count = session, known
-			}
-		}
-		if candidate != nil && (terminal == nil || usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine)) {
-			terminal, machine, receivedAt = candidate, peer.Machine, peer.ReceivedAt
+		if candidate := codexTerminalSample(peer, profile.Key, profile.Provider); candidate != nil {
+			terminal, receivedAt, machine = candidate, peer.ReceivedAt, peer.Machine
 		}
 	}
-	switch {
-	case terminal != nil:
-		faded := m.now.Sub(receivedAt) >= usageStaleAfter
-		window := func(quota *api.QuotaWindow) *quotaWindow {
-			if quota == nil {
-				return nil
-			}
-			return &quotaWindow{left: percentLeft(quota.UsedPercent), estimate: true, faded: faded}
-		}
-		return usageRow{profile: profile, week: window(terminal.TerminalUsage.SevenDay), five: window(terminal.TerminalUsage.FiveHour)}
-	case unavailable:
-		return usageRow{profile: profile, state: "unavailable"}
-	case absent:
-		return usageRow{profile: profile}
-	default:
-		return usageRow{profile: profile, state: "checking"}
+	faded := m.now.Sub(receivedAt) >= usageStaleAfter
+	if terminal == nil || terminal.FiveHour == nil && terminal.SevenDay == nil || faded && nativeSome {
+		return native
 	}
+	window := func(quota *api.QuotaWindow) *quotaWindow {
+		if quota == nil {
+			return nil
+		}
+		return &quotaWindow{left: percentLeft(quota.UsedPercent), estimate: true, faded: faded}
+	}
+	return usageRow{profile: profile, week: window(terminal.SevenDay), five: window(terminal.FiveHour)}
+}
+
+// Sessions arrive in numeric id order. The first sample with both windows wins.
+func codexTerminalSample(peer fleetclient.Peer, key, provider string) *api.TerminalUsage {
+	var candidate *api.TerminalUsage
+	for i := range peer.Sessions {
+		session := &peer.Sessions[i]
+		usage := session.TerminalUsage
+		if usage == nil || session.Connection != nil || session.Agent == nil ||
+			session.Agent.Provider != provider || session.Agent.Profile != key {
+			continue
+		}
+		if usage.FiveHour != nil && usage.SevenDay != nil {
+			return usage
+		}
+		if candidate == nil || candidate.FiveHour == nil && candidate.SevenDay == nil {
+			candidate = usage
+		}
+	}
+	return candidate
 }
 
 func (m *model) usageProfiles() []fleetclient.Profile {
@@ -348,21 +335,7 @@ func (m *model) usageRows(profiles []fleetclient.Profile) []usageRow {
 	for index, profile := range profiles {
 		switch profile.Provider {
 		case "Codex":
-			native, terminal := m.nativeUsage(profile), m.codexTerminalUsage(profile)
-			nativeSome, nativeUnfaded := native.windows()
-			terminalSome, terminalUnfaded := terminal.windows()
-			switch {
-			case nativeUnfaded:
-				rows[index] = native
-			case terminalUnfaded:
-				rows[index] = terminal
-			case nativeSome:
-				rows[index] = native
-			case terminalSome:
-				rows[index] = terminal
-			default:
-				rows[index] = native
-			}
+			rows[index] = m.codexUsage(profile)
 		case "Claude":
 			rows[index] = m.claudeUsageRow(profile)
 		default:
@@ -482,8 +455,8 @@ func (m *model) weeklyQuota(room int) line {
 	return nil
 }
 
-// The band is one grid of these widths, 78 cells at every terminal width;
-// without a claude profile the fable column and its gap are absent.
+// Preserve the original minimum grid width. Where space is tight the weekly
+// gauge yields cells for the banked count; the expiry column only uses extra room.
 const (
 	usageName      = 11
 	usageGauge     = 24
@@ -491,6 +464,8 @@ const (
 	usageFable     = 7
 	usageCountdown = 7
 	usageMinLines  = 3
+	usageBanked    = len("banked")
+	usageExpiry    = len("next expiry")
 	usageWidth     = usageName + 2 + usageGauge + 1 + usagePercent + 2 + usageCountdown + 3 + usagePercent + 2 + usageCountdown
 )
 
@@ -504,32 +479,54 @@ func usageGrid(profiles []fleetclient.Profile) int {
 	return usageWidth
 }
 
-func (m *model) usageBand(limit, width int) []line {
+func (m *model) usageBand(limit, width int) ([]line, []quotaChoice) {
 	if limit < usageMinLines || width < usageWidth {
-		return nil
+		return nil, nil
 	}
 	profiles := m.usageProfiles()
 	grid := usageGrid(profiles)
 	if width < grid {
-		return nil
+		return nil, nil
 	}
-	rows := m.usageRows(profiles)
 	fableColumn := grid > usageWidth
 	head := line{{text: cell("usage", usageName) + "  ", role: quietRole, bold: true}}
-	if len(rows) == 0 {
-		return []line{append(head, span{text: m.usageDeclarationState(), role: mutedRole, italic: true})}
+	if len(profiles) == 0 {
+		return []line{append(head, span{text: m.usageDeclarationState(), role: mutedRole, italic: true})}, nil
 	}
 	cut := 0
-	if len(rows)+1 > limit {
-		cut = len(rows) - (limit - 2)
-		rows = rows[:limit-2]
+	if len(profiles)+1 > limit {
+		cut = len(profiles) - (limit - 2)
+		profiles = profiles[:limit-2]
 	}
+	var banked map[string]bankedUsage
+	var wanted []quotaChoice
+	bankedWidth, gauge := 0, usageGauge
+	expiryColumn := false
+	visibleCodex := make(map[string]bool)
+	for _, profile := range profiles {
+		if profile.Provider == "Codex" {
+			visibleCodex[profile.Key] = true
+		}
+	}
+	if len(visibleCodex) > 0 {
+		choices := slices.DeleteFunc(m.quotaChoices(), func(choice quotaChoice) bool { return !visibleCodex[choice.key] })
+		banked = compactBanked(choices, m.bankReads, m.now)
+		bankedWidth = usageBanked
+		for key := range visibleCodex {
+			if count := banked[key].count; count != nil {
+				bankedWidth = max(bankedWidth, len(strconv.Itoa(*count)))
+			}
+		}
+		gauge = min(usageGauge, width-grid+usageGauge-bankedWidth-1)
+		expiryColumn = width >= grid+bankedWidth+1+usageExpiry+2
+	}
+	baseWidth := grid - usageGauge + gauge
 	heavy := "━"
 	if m.ground.raise == nil {
 		heavy = "═"
 	}
 	// Titles align as their columns' cells do; a sample is one cell.
-	head = append(head, span{text: cell("", usageGauge)}, span{text: " "},
+	head = append(head, span{text: cell("", gauge)}, span{text: " "},
 		span{text: fmt.Sprintf("%*s", usagePercent-len(" 7d"), heavy)}, span{text: " 7d", role: quietRole}, span{text: "  "})
 	if fableColumn {
 		head = append(head, span{text: " ", under: ansi.UnderlineSingle, underRole: goldRole},
@@ -537,37 +534,85 @@ func (m *model) usageBand(limit, width int) []line {
 	}
 	head = append(head, span{text: "┴"}, span{text: cell(" reset", usageCountdown-1), role: quietRole}, span{text: "   "},
 		span{text: fmt.Sprintf("%*s", usagePercent, "5h"), role: quietRole}, span{text: "  "}, span{text: cell("reset", usageCountdown), role: quietRole})
+	if bankedWidth > 0 {
+		head = append(head, span{text: fmt.Sprintf(" %*s", bankedWidth, "banked"), role: quietRole})
+		if expiryColumn {
+			head = append(head, span{text: "  " + cell("next expiry", usageExpiry), role: quietRole})
+		}
+	}
 	lines := []line{head}
 	selected := m.selectedProfile()
 	frame := -1
 	if !m.reveal.IsZero() {
 		frame = int(m.now.Sub(m.reveal) / revealFrame)
 	}
-	for _, row := range rows {
+	for _, row := range m.usageRows(profiles) {
 		name := span{text: cell(row.profile.Key, usageName) + "  ", bold: row.profile.Key == selected}
+		var entry line
 		switch some, unfaded := row.windows(); {
 		case row.state != "":
-			lines = append(lines, line{name, {text: row.state, role: mutedRole, italic: true}})
+			entry = line{name, {text: row.state, role: mutedRole, italic: true}}
 		case !some:
-			lines = append(lines, line{name, {text: "—", role: quietRole}})
+			entry = line{name, {text: "—", role: quietRole}}
 		default:
 			if !unfaded {
 				name.role = quietRole
 			}
-			entry := append(line{name}, m.weekGauge(row, frame)...)
+			entry = append(line{name}, m.weekGauge(row, frame, gauge)...)
 			entry = append(entry, span{text: " "}, percentCell(row.week, usagePercent), span{text: "  "})
 			if fableColumn {
 				entry = append(entry, percentCell(row.fable, usageFable), span{text: "  "})
 			}
 			entry = append(entry, m.countdownCell(row.week), span{text: "   "},
 				percentCell(row.five, usagePercent), span{text: "  "}, m.countdownCell(row.five))
-			lines = append(lines, entry)
 		}
+		if bankedWidth > 0 {
+			entry = append(entry, span{text: cell("", baseWidth-entry.width())})
+			count, expiry, ink := "", "", quietRole
+			if row.profile.Provider == "Codex" {
+				sample := banked[row.profile.Key]
+				count, expiry, ink = compactBankedText(sample)
+				source := sample.source
+				if expiryColumn && sample.count != nil && *sample.count > 0 && !sample.varies && !sample.stale &&
+					source.scope != "" && source.sample.profile.Report != nil && source.sample.profile.Report.Seat != "" {
+					wanted = append(wanted, source)
+				}
+			}
+			entry = append(entry, span{text: fmt.Sprintf(" %*s", bankedWidth, count), role: ink})
+			if expiryColumn {
+				entry = append(entry, span{text: "  " + cell(expiry, usageExpiry), role: quietRole})
+			}
+		}
+		lines = append(lines, entry)
 	}
 	if cut > 0 {
 		lines = append(lines, line{{text: fmt.Sprintf("… %d more profiles in a taller window", cut), role: quietRole}})
 	}
-	return lines
+	return lines, wanted
+}
+
+func compactBankedText(sample bankedUsage) (count, expiry string, ink role) {
+	ink = quietRole
+	switch {
+	case sample.varies:
+		return "varies", "", ink
+	case sample.count == nil:
+		return "?", "?", ink
+	}
+	count = strconv.Itoa(*sample.count)
+	if !sample.stale {
+		ink = inkRole
+	}
+	switch {
+	case *sample.count == 0:
+	case !sample.expiryKnown:
+		expiry = "?"
+	case sample.nextExpiry == nil:
+		expiry = "no expiry"
+	default:
+		expiry = sample.nextExpiry.Local().Format("2006-01-02")
+	}
+	return count, expiry, ink
 }
 
 func percentCell(window *quotaWindow, width int) span {
@@ -601,7 +646,7 @@ func scaled(left, cells int) int {
 	return n
 }
 
-func (m *model) weekGauge(row usageRow, frame int) line {
+func (m *model) weekGauge(row usageRow, frame, gaugeWidth int) line {
 	var oldest time.Duration
 	for _, window := range []*quotaWindow{row.week, row.five} {
 		if window != nil {
@@ -612,26 +657,30 @@ func (m *model) weekGauge(row usageRow, frame int) line {
 		oldest = max(oldest, row.fable.amountAge)
 	}
 	if age := claudeusage.StaleAge(oldest); age != "" {
-		return line{{text: cell("oldest sample "+age+" ago", usageGauge), role: quietRole}}
+		label := "oldest sample " + age + " ago"
+		if len(label) > gaugeWidth {
+			label = age + " old"
+		}
+		return line{{text: cell(label, gaugeWidth), role: quietRole}}
 	}
-	heavy, heavyStem, scale := "━", "┷", 2*usageGauge
+	heavy, heavyStem, scale := "━", "┷", 2*gaugeWidth
 	if m.ground.raise == nil {
-		heavy, heavyStem, scale = "═", "╧", usageGauge
+		heavy, heavyStem, scale = "═", "╧", gaugeWidth
 	}
 	known := row.week != nil && row.week.left >= 0
 	halves := 0
 	if known {
-		halves = scaled(row.week.left, scale) * 2 * usageGauge / scale
+		halves = scaled(row.week.left, scale) * 2 * gaugeWidth / scale
 	}
 	touched := (halves + 1) / 2
 
 	fable, funded, fableRole := 0, 0, goldRole
 	if row.fable != nil && row.fable.left >= 0 {
-		fable = scaled(row.fable.left, usageGauge)
+		fable = scaled(row.fable.left, gaugeWidth)
 		funded = fable
 		if known && row.fable.left > 2*row.week.left {
 			// Keep at least one dotted cell when rounding erases the excess.
-			funded = min(scaled(2*row.week.left, usageGauge), fable-1)
+			funded = min(scaled(2*row.week.left, gaugeWidth), fable-1)
 		}
 		if row.fable.faded {
 			fableRole = quietRole
@@ -641,18 +690,18 @@ func (m *model) weekGauge(row usageRow, frame int) line {
 	stem := -1
 	if row.week != nil && row.week.until != nil && *row.week.until > 0 {
 		// For until > 0, (until − 1) / cell is ⌈until / cell⌉ − 1.
-		stem = min(int((*row.week.until-1)/(7*24*time.Hour/usageGauge)), usageGauge-1)
+		stem = min(int((*row.week.until-1)/(7*24*time.Hour/time.Duration(gaugeWidth))), gaugeWidth-1)
 	}
 	chomper := -1
 	if known && frame >= 0 {
-		chomper = usageGauge - 1 - frame/2
+		chomper = gaugeWidth - 1 - frame/2
 	}
 	generalRole := inkRole
 	if row.week != nil && row.week.faded {
 		generalRole = quietRole
 	}
 	var gauge line
-	for index := range usageGauge {
+	for index := range gaugeWidth {
 		glyph, stemGlyph, role := "─", "┴", quietRole
 		switch {
 		case !known:

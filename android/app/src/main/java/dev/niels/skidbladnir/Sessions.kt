@@ -14,7 +14,13 @@ import kotlinx.serialization.encoding.Encoder
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable internal enum class AgentProvider { Codex, Claude }
-@Serializable internal data class ProfileChoice(val key: ProfileKey, val label: String, val provider: AgentProvider? = null, val managed: Boolean = false)
+@Serializable internal data class ProfileChoice(
+    val key: ProfileKey,
+    val label: String,
+    val provider: AgentProvider? = null,
+    val managed: Boolean = false,
+    val accountScope: String? = null,
+)
 @Serializable internal data class CharacterSummary(val key: String, val displayName: String)
 @Serializable internal data class MachineSummary(val handle: MachineHandle, val branchProtocol: Int = 0)
 
@@ -71,6 +77,7 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val activeCommand: String? = null,
     val agent: AgentRuntime? = null,
     val terminalStatus: TerminalStatus,
+    val terminalUsage: TerminalQuota? = null,
     val status: StatusPresentation,
     val connection: RemoteConnection? = null,
 ) {
@@ -100,6 +107,7 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
 
 @Serializable internal data class SessionsResponse(
     val machine: MachineSummary,
+    @Serializable(with = InstantSerializer::class) val observedAt: Instant,
     val recovery: WorkspaceRecovery,
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
@@ -129,7 +137,7 @@ internal fun decodeSessionsResponse(encoded: String): SessionsResponse = product
 internal fun decodeCreatedSession(encoded: String): TmuxSession =
     productJson.decodeFromString<WireCreatedSession>(encoded).session
 
-private object InstantSerializer : KSerializer<Instant> {
+internal object InstantSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("dev.niels.skidbladnir.Instant", PrimitiveKind.STRING)
     override fun deserialize(decoder: Decoder): Instant = try {
         Instant.parse(decoder.decodeString())

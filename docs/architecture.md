@@ -19,8 +19,9 @@ semantics, topology and trust. Most mechanisms below follow from five constraint
    its private files (fleet, handle, observer, workspace recipe, branch admissions, terminal
    contexts, the phone's text size and saved-state capsule) never stand in for
    inventory, and a restart re-lists tmux ([§6](#6-host-sessions-and-tmux)).
-2. Every effect is guarded in tmux on an exact lifetime and attempted at most
-   once. Lost completion is `unknown`, never replayed, rolled back or
+2. tmux guards terminal effects on an exact lifetime. the gateway binds a
+   banked reset to one native account and grant. each write is attempted once.
+   lost completion is `unknown`, never replayed, rolled back or
    compensated, by the host or any client ([host](#host-invariants),
    [desktop](#desktop-invariants), [phone](#phone-invariants)).
 3. Execution is host-local. No gateway acts for another, no computer relays
@@ -65,10 +66,13 @@ lost tmux workspace with exact-ID native conversation resume requests from its
 private checkpoint, using current configured commands.
 
 skid remembers the most recent 5h, general 7d and Fable readings from the
-enrolled machines for each Claude account. on desktop usage reads, a gateway
+enrolled machines for each Claude account. on client usage reads, a gateway
 can request native account usage through claude's `get_usage` control under an
 existing login. the desktop shows remaining percentages and reset countdowns offline.
 the managed claude footer shows used percentages from the same saved readings.
+desktop and android expose the chosen profile’s account details. an explicit
+confirmation can redeem one banked codex grant. for claude the owner opens
+the provider’s usage settings on the viewing device.
 see [account quota](#account-quota-and-usage) and [desktop usage](#desktop-usage).
 
 ### Guarantees
@@ -105,8 +109,8 @@ Provider conversation search, history, inboxes or generic hooks; chat UI;
 copied provider history; transcript-derived semantic state; task-success
 judgments; durable receipts or replay for arbitrary terminal input; a worker
 queue, scheduling, a mailbox, autonomous orchestration; execution proxying; cross-machine move, broadcast, failover or
-wake; automatic hub election; durable inventory; quota enforcement, manual reset
-settings or general account queries; project or repository discovery; git
+wake; automatic hub election; durable inventory; quota enforcement, reset purchases, automatic redemption
+or general account administration; project or repository discovery; git
 writes; git outside the folder a session's pane stands in; arbitrary host setup
 or tailnet policy automation; terminal embedding
 in another app; containment between agents of one user; multi-user anything.
@@ -121,7 +125,7 @@ navigation copy (`Dwarves`, `Create dwarf`, `New dwarf`, `Back to Dwarves`);
 **agent** means the foreground provider program. Lifecycle, recovery, error and
 destructive copy is literal and names the tmux session and machine. Hlíðskjálf is
 the grid's motif, the forge the creation sheet, and the Dvergatal the append-only
-catalogue of named dwarves (`internal/catalog/characters.json`, at least 100
+catalogue of named dwarves (`internal/catalog/characters.csv`, at least 100
 entries; [curation](design-language.md#18-dvergatal-curation)). Every session
 carries one catalogue key; the key seeds its seal and never its tmux name.
 
@@ -464,9 +468,10 @@ it; dev-server is optional. gateway tmux commands are connect-only (`-N`), inclu
 creation, recovery and attachment. native clients use the same server. an externally
 bootstrapped default server is a conflict; skid never adopts it or stamps its options.
 
-`terminalservice.Inspect(ctx, observed, present)` returns managed, absent, unavailable
-or unmanaged, or an observation error. it brackets the documented native service pid
-with kernel start identities and the observed tmux process. mac uses `launchctl list`
+`terminalservice.Inspect(ctx, observed, present)` reports managed, absent,
+unavailable or unmanaged ownership, or an observation error. the result includes
+the job and server processes that proved ownership. it brackets the native service
+pid with kernel start identities and the observed tmux process. mac uses `launchctl list`
 and verifies the host is tmux's parent in the same process group; linux uses
 `systemctl --user show --property=MainPID` and requires tmux itself be that process.
 no job pid plus no reachable server is absent; a running job without a reachable
@@ -607,6 +612,9 @@ has no agent and no cwd. `attachedClients` is tmux's `session_attached`. A profi
 is `{key, label, provider?, accountScope?}`; inventories carry `profiles: []`,
 never null.
 
+inventory only displays objectives that meet the creation rules below. reading an
+invalid objective leaves its original tmux option intact.
+
 inventory rows, creation receipts and remote terminal contexts take an observed
 agent’s profile key and label from the same settings snapshot. a later observation
 can show a renamed profile or omit a profile that no longer matches the process.
@@ -623,8 +631,8 @@ profile/model/effort;
    home, else absolute, cleaned, at most 4,096 bytes, no C0/C1, U+2028/2029 or
    bidi controls, an existing searchable directory), a profile of this host's
    current settings, a name matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` and unused,
-   an objective of 1–240 NFC scalars without C0/C1, U+2028/2029 or bidi controls
-   ([NFC defect](issues/xtext-nfc-validation.md)), and a canonical group label. A present but empty name, objective or group is
+   an objective of 1–240 unicode scalar values in NFC, excluding C0/C1 controls,
+   U+2028, U+2029 and bidi controls, and a canonical group label. A present but empty name, objective or group is
    invalid; null is absent. Optional model (1–255 UTF-8 bytes) and effort (1–64)
    reject controls and edge whitespace. With either option, the session manager
    requires a codex/claude profile and one plain executable command that forwards
@@ -878,7 +886,7 @@ its format marker last.
 | `process` | Kernel foreground, environment, cwd and boot identity: Linux `/proc`; Darwin `KERN_PROC`, `KERN_PROCARGS2`, `proc_pidinfo` and `proc_pidpath`, never parsed `ps` |
 | `group`, `catalog` | Label grammar and order; the frozen dwarf catalogue |
 | `terminalcontext` | Connection registrations |
-| `quota` | Host-local Codex daemon reads, Claude cache observations and bounded native Claude usage requests |
+| `quota` | host-local codex observation and confirmed grant redemption, claude cache observation and bounded native usage requests |
 | `workdir`, `pressure` | Directory admission, listing and search; pressure sampling, policy and history |
 | `checkout` | Git reads of the folder a pane stands in, and their document |
 
@@ -1134,26 +1142,25 @@ failure vocabulary. The contract:
 
 ### Account quota and usage
 
-1. `GET /v1/quota/profiles` reads the configured codex and claude profiles in
-   configuration order with the ordinary 5 s read budget. codex reads run
-   concurrently. each opens a websocket over
-   `<home>/app-server-control/app-server-control.sock`, then `initialize` (client
-   `skidbladnir`), `initialized` and `account/rateLimits/read`, with no close
-   handshake. Server messages are skipped, never answered. It never starts,
-   restarts, logs into or updates a daemon, runs no tmux and dispatches nothing to
-   conversations. the gateway signals due local claude work and returns its
-   snapshot independently. ordinary reads ingest the current native cache.
-   the worker has no separate path into retained history.
-2. the host supplies `machine`, `observedAt`, `profiles` and `claudeAccounts`.
-   both arrays are present even when empty. a codex profile carries `readState`
-   (`ok` or `unavailable`). its
-   `report` carries `reportedAt` and optional `fiveHour` and `sevenDay`
-   windows with `usedPercent` and an optional `resetsAt`. only the
-   `rateLimits` default snapshot counts; windows are named by `windowDurationMins`
-   300 and 10080, never position; unknown durations are skipped; a duplicate, a
-   non-integer token or a reset outside years 1–9999 makes that profile
-   unavailable; frames are at most 4 MiB. A report dated after `observedAt` is
-   dropped; a settings change during the reads fails the route.
+1. `GET /v1/quota/profiles` observes the configured provider profiles in order.
+   codex reads run concurrently over each profile’s existing app-server unix
+   socket. the host initializes the connection and brackets
+   `account/rateLimits/read` with native login observations. background
+   reads request the banked count and skip grant details. the five-second
+   observation budget covers the exchange. a settings change invalidates it.
+   frames are bounded at 4 mib. the gateway skips native server messages,
+   leaves login tokens alone and never starts a codex daemon. claude refresh
+   runs independently of returning the current cache.
+2. the reply contains the machine, observation time, profiles and bound claude
+   accounts. codex reports its native meters by id and duration. the compact
+   band uses the 300- and 10080-minute windows from the default snapshot.
+   the provider reports integer usage. duplicate compact windows or a malformed
+   compact amount or deadline invalidate the compact projection. an independent
+   named meter or banked count can still be displayed.
+   a verified seat identifies one provider user in one workspace across machines.
+   the opaque seat key and the profile’s home scope represent different facts.
+   incomplete identity leaves a profile-specific observation. the banked count,
+   when supplied, is authoritative even if the detailed list is partial.
 3. for claude, the gateway reads `~/.claude.json` for the default profile and
    `<profile home>/.claude.json` for a named one. claude's nonempty
    `<profile home>/.config.json` takes precedence. if redirecting claude to
@@ -1213,6 +1220,29 @@ failure vocabulary. The contract:
    and a newer measurement under 60 s old for the same login and settings. an
    unsupported control or stale cache takes the ordinary failure backoff.
    diagnostics contain no account content.
+
+10. `GET /v1/quota/profiles/{key}` reads one profile on the selected machine.
+    codex details include individually available, recognized, unexpired grants
+    with their provider terms. an explicitly non-expiring grant has a null
+    expiry. a count without eligible detail permits only a read. claude details
+    carry the bound account’s retained amounts and deadlines.
+11. `POST /v1/quota/profiles/{key}/redeem` accepts the home scope, verified
+    seat, exact grant terms and confirmation uuid. the host spends up to five
+    seconds checking the live login, profile settings and grant again. the total
+    request budget is thirteen seconds, inside the clients’ fifteen-second
+    deadline. it sends the exact credit id to
+    the same app-server socket once. the provider accepts no expected seat
+    parameter. an external login change after preflight remains possible.
+    the enrolled-device bearer conveys the existing single-owner authority.
+    the clients own human confirmation. a process with the bearer has the
+    same authority. [native reset parameters](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-protocol/schema/typescript/v2/ConsumeAccountRateLimitResetCreditParams.ts)
+12. a rejected preflight sends nothing. the provider may confirm redemption,
+    report previous completion, report no credit, or report no eligible
+    allowance. a possibly dispatched write with a missing or unintelligible
+    reply is unknown. clients refresh grants and meters separately from
+    reporting the outcome. refreshing, reconnecting and reopening only read.
+    all redemption verification uses synthetic grants in an isolated provider
+    fixture. development, qualification and release checks never spend a real grant.
 
 ### Pressure
 
@@ -1323,7 +1353,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `GET /v1/terminal-contexts/{connectionId}` | [Remote context](#remote-context) |
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
 | `POST /v1/sessions/{tmuxId}/checkout` | [Checkouts](#checkouts) |
-| `GET /v1/quota/profiles`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
+| `GET /v1/quota/profiles`, `GET /v1/quota/profiles/{key}`, `POST /v1/quota/profiles/{key}/redeem`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
 | `/v1/notifications/*` | [Notifications](#notification-interfaces) |
@@ -2021,9 +2051,30 @@ for the palette.
 
 ### Desktop usage
 
+`shift-u` opens account details from the browser, even without sessions or room
+for the compact band. the focused session’s observed profile gets the initial
+selection when available. switch machine/profile with the arrow keys, scroll
+for the full terms and escape back to the table. aliases of one verified seat
+share a balance. the reset action always belongs to the selected physical
+profile. cancel has initial focus when reviewing a grant. a later read never
+turns a missing receipt into confirmation. claude settings open on the viewing
+computer, with the fixed provider url also visible in the terminal.
+
 - Inventory supplies Codex terminal evidence every five seconds. The browser
   reads each host's profile usage once a minute while it runs and on
-  `ctrl-r`, whether the band is open or closed. `u` changes visibility.
+  `ctrl-r`, whether the band is open or closed. a visible codex row shows
+  the reported banked count independently of its allowance windows. `0` is
+  measured and `?` is unknown. profiles bound to the same verified seat share
+  its balance. a profile key spanning different verified seats reads `varies`.
+  an unresolved identity across multiple hosts reads `?`. a lone unverified
+  profile can still display its observed count. claude leaves both cells blank.
+- when the date column fits, the browser reads grant details once per visible
+  verified seat with a fresh positive count, on opening and after each new
+  summary. it cancels obsolete reads and discards their replies. a complete
+  matching list supplies the earliest finite expiry in local calendar time, or
+  `no expiry` if every grant is non-expiring. a missing or capped list, a
+  changed binding or count, and a passed expiry leave the date unknown. zero
+  leaves the date blank. the band only reads. `shift-u` owns grant selection.
 - Values show remaining capacity: 100 minus the whole part of the used
   percentage, stopping at 0 when a provider reports more than 100% used. A `~` marks a value
   read from a terminal.
@@ -2057,8 +2108,8 @@ for the palette.
   window keeps its number, gauge cells and countdown, drawn quiet. A passed
   reset draws no stem, and its countdown shows its age. A profile's name turns
   quiet when its row has at least one window and all of them fade.
-- The band is one grid at every terminal width, 78 cells with the Fable column
-  and 69 without, one line per profile:
+- each visible profile occupies one row. the base grid is 78 cells with the
+  fable column and 69 without. positions below assume a full-width weekly gauge.
 
   | Column | x | Width | Align | Header |
   | --- | --- | --- | --- | --- |
@@ -2069,33 +2120,38 @@ for the palette.
   | Weekly countdown | 54 | 7 | left | `┴ reset` |
   | 5h | 64 | 5 | right | `5h` |
   | 5h countdown | 71 | 7 | left | `reset` |
+  | banked count | after the base grid | at least 6 | right | `banked` |
+  | grant expiry | after banked count | 11 | left | `next expiry` |
 
   A right-aligned header ends at its column's last cell; a left-aligned one
   starts at its x. The Fable column exists when the band's profiles include a
   Claude profile; without it, later columns shift nine cells left. Rows are the
   declared profiles (inventory, then profile-usage reports, then remembered
-  Claude bindings), so readings arriving or lapsing never move the grid. A
+  claude bindings). a visible codex row adds the banked column. the gauge
+  yields space for the count at the existing minimum terminal width. a wider
+  terminal restores the gauge first, then adds the expiry column when it fits.
+  with a six-cell count, dates appear at 91 terminal columns, or 100 with fable. A
   missing window is blank; a window with an unknown amount prints a quiet `—`.
 - The band fits in half the body left by notices and the fold. Profiles past
   its cap become one overflow line. When fewer than three lines fit or the
   grid and margin are too wide, the band keeps its state and stays hidden.
-- The weekly gauge has 24 cells. General 7d left fills `round(left × 48 / 100)`
-  half cells, at least 1 above 0 and at most 47 below 100: heavy `━`, `╾` where
-  it ends mid-cell, light `─` for spent. The plain path fills
-  `round(left × 24 / 100)` whole cells, at least 1 above 0 and at most 23 below
-  100, heavy as `═`. the weekly stem and countdown use the general 7d deadline.
-  While it is ahead, its stem sits in cell `clamp(⌈time left × 24⌉ − 1, 0, 23)`,
+- the weekly gauge has up to 24 cells. for width `w`, general 7d left fills
+  `round(left × 2w / 100)` half cells, bounded to keep the empty and full
+  states distinct. the gauge draws heavy `━`, `╾` for a half cell and light
+  `─` for spent. the plain path rounds to whole cells with the same bounds.
+  a full plain gauge draws `═`. the weekly stem and countdown use the general 7d deadline.
+  While it is ahead, its stem sits in cell `clamp(⌈time left × w⌉ − 1, 0, w − 1)`,
   time left being the share of a seven-day window still to run: `┷` on heavy,
   `┵` on the half cell, `┴` on light, `╧` on plain heavy. An unknown general
   amount leaves a blank track with its stem.
 - The Fable underline runs beneath the weekly gauge on its scale.
-  It spans `round(fable × 24 / 100)` cells from the left, at least 1 above 0
-  and at most 23 below 100, none at 0 or without a Fable amount. On eligible
+  It spans `round(fable × w / 100)` cells from the left, at least 1 above 0
+  and at most `w − 1` below 100, none at 0 or without a Fable amount. On eligible
   plans, the included Fable allowance is half the weekly limit and spends from
   it ([Anthropic's plan terms](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)).
   Each point of general left funds two of Fable. While Fable is at most twice
   the general amount, the underline is single throughout. Beyond that it is
-  single for `round(2 × general × 24 / 100)` cells, bounded alike and capped
+  single for `round(2 × general × w / 100)` cells, bounded alike and capped
   one cell short of the underline's end. The remaining cells are dotted for
   the unfundable part. With the general amount unknown it is single throughout.
   It is gold, quiet when Fable's window fades. It runs under every glyph in its
@@ -2270,8 +2326,8 @@ for the palette.
   `q` quits with it shown. Opening it uses the last known readings; Claude's
   cache can predate the last gateway poll. The countdown displays whole
   minutes, so `40m` can mean 40 m 59 s. The all-profiles rule is longer than
-  the selected form and gives way first. With the Fable column the grid fills
-  all 78 cells, so a wider column needs a new layout. The selected profile's
+  the selected form and gives way first. the minimum-width band gives the
+  banked count priority over the grant expiry. the selected profile’s
   bold is its only link to the table, and it vanishes under `NO_COLOR` with
   every fade.
 - under `NO_COLOR` a stale codex reading loses its fade. a lapsed deadline
@@ -2279,9 +2335,9 @@ for the palette.
 - fable's deadline controls the fade of its own window. only its amount is printed.
 - The stem sets quota left against time left, an even-spending norm for work
   that comes in bursts: a fresh window reads behind after one burst. It
-  resolves about 4.2 points and states no rate or forecast, though the eye will
+  resolves about 4.2 points at full width and states no rate or forecast, though the eye will
   read one. The 5h window has no stem.
-- The Fable underline resolves whole cells, about 4.2 points. The full path's
+- The Fable underline resolves whole cells, about 4.2 points at full width. The full path's
   general gauge resolves half cells. One reserved dotted cell can stand for an
   excess of a single point. Fable at 0% and a row without Fable both draw no
   underline. The Fable column distinguishes `0%`, blank and `—`.
@@ -2374,10 +2430,10 @@ for the palette.
   headings as labels keeps changes to a row's facts local to that row.
 - a small pane still shows sessions. effects need room for the controls or
   confirmation the user acts on.
-- usage is a band, not a fold: quota is evidence one keeps in view while
+- the compact usage band keeps quota in view while
   working, and a fold is the one fold open, takes the keys and locks the
   table. the band is the rule's quota opened out, so it hangs under the rule.
-- The band is a fixed grid. A column is one quantity and a missing window is
+- each visible column aligns across rows. a column is one quantity and a missing window is
   blank, so providers differ only in which cells are empty. the general weekly
   deadline owns its column even when a model-specific deadline differs.
 - Only the week has a gauge. A 5h percentage measures a different allowance
@@ -2698,6 +2754,8 @@ Copy follows the [product language](#product-language).
    dismisses before it acts. Destructive rows follow a rule and are
    failure-toned; both closures confirm, and only the confirmation's commit
    button carries the [Cleft](design-language.md#6-shape-grammar).
+   a press on a machine, its launch profile, a session or a retained passage
+   keeps that choice through a refresh. if it disappears, the press cancels.
 6. Pull over the collection is the only manual refresh. It asks every live
    poller, whatever the view, for one inventory read that starts after the
    pull; a read already in flight cannot end it. Pressure is not refreshed. A
@@ -2841,6 +2899,13 @@ submission). Changing machine clears the directory and an agent profile,
 keeps a terminal choice, the name, objective and group, closes browsing and
 drops a pending search. Creation from a remote pane's terminal opens the forge
 on that pane's own machine with a terminal launch and its group.
+
+**Usage and resets.** Selecting an agent profile in forge exposes the machine’s
+allowance and its details. the form keeps its launch draft while the owner
+reads meters, reviews an individual codex grant, or opens claude usage
+settings. a new machine/profile selection retires unsent confirmation and late
+reads. quota never gates create. a returned browser handoff requests a new
+observation and displays its source measurement time.
 
 **Directory field.** Exact empty means home (`~`). A draft beginning `/` or
 `~` is a literal: the phone checks its grammar, the host its existence at
@@ -3462,7 +3527,9 @@ current graph, and reconfirms usable distinct resume targets for every recognize
 agent. unrecognized foreground programs or missing resume coverage refuse before
 shutdown. no prompt, terminal text, account data or conversation id enters its report.
 
-the exact source is stopped only after final validation. the installer establishes
+after final validation the installer matches the selected kernel lifetime against
+the shutdown observation. native supervisors stop by service label, so the quiet
+maintenance interval must last through that command. the installer establishes
 a managed empty destination, releases the writer lock and starts the gateway;
 ordinary recovery durably claims and reconstructs once. partial installation failure
 preserves the recipe; a proven-lost source can retry setup without replacing it with

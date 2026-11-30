@@ -117,26 +117,25 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 	if err := checkpoint.Recheck(ctx); err != nil {
 		return err
 	}
-	state, err := terminalservice.Inspect(ctx, selected.observed, selected.present)
+	observed, err := terminalservice.Inspect(ctx, selected.observed, selected.present)
 	if err != nil {
 		return err
 	}
-	switch state {
+	if observed.Server.PID != 0 &&
+		(observed.Server.PID != selected.process.PID || observed.Server.StartIdentity != selected.process.StartIdentity) {
+		return errors.New("the selected terminal source changed")
+	}
+	switch observed.State {
 	case terminalservice.Managed:
-		return i.stopTerminal(ctx, terminal, selected.observed, true)
+		return i.stopObservedTerminal(ctx, terminal, observed)
 	case terminalservice.Absent:
-		if selected.present {
-			return errors.New("the selected terminal source changed")
-		}
 		return i.stopService(ctx, terminal)
-	case terminalservice.Unavailable:
-		return errors.New("the selected terminal runtime cannot be inspected for shutdown")
 	case terminalservice.Unmanaged:
-		if _, running, err := terminalservice.RuntimeProcess(ctx); err != nil {
-			return err
-		} else if running {
+		if observed.Job.PID != 0 {
 			return errors.New("the selected server conflicts with a running terminal service; repair the service before restarting terminals")
 		}
+	default:
+		return errors.New("the selected terminal runtime cannot be inspected for shutdown")
 	}
 	client, err := terminalClient()
 	if err != nil {

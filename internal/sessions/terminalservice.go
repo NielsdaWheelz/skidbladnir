@@ -28,12 +28,12 @@ func (manager *Manager) terminalState(ctx context.Context, observed tmuxclient.S
 	if present && observed.Identity == manager.admittedServer() {
 		return terminalservice.Managed, nil
 	}
-	state, err := terminalservice.Inspect(ctx, observed, present)
-	if err == nil && state == terminalservice.Managed {
+	observation, err := terminalservice.Inspect(ctx, observed, present)
+	if err == nil && observation.State == terminalservice.Managed {
 		server := observed.Identity
 		manager.admitted.Store(&server)
 	}
-	return state, err
+	return observation.State, err
 }
 
 func (manager *Manager) requireManaged(ctx context.Context, observed tmuxclient.ServerObservation, present bool) error {

@@ -75,10 +75,12 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (entries.isEmpty()) Text("no retained passages on this phone")
                 entries.forEach { entry ->
-                    val m = machines.find { it.machine.handle == entry.session.machine }
-                    val live = m?.inventory?.lastSnapshot()?.sessions?.find { it.identityToken == entry.session.identityToken && it.tmuxId == entry.session.tmuxId }
-                    TextButton(onClick = { controller.openReview(ReviewOpening(entry.session, live?.let { SessionTarget(entry.session.machine, it) })) }) {
-                        Text("${live?.tmuxName ?: entry.handle} · ${m?.machine?.label?.text} · ${passageCount(entry.markCount)}")
+                    key(entry.session) {
+                        val m = machines.find { it.machine.handle == entry.session.machine }
+                        val live = m?.inventory?.lastSnapshot()?.sessions?.find { it.identityToken == entry.session.identityToken && it.tmuxId == entry.session.tmuxId }
+                        TextButton(onClick = { controller.openReview(ReviewOpening(entry.session, live?.let { SessionTarget(entry.session.machine, it) })) }) {
+                            Text("${live?.tmuxName ?: entry.handle} · ${m?.machine?.label?.text} · ${passageCount(entry.markCount)}")
+                        }
                     }
                 }
                 errors.forEach { Text(it) }
@@ -228,7 +230,9 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             live.forEach { target ->
-                DropdownMenuItem(text = { Text(targetLabel(target, machines)) }, onClick = { menu = false; select(target) })
+                key(target.lifetime) {
+                    DropdownMenuItem(text = { Text(targetLabel(target, machines)) }, onClick = { menu = false; select(target) })
+                }
             }
         }
     }

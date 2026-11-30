@@ -54,7 +54,6 @@ workspaces.
 - Desktop: [SIGTERM hang](issues/tui-sigterm-hang.md),
   [canceled input race](issues/bubbletea-canceled-input-race.md).
 - Host: [directory listing FIFO hang](issues/directory-listing-fifo-hang.md),
-  [objective nfc validation](issues/xtext-nfc-validation.md),
   [invisible label characters](issues/group-label-invisible-characters.md),
   [agent creation 500](issues/agent-creation-internal-error.md),
   [macOS process attribution](issues/macos-process-attribution.md),

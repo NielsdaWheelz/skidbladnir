@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        controller.resumeForgeQuota()
         applicationContext.notificationOwner().refresh()
         NotificationEnrollment.schedule(this, androidx.work.ExistingWorkPolicy.KEEP)
     }

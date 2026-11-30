@@ -9,8 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
-	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -25,22 +25,13 @@ func validateTmuxName(name string) error {
 }
 
 func validateObjective(objective string) error {
-	if objective == "" {
-		return nil
-	}
-	if !utf8.ValidString(objective) || utf8.RuneCountInString(objective) > 240 || !norm.NFC.IsNormalString(objective) {
+	if !utf8.ValidString(objective) || utf8.RuneCountInString(objective) > 240 || nfc.Normalize(objective) != objective ||
+		strings.ContainsFunc(objective, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
+		}) {
 		return newSessionError(ErrorObjectiveInvalid, "Use 1–240 characters without terminal controls.")
 	}
-	for _, value := range objective {
-		if isC0OrC1(value) || value == '\u2028' || value == '\u2029' || value >= '\u202a' && value <= '\u202e' || value >= '\u2066' && value <= '\u2069' {
-			return newSessionError(ErrorObjectiveInvalid, "Use 1–240 characters without terminal controls.")
-		}
-	}
 	return nil
-}
-
-func isC0OrC1(value rune) bool {
-	return value >= 0 && value <= 0x1f || value >= 0x7f && value <= 0x9f
 }
 
 func newSessionError(code ErrorCode, message string) *Error {

@@ -628,7 +628,7 @@ then exits the reader.
 
 ## 18. Dvergatal curation
 
-`internal/catalog/characters.json` is itself the inventory: every entry carries
+`internal/catalog/characters.csv` is itself the inventory: every entry carries
 its key, display name, tradition, and source work and locus. These are the
 admission rules behind it.
 
