@@ -57,6 +57,9 @@ func (client *Client) Adopt(local fleet.Local) {
 
 // Refresh adopts the installed service's current fleet file; it never writes host state.
 func (client *Client) Refresh() error {
+	// Keep file reads and their publications in the same order.
+	client.refreshMu.Lock()
+	defer client.refreshMu.Unlock()
 	local, err := fleet.ReadLocal(client.directory)
 	if err != nil {
 		return errConfiguration
