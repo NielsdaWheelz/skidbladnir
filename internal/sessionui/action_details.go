@@ -61,10 +61,12 @@ func (d actionDetail) closeSummary() string {
 	return d.name + " · " + strings.Join(parts, ", ")
 }
 
-func (d actionDetail) paragraphs(m *model) []string {
+func (m *model) historyText() []string {
+	d := m.history[m.detailIndex]
+	lines := []string{fmt.Sprintf("%d of %d · #%d", len(m.history)-m.detailIndex, len(m.history), d.id)}
 	if d.draft != nil {
 		s := d.draft
-		lines := []string{s.field + " for " + s.name + " on " + s.host, s.verdict(m), s.field + "  " + s.text, "session  " + d.request.Ref.Handle()}
+		lines = append(lines, s.field+" for "+s.name+" on "+s.host, s.verdict(m), s.field+"  "+s.text, "session  "+d.request.Ref.Handle())
 		if s.field == "parent" {
 			lines = append(lines, "selected parent  "+s.selectedLabel)
 			if s.selected != nil {
@@ -76,8 +78,7 @@ func (d actionDetail) paragraphs(m *model) []string {
 		}
 		return lines
 	}
-	lines := []string{"close · " + d.name + " on " + d.host}
-	lines = append(lines, "session  "+d.request.Ref.Handle())
+	lines = append(lines, "close · "+d.name+" on "+d.host, "session  "+d.request.Ref.Handle())
 	if d.previewFailure != nil {
 		if d.request.TerminalOnly {
 			lines = append(lines, "close without interrupting")
@@ -127,23 +128,8 @@ func (d actionDetail) paragraphs(m *model) []string {
 	return lines
 }
 
-func (m *model) detailRows(width int) []string {
-	entry := m.history[m.detailIndex]
-	rows := wrapped(fmt.Sprintf("%d of %d · #%d", len(m.history)-m.detailIndex, len(m.history), entry.id), width)
-	for _, text := range entry.paragraphs(m) {
-		rows = append(rows, wrapped(text, width)...)
-	}
-	return rows
-}
-
-func (m *model) actionDetailLines(capacity, width int) []line {
-	rows := m.detailRows(width)
-	at := min(m.detailOffset, max(0, len(rows)-capacity))
-	var lines []line
-	for _, s := range rows[at:min(len(rows), at+capacity)] {
-		lines = append(lines, line{{text: s}})
-	}
-	return lines
+func (m *model) historyWindow(capacity, width int) textWindow {
+	return textWindow{rows: wrappedParagraphs(m.historyText(), width), room: capacity}
 }
 
 func (m *model) detailsKey() key {
@@ -194,7 +180,7 @@ func (m *model) detailKeys() []key {
 
 func (m *model) scrollDetail(delta int) {
 	f := m.chrome()
-	last := max(0, len(m.detailRows(max(0, f.rowWidth-rowNameStart)))-m.fold.capacity(f.body))
+	last := m.historyWindow(m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart)).last()
 	m.detailOffset = min(last, max(0, min(last, m.detailOffset)+delta))
 }
 

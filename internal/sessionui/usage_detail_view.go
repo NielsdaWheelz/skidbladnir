@@ -322,16 +322,6 @@ func (m *model) claudeQuotaText(lines []string) []string {
 	return lines
 }
 
-func (m *model) wrappedQuotaText(width int) []line {
-	var lines []line
-	for _, text := range m.quotaText() {
-		for _, chunk := range wrapped(text, width) {
-			lines = append(lines, line{{text: chunk}})
-		}
-	}
-	return lines
-}
-
 func (m *model) quotaDetailsHeader(width int) []line {
 	header := []line{{{text: "usage details", bold: true}}}
 	if confirm := m.quotaDetails.confirmation; confirm != nil {
@@ -346,18 +336,14 @@ func (m *model) quotaDetailsHeader(width int) []line {
 	return header
 }
 
-func (m *model) quotaDetailLines(capacity, width int) []line {
+func (m *model) quotaWindow(capacity, width int) ([]line, textWindow) {
 	header := m.quotaDetailsHeader(width)
-	room := max(0, capacity-len(header))
-	lines := m.wrappedQuotaText(width)
-	start := min(m.quotaDetails.offset, max(0, len(lines)-room))
-	return append(header, lines[start:min(len(lines), start+room)]...)
+	return header, textWindow{rows: wrappedParagraphs(m.quotaText(), width), room: max(0, capacity-len(header))}
 }
 
 func (m *model) scrollQuotaDetails(delta int) {
 	frame := m.chrome()
 	width := max(0, frame.rowWidth-rowNameStart)
-	room := max(0, m.fold.capacity(frame.body)-len(m.quotaDetailsHeader(width)))
-	end := max(0, len(m.wrappedQuotaText(width))-room)
-	m.quotaDetails.offset = max(0, min(end, m.quotaDetails.offset+delta))
+	_, window := m.quotaWindow(m.fold.capacity(frame.body), width)
+	m.quotaDetails.offset = max(0, min(window.last(), m.quotaDetails.offset+delta))
 }
