@@ -500,11 +500,11 @@ internal class SkidbladnirController(
     }
 
     fun updateWorkingDirectoryFilter(filter: String) {
-        updateWorkingDirectoryPicker { picker -> updateWorkingDirectoryFilter(picker, filter) }
+        updateWorkingDirectoryPicker(userEdit = true) { picker -> updateWorkingDirectoryFilter(picker, filter) }
     }
 
     fun setWorkingDirectoryHidden(showHidden: Boolean) {
-        updateWorkingDirectoryPicker { picker -> setWorkingDirectoryHidden(picker, showHidden) }
+        updateWorkingDirectoryPicker(userEdit = true) { picker -> setWorkingDirectoryHidden(picker, showHidden) }
     }
 
     fun focusWorkingDirectory() {
@@ -562,6 +562,7 @@ internal class SkidbladnirController(
             is WorkingDirectoryInput.Query, WorkingDirectoryInput.Invalid -> false
         }
         if (!literal && directory !in workingDirectoryChoices(forge, machine)) return false
+        if (forge.form.cwd != directory.encoded) claimNavigation()
         cancelDirectorySearch()
         state = current.copy(forge = forge.copy(
             form = forge.form.copy(cwd = directory.encoded),
@@ -574,31 +575,35 @@ internal class SkidbladnirController(
     fun useCurrentWorkingDirectory(): Boolean {
         val picker = activeWorkingDirectoryPicker() ?: return false
         if (foreground == null || machines[picker.machine.handle]?.canMutate != true) return false
-        return updateForge(::useCurrentWorkingDirectory)?.surface == ForgeSurface.Form
+        return updateForge(userEdit = true, ::useCurrentWorkingDirectory)?.surface == ForgeSurface.Form
     }
 
     fun workingDirectoryBack(): Boolean {
         if (activeWorkingDirectoryPicker() == null) return false
-        return updateForge(::workingDirectoryBack)?.surface == ForgeSurface.Form
+        return updateForge(userEdit = true, ::workingDirectoryBack)?.surface == ForgeSurface.Form
     }
 
     fun cancelWorkingDirectoryPicker(): Boolean {
         if (activeWorkingDirectoryPicker() == null) return false
-        return updateForge(::cancelWorkingDirectoryPicker)?.surface == ForgeSurface.Form
+        return updateForge(userEdit = true, ::cancelWorkingDirectoryPicker)?.surface == ForgeSurface.Form
     }
 
-    private fun updateForge(transform: (ForgeState) -> ForgeState): ForgeState? {
+    private fun updateForge(userEdit: Boolean = false, transform: (ForgeState) -> ForgeState): ForgeState? {
         val current = state as? SkidbladnirUiState.Dashboard ?: return null
         val forge = current.forge ?: return null
         val updated = transform(forge)
-        if (updated != forge) state = current.copy(forge = updated)
+        if (updated != forge) {
+            if (userEdit) claimNavigation()
+            state = current.copy(forge = updated)
+        }
         return updated
     }
 
     private fun updateWorkingDirectoryPicker(
+        userEdit: Boolean = false,
         transform: (WorkingDirectoryPickerState) -> WorkingDirectoryPickerState,
     ) {
-        updateForge { forge ->
+        updateForge(userEdit) { forge ->
             val surface = forge.surface as? ForgeSurface.DirectoryPicker ?: return@updateForge forge
             val picker = transform(surface.picker)
             if (picker == surface.picker) forge else forge.copy(
@@ -619,6 +624,7 @@ internal class SkidbladnirController(
         if (foreground == null || forge.pending || !machines.canMutate(handle)) return
         val active = (forge.surface as? ForgeSurface.DirectoryPicker)?.picker
         val machine = active?.machine ?: machines[handle]?.machine ?: return
+        claimNavigation()
         val request = DirectoryRequest(directory)
         val picker = WorkingDirectoryPickerState(
             machine, DirectoryLoad.Loading(request, retained), active?.history.orEmpty(),
@@ -729,6 +735,7 @@ internal class SkidbladnirController(
             !terminalActionAdmissible(source.machine.canMutate, source.connection)) return
         val handle = source.target.machineHandle
         if (machines[handle]?.canMutate != true) return
+        claimNavigation()
         leaveTerminal()
         publishDashboard(carry = ForgeCarry(
             ForgeState(
@@ -749,6 +756,7 @@ internal class SkidbladnirController(
             !terminalActionAdmissible(source.machine.canMutate, source.connection)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
+        claimNavigation()
         state = source.copy(shellPending = true)
         machines.mutate(handle, Reservation.Inventory, { GatewayClient.createShell(it, source.target) }) { _, result ->
             machines.refresh(handle)
@@ -1196,6 +1204,7 @@ internal class SkidbladnirController(
                 }
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
         }
+        claimNavigation()
         foreground?.launch {
             val result = branches.preview(target, terminalOnly)
             val current = state
@@ -1207,7 +1216,6 @@ internal class SkidbladnirController(
             }
             if (result is GatewayResult.Failure) closeActions.previewFailed(close, result.failure)
         }
-        claimNavigation()
     }
 
     fun dismissClose() {
@@ -1232,7 +1240,6 @@ internal class SkidbladnirController(
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
-        claimNavigation()
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
@@ -1242,6 +1249,7 @@ internal class SkidbladnirController(
             }
             else -> return
         }
+        claimNavigation()
         closeActions.submit(plan, machines.credentials())
     }
 

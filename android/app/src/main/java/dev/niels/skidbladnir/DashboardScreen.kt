@@ -100,8 +100,12 @@ internal fun DashboardScreen(
     val tree = SessionTree(machines)
     val branch = entry.branch
     val items = tree.items(view, branch?.lifetime)
+    val backFromChildren = {
+        controller.claimNavigation()
+        entry.backFromChildren()
+    }
     BackHandler(enabled = branch != null && state.close == null && state.forge == null && state.groupEditor == null &&
-        machineSelection == null && inspecting == null, onBack = { controller.claimNavigation(); entry.backFromChildren() })
+        machineSelection == null && inspecting == null, onBack = backFromChildren)
     val needsInput = if (view == DashboardViewSelection.NeedsInput) items
         else tree.items(DashboardViewSelection.NeedsInput)
     val needsInputSign = needsInput.firstOrNull()?.let { (it as DashboardItem.Session).visible.status.sign }
@@ -120,7 +124,7 @@ internal fun DashboardScreen(
             })
             if (branch != null) {
                 val name = tree.sessions.firstOrNull { it.target.lifetime == branch.lifetime }?.target?.session?.tmuxName ?: branch.label
-                TextButton(onClick = { controller.claimNavigation(); entry.backFromChildren() }) { Text("‹  children of $name") }
+                TextButton(onClick = backFromChildren) { Text("‹  children of $name") }
             }
             machines.forEach { machine ->
                 key(machine.machine.handle) {
@@ -352,7 +356,10 @@ private fun DwarfCollection(
                                     childCount = item.childCount,
                                     parentUnavailable = item.parentUnavailable,
                                     contextOnly = item.context,
-                                    onChildren = { controller.claimNavigation(); entry.openChildren(visible) },
+                                    onChildren = {
+                                        controller.claimNavigation()
+                                        entry.openChildren(visible)
+                                    },
                                     actions = listOf(
                                         MenuAction("Read", true, false) { controller.read(target) },
                                         MenuAction("session details", true, false) { onInspect(target) },

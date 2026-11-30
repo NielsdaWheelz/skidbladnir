@@ -1,7 +1,7 @@
 # phone notification entry waits for rich session metadata
 
 problem: a notification click reads the machine's full inventory before entry
-(`openNotificationReference`, `SkidbladnirController.kt:756-780`) to obtain the
+(`resolveNotificationOpen` in `SkidbladnirController.kt`) to obtain the
 `TmuxSession` that supplies pane-scoped controls, agent, status and display
 metadata (`TerminalControl.kt`). a captured lifetime cannot honestly replace those
 facts.
@@ -10,6 +10,18 @@ impact: notification entry is the only entry path that waits for an inventory
 read. card entry is direct, reconnect adopts the machine's latest observed
 session, a created terminal attaches on the create response's session, and the
 gateway checks the lifetime at attach.
+
+the latest valid notification owns this read until the user changes screen or
+edits a form, the phone stops, or the machine leaves. failure preserves the
+current terminal or draft and uses the existing dashboard notice or toast.
+there is no immediate progress indicator while the read is pending.
+
+the owner held the opening dialog separately (2026-11-29, commit
+`65c33142bef5b25dbcafae88a16327f5f3702bd4`). first presentation on the
+private emulator took 161 ms on first fleet entry and 1,874 ms on a warm entry
+under contention. the latter exceeds the 400 ms interaction budget. a separate
+cold process launch took 851 ms to the activity, with no measurement of the
+dialog frame in that run. the correctness change ships independently.
 
 decision: the owner deferred splitting the transport lifetime from the
 display/control model (2026-10-20).
