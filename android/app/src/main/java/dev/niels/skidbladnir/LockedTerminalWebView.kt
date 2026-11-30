@@ -42,32 +42,10 @@ internal interface TerminalPage {
     fun setTextSize(nominalSp: Int)
 }
 
-internal enum class TerminalAccessory {
-    Escape,
-    Slash,
-    Shift,
-    Home,
-    Up,
-    End,
-    PageUp,
-    Tab,
-    Control,
-    Alt,
-    Left,
-    Down,
-    Right,
-    PageDown,
-}
-
-internal enum class TerminalModifierPhase {
-    Off,
-    Armed,
-}
-
 internal data class TerminalModifiers(
-    val control: TerminalModifierPhase,
-    val alt: TerminalModifierPhase,
-    val shift: TerminalModifierPhase,
+    val control: Boolean = false,
+    val alt: Boolean = false,
+    val shift: Boolean = false,
 )
 
 @Suppress("DEPRECATION") // The deprecated file-URL switches remain explicitly disabled as defense in depth.
@@ -366,9 +344,9 @@ internal class LockedTerminalWebView(
                         }
                         "ModifierState" -> onModifiersChanged(
                             TerminalModifiers(
-                                control = decoded.modifierPhase("control") ?: return markUnavailable(),
-                                alt = decoded.modifierPhase("alt") ?: return markUnavailable(),
-                                shift = decoded.modifierPhase("shift") ?: return markUnavailable(),
+                                control = decoded.opt("control") as? Boolean ?: return markUnavailable(),
+                                alt = decoded.opt("alt") as? Boolean ?: return markUnavailable(),
+                                shift = decoded.opt("shift") as? Boolean ?: return markUnavailable(),
                             ),
                         )
                         "ImeRequested" -> requestTerminalIme()
@@ -469,9 +447,6 @@ internal class LockedTerminalWebView(
         pagePort?.close()
         pagePort = null
     }
-
-    private fun JSONObject.modifierPhase(name: String): TerminalModifierPhase? =
-        TerminalModifierPhase.entries.firstOrNull { it.name == opt(name) }
 
     private fun WebResourceRequest.isTerminalAsset(): Boolean =
         url.scheme == "https" && url.host == LOCAL_ASSET_HOST && url.path?.startsWith("/assets/terminal/") == true
