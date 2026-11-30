@@ -61,6 +61,7 @@ type Client struct {
 	hub, self      fleet.Target
 	http           *http.Client
 	mu             sync.RWMutex
+	refreshMu      sync.Mutex
 	directory      string
 }
 
