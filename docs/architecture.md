@@ -2565,12 +2565,17 @@ question stays visible on the session without generating a new alert.
    as large and a restart allocates above it. Startup
    marks every machine a gap until its first fresh read. a missing file starts
    empty. an existing file must have format 2, a canonical fleet id and valid
-   records. only then may a different fleet start empty. a new fleet deletes
+   records with distinct slots. only then may a different fleet start empty. a new fleet deletes
    the old file before it commits. any other read, decode or save failure
    pauses attention and answers 503
    `NotificationsUnavailable`, never an empty state. The observer retries
    admission on its existing five-second tick while the gateway and terminals
-   keep running (`observer.go`, `cmd/skidbladnir/standalone.go`).
+   keep running (`observer.go`, `cmd/skidbladnir/standalone.go`). keep an untouched
+   copy of a rejected duplicate-slot file. stop the hub before replacing the
+   active file with an independently verified same-fleet copy. it must preserve
+   the records, acknowledgements and receiver state, with an allocation revision
+   at least as high as the rejected file's. a later inventory cannot distinguish
+   competing historical episodes or recover an unrecorded acknowledgement.
 6. Projection, per session of a fresh machine (`transitions.go`): `clear`
    when there is no cause, the episode is handled, or the cause is ready and its
    generation acknowledged; otherwise title, body and episode with `post` while
