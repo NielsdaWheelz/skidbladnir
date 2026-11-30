@@ -220,7 +220,7 @@ func (s *Service) parentSlot(method string, acquire api.ParentGrant, settle api.
 		}
 		// Both participants carry terminal receipts. A later generation in
 		// this epoch already acknowledges their grant, even after reply loss.
-		if slot.Epoch == settle.Grant.Epoch && slot.Generation > settle.Grant.Generation {
+		if slot.Settles(settle.Grant) {
 			return slot, nil
 		}
 		if slot.Grant == nil || !slot.Grant.Equal(settle.Grant) {
