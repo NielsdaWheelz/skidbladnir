@@ -44,14 +44,14 @@ type reviewClosed struct {
 func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, cursor string) api.ReviewPageRequest {
 	return api.ReviewPageRequest{Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}, Kind: kind, File: file, Cursor: cursor}
 }
-func (m *model) openReader(ref fleetclient.Reference, file *api.ReviewFile) tea.Cmd {
+func (m *model) openReader(ref fleetclient.Reference, worktree string, file *api.ReviewFile) tea.Cmd {
 	if m.side.popup {
 		return nil
 	}
 	opening := reviewOpening{Kind: "terminal", File: file, StateDir: m.rail.client.StateDirectory(), Profiles: make(map[string][]string)}
 	if file != nil {
 		opening.Kind = "diff"
-		opening.Worktree = m.side.report.Folder
+		opening.Worktree = worktree
 	}
 	for _, peer := range m.peers {
 		if !peer.OK {
