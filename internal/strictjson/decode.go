@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -36,9 +38,6 @@ func Decode(encoded []byte, target any) error {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return errors.New("JSON does not match its schema")
-	}
-	if err := requireEnd(decoder); err != nil {
-		return err
 	}
 	return nil
 }
@@ -160,77 +159,48 @@ func exactStructFields(targetType reflect.Type) (map[string]reflect.StructField,
 }
 
 func validUnicodeScalarEscapes(encoded []byte) bool {
-	for index := 0; index < len(encoded); {
-		if encoded[index] != '"' {
-			index++
-			continue
-		}
-		index++
-		closed := false
-		for index < len(encoded) {
-			switch encoded[index] {
-			case '"':
-				index++
-				closed = true
-			case '\\':
-				if index+1 >= len(encoded) {
-					return false
-				}
-				if encoded[index+1] != 'u' {
-					index += 2
-					continue
-				}
-				first, ok := decodeHex16(encoded, index+2)
-				if !ok {
-					return false
-				}
-				index += 6
-				switch {
-				case first >= 0xd800 && first <= 0xdbff:
-					if index+6 > len(encoded) || encoded[index] != '\\' || encoded[index+1] != 'u' {
-						return false
-					}
-					second, secondOK := decodeHex16(encoded, index+2)
-					if !secondOK || second < 0xdc00 || second > 0xdfff {
-						return false
-					}
-					index += 6
-				case first >= 0xdc00 && first <= 0xdfff:
-					return false
-				}
-			default:
-				index++
+	quoted := false
+	for i := 0; i < len(encoded); i++ {
+		switch encoded[i] {
+		case '"':
+			quoted = !quoted
+		case '\\':
+			if !quoted {
+				continue
 			}
-			if closed {
-				break
+			i++
+			if i == len(encoded) {
+				return false
 			}
-		}
-		if !closed {
-			return false
+			if encoded[i] != 'u' {
+				continue
+			}
+			first, ok := escapedCodeUnit(encoded[i:])
+			if !ok {
+				return false
+			}
+			i += 4
+			if utf16.IsSurrogate(first) {
+				if i+1 == len(encoded) || encoded[i+1] != '\\' {
+					return false
+				}
+				second, ok := escapedCodeUnit(encoded[i+2:])
+				if !ok || utf16.DecodeRune(first, second) == utf8.RuneError {
+					return false
+				}
+				i += 6
+			}
 		}
 	}
-	return true
+	return !quoted
 }
 
-func decodeHex16(encoded []byte, start int) (uint16, bool) {
-	if start+4 > len(encoded) {
+func escapedCodeUnit(encoded []byte) (rune, bool) {
+	if len(encoded) < 5 || encoded[0] != 'u' {
 		return 0, false
 	}
-	var value uint16
-	for _, character := range encoded[start : start+4] {
-		value <<= 4
-		switch {
-		case character >= '0' && character <= '9':
-			value += uint16(character - '0')
-		case character >= 'a' && character <= 'f':
-			value += uint16(character-'a') + 10
-		case character >= 'A' && character <= 'F':
-			value += uint16(character-'A') + 10
-		default:
-			return 0, false
-		}
-	}
-	return value, true
+	value, err := strconv.ParseUint(string(encoded[1:5]), 16, 16)
+	return rune(value), err == nil
 }
 
 func validateDocument(encoded []byte) error {
