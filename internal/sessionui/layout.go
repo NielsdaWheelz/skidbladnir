@@ -249,12 +249,16 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 		return cells
 	}
 	cells[groupColumn] = displaytext.SingleLine(fleetview.GroupHeading(row.Session.Group))
-	if agent := m.current(&row).Agent; agent != nil {
+	current := row.Current()
+	if agent := current.Agent; agent != nil {
 		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
 		if cells[profileColumn] == "" {
 			cells[profileColumn] = "unknown"
 		}
-		cells[modelColumn] = displaytext.SingleLine(m.rowFooter(row))
+		cells[modelColumn] = "—"
+		if current.Kind == "local" && row.Session.TerminalFooter != nil {
+			cells[modelColumn] = displaytext.SingleLine(string(*row.Session.TerminalFooter))
+		}
 	}
 	return cells
 }
@@ -262,11 +266,17 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 // place returns a host prefix only when the work runs off this machine. An
 // unresolved context has neither a host nor a directory.
 func (m *model) place(row fleetclient.Row) (host, directory string) {
-	current := m.current(&row)
+	current := row.Current()
 	if current.Kind == "remoteUnknown" {
 		return "", ""
 	}
 	if current.Machine != m.client.Self() {
+		// For local work, directory prefixes use the first enrollment label.
+		if current.Kind == "local" {
+			if index := m.peerIndex(row.Machine); index >= 0 {
+				current.Label = m.peers[index].Label
+			}
+		}
 		host = ansi.Truncate(displaytext.SingleLine(current.Label), 12, "…") + ":"
 	}
 	if current.CWD == "" {
