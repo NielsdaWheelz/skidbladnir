@@ -1,7 +1,6 @@
 package dev.niels.skidbladnir
 
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -264,34 +263,9 @@ internal data class VisibleSession(
     val cardKey: DashboardCardKey = dashboardCardKey(target)
 }
 
-internal fun dashboardCardKey(target: SessionTarget): DashboardCardKey {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update("skidbladnir.dashboard-card.v1".encodeToByteArray())
-    listOf(
-        target.machineHandle.encoded,
-        target.session.tmuxId,
-        target.session.identityToken,
-    ).forEach { value ->
-        val bytes = value.encodeToByteArray()
-        digest.update(
-            byteArrayOf(
-                (bytes.size ushr 24).toByte(),
-                (bytes.size ushr 16).toByte(),
-                (bytes.size ushr 8).toByte(),
-                bytes.size.toByte(),
-            ),
-        )
-        digest.update(bytes)
-    }
-    val hexadecimal = "0123456789abcdef"
-    return DashboardCardKey(buildString(64) {
-        digest.digest().forEach { byte ->
-            val value = byte.toInt() and 0xff
-            append(hexadecimal[value ushr 4])
-            append(hexadecimal[value and 0x0f])
-        }
-    })
-}
+internal fun dashboardCardKey(target: SessionTarget) = DashboardCardKey(
+    dashboardFingerprint("skidbladnir.dashboard-card.v1", target.machineHandle.encoded, target.session.tmuxId, target.session.identityToken),
+)
 
 internal enum class ApiErrorCode {
     Unauthenticated, InvalidRequest, RequestTooLarge,

@@ -6,6 +6,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.read
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+// The task capsule hashes each domain's UTF-8 fields with four-byte big-endian lengths.
+internal fun dashboardFingerprint(domain: String, vararg fields: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(domain.encodeToByteArray())
+    val length = ByteBuffer.allocate(Int.SIZE_BYTES)
+    for (field in fields) {
+        val bytes = field.encodeToByteArray()
+        digest.update(length.putInt(0, bytes.size).array())
+        digest.update(bytes)
+    }
+    return digest.digest().toHexString()
+}
 
 internal sealed interface DashboardItemKey {
     val encoded: String
@@ -59,16 +75,9 @@ internal data class DashboardViewport(
 }
 
 internal data class DashboardEntrySnapshot(
-    val schemaVersion: Int,
     val viewport: DashboardViewport,
     val view: DashboardViewKey,
-) {
-    init {
-        // justify-service-invariant-check: the task capsule's exact wire version is a
-        // runtime integer boundary and cannot be encoded by this shared snapshot type.
-        require(schemaVersion == 4)
-    }
-}
+)
 
 internal class DashboardEntryState {
     private var currentView by mutableStateOf<DashboardViewSelection>(DashboardViewSelection.All)
@@ -156,7 +165,6 @@ internal class DashboardEntryState {
             ?.key as? String
         val anchor = key?.let(DashboardItemKey::parse)
         return DashboardEntrySnapshot(
-            schemaVersion = SCHEMA_VERSION,
             view = currentView.key,
             viewport = if (anchor == null) {
                 TOP_VIEWPORT
@@ -216,55 +224,26 @@ internal class DashboardEntryState {
             putInt("offsetPx", snapshot.viewport.offsetPx)
         }
 
-        // justify-defect: malformed current-version task state is a trusted-state contract defect.
-        fun decodeSnapshot(encoded: Bundle): DashboardEntrySnapshot? {
-            val version = encoded.requiredInt("version")
-            if (version != SCHEMA_VERSION) return null
-            val requiredKeys = mutableSetOf("version", "viewKind", "anchorKind", "fallbackIndex", "offsetPx")
-            val view = when (encoded.requiredString("viewKind")) {
+        // Required reads enforce field types. The writer owns the exact key set for each variant.
+        fun decodeSnapshot(encoded: Bundle): DashboardEntrySnapshot? = encoded.read {
+            if (getInt("version") != SCHEMA_VERSION) return@read null
+            val view = when (getString("viewKind")) {
                 "needsInput" -> DashboardViewKey.NeedsInput
                 "all" -> DashboardViewKey.All
                 "unassigned" -> DashboardViewKey.Unassigned
-                "named" -> {
-                    requiredKeys += "viewLabelSha256"
-                    val fingerprint = encoded.requiredString("viewLabelSha256")
-                    check(DashboardCardKey.isFingerprint(fingerprint))
-                    DashboardViewKey.Named(fingerprint)
-                }
+                "named" -> DashboardViewKey.Named(getString("viewLabelSha256"))
                 else -> error("invalid dashboard view")
             }
-            val anchor = when (encoded.requiredString("anchorKind")) {
+            val anchor = when (getString("anchorKind")) {
                 "none" -> null
                 "unassigned" -> DashboardItemKey.Unassigned
-                "session", "space" -> {
-                    requiredKeys += "anchorSha256"
-                    val fingerprint = encoded.requiredString("anchorSha256")
-                    check(DashboardCardKey.isFingerprint(fingerprint))
-                    if (encoded.requiredString("anchorKind") == "session") DashboardCardKey(fingerprint)
-                    else DashboardItemKey.Group(fingerprint)
-                }
+                "session" -> DashboardCardKey(getString("anchorSha256"))
+                "space" -> DashboardItemKey.Group(getString("anchorSha256"))
                 else -> error("invalid dashboard anchor kind")
             }
-            check(encoded.keySet() == requiredKeys)
-            val index = encoded.requiredInt("fallbackIndex")
-            val offset = encoded.requiredInt("offsetPx")
-            check(index >= 0 && offset >= 0 && (anchor != null || index == 0 && offset == 0))
-            return DashboardEntrySnapshot(
-                version, DashboardViewport(anchor, index, offset), view,
-            )
-        }
-
-        fun Bundle.requiredInt(key: String): Int {
-            check(containsKey(key))
-            val lowerDefault = getInt(key, Int.MIN_VALUE)
-            val upperDefault = getInt(key, Int.MAX_VALUE)
-            check(lowerDefault == upperDefault)
-            return lowerDefault
-        }
-
-        fun Bundle.requiredString(key: String): String {
-            check(containsKey(key))
-            return checkNotNull(getString(key))
+            val restored = DashboardEntrySnapshot(DashboardViewport(anchor, getInt("fallbackIndex"), getInt("offsetPx")), view)
+            check(encoded.keySet() == encodeSnapshot(restored).keySet())
+            restored
         }
     }
 }
