@@ -30,7 +30,7 @@ func Decode(encoded []byte, target any) error {
 		return errors.New("JSON target must be a pointer")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	if err := checkValue(decoder, destination.Elem(), false, 0); err != nil {
+	if err := make(structSchemas).checkValue(decoder, destination.Elem(), false, 0); err != nil {
 		return err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -47,9 +47,11 @@ func Decode(encoded []byte, target any) error {
 var errSchema = errors.New("JSON document does not match its schema")
 var jsonUnmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 
+type structSchemas map[reflect.Type]map[string]reflect.StructField
+
 // A nil schema checks syntax alone, including duplicate names inside a custom
 // unmarshaler or raw message. encoding/json owns scalar conversion.
-func checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth int) error {
+func (schemas structSchemas) checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth int) error {
 	token, err := decoder.Token()
 	if err != nil || depth > maximumNestingDepth {
 		return errSchema
@@ -78,7 +80,7 @@ func checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth
 			if token != json.Delim('{') {
 				return errSchema
 			}
-			fields, err = exactStructFields(schema)
+			fields, err = schemas.structFields(schema)
 			if err != nil {
 				return err
 			}
@@ -98,10 +100,10 @@ func checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth
 	}
 	switch token {
 	case json.Delim('{'):
-		return checkObject(decoder, fields, element, depth)
+		return schemas.checkObject(decoder, fields, element, depth)
 	case json.Delim('['):
 		for decoder.More() {
-			if err := checkValue(decoder, element, false, depth+1); err != nil {
+			if err := schemas.checkValue(decoder, element, false, depth+1); err != nil {
 				return err
 			}
 		}
@@ -111,7 +113,7 @@ func checkValue(decoder *json.Decoder, schema reflect.Type, required bool, depth
 	return nil
 }
 
-func checkObject(decoder *json.Decoder, fields map[string]reflect.StructField, element reflect.Type, depth int) error {
+func (schemas structSchemas) checkObject(decoder *json.Decoder, fields map[string]reflect.StructField, element reflect.Type, depth int) error {
 	seen := map[string]bool{}
 	for decoder.More() {
 		token, err := decoder.Token()
@@ -128,7 +130,7 @@ func checkObject(decoder *json.Decoder, fields map[string]reflect.StructField, e
 			}
 			member, required = field.Type, field.Tag.Get("required") == "true"
 		}
-		if err := checkValue(decoder, member, required, depth+1); err != nil {
+		if err := schemas.checkValue(decoder, member, required, depth+1); err != nil {
 			return err
 		}
 	}
@@ -141,7 +143,10 @@ func checkObject(decoder *json.Decoder, fields map[string]reflect.StructField, e
 	return err
 }
 
-func exactStructFields(targetType reflect.Type) (map[string]reflect.StructField, error) {
+func (schemas structSchemas) structFields(targetType reflect.Type) (map[string]reflect.StructField, error) {
+	if fields := schemas[targetType]; fields != nil {
+		return fields, nil
+	}
 	fields := make(map[string]reflect.StructField)
 	for index := 0; index < targetType.NumField(); index++ {
 		field := targetType.Field(index)
@@ -163,6 +168,7 @@ func exactStructFields(targetType reflect.Type) (map[string]reflect.StructField,
 		}
 		fields[tag] = field
 	}
+	schemas[targetType] = fields
 	return fields, nil
 }
 
