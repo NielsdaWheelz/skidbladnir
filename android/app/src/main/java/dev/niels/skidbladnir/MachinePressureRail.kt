@@ -83,12 +83,12 @@ internal fun MachinePressureRail(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     listOf(
-                        PressureMetric.CpuPercent to signals[PressureMetric.CpuPercent],
+                        PressureMetric.CpuPercent to signals.cpuPercent,
                         PressureMetric.MemoryAvailablePercent to
-                            (signals[PressureMetric.MemoryAvailablePercent] ?: signals[PressureMetric.MemoryPressure]),
-                        PressureMetric.SwapUsedPercent to signals[PressureMetric.SwapUsedPercent],
-                        PressureMetric.NormalizedLoad to signals[PressureMetric.NormalizedLoad],
-                        PressureMetric.DiskAvailablePercent to signals[PressureMetric.DiskAvailablePercent],
+                            (signals.memoryAvailablePercent ?: signals.memoryPressure),
+                        PressureMetric.SwapUsedPercent to signals.swapUsedPercent,
+                        PressureMetric.NormalizedLoad to signals.normalizedLoad,
+                        PressureMetric.DiskAvailablePercent to signals.diskAvailablePercent,
                     ).forEach { (metric, signal) ->
                         val (mark, valueColor, markColor) = when (signal?.state) {
                             null -> Triple("?", Muted, Muted)
@@ -100,11 +100,11 @@ internal fun MachinePressureRail(
                         Text(
                             text = buildAnnotatedString {
                                 withStyle(SpanStyle(color = Muted)) {
-                                    append(shortLabel(metric))
+                                    append(metric.shortLabel)
                                 }
                                 append(' ')
                                 withStyle(SpanStyle(color = valueColor)) {
-                                    append(signal?.let { railValue(metric, it.value) } ?: "NO DATA")
+                                    append(signal?.let { railValue(metric, it) } ?: "NO DATA")
                                 }
                                 append(' ')
                                 withStyle(SpanStyle(color = markColor)) {
@@ -127,7 +127,7 @@ internal fun MachinePressureRail(
 
 // Frozen pixel contract: geometry and heights in design-language.md §13 (pressure rail), colours in §5.
 @Composable
-private fun PressureHistoryBand(history: List<PressureLevel>) {
+private fun PressureHistoryBand(history: List<PressurePoint>) {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -136,8 +136,8 @@ private fun PressureHistoryBand(history: List<PressureLevel>) {
     ) {
         if (history.isEmpty()) return@Canvas
         val barWidth = size.width / history.size
-        history.forEachIndexed { index, level ->
-            val (proportion, color) = when (level) {
+        history.forEachIndexed { index, point ->
+            val (proportion, color) = when (point.level) {
                 PressureLevel.Normal -> 0.25f to Moss
                 PressureLevel.Warm -> 0.58f to Gold
                 PressureLevel.Hot -> 1f to Ember
@@ -180,7 +180,7 @@ internal fun MachinePressureDetails(
                 PressureMetric.MemoryPsiFullAvg60Percent,
                 PressureMetric.IoPsiFullAvg60Percent,
             ).filter { it !in response.unsupported }.forEach { metric ->
-                val signal = response.current.signals[metric]
+                val signal = metric.signal(response.current.signals)
                 val (word, color) = when (signal?.state) {
                     null -> "No data" to Muted
                     PressureSignalState.Informational -> "Informational" to Frost
@@ -202,12 +202,12 @@ internal fun MachinePressureDetails(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                fullLabel(metric),
+                                metric.fullLabel,
                                 color = Muted,
                                 style = MaterialTheme.typography.labelMedium,
                             )
                             Text(
-                                signal?.let { detailValue(metric, it.value) } ?: "NO DATA",
+                                signal?.let { detailValue(metric, it) } ?: "NO DATA",
                                 color = Bone,
                                 fontFamily = NidavellirType.Data,
                             )
@@ -252,7 +252,7 @@ private fun pressureHeader(state: PressureState): Pair<String, Color> = when (st
                     it in current.missing && it != PressureMetric.CpuPercent && it != PressureMetric.SwapUsedPercent
                 }
                 val first = missing.firstOrNull()
-                if (first == null) "UNKNOWN" else "UNKNOWN · ${shortLabel(first)} NO DATA${countSuffix(missing.size)}"
+                if (first == null) "UNKNOWN" else "UNKNOWN · ${first.shortLabel} NO DATA${countSuffix(missing.size)}"
             }
             current.phase == PressurePhase.Recovering -> "RECOVERING FROM $level${causeSuffix(current.reasons)}"
             else -> "$level${causeSuffix(current.reasons)}"
@@ -261,7 +261,7 @@ private fun pressureHeader(state: PressureState): Pair<String, Color> = when (st
 }
 
 private fun causeSuffix(reasons: List<PressureReason>): String =
-    reasons.firstOrNull()?.let { " · ${reasonLabel(it).uppercase(Locale.ROOT)}${countSuffix(reasons.size)}" }.orEmpty()
+    reasons.firstOrNull()?.let { " · ${it.label.uppercase(Locale.ROOT)}${countSuffix(reasons.size)}" }.orEmpty()
 
 private fun countSuffix(count: Int): String = if (count > 1) " +${count - 1}" else ""
 
@@ -284,22 +284,22 @@ private fun pressureSummary(state: PressureState): String = when (state) {
 
 private fun causesSentence(reasons: List<PressureReason>): String = when (reasons.size) {
     0 -> ""
-    1 -> " Cause: ${reasonLabel(reasons[0])}."
-    else -> " Causes: ${reasons.joinToString { reasonLabel(it) }}."
+    1 -> " Cause: ${reasons[0].label}."
+    else -> " Causes: ${reasons.joinToString { it.label }}."
 }
 
-private fun railValue(metric: PressureMetric, value: PressureValue): String = when (value) {
-    is PressureValue.Memory -> value.value.name.uppercase(Locale.ROOT)
-    is PressureValue.Number -> if (metric == PressureMetric.NormalizedLoad) {
+private fun railValue(metric: PressureMetric, value: PressureSignal): String = when (value) {
+    is PressureSignal.Memory -> value.value.name.uppercase(Locale.ROOT)
+    is PressureSignal.Number -> if (metric == PressureMetric.NormalizedLoad) {
         String.format(Locale.ROOT, "%.1f", value.value).trimEnd('0').trimEnd('.')
     } else {
         "${String.format(Locale.ROOT, "%.0f", value.value)}%"
     }
 }
 
-private fun detailValue(metric: PressureMetric, value: PressureValue): String = when (value) {
-    is PressureValue.Memory -> value.value.name.uppercase(Locale.ROOT)
-    is PressureValue.Number -> {
+private fun detailValue(metric: PressureMetric, value: PressureSignal): String = when (value) {
+    is PressureSignal.Memory -> value.value.name.uppercase(Locale.ROOT)
+    is PressureSignal.Number -> {
         val number = if (value.value == 0.0) {
             "0"
         } else {
@@ -307,36 +307,4 @@ private fun detailValue(metric: PressureMetric, value: PressureValue): String = 
         }
         if (metric == PressureMetric.NormalizedLoad) number else "$number%"
     }
-}
-
-private fun shortLabel(metric: PressureMetric): String = when (metric) {
-    PressureMetric.CpuPercent -> "CPU"
-    PressureMetric.MemoryAvailablePercent, PressureMetric.MemoryPressure -> "MEM"
-    PressureMetric.SwapUsedPercent -> "SWAP"
-    PressureMetric.NormalizedLoad -> "LOAD"
-    PressureMetric.DiskAvailablePercent -> "DISK"
-    PressureMetric.CpuPsiSomeAvg60Percent -> "CPU PSI"
-    PressureMetric.MemoryPsiFullAvg60Percent -> "MEM PSI"
-    PressureMetric.IoPsiFullAvg60Percent -> "I/O PSI"
-}
-
-private fun fullLabel(metric: PressureMetric): String = when (metric) {
-    PressureMetric.CpuPercent -> "CPU used"
-    PressureMetric.MemoryAvailablePercent -> "RAM available"
-    PressureMetric.MemoryPressure -> "system memory pressure"
-    PressureMetric.SwapUsedPercent -> "swap used"
-    PressureMetric.NormalizedLoad -> "normalized load"
-    PressureMetric.DiskAvailablePercent -> "disk available"
-    PressureMetric.CpuPsiSomeAvg60Percent -> "CPU PSI some, 60-second average"
-    PressureMetric.MemoryPsiFullAvg60Percent -> "memory PSI full, 60-second average"
-    PressureMetric.IoPsiFullAvg60Percent -> "I/O PSI full, 60-second average"
-}
-
-private fun reasonLabel(reason: PressureReason): String = when (reason) {
-    PressureReason.Memory -> "memory"
-    PressureReason.Disk -> "disk"
-    PressureReason.Load -> "load"
-    PressureReason.CpuPsi -> "CPU pressure"
-    PressureReason.MemoryPsi -> "memory pressure"
-    PressureReason.IoPsi -> "I/O pressure"
 }
