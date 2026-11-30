@@ -59,11 +59,17 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	}
 	remove := true
 	defer func() {
-		if remove {
-			if err := os.RemoveAll(directory); err != nil {
+		for remove {
+			err := os.RemoveAll(directory)
+			// After shutdown only in-flight handoffs can add an entry after traversal.
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			if err != nil {
 				status = 1
 				result = fmt.Errorf("remove private directory: %w", err)
 			}
+			return
 		}
 	}()
 	socket := filepath.Join(directory, "tmux")

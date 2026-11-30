@@ -151,14 +151,8 @@ func runStage(ctx context.Context, config, outcome, encodedRef string, input, ou
 		const settle = 275 * time.Millisecond
 		result = terminalclient.RunStage(ctx, client, ref, input, output, settle)
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(outcome), ".outcome-")
-	if err != nil {
-		return 1
-	}
-	defer os.Remove(temporary.Name())
-	writeErr := json.NewEncoder(temporary).Encode(stageOutcome(result))
-	closeErr := temporary.Close()
-	if writeErr != nil || closeErr != nil || os.Rename(temporary.Name(), outcome) != nil {
+	data, err := json.Marshal(stageOutcome(result))
+	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {
 		return 1
 	}
 	return 0
