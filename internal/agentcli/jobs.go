@@ -15,11 +15,7 @@ import (
 
 func runJob(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(arguments) == 1 && (arguments[0] == "-h" || arguments[0] == "--help") {
-		text, _ := Help("job")
-		if _, err := io.WriteString(stdout, text); err != nil {
-			return 1
-		}
-		return 0
+		return Help("job").Print(stdout)
 	}
 	result, exit := executeJob(ctx, arguments, stdin)
 	if exit == 2 && !slices.Contains(arguments, "--json") {
