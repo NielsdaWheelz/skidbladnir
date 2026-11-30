@@ -207,7 +207,6 @@ internal fun workspaceRecoveryNotice(machine: MachineState): MachineNotice? {
 internal data class VisibleSession(
     val owner: MachineState,
     val target: SessionTarget,
-    val context: ExecutionContext,
     val status: SessionStatusContent,
 ) {
     val cardKey: DashboardCardKey = dashboardCardKey(target.lifetime)
@@ -288,4 +287,16 @@ internal fun sessionStatusContent(
 }
 
 /** An agent's profile as the owner reads it: the host's configured [label], else its provider. */
-internal fun agentLabel(provider: AgentProvider, label: String?): String = label ?: "${provider.name} · profile unknown"
+internal val ExecutionContext.profile: String? get() = when (this) {
+    is ExecutionContext.Local -> agent?.let { agentLabel(it.provider, it.label) }
+    is ExecutionContext.Remote -> agent?.let { agentLabel(it.provider, it.label) }
+    ExecutionContext.RemoteUnknown -> null
+}
+
+internal val ExecutionContext.remotePlace: String? get() = when (this) {
+    is ExecutionContext.Local -> null
+    is ExecutionContext.Remote -> "running on ${machine.label.text}"
+    ExecutionContext.RemoteUnknown -> "remote context unknown"
+}
+
+private fun agentLabel(provider: AgentProvider, label: String?): String = label ?: "${provider.name} · profile unknown"
