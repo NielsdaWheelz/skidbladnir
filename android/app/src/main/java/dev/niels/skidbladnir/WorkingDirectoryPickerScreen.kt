@@ -50,7 +50,7 @@ internal fun WorkingDirectoryPickerScreen(
     // The folder on screen, if any, and the folder last asked for.
     val (view, candidate) = when (load) {
         is DirectoryLoad.Loaded -> load.view to load.view.listing.directory
-        is DirectoryLoad.Loading -> load.retained to load.candidate
+        is DirectoryLoad.Loading -> load.retained to load.request.directory
         is DirectoryLoad.Failed -> load.retained to load.candidate
     }
     // Parent, folders and Use act on the folder on screen, so they wait while another loads.
@@ -85,7 +85,7 @@ internal fun WorkingDirectoryPickerScreen(
             WorkingDirectoryPathLine((view?.listing?.directory ?: candidate).encoded, Modifier.fillMaxWidth())
             when (load) {
                 is DirectoryLoad.Loaded -> if (visible.isEmpty()) Text("No visible folders here.", color = Muted)
-                is DirectoryLoad.Loading -> Text("Opening “${load.candidate.displayName}”…", color = Muted)
+                is DirectoryLoad.Loading -> Text("Opening “${load.request.directory.displayName}”…", color = Muted)
                 is DirectoryLoad.Failed -> {
                     Text("Could not open “${load.candidate.displayName}”.", color = Muted)
                     val (body, retry) = when (load.failure) {
@@ -111,7 +111,7 @@ internal fun WorkingDirectoryPickerScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (view?.listing?.parent is ParentDirectory.Available) {
+            if (view?.listing?.parentDirectory != null) {
                 item(key = "parent") { PickerActionRow("Parent folder", browse, controller::openWorkingDirectoryParent) }
             }
             item(key = "enter-path") { PickerActionRow("Enter path", true, cancel) }
@@ -143,7 +143,7 @@ internal fun WorkingDirectoryPickerScreen(
                     )
                 }
             }
-            if (view.listing.omissions == DirectoryOmissions.Present) {
+            if (view.listing.omitted) {
                 item(key = "omission") { NoticePanel(tone = NoticeTone.Degraded, body = "Some folders cannot be shown.") }
             }
             items(visible, key = { folderKey(it.index) }) { entry ->

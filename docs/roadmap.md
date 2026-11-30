@@ -69,8 +69,7 @@ Each removes a second owner or a needless hop:
 [phone ready eligibility](issues/phone-ready-eligibility.md),
 [notification member auth](issues/notification-member-auth.md),
 [attention helpers](issues/attention-shared-helpers.md),
-[inventory snapshot](issues/inventory-snapshot-wrapper.md),
-[picker nullables](issues/picker-model-nullables.md).
+[inventory snapshot](issues/inventory-snapshot-wrapper.md).
 
 ## Deferred by the owner
 
