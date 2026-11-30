@@ -45,21 +45,22 @@ type Config struct {
 }
 
 type Gateway struct {
-	agents        *agentcontrol.Service
-	sessions      *sessions.Manager
-	workdir       *workdir.Service
-	checkout      *checkout.Service
-	jobs          *jobs.Store
-	pages         review.Pages
-	reviews       *review.Store
-	pressure      *pressure.Monitor
-	fleet         *fleet.Service
-	notifications *notifier.Observer
-	logger        *slog.Logger
-	machine       machine.Handle
-	stateDir      string
-	quota         *quota.Observer
-	routes        *http.ServeMux
+	agents          *agentcontrol.Service
+	sessions        *sessions.Manager
+	workdir         *workdir.Service
+	checkout        *checkout.Service
+	checkoutActions checkout.Actions
+	jobs            *jobs.Store
+	pages           review.Pages
+	reviews         *review.Store
+	pressure        *pressure.Monitor
+	fleet           *fleet.Service
+	notifications   *notifier.Observer
+	logger          *slog.Logger
+	machine         machine.Handle
+	stateDir        string
+	quota           *quota.Observer
+	routes          *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
 	liveMutex     sync.Mutex
@@ -109,6 +110,7 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET /v1/sessions/{tmuxId}/terminal", gateway.openTerminal)
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
+	mutation("POST /v1/sessions/{tmuxId}/checkout/steps", gateway.startCheckoutSteps)
 	mutation("POST /v1/peer-replies/{address}", gateway.peerReply)
 	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
 	gateway.routes.Handle("GET /v1/jobs/{id}", endpoint{HandlerFunc: gateway.resultJob, query: true})

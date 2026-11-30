@@ -290,7 +290,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case fleetMsg:
 		command = tea.Batch(m.onFleet(), m.reconcileQuotaDetail())
 	case checkoutMsg:
-		m.acceptCheckout(message)
+		command = m.acceptCheckout(message)
+	case sideActionMsg:
+		command = m.acceptSideAction(message)
+	case sidePollMsg:
+		if message.visit == m.side.visit {
+			s := &m.side
+			s.polling = false
+			s.lane.trailing = true
+		}
 	case editorMsg:
 		m.onEditor(message)
 	case reviewClosed:

@@ -31,6 +31,7 @@ type capture struct {
 	kind                 string
 	worktree             string
 	file                 api.ReviewFile
+	checkout             api.ReviewCheckout
 	origin               *AsideOrigin
 	after                string // preceding explicitly adjoined capture
 	providerContinuation bool
@@ -56,6 +57,9 @@ func (p *Pages) Freeze(page api.ReviewPage, request api.ReviewPageRequest, origi
 	c := capture{ReviewPage: page, target: request.Target, kind: request.Kind, worktree: request.Worktree, origin: origin}
 	if request.File != nil {
 		c.file = *request.File
+	}
+	if request.Checkout != nil {
+		c.checkout = *request.Checkout
 	}
 	adjacent := request.AppendTo
 	if id, native := strings.CutPrefix(request.Cursor, "provider:"); native {
@@ -125,7 +129,8 @@ func (p *Pages) Continue(in api.ReviewPageRequest) (api.ReviewPage, error) {
 	if err != nil {
 		return api.ReviewPage{}, err
 	}
-	if c.target != in.Target || c.kind != in.Kind || c.worktree != in.Worktree || in.File != nil && c.file != *in.File {
+	if c.target != in.Target || c.kind != in.Kind || c.worktree != in.Worktree ||
+		in.File != nil && c.file != *in.File || in.Checkout != nil && c.checkout != *in.Checkout {
 		return api.ReviewPage{}, ErrStale
 	}
 	if block >= len(c.Blocks) {
@@ -447,6 +452,10 @@ func ValidateSnapshot(s api.ReviewSnapshot) error {
 			}
 		case "diff":
 			if p.Source.Worktree == "" || p.Source.OldPath == "" && p.Source.NewPath == "" {
+				return ErrInvalid
+			}
+		case "checkout":
+			if !filepath.IsAbs(p.Source.Worktree) || !(api.ReviewCheckout{Section: p.Source.Scope}).Valid() {
 				return ErrInvalid
 			}
 		case "aside":

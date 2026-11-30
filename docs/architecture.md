@@ -1353,47 +1353,58 @@ tmux, a shell, an agent or another gateway.
 
 ### Checkouts
 
-A checkout read says what git holds in the folder a session's pane stands in
-(`internal/checkout`). It fetches nothing and caches nothing. Its git takes no
-optional locks, so it writes no index; `status` still runs the repository's
-clean filters.
+A checkout read says what git holds in the folder a session's active pane
+stands in. Its git commands fetch nothing and take no optional locks. Git's
+status can run the repository's clean filters.
 
-- `POST /v1/sessions/{tmuxId}/checkout {identityToken, paneId}` is admitted as a
-  terminal operation's target is and answers within 3 s, all its steps together:
-  `{observedAt, home, folder, repository?}`, with `repository{worktreeOf?,
-  sharedWith?, branch?, head?, changed, files?[{code, path, from?}],
-  upstream?{ahead, behind}, default?{name, ahead}, fetchedAt?}`. `folder` is the
-  checkout's top folder, or the pane's own outside git, where `repository` is
-  absent. `branch` is absent when detached, `head` with no commit, `upstream` when
-  the branch has no remote branch, `default` when `origin` names none or there
-  is no commit.
-- git decides what a repository is, under `GIT_CEILING_DIRECTORIES` at the home
-  folder: a repository at home counts only for a pane standing exactly there. The
-  host reads one line of git's error text to tell "not a repository" from a
-  failure. At most four git processes read the folder's repository (`rev-parse`,
-  `status --porcelain=v2 --branch -z`, then `symbolic-ref` and `rev-list` against
-  `origin/HEAD` when there is a commit), each in its own process group, killed
-  with it, with optional locks and `core.fsmonitor` off and an environment of six
-  variables. The host runs the `git` found on serve's `PATH` at its start.
-  `status` is read as a stream and ignores submodules. The default branch is
-  `origin/HEAD`, never a guess. `head` is the commit's first seven hex digits,
-  `worktreeOf` the main checkout's folder name and `home` the host's home
-  folder. `fetchedAt` is the newest `FETCH_HEAD` among the repository's
-  worktrees.
-- `changed` counts git's records, so an untracked folder is one. `files` are the
-  first 32 of them or 8 KiB of path text; a path that is not UTF-8 is counted and
-  not listed. Codes are `M`, `A`, `D`, `R` with `from`, `N` untracked and `U`
-  unmerged.
-- `sharedWith` names this host's other sessions whose pane stands in the same
-  checkout. It costs one inventory read, in a repository only; when that read
-  no longer lists the session under its `identityToken`, the answer is
-  `SessionIdentityMismatch`. The first eight sessions under the folder
-  count toward the limit. After the inventory, one `rev-parse` identifies each
-  distinct descendant folder for all its sessions. A nested checkout does not
-  share. A read runs at most twelve git processes.
-- `CheckoutUnavailable` carries one of four sentences: git was not found; the read
-  took too long; the folder cannot be read, as for an ssh or mosh foreground,
-  whose folder is not on this host; git failed in this folder.
+- `POST /v1/sessions/{tmuxId}/checkout {identityToken, paneId}` resolves the
+  terminal target and has a 3 s budget. The report carries `observedAt`,
+  `home`, and `folder`, plus `repository` inside git. The folder is the
+  checkout root or the pane's folder outside git. Git discovers the root under
+  `GIT_CEILING_DIRECTORIES` at the host's home. `worktreeOf` identifies a
+  linked worktree, `branch` identifies the current branch, and `head` is
+  the first seven hex digits of its commit. `operation` names an in-progress
+  rebase, merge, cherry-pick or revert. `default` describes `origin/HEAD` when
+  it resolves and `fetchedAt` is the newest `FETCH_HEAD` across the worktrees.
+- `changed` counts status records and `conflicts` counts unmerged records
+  across the whole stream. `files` retains up to 32 records and 8 KiB of paths
+  in Git order. The row identity is `{code, path, from?}`. Line sizes are
+  optional `added` and `removed` values alongside it. Git supplies tracked
+  sizes against HEAD, and regular untracked files up to 1 MiB are counted
+  directly. The sizes read has the remainder of the checkout budget. Totals
+  describe the full status stream when available.
+- `upstream` carries `name`, `ahead` and `behind`. `remoteGone` marks a
+  configured upstream whose ref disappeared. `committed` and `pushed` carry
+  counts and up to 20 aligned subjects and object IDs. The first walk is HEAD
+  excluding upstream and default. The second walks all merge bases of HEAD
+  and upstream, excluding default. Shallow history omits the second walk.
+  `oldCopies` identifies a remote divergence made entirely of patches already
+  on the local branch. A verified merged GitHub pull request can also establish
+  that the default branch already carries a squash-merged topic. `pullRequest`
+  carries the known PR and check state.
+- `sharedWith` names other sessions in the same checkout. One inventory
+  read revalidates the caller's session. Up to eight candidate sessions are
+  considered, with one root lookup per distinct descendant folder. The result
+  excludes nested checkouts.
+- `next` names the host's next allowed steps. To start them, send
+  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps}`.
+  The host resolves the target and rereads Git before accepting the named
+  worktree, branch and exact step list.
+  A concurrent run on the same worktree yields `CheckoutBusy`. A changed
+  worktree, branch or step list yields `CheckoutChanged`. Acceptance is 204,
+  before Git finishes. The report then shows `running{step,since}` or `last{at,steps,failed?{step,line}}`.
+  Results live in the host process. A lost answer calls for another read, and
+  the client never dispatches the steps again by itself.
+- Git pulls with `--ff-only`. A first push sets upstream on `origin`. A
+  model-backed commit prepares its message from a scratch index, the staged
+  change and the previous ten messages, then stages on the real index and
+  commits with hooks enabled. A commit includes what is on disk at staging,
+  including changes by sharers while the message was written. The steps have
+  independent time limits and kill their process groups on timeout. Resolve
+  uses guarded terminal send for the exact pane. PR creation uses the checkout
+  host's authenticated `gh` and the push and base branches already observed.
+- `CheckoutUnavailable` reports Git unavailable, a timed-out read, a folder
+  that cannot be read, or Git failing in that folder.
 
 ## 10. Gateway wire and errors
 
@@ -1414,6 +1425,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `GET /v1/terminal-contexts/{connectionId}` | [Remote context](#remote-context) |
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
 | `POST /v1/sessions/{tmuxId}/checkout` | [Checkouts](#checkouts) |
+| `POST /v1/sessions/{tmuxId}/checkout/steps` | [Checkouts](#checkouts) |
 | `GET /v1/quota/profiles`, `GET /v1/quota/profiles/{key}`, `POST /v1/quota/profiles/{key}/redeem`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
@@ -1478,6 +1490,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `TerminalContextUnavailable` | 404 | No live registration |
 | `DirectoryListingUnavailable`, `DirectoryListingTooLarge`, `DirectorySearchUnavailable`, `DirectorySearchTooLarge` | 422 | Directories |
 | `CheckoutUnavailable` | 422 | Checkouts; the message is one of four sentences |
+| `CheckoutChanged`, `CheckoutBusy` | 409 | The displayed checkout changed or a step is running there |
 | `NotificationsUnavailable` | 503 | Hub notification state |
 | `InternalError` | 500 | An unmodeled defect |
 
@@ -1668,23 +1681,12 @@ checkout. the browser presents facts from those observations.
   selection stays available through the terminal's mouse reporting override.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
-- In the right sidebar a press and release on one control of the frame its pane
-  held at the press, dragged or not, acts once if the fresh frame holds the same
-  control there. Otherwise, under the same text or not, it asks for the click
-  again and the frame is resent. When a frame was sent between press and
-  release, a press on a cell that holds a control in the last frame sent or in
-  the fresh one asks for the click again, and any other press does nothing. A
-  second or third press inside tmux's 300 ms double-click time is no click. A
-  click alone, or a change of the terminal's focus alone, sends no frame, so the
-  click that focuses the terminal acts. While a write or a key handoff is in
-  flight, or an editor or sheet is open, a click there does nothing. A
-  session name is the rail's click on that session. One the rail does not draw
-  is first revealed: its ancestors unfold or it shows as a guest, and from needs
-  input a child switches the view to all. One that cannot be attached to is
-  refused with the rail as it was. The editor row and a file name never move the
-  keys or reach the session. Everything else there is inert: the wheel and a
-  modified click over it do nothing, and neither does a press released off its
-  control.
+- The right sidebar publishes the revision of its controls with each frame.
+  A press fills its row and a release acts on the same control if its cells and
+  operand still match. Repainting the fill or other ink preserves the revision.
+  Dragging off the row cancels. The sidebar keeps the current key focus and
+  writes action feedback on its last row. A sharer click reveals the session
+  in the rail before attaching when necessary.
 
 ### Desktop interfaces
 
@@ -1723,13 +1725,12 @@ checkout. the browser presents facts from those observations.
   unknown. only a generic post-ready disconnect can be explained by a close. From
   162 columns a visit has a third pane, the right sidebar: an empty pane with no
   process that the rail paints, waiting alone in a second window otherwise. Each
-  frame carries a number, published once its bytes are in the pane. A click on
-  the pane selects nothing; the server records its cells and that number in
-  options and wakes the rail. the passage reader opens in a popup over the window and keeps the
-  attached pane at its current dimensions. the checkout host supplies its diff. A failed control call, whether
-  a paint of the rail, a frame of the right sidebar or a popup, ends the browser
-  with its error.
-- **Editor**: `open in editor` runs `/bin/sh -c <editor> sh <folder>` once on
+  frame publishes its control revision after painting. The server records the
+  mouse cells and revision and wakes the rail. The passage reader keeps the
+  attached pane at its current dimensions beneath the popup. The checkout host
+  supplies the captured git text. A failed paint or popup control call ends
+  the browser with its error.
+- **Editor**: the folder control and `e` run `/bin/sh -c <editor> sh <folder>` once on
   this computer. The report's folder, the checkout's top or the pane's own
   outside git, is `$1`, never part of the shell text. The child has its own
   session, `/dev/null` on all three streams and the
@@ -1890,38 +1891,27 @@ reads `ctrl-] browse`.
 a click gives keys to a live pane, the right sidebar excepted. wheel and drag
 reach the active program when it asked for mouse input.
 
-**right sidebar.** from 162 columns a visit also has a 32-column right sidebar
-and a second divider, and the stage is 62 columns narrower than the window. it
-describes the shown row and no other: its name, machine and folder, whether the
-folder is a linked worktree, which sessions share the checkout, the branch, what
-is uncommitted, to push, to pull and not in the default branch, the last fetch,
-the changed files, and the row's parent and children. after a read each of
-uncommitted, unpushed, unmerged and shared that can be asked has one line, a
-number or words for nothing: a detached head has no push line, the default
-branch no unmerged line, and outside git `not in git` stands alone. `to pull`
-appears only when the branch is behind. `—` means not read; under it stands the
-host's sentence once a read has failed, or `ssh or mosh connection` or `machine
-unavailable` for a row the browser does not ask. the last fetch reads as a time
-when it fell on the date of the host's read, both taken in this computer's
-zone, else as a date. bold is the name and the nonzero counts. when the pane is
-short, lists yield before lines; from five rows up the name, the sharing line
-and the counts stay.
+**right sidebar.** from 162 columns a visit has a 32-column sidebar and a
+second divider. the title is the branch or detached commit, or the folder
+outside git. the folder block names the checkout, linked worktree and sharers.
+nonempty `uncommitted`, `committed` and `pushed` sections rise from the
+bottom, with their files, subjects and counts together. the remote fact belongs
+under the committed section. the main line sits on the penultimate row and the
+single action or its outcome on the bottom row. a failed or inapplicable read
+uses the main line to name the reason. a short pane gives up detail before it
+gives up section headings and the last two rows.
 
-the browser reads the shown row's [checkout](#checkouts) when a visit starts
-with the sidebar drawn, when the sidebar appears, when the row's activity leaves
-`working`, when an inventory names another active pane for the row or lists it
-no more, on `ctrl-r`, and when the last answer is a minute old. it asks with the
-row's active pane, whose folder the host reads, or with the visit's own
-reference once the row is gone. it does not ask for a connection row or a failed
-host's row, holds no report for one, and reads at once when it may ask again. a
-failed read erases the last report and keeps the parent and children, which the
-inventory supplies.
-
-an underlined verb is a button; a session or file name is a link, unmarked.
-`open in editor` runs the configured `editor` ([interfaces](#desktop-interfaces))
-for a row on this computer; with no setting, or on another machine, the row is
-a fact: `editor not set`, `no editor for other machines`. a file name opens the captured diff from that checkout in the passage reader.
-an unborn checkout carries no base oid.
+the browser reads the shown visit when the sidebar appears, the active pane
+changes, work ends, the user presses `ctrl-r` or the report turns a minute
+old. while a checkout step is running the sidebar reads once a second. a read
+failure clears the active report. `e` opens a local folder in the configured
+editor and `d` opens the first visible kind of change. both can ask for a
+checkout in a narrow visit. the folder, sharers, file rows, branch, section
+headings, subjects, incoming range and button each act across the whole row
+where available. the branch copies its full name. git reads freeze into the
+existing passage reader. a section heading opens its patch and a subject its
+commit. the checkout host checks the worktree and the selected section or file
+again before capturing it. the popup preserves the stage's dimensions.
 
 **strip.** other group labels share a cap, from 24 to 7 cells. when that no
 longer fits, the farthest groups hide behind counted `←n` and `n→`. as the
@@ -2297,15 +2287,16 @@ computer, with the fixed provider url also visible in the terminal.
   while the rail has the keys ends the visit.
 - The right sidebar describes the shown row only; another session's git is seen
   by visiting it. Its counts against the remote are as old as the last fetch. A
-  squash-merged branch reads as not in the default branch until it is deleted.
+  squash-merged branch leaves the pushed section when GitHub reports a merge
+  into the default branch and the observed branch contains the merged head.
   A repository without `origin/HEAD`, or whose remote is not named `origin`,
   reads `default branch unknown`. A repository at the home folder is unseen from
   its subfolders. The folder is the pane's foreground process's: an agent whose
   tool shell moved reads, and shares, where it started, and an ssh or mosh
   foreground the host could not sample reads as its local folder. Sharing is
   unseen outside a repository, and sessions in nested checkouts count against
-  the eight asked. `changed` counts git's records: an untracked folder is one
-  and has no diff, and a file removed from the index and kept on disk is two.
+  the eight asked. `changed` counts git's records. a file removed from the
+  index and kept on disk is two.
   The file list takes the rows the pane has left, in git's order, so a checkout
   with standing edits lists them for as long as they stand.
 - A checkout read is up to a minute old and costs its host a target resolution
@@ -2493,11 +2484,9 @@ computer, with the fixed provider url also visible in the terminal.
   pointer crossing into the stage.
 - the right sidebar describes the shown row and no other, so a button can only
   act on what is on screen. the host reads git, not the agent's memory of its
-  work. a zero is said in words so that `—` alone means not read, and a failed
-  read erases the report as a failed host's rows read `—`. its pane has no
-  process so that nothing there can take the keys. each frame carries a number
-  so that a click acts only on the frame it was pressed on. today is the date of
-  the host's read, the clock that also dated the fetch.
+  work. empty sections disappear and `—` means unread. its pane has no process
+  and keeps the current focus. each frame names its controls so a paint can
+  fill the pressed row without invalidating the click.
 - folds preserve the table and put an answer or question beside its subject.
 - one fixed cell for status leaves room for trailing columns. the glyph shapes
   survive `NO_COLOR`. a failed host's rows read `—` so a glance cannot mistake

@@ -174,6 +174,16 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 	return client.call(ctx, target, "checkout", ref.TmuxID, body)
 }
 
+// CheckoutSteps submits one report's steps against its exact pane.
+func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string) Result {
+	body, _ := json.Marshal(api.CheckoutStepsRequest{
+		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
+	})
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return client.callMachine(ctx, ref.Machine, "checkout_steps", ref.TmuxID, body)
+}
+
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
 func (client *Client) InventoryMachine(ctx context.Context, handle string) Result {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
@@ -422,6 +432,7 @@ var routes = map[string]wireRoute{
 	"terminal_read":        {http.MethodPost, "/v1/sessions/{id}/terminal/read", false, http.StatusOK},
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
 	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
+	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},
 	"peer_reply":           {http.MethodPost, "/v1/peer-replies/{id}", true, http.StatusOK},
 	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},

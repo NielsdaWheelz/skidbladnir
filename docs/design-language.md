@@ -585,16 +585,20 @@ path the stage's divider is bright yellow and both sides keep their usual ink.
 under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints carry
 the state.
 
-the right sidebar is 32 cells: a blank, the sign cell, a blank, 28 cells of text
-and a blank. it has no colour. bold is the session's name and each nonzero
-count. ink is the branch, the hash, session names, file names and each nonzero
-count; all else is quiet. a button is an underlined verb in ink, and `open in
-editor` is the only one. a link is a session or file name in ink, unmarked, as
-names are in the rail; an underline would hide `_`. a row that cannot act is a
-fact, such as `editor not set`, never a dimmed verb. a zero is said in words, as
-in `nothing uncommitted`. `—` means not read and nothing else. while the session
-has the keys, ink turns quiet and bold and the underline stay. the right sidebar
-never has the keys and carries no gold.
+the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
+of text and a blank. the branch and the three section headings are bold. ink
+marks local work and sharers' names. pushed subjects, file codes and per-file
+sizes are quiet. conflict codes and counts are bold ember. each sharer's sign
+keeps its rail colour. line counts have no hue and a deleted name is struck
+through. the editor folder and the bottom action are underlined. a press
+raises the whole row until release. the sidebar keeps its ink while the stage
+has the keys. under `NO_COLOR` position and signs carry the same layout.
+
+empty sections leave no heading. the main line and the action occupy the last
+two rows. blank space goes between the folder block and the sections that
+rise from the main line. smaller panes compress sharing and give up working
+detail before losing the folder, headings or action. the bottom row also
+carries the action's progress and outcome.
 
 Copy is lowercase and literal. Preserve the host's words for status and the
 shared desktop outcome words. Browser copy names the session and listing host,

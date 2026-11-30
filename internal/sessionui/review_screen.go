@@ -58,6 +58,8 @@ func sourceLabel(s api.ReviewSource) string {
 		return strings.TrimSpace(s.Provider + " " + s.ItemKind + " · " + s.Turn)
 	case "diff":
 		return strings.TrimSpace("diff " + s.OldPath + " → " + s.NewPath + " " + s.Hunk)
+	case "checkout":
+		return s.Scope + " · " + s.Worktree
 	case "terminal":
 		return "terminal " + s.PaneID + " · " + s.Scope
 	case "phoneScreen":

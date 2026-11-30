@@ -28,31 +28,43 @@ type reviewSession struct {
 func (s reviewSession) label() string { return s.Name + " on " + s.Host }
 
 type reviewOpening struct {
-	Session                  reviewSession
-	Sessions                 []reviewSession
-	Profiles                 map[string][]string
-	Page                     api.ReviewPage
-	Kind, StateDir, Worktree string
-	File                     *api.ReviewFile
-	ReadFailure              string
+	Session     reviewSession
+	Sessions    []reviewSession
+	Profiles    map[string][]string
+	Page        api.ReviewPage
+	Request     api.ReviewPageRequest
+	StateDir    string
+	ReadFailure string
 }
 type reviewClosed struct {
-	ref fleetclient.Reference
-	err error
+	ref, failedRef fleetclient.Reference
+	err            error
 }
 
 func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, cursor string) api.ReviewPageRequest {
 	return api.ReviewPageRequest{Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}, Kind: kind, File: file, Cursor: cursor}
 }
 func (m *model) openReader(ref fleetclient.Reference, worktree string, file *api.ReviewFile) tea.Cmd {
+	kind := "terminal"
+	if file != nil {
+		kind = "diff"
+	}
+	req := pageRequest(ref, kind, file, "")
+	req.Worktree = worktree
+	return m.openPassageReader(ref, req)
+}
+
+func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
+	req := pageRequest(ref, "checkout", nil, "")
+	req.Worktree, req.Checkout = folder, &api.ReviewCheckout{Section: section, OID: oid}
+	return m.openPassageReader(ref, req)
+}
+
+func (m *model) openPassageReader(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {
 	if m.side.popup {
 		return nil
 	}
-	opening := reviewOpening{Kind: "terminal", File: file, StateDir: m.rail.client.StateDirectory(), Profiles: make(map[string][]string)}
-	if file != nil {
-		opening.Kind = "diff"
-		opening.Worktree = worktree
-	}
+	opening := reviewOpening{Request: req, StateDir: m.rail.client.StateDirectory(), Profiles: make(map[string][]string)}
 	for _, peer := range m.peers {
 		if !peer.OK {
 			continue
@@ -74,7 +86,11 @@ func (m *model) openReader(ref fleetclient.Reference, worktree string, file *api
 		}
 	}
 	if !ref.IsZero() && opening.Session.Ref.IsZero() {
-		m.fail("this pane is no longer listed.")
+		if req.Worktree != "" {
+			m.answerSide("this pane is no longer listed.")
+		} else {
+			m.fail("this pane is no longer listed.")
+		}
 		return nil
 	}
 	m.side.popup = true
@@ -82,10 +98,11 @@ func (m *model) openReader(ref fleetclient.Reference, worktree string, file *api
 	return func() tea.Msg {
 		if !ref.IsZero() {
 			// Freeze before display-popup takes keyboard focus.
-			req := pageRequest(ref, opening.Kind, file, "")
-			req.Worktree = opening.Worktree
 			err := client.Review(ctx, ref.Machine, "POST", "/v1/review-pages", req, &opening.Page)
 			if err != nil {
+				if req.Worktree != "" {
+					return reviewClosed{failedRef: ref, err: err}
+				}
 				opening.ReadFailure = reviewError(err)
 			}
 		}
@@ -98,13 +115,18 @@ func (m *model) openReader(ref fleetclient.Reference, worktree string, file *api
 		if err == nil && len(result) > 0 {
 			dest, err = fleetclient.DecodeReference(string(result))
 		}
-		return reviewClosed{dest, err}
+		return reviewClosed{ref: dest, err: err}
 	}
 }
 func (m *model) readerClosed(done reviewClosed) tea.Cmd {
 	m.side.popup = false
 	if done.err != nil {
-		m.fail("could not open or finish passage review.")
+		switch {
+		case done.failedRef.IsZero():
+			m.fail("could not open or finish passage review.")
+		case m.rail.visit != nil && m.rail.visit.ref.SessionEqual(done.failedRef):
+			m.answerSide(reviewError(done.err))
+		}
 		return nil
 	}
 	if done.ref.IsZero() {
@@ -187,8 +209,7 @@ type reader struct {
 	notice, field, search   string
 	fieldCaret              int
 	mark                    *api.ReviewMark
-	kind, worktree          string
-	file                    *api.ReviewFile
+	request                 api.ReviewPageRequest
 	reconcile               []string
 	loading, drag           bool
 	dragStart               bookPos
@@ -235,7 +256,7 @@ func RunReview(ctx context.Context, client *fleetclient.Client, input, output *o
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), kind: opening.Kind, worktree: opening.Worktree, file: opening.File, machines: client.Machines(), width: 80, height: 24, notice: opening.ReadFailure}
+	m := &reader{ctx: ctx, client: client, opening: opening, handoff: path, home: opening.Session, source: opening.Session, dest: opening.Session, book: capturedPage(opening.Page), request: opening.Request, machines: client.Machines(), width: 80, height: 24, notice: opening.ReadFailure}
 	if !m.home.Ref.IsZero() {
 		if err := m.openDraft(); err != nil {
 			return err
@@ -505,13 +526,14 @@ func (m *reader) retainedList() tea.Cmd {
 	})
 }
 func (m *reader) continuation() api.ReviewPageRequest {
-	req := pageRequest(m.source.Ref, m.kind, m.file, m.book.page.NextCursor)
-	req.Worktree = m.worktree
+	req := m.request
+	req.Cursor = m.book.page.NextCursor
+	req.AppendTo = ""
 	return req
 }
 
 func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
-	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (req.Cursor != "" || m.kind != req.Kind || req.File != nil)
+	adjoining := m.source.Ref == row.Ref && m.book.mark == nil && len(m.book.page.Blocks) > 0 && (req.Cursor != "" || m.request.Kind != req.Kind || req.Worktree != "")
 	if adjoining && req.Cursor == "" {
 		if m.book.page.MoreInCapture {
 			m.focus = pagePanel.body()
@@ -535,7 +557,7 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 			} else {
 				m.replaceReading(capturedPage(page))
 			}
-			m.source, m.kind, m.file, m.worktree = row, req.Kind, req.File, req.Worktree
+			m.source, m.request = row, req
 			m.returns = nil
 			m.mark = nil
 			m.notice = ""
@@ -673,7 +695,8 @@ func (m *reader) diffChoices() tea.Cmd {
 		report := result.Value.(checkout.Report)
 		var opts []reviewChoice
 		if report.Repository != nil {
-			for _, f := range report.Repository.Files {
+			for _, file := range report.Repository.Files {
+				f := file.File
 				opts = append(opts, reviewChoice{label: f.Code + " " + f.Path, selectIt: func() tea.Cmd {
 					req := pageRequest(source.Ref, "diff", &f, "")
 					req.Worktree = report.Folder

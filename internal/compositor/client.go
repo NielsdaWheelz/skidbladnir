@@ -42,7 +42,8 @@ type State struct {
 	ReviewVisit   string
 	Reviews       int
 	SideClicks    int
-	SideClick     [5]int // down x, down y, paint, up x, up y
+	SideClick     [5]int // down x, down y, controls revision, up x, up y
+	SideDown      [3]int // x, y, controls revision, or zero when up
 }
 
 type Client struct {
@@ -73,13 +74,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
-		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_reviews}\t#{@skid_review_visit}"
+		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_reviews}\t#{@skid_review_visit}\t#{@skid_side_down}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 13 {
+	if len(fields) != 14 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -118,6 +119,18 @@ func (client *Client) State() (State, error) {
 		}
 		for index, text := range click {
 			state.SideClick[index], err = strconv.Atoi(text)
+			if err != nil {
+				return State{}, errors.New("invalid compositor state")
+			}
+		}
+	}
+	if down := fields[13]; down != "" && down != "again" {
+		parts := strings.Split(down, " ")
+		if len(parts) != len(state.SideDown) {
+			return State{}, errors.New("invalid compositor state")
+		}
+		for index, part := range parts {
+			state.SideDown[index], err = strconv.Atoi(part)
 			if err != nil {
 				return State{}, errors.New("invalid compositor state")
 			}
@@ -238,7 +251,7 @@ func (client *Client) Paint(gold, quiet string, dim bool) error {
 }
 
 // Side paints the frame into the side pane, shown or parked, then publishes its
-// paint number: tmux runs that last command once display-message -I has read
+// controls revision: tmux runs that last command once display-message -I has read
 // the whole frame. Every row of the frame begins with a cursor address: a
 // parked pane keeps no wrapped row.
 func (client *Client) Side(frame string, paint int) error {

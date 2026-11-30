@@ -27,7 +27,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 		return false
 	}
 	phone := in.Kind == "phoneScreen"
-	if (in.ScreenText != nil) != phone || (in.ClippedBefore != nil) != phone || (in.ClippedAfter != nil) != phone || (in.File != nil) != (in.Kind == "diff") || (in.Worktree != "") != (in.Kind == "diff") {
+	diff, checkoutPage := in.Kind == "diff", in.Kind == "checkout"
+	if (in.ScreenText != nil) != phone || (in.ClippedBefore != nil) != phone || (in.ClippedAfter != nil) != phone ||
+		(in.File != nil) != diff || (in.Checkout != nil) != checkoutPage || (in.Worktree != "") != (diff || checkoutPage) {
 		return false
 	}
 	if in.Cursor != "" && !strings.HasPrefix(in.Cursor, ":") && (in.Kind != "conversation" || !strings.HasPrefix(in.Cursor, "provider:") || in.Cursor == "provider:") {
@@ -36,6 +38,8 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	switch in.Kind {
 	case "terminal", "phoneScreen", "conversation":
 		return true
+	case "checkout":
+		return filepath.IsAbs(in.Worktree) && in.Checkout.Valid()
 	case "diff":
 		file := in.File
 		if !filepath.IsAbs(in.Worktree) || !filepath.IsLocal(file.Path) {
@@ -95,6 +99,11 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 		session, err = g.sessions.ResolveTerminal(ctx, target)
 		if err == nil {
 			page.Blocks, page.ClippedAfter, err = g.checkout.Diff(ctx, session.CWD, in.Worktree, *in.File)
+		}
+	case "checkout":
+		session, err = g.sessions.ResolveTerminal(ctx, target)
+		if err == nil {
+			page.Blocks, page.ClippedAfter, err = g.checkout.SectionDiff(ctx, session.CWD, in.Worktree, *in.Checkout)
 		}
 	case "conversation":
 		var actor api.ReviewTarget

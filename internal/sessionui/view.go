@@ -36,16 +36,20 @@ const (
 	pointerChoose
 	pointerEditor
 	pointerFile
+	pointerCopyBranch
+	pointerCheckoutDiff
+	pointerCheckoutSteps
 )
 
 type pointerTarget struct {
-	kind   pointerKind
-	ref    fleetclient.Reference
-	parent api.SessionRef
-	view   selectedView
-	file   checkout.File
-	folder string
-	editor string
+	kind                   pointerKind
+	ref                    fleetclient.Reference
+	parent                 api.SessionRef
+	view                   selectedView
+	file                   checkout.File
+	section, value, branch string
+	folder                 string
+	editor                 string
 }
 
 type pointerHit struct {
@@ -62,14 +66,14 @@ type pointerControl struct {
 // Layout uses plain sanitized text; finished fragments receive design-language
 // accents. Labels remain complete without color.
 type span struct {
-	background   color.Color
-	pointer      *pointerControl
-	preview      *branchDialog
-	text         string
-	role         role
-	under        ansi.Underline
-	underRole    role
-	bold, italic bool
+	background                    color.Color
+	pointer                       *pointerControl
+	preview                       *branchDialog
+	text                          string
+	role                          role
+	under                         ansi.Underline
+	underRole                     role
+	bold, italic, strike, inverse bool
 }
 
 type line []span
@@ -112,6 +116,12 @@ func (m *model) renderLine(l line) string {
 		}
 		if part.italic {
 			style = style.Italic(true)
+		}
+		if part.strike {
+			style = style.Strikethrough(true)
+		}
+		if part.inverse {
+			style = style.Reverse(true)
 		}
 		if part.under != ansi.UnderlineNone {
 			style = style.UnderlineStyle(part.under)
