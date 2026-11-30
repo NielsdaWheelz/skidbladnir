@@ -3180,7 +3180,8 @@ replayed; terminal content stays transient.
    unchanged. Passage review holds fitted updates and sends the latest one on
    close if it differs from the effective viewport.
 6. User ingress (touch, focus, typing, deck) needs `Connected` and `Fitted`.
-   Output and xterm's automatic replies never wait for either.
+   Output reaches the page independently. Once connected, xterm's automatic
+   replies continue even in a too-small viewport.
 7. Chrome never changes the terminal's box. Only the keyboard, rotation,
    window size and font scale do; text size changes only the grid. The rail is
    one row whose height depends only on font scale.
