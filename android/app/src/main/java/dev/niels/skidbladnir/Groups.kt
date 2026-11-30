@@ -133,24 +133,36 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
         }
     }
 
-    private val byLifetime = buildMap {
+    // Current owners take precedence. Only the named machine can supply a former
+    // owner, and null records a reference claimed by distinct former owners.
+    private val parentOwners = buildMap<SessionLifetime, VisibleSession?> {
+        for (row in sessions) put(row.target.lifetime, row)
         for (row in sessions) {
-            put(row.target.lifetime, row)
-            for (old in row.target.session.previous) put(old, row)
+            for (old in row.target.session.previous) {
+                if (old.machine != row.target.machineHandle) continue
+                val owner = this[old]
+                if (owner?.target?.lifetime == old) continue
+                put(old, if (old !in this || owner === row) row else null)
+            }
         }
     }
-    // Independent host samples may span opposite sides of a parent edit. Every
-    // member of a reported cycle has an unverified parent; children outside it
-    // keep their observed edges. Previous lifetimes name the same visible row.
-    private val cyclic = buildSet {
+
+    // Independently read hosts can report opposite sides of a parent edit.
+    // Mark only the cycle's members. Other children keep their observed edges.
+    private val unresolved = buildSet {
         val visited = mutableSetOf<SessionLifetime>()
         for (start in sessions) {
-            if (start.target.lifetime in visited || start.target.session.parent == null) continue
+            val target = start.target
+            val parent = target.session.parent
+            if (target.session.parentUnresolved || parent != null && parent in parentOwners && parentOwners[parent] == null) {
+                add(target.lifetime)
+            }
+            if (target.lifetime in visited || parent == null) continue
             val path = linkedSetOf<SessionLifetime>()
             var row: VisibleSession? = start
             while (row != null && visited.add(row.target.lifetime)) {
                 path.add(row.target.lifetime)
-                row = byLifetime[row.target.session.parent]
+                row = parentOwners[row.target.session.parent]
             }
             val end = row?.target?.lifetime ?: continue
             if (end in path) addAll(path.dropWhile { it != end })
@@ -158,13 +170,13 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     }
 
     fun parentOf(target: SessionTarget): VisibleSession? =
-        if (target.lifetime in cyclic) null
-        else target.session.parent?.takeIf { it.machine in available }?.let(byLifetime::get)
+        if (target.lifetime in unresolved) null
+        else target.session.parent?.takeIf { it.machine in available }?.let(parentOwners::get)
 
-    val hasUnresolvedParents = cyclic.isNotEmpty() || sessions.any { it.target.session.parentUnresolved }
+    val hasUnresolvedParents = unresolved.isNotEmpty()
 
     private fun parentNotice(target: SessionTarget): String? = when {
-        target.session.parentUnresolved || target.lifetime in cyclic -> "parent relationship unresolved"
+        target.lifetime in unresolved -> "parent relationship unresolved"
         target.session.parent != null && parentOf(target) == null -> "parent unavailable"
         else -> null
     }
