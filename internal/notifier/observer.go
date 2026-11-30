@@ -107,7 +107,7 @@ func New(config Config) *Observer {
 // The caller holds the mutex; only this path clears a storage failure.
 func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 	file := observerFile{FleetID: observer.fleetID}
-	data, err := privatefile.Read(observer.path, 1<<20)
+	data, err := privatefile.ReadAll(observer.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		observer.fail("read", err)
 		return
