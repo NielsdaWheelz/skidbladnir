@@ -41,16 +41,15 @@ internal sealed interface SkidbladnirUiState {
     data class Terminal(
         val machine: MachineState,
         val machines: List<MachineState>,
-        val target: SessionTarget,
-        val attempt: Int,
-        val connection: TerminalUiStatus,
-        val viewport: TerminalViewport,
+        val attempt: TerminalAttachment,
         val textSize: TerminalTextSizeState,
         val close: CloseState?,
         val rename: SessionEdit? = null,
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
-    ) : SkidbladnirUiState
+    ) : SkidbladnirUiState {
+        val target: SessionTarget get() = attempt.target
+    }
 }
 
 /** A change of local selection supersedes a pending external navigation; reconfirming it does nothing. */
@@ -188,7 +187,6 @@ internal class SkidbladnirController(
     var reviewHistory by NavigationSelection(false, ::claimNavigation)
     var asideReturn by mutableStateOf<ReviewOpening?>(null)
         private set
-    private var reviewViewport: TerminalViewport.Fitted? = null
 
     fun read(target: SessionTarget, action: PassageAction? = null, capture: ScreenCapture? = null) =
         openReview(ReviewOpening(target.lifetime, target, action, capture))
@@ -200,10 +198,7 @@ internal class SkidbladnirController(
 
     fun closeReview() {
         review = null
-        val fitted = reviewViewport
-        reviewViewport = null
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (fitted != null && fitted != current.viewport) resizeTerminal(current.attempt, fitted.columns, fitted.rows)
+        attachment?.resumeViewport()
     }
 
     fun inspectAside(child: SessionTarget, passage: PassageMark) {
@@ -226,8 +221,7 @@ internal class SkidbladnirController(
     var inspectingClose by NavigationSelection<Long?>(null, ::claimNavigation)
 
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
-    private var attachment: TerminalAttachment? = null
-    private var nextAttempt = 1
+    private val attachment get() = (state as? SkidbladnirUiState.Terminal)?.attempt
     private var directorySearch: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
@@ -248,7 +242,7 @@ internal class SkidbladnirController(
                 when (current) {
                     is SkidbladnirUiState.Dashboard -> if (awaiting(current.close)) state = current.copy(close = null)
                     is SkidbladnirUiState.Terminal -> if (current.target.lifetime in outcome.closed) {
-                        leaveTerminal()
+                        attachment?.detach()
                         publishDashboard()
                     } else if (awaiting(current.close)) state = current.copy(close = null)
                     else -> Unit
@@ -330,7 +324,7 @@ internal class SkidbladnirController(
         cancelForgeQuotaReads()
         fleetClient.stopWatching()
         machines.stop()
-        leaveTerminal()
+        attachment?.detach()
         when (val current = state) {
             is SkidbladnirUiState.Dashboard -> state = current.copy(
                 refreshing = false,
@@ -447,7 +441,7 @@ internal class SkidbladnirController(
         val changed = authorityChanges(prior, next)
         val current = state
         val leave = current is SkidbladnirUiState.Terminal && current.target.machineHandle in changed
-        if (leave) leaveTerminal()
+        if (leave) attachment?.detach()
         // Retire approvals before install publishes the new roster to the open screen.
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> {
@@ -963,18 +957,18 @@ internal class SkidbladnirController(
         }
     }
 
-    fun newTerminalFrom(attempt: Int, shown: TmuxSession) {
+    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession) {
         val source = state as? SkidbladnirUiState.Terminal ?: return
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
             source.shellPending || source.close != null || source.rename != null ||
-            !terminalActionAdmissible(source.machine.canMutate, source.connection)) return
+            !terminalActionAdmissible(source.machine.canMutate, source.attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
         claimNavigation()
         if (remote) {
-            leaveTerminal()
+            attachment?.detach()
             publishDashboard(carry = ForgeCarry(
                 ForgeState(
                     ForgeForm(handle, "", LaunchChoice.Terminal, "", "",
@@ -1113,7 +1107,6 @@ internal class SkidbladnirController(
                         else {
                             review = null
                             reviewHistory = false
-                            reviewViewport = null
                             asideReturn = null
                             inspectingClose = null
                             enterTerminal(handle, session)
@@ -1148,15 +1141,15 @@ internal class SkidbladnirController(
     /** Every entry starts Preparing; the gateway checks the session lifetime at attach. */
     private fun enterTerminal(handle: MachineHandle, session: TmuxSession) {
         val machine = machines[handle] ?: return
-        leaveTerminal()
+        attachment?.detach()
         textSize.sheet(open = false)
+        val target = SessionTarget(handle, session)
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
-            target = SessionTarget(handle, session),
-            attempt = nextAttempt++,
-            connection = TerminalUiStatus.Preparing,
-            viewport = TerminalViewport.Pending,
+            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, notifications, { review != null }) {
+                machines.accessFailure(handle, it)
+            },
             textSize = textSize.state,
             close = null,
         )
@@ -1170,103 +1163,18 @@ internal class SkidbladnirController(
         enterTerminal(target.machineHandle, target.session)
     }
 
-    fun terminalPageReady(attempt: Int, page: TerminalPage) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt || current.connection != TerminalUiStatus.Preparing) return
-        attachment = TerminalAttachment(page, notifications)
-        state = current.copy(connection = TerminalUiStatus.Connecting)
-        connectTerminalIfReady()
-    }
-
-    // WSS starts only with page Ready and a fitted grid, whichever lands last.
-    private fun connectTerminalIfReady() {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        val owned = attachment ?: return
-        if (current.connection != TerminalUiStatus.Connecting || owned.connection != null) return
-        val viewport = current.viewport as? TerminalViewport.Fitted ?: return
-        val handle = current.target.machineHandle
-        // A fleet change that removes or re-authorizes this machine leaves the terminal first.
-        val credential = checkNotNull(machines.credential(handle))
-        owned.connect(credential, current.target, viewport, object : TerminalConnectionObserver {
-            override fun onConnected(attachedClients: Int) {
-                if (attachment !== owned) return
-                val terminal = state as? SkidbladnirUiState.Terminal ?: return
-                state = terminal.copy(connection = TerminalUiStatus.Connected(attachedClients))
-            }
-            override fun onFailure(failure: GatewayFailure) {
-                if (attachment !== owned) return
-                if (machines.accessFailure(handle, failure)) return
-                val terminal = state as? SkidbladnirUiState.Terminal ?: return
-                leaveTerminal()
-                val status = when (failure) {
-                    is GatewayFailure.Api -> TerminalUiStatus.ReconnectRequired(failure.message)
-                    GatewayFailure.Transport -> TerminalUiStatus.ReconnectRequired()
-                }
-                state = terminal.copy(connection = status)
-            }
-        })
-    }
-
-    fun resizeTerminal(attempt: Int, columns: Int, rows: Int) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt) return
-        if (review != null) {
-            reviewViewport = TerminalViewport.Fitted(columns, rows)
-            return
-        }
-        state = current.copy(viewport = TerminalViewport.Fitted(columns, rows))
-        val connection = attachment?.connection
-        if (connection == null) connectTerminalIfReady() else connection.resize(columns, rows)
-    }
-
-    /** Output and automatic replies keep flowing; only user ingress waits for recovery. */
-    fun viewportTooSmall(attempt: Int) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt == attempt) state = current.copy(viewport = TerminalViewport.TooSmall)
-    }
-    fun terminalPageFailed(attempt: Int) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt) return
-        attachment?.connection?.terminalUnavailable()
-        leaveTerminal()
-        state = current.copy(connection = TerminalUiStatus.ReconnectRequired())
-    }
-    fun terminalPageDisposed(attempt: Int, page: TerminalPage) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt || attachment?.page !== page) return
-        leaveTerminal()
-    }
-    fun sendTerminal(attempt: Int, bytes: ByteArray) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt || current.connection !is TerminalUiStatus.Connected) return
-        attachment?.connection?.send(bytes)
-    }
-    fun sendTerminalAccessory(attempt: Int, accessory: TerminalAccessory) {
-        val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt == attempt && terminalInputAdmissible(current.connection, current.viewport)) {
-            attachment?.page?.sendAccessory(accessory)
-        }
-    }
-
-    fun terminalOutputPresented(attempt: Int, page: TerminalPage) {
-        val terminal = state as? SkidbladnirUiState.Terminal ?: return
-        val owned = attachment ?: return
-        if (foreground == null || terminal.attempt != attempt || owned.page !== page) return
-        owned.present()
-    }
-
     fun openTextSize() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.rename != null || current.close != null || terminalTextSizeSheet(textSize.state, current.connection) != null) return
-        if (textSize.state !is TerminalTextSizeState.Ready || !terminalPageLive(current.connection)) return
-        attachment?.page?.resetInputState()
+        if (current.rename != null || current.close != null || terminalTextSizeSheet(textSize.state, current.attempt.status) != null) return
+        if (textSize.state !is TerminalTextSizeState.Ready || !terminalPageLive(current.attempt.status)) return
+        attachment?.resetInputState()
         claimNavigation()
         textSize.sheet(open = true)
     }
 
     fun dismissTextSize() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (terminalTextSizeSheet(textSize.state, current.connection) != null) {
+        if (terminalTextSizeSheet(textSize.state, current.attempt.status) != null) {
             claimNavigation()
             textSize.sheet(open = false)
         }
@@ -1286,16 +1194,16 @@ internal class SkidbladnirController(
         val current = state as? SkidbladnirUiState.Terminal ?: return
         val ready = textSize.state as? TerminalTextSizeState.Ready ?: return
         val nominalSp = next(ready.nominalSp)
-        if (!terminalTextSizeStepAdmissible(ready, current.connection, nominalSp)) return
-        textSize.write(nominalSp) { attachment?.page?.setTextSize(it) }
+        if (!terminalTextSizeStepAdmissible(ready, current.attempt.status, nominalSp)) return
+        textSize.write(nominalSp) { attachment?.setTextSize(it) }
     }
 
-    fun openRename(attempt: Int) {
+    fun openRename(attempt: TerminalAttachment) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.attempt != attempt || current.rename != null || current.close != null || terminalTextSizeSheet(current.textSize, current.connection) != null ||
-            !terminalActionAdmissible(current.machine.canMutate, current.connection)
+        if (current.attempt != attempt || current.rename != null || current.close != null || terminalTextSizeSheet(current.textSize, current.attempt.status) != null ||
+            !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)
         ) return
-        attachment?.page?.resetInputState()
+        attachment?.resetInputState()
         claimNavigation()
         state = current.copy(rename = beginRename(current.target))
     }
@@ -1330,7 +1238,7 @@ internal class SkidbladnirController(
     private fun submitNaming(naming: SessionNaming) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         val rename = current.rename ?: return
-        if (!rename.renameAdmits(naming, current.target, terminalActionAdmissible(current.machine.canMutate, current.connection))) return
+        if (!rename.renameAdmits(naming, current.target, terminalActionAdmissible(current.machine.canMutate, current.attempt.status))) return
         val sending = rename.sendingRename(naming)
         val handle = current.target.machineHandle
         if (!machines.canMutate(handle)) return
@@ -1351,7 +1259,7 @@ internal class SkidbladnirController(
     /** No inventory read: the gateway checks the lifetime at attach, and the adopted session is the latest observed one. */
     fun reattachTerminal() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (current.close?.pending == true || !terminalActionAdmissible(current.machine.canMutate, current.connection)) return
+        if (current.close?.pending == true || !terminalActionAdmissible(current.machine.canMutate, current.attempt.status)) return
         claimNavigation()
         enterTerminal(
             current.target.machineHandle,
@@ -1362,7 +1270,7 @@ internal class SkidbladnirController(
     fun detachToSessions() {
         if (state is SkidbladnirUiState.Terminal) claimNavigation()
         val presented = attachment?.presented == true
-        leaveTerminal()
+        attachment?.detach()
         publishDashboard()
         if (!presented) verifyVisibleInventory()
     }
@@ -1380,9 +1288,9 @@ internal class SkidbladnirController(
             }
             is SkidbladnirUiState.Terminal -> {
                 if (current.stop != null || current.close != null || current.rename != null ||
-                    !terminalActionAdmissible(machine.canMutate, current.connection) || current.target.machineHandle != target.machineHandle ||
+                    !terminalActionAdmissible(machine.canMutate, current.attempt.status) || current.target.machineHandle != target.machineHandle ||
                     current.target.session.identityToken != target.session.identityToken) return
-                attachment?.page?.resetInputState()
+                attachment?.resetInputState()
                 current.copy(stop = stop)
             }
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> return
@@ -1429,10 +1337,10 @@ internal class SkidbladnirController(
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && current.stop == null) current.copy(close = close) else return
             is SkidbladnirUiState.Terminal ->
-                if (current.close == null && current.stop == null && current.rename == null && terminalTextSizeSheet(current.textSize, current.connection) == null &&
-                    terminalActionAdmissible(machine.canMutate, current.connection)
+                if (current.close == null && current.stop == null && current.rename == null && terminalTextSizeSheet(current.textSize, current.attempt.status) == null &&
+                    terminalActionAdmissible(machine.canMutate, current.attempt.status)
                 ) {
-                    attachment?.page?.resetInputState()
+                    attachment?.resetInputState()
                     current.copy(close = close)
                 } else {
                     return
@@ -1480,7 +1388,7 @@ internal class SkidbladnirController(
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
             is SkidbladnirUiState.Terminal -> {
-                if (!terminalActionAdmissible(current.machine.canMutate, current.connection)) return
+                if (!terminalActionAdmissible(current.machine.canMutate, current.attempt.status)) return
                 current.copy(close = pending)
             }
             else -> return
@@ -1496,9 +1404,8 @@ internal class SkidbladnirController(
         // The caller has just published this machine's Fresh snapshot, so absence means the lifetime ended.
         val observed = terminal.machine.inventory.observedSession(terminal.target.session)
         if (observed == null) {
-            leaveTerminal()
-            state = terminal.copy(rename = null, connection = TerminalUiStatus.ReconnectRequired(
-                "${terminal.machine.machine.label.text}: that session lifetime is no longer available."))
+            terminal.attempt.reconnectRequired("${terminal.machine.machine.label.text}: that session lifetime is no longer available.")
+            state = terminal.copy(rename = null)
             return
         }
         state = terminal.copy(rename = rename.afterRead(observed))
@@ -1532,7 +1439,7 @@ internal class SkidbladnirController(
                 )
             }
             is SkidbladnirUiState.Terminal -> if (current.target.machineHandle == handle) {
-                leaveTerminal()
+                attachment?.detach()
                 dashboardEntry.resetViewportAfterAccessLoss()
                 state = SkidbladnirUiState.Dashboard(
                     machines = machines.all,
@@ -1573,10 +1480,10 @@ internal class SkidbladnirController(
                 val session = (machine.inventory as? InventoryState.Fresh)?.observedSession(current.target.session)?.takeIf {
                     inventoryRead == machine.machine.handle || it.activePaneId == current.target.session.activePaneId
                 }
+                if (session != null) current.attempt.observe(session)
                 current.copy(
                     machine = machine,
                     machines = all,
-                    target = session?.let { current.target.copy(session = it) } ?: current.target,
                     textSize = textSize.state,
                 )
             } ?: current
@@ -1599,11 +1506,6 @@ internal class SkidbladnirController(
             forgeRecovery = carry.recovery,
             close = null,
         )
-    }
-
-    private fun leaveTerminal() {
-        attachment?.detach()
-        attachment = null
     }
 
     private fun machineError(machine: PairedMachine, failure: GatewayFailure): String =

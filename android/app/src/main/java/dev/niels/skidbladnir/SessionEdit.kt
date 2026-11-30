@@ -261,7 +261,7 @@ internal fun RenameSheet(edit: SessionEdit, terminal: SkidbladnirUiState.Termina
     val phase = edit.phase
     if (phase is EditPhase.Checking && phase.hidden) return
     val fieldsEnabled = phase == EditPhase.Editing
-    val actionsAdmissible = terminalActionAdmissible(terminal.machine.canMutate, terminal.connection)
+    val actionsAdmissible = terminalActionAdmissible(terminal.machine.canMutate, terminal.attempt.status)
     val canSubmit = edit.renameAdmits(SessionNaming.Manual(edit.draft), terminal.target, actionsAdmissible)
     val errorMessage = edit.error ?: if (!isValidTmuxName(edit.draft)) {
         "use 1–64 letters, numbers, underscores, or hyphens; start with a letter or number."

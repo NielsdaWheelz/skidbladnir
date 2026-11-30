@@ -70,18 +70,6 @@ internal data class TerminalModifiers(
     val shift: TerminalModifierPhase,
 )
 
-internal interface TerminalPageListener {
-    fun onReady(page: TerminalPage)
-    // xterm has written an output frame.
-    fun onOutputApplied(page: TerminalPage)
-    fun onInput(bytes: ByteArray)
-    fun onResize(columns: Int, rows: Int)
-    fun onViewportTooSmall()
-    fun onPassage(action: PassageAction, capture: ScreenCapture)
-    fun onModifiersChanged(modifiers: TerminalModifiers)
-    fun onUnavailable()
-}
-
 @Suppress("DEPRECATION") // The deprecated file-URL switches remain explicitly disabled as defense in depth.
 @SuppressLint(
     "RequiresFeature",
@@ -94,14 +82,18 @@ internal interface TerminalPageListener {
 internal class LockedTerminalWebView(
     context: Context,
     nominalTextSizeSp: Int,
-    private val listener: TerminalPageListener,
+    private val attempt: TerminalAttachment,
+    onPassage: (PassageAction, ScreenCapture) -> Unit,
+    private val onModifiersChanged: (TerminalModifiers) -> Unit,
 ) : WebView(context), TerminalPage {
     private val assetLoader = WebViewAssetLoader.Builder()
         .setDomain(LOCAL_ASSET_HOST)
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
     private val main = Handler(Looper.getMainLooper())
-    private val selectionToolbar = TerminalSelectionToolbar(this, listener::onPassage) {
+    private val selectionToolbar = TerminalSelectionToolbar(this, { action, capture ->
+        if (attempt.owns(this)) onPassage(action, capture)
+    }) {
         postCommand(JSONObject().put("kind", "ClearSelection"))
     }
     private var pagePort: WebMessagePortCompat? = null
@@ -244,6 +236,7 @@ internal class LockedTerminalWebView(
     fun dispose() {
         if (disposed) return
         disposed = true
+        attempt.release(this)
         cancelActiveTouch()
         closePage()
         stopLoading()
@@ -346,7 +339,7 @@ internal class LockedTerminalWebView(
                 ) {
                     if (unavailable) return
                     if (message?.type == WebMessageCompat.TYPE_ARRAY_BUFFER) {
-                        listener.onInput(message.arrayBuffer ?: return markUnavailable())
+                        attempt.send(message.arrayBuffer ?: return markUnavailable())
                         return
                     }
                     val data = message?.takeIf { it.type == WebMessageCompat.TYPE_STRING }?.data
@@ -360,20 +353,20 @@ internal class LockedTerminalWebView(
                         "Ready" -> {
                             ready = true
                             main.removeCallbacks(pageReadinessDeadline)
-                            listener.onReady(this@LockedTerminalWebView)
+                            attempt.ready(this@LockedTerminalWebView)
                         }
                         "Resize" -> {
                             val columns = decoded.opt("columns") as? Int ?: return markUnavailable()
                             val rows = decoded.opt("rows") as? Int ?: return markUnavailable()
-                            listener.onResize(columns, rows)
+                            attempt.resize(TerminalViewport.Fitted(columns, rows))
                         }
-                        "ViewportTooSmall" -> listener.onViewportTooSmall()
+                        "ViewportTooSmall" -> attempt.resize(TerminalViewport.TooSmall)
                         "OutputApplied" -> {
                             val bytes = decoded.opt("bytes") as? Int ?: return markUnavailable()
                             unappliedOutputBytes -= bytes
-                            listener.onOutputApplied(this@LockedTerminalWebView)
+                            attempt.present(this@LockedTerminalWebView)
                         }
-                        "ModifierState" -> listener.onModifiersChanged(
+                        "ModifierState" -> onModifiersChanged(
                             TerminalModifiers(
                                 control = decoded.modifierPhase("control") ?: return markUnavailable(),
                                 alt = decoded.modifierPhase("alt") ?: return markUnavailable(),
@@ -466,7 +459,7 @@ internal class LockedTerminalWebView(
     private fun markUnavailable() {
         if (unavailable) return
         closePage()
-        listener.onUnavailable()
+        attempt.pageFailed()
     }
 
     // Ends the page for good; idempotent.
