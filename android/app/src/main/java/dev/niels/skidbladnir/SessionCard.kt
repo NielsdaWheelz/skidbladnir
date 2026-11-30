@@ -15,7 +15,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -43,7 +42,7 @@ internal fun SessionCard(
 ) {
     val machine = visibleSession.owner
     val session = visibleSession.target.session
-    val context = remember(machine, session) { machine.executionContext(session, session) }
+    val context = machine.executionContext(session, session)
     val terminalMachine = machine.machine.label.text
     val status = visibleSession.status
     val availability = sessionAvailabilityContent(machine)
