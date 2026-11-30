@@ -236,7 +236,7 @@ internal class LockedTerminalWebView(
     fun dispose() {
         if (disposed) return
         disposed = true
-        attempt.release(this)
+        if (!unavailable) attempt.release(this) // A failed page has already requested a verdict.
         cancelActiveTouch()
         closePage()
         stopLoading()

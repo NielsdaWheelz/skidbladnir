@@ -3454,14 +3454,16 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 ### Phone terminal errors
 
 - Page failure (a rejected message, over-bound input or output, an asset or
-  HTTP error, a renderer crash, 10 s without `Ready`) and every connection
-  failure end the attempt as `ReconnectRequired`. The panel says no input will
-  be replayed and offers `Reattach` (a fresh attempt) and `Back to Dwarves`.
+  HTTP error, a renderer crash, 10 s without `Ready`) immediately freezes input
+  and opens the reconnect panel. If a connection exists, the attempt still owns
+  its first failure and applies it on delivery. Otherwise the attempt retires
+  immediately. The panel says no input will be replayed and offers `Reattach`
+  (a fresh attempt) and `Back to Dwarves`.
 - The reconnect panel shows the gateway's message when available and
   `Reconnect required.` on local loss. For `TerminalConfigurationUnsupported`
   the gateway names the three tmux options the owner needs to change.
-- An upgrade answered `Unauthenticated` or `MachineIdentityMismatch` ends that
-  machine's access, not only the terminal.
+- A connection failure of `Unauthenticated` or `MachineIdentityMismatch` ends
+  that machine's access and returns the phone to the dashboard.
 - A text-size read failure blocks the page with `Retry` (a reread); a write
   failure keeps the prior size and says so. Nothing retries automatically.
 - A clipboard `SecurityException` keeps the toolbar for another explicit try;
