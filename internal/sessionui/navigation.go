@@ -199,16 +199,16 @@ func (m *model) selectRow(index int) {
 
 // A row keeps its own group. Its heading in all is the visible root's group.
 type treeNode struct {
-	row       fleetclient.Row
-	children  []*treeNode
-	cyclic    bool
-	walk      int // starting index + 1 of the walk that checked this node
-	queueRank int
-	count     int
-	parent    *treeNode
-	depth     int
-	heading   group.Label
-	context   string
+	row             fleetclient.Row
+	children        []*treeNode // all settled direct children, in inventory order
+	cyclic          bool
+	walk            int // starting index + 1 of the walk that checked this node
+	queueRank       int
+	visibleChildren int
+	parent          *treeNode
+	depth           int
+	heading         group.Label
+	context         string
 }
 
 func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Reference) {
@@ -294,7 +294,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		parent := node.parent
 		node.parent = nil
 		if parent != nil {
-			parent.count++
+			parent.children = append(parent.children, node)
 			switch {
 			case m.view.kind == viewSearch: // flat: every match is a root without a parent's context
 			case !m.rowAttachable(parent.row):
@@ -303,7 +303,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 				node.context = "under " + parent.row.Session.Name + " on " + parent.row.Label
 			case inView(node):
 				node.parent = parent
-				parent.children = append(parent.children, node)
+				parent.visibleChildren++
 			}
 		}
 		if node.parent == nil && inView(node) {
@@ -324,9 +324,11 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		if m.view.kind != viewNeedsInput {
 			m.rows = append(m.rows, node.row)
 		}
-		if m.expanded[node.row.Session.Ref.SessionRef()] {
+		if node.visibleChildren > 0 && m.expanded[node.row.Session.Ref.SessionRef()] {
 			for _, child := range node.children {
-				appendBranch(child, depth+1, heading)
+				if child.parent == node {
+					appendBranch(child, depth+1, heading)
+				}
 			}
 		}
 	}
@@ -348,7 +350,7 @@ func (m *model) toggleDisclosure() tea.Cmd {
 		return nil
 	}
 	id := row.Session.Ref.SessionRef()
-	if len(m.tree[id].children) == 0 {
+	if m.tree[id].visibleChildren == 0 {
 		return nil
 	}
 	opening := !m.expanded[id]

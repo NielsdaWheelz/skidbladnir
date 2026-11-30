@@ -226,15 +226,8 @@ func (m *model) sideLines() []line {
 				parent = []line{quiet("parent"), link(node)}
 			}
 		}
-		for _, peer := range m.peers {
-			for _, session := range peer.Sessions {
-				if id := session.Parent; !session.ParentUnresolved && id != nil && m.tree[*id] == node {
-					child := m.tree[session.Ref.SessionRef()]
-					if !child.cyclic {
-						children = append(children, link(child))
-					}
-				}
-			}
+		for _, child := range node.children {
+			children = append(children, link(child))
 		}
 		if len(children) == 1 {
 			heading = []line{quiet("child")}
