@@ -330,6 +330,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case searchMsg:
 		command = m.onSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:
+		if paste, ok := message.(tea.PasteMsg); ok && paste.Content == "" {
+			break
+		}
 		m.touch = touch{}
 		command = m.browserInput(message, painted)
 	case tea.MouseMotionMsg:
