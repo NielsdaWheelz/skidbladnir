@@ -130,14 +130,15 @@ func (m *reader) afterKeep(action string, mark api.ReviewMark) tea.Cmd {
 	}
 	return nil
 }
-func (m *reader) pendingMarks() []api.ReviewMark {
-	var marks []api.ReviewMark
+func (m *reader) pendingMarks(yield func(api.ReviewMark) bool) {
 	for _, mark := range m.marks {
-		if state := m.states[markRef(mark)]; state == "" || state == "pending" {
-			marks = append(marks, mark)
+		if state := m.states[markRef(mark)]; state != "" && state != "pending" {
+			continue
+		}
+		if !yield(mark) {
+			return
 		}
 	}
-	return marks
 }
 func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 	c := m.controls
