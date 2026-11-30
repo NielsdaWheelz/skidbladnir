@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -57,6 +58,13 @@ func ParseServerIdentity(epoch, pid, start string) (ServerIdentity, error) {
 // followed by one or more ASCII digits.
 func ValidID(value string, prefix byte) bool {
 	return len(value) > 1 && value[0] == prefix && strings.TrimLeft(value[1:], "0123456789") == ""
+}
+
+// CompareIDNumber orders two valid ids of the same kind by number, ignoring leading zeros.
+func CompareIDNumber(a, b string) int {
+	left := strings.TrimLeft(a[1:], "0")
+	right := strings.TrimLeft(b[1:], "0")
+	return cmp.Or(cmp.Compare(len(left), len(right)), strings.Compare(left, right))
 }
 
 type Client struct {

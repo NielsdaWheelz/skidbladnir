@@ -1,12 +1,11 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
-	"sort"
-	"strconv"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -93,13 +92,8 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 		writeError(writer, errorInternal)
 		return
 	}
-	sort.Slice(document.Sessions, func(left, right int) bool {
-		leftID, _ := strconv.ParseUint(strings.TrimPrefix(document.Sessions[left].TmuxID, "$"), 10, 64)
-		rightID, _ := strconv.ParseUint(strings.TrimPrefix(document.Sessions[right].TmuxID, "$"), 10, 64)
-		if leftID != rightID {
-			return leftID < rightID
-		}
-		return document.Sessions[left].TmuxID < document.Sessions[right].TmuxID
+	slices.SortFunc(document.Sessions, func(a, b api.Session) int {
+		return cmp.Or(tmux.CompareIDNumber(a.TmuxID, b.TmuxID), cmp.Compare(a.TmuxID, b.TmuxID))
 	})
 	writeJSON(writer, http.StatusOK, document, nil)
 }

@@ -1,12 +1,11 @@
 package fleetclient
 
 import (
-	"cmp"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // Row is one session with its owning machine and availability.
@@ -33,10 +32,5 @@ func ObservedGroups(peers []Peer) []group.Label {
 
 // CompareSessions orders sessions by numeric tmux id.
 func CompareSessions(a, b Session) int {
-	l := strings.TrimLeft(strings.TrimPrefix(a.Ref.TmuxID, "$"), "0")
-	r := strings.TrimLeft(strings.TrimPrefix(b.Ref.TmuxID, "$"), "0")
-	if order := cmp.Compare(len(l), len(r)); order != 0 {
-		return order
-	}
-	return strings.Compare(l, r)
+	return tmux.CompareIDNumber(a.Ref.TmuxID, b.Ref.TmuxID)
 }

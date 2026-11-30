@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -773,20 +773,8 @@ func planRecoveryStartups(recipe *checkpoint, settings *runtimeSettings) (map[st
 	startup := make(map[string]tmuxclient.WorkspaceStartup)
 	dispatched := make(map[string]checkpointAgent)
 	var counts api.RecoveryResume
-	keys := make([]string, 0, len(recipe.Agents))
-	for key := range recipe.Agents {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		// tmux admits unbounded digit strings; numeric ordering needs no integer conversion.
-		left, right := strings.TrimLeft(keys[i][1:], "0"), strings.TrimLeft(keys[j][1:], "0")
-		if len(left) != len(right) {
-			return len(left) < len(right)
-		}
-		if left != right {
-			return left < right
-		}
-		return keys[i] < keys[j]
+	keys := slices.SortedFunc(maps.Keys(recipe.Agents), func(a, b string) int {
+		return cmp.Or(tmuxclient.CompareIDNumber(a, b), strings.Compare(a, b))
 	})
 	used := make(map[string]bool)
 	for _, key := range keys {
