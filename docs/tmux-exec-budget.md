@@ -169,7 +169,7 @@ owner-approved.
   bounds handoff and revocation lag.
 - Attach readiness polls every 25 ms for at most 5 s. One further `list-clients`
   samples the confirmed client for its greeting.
-- recovery checkpoint: every 30 s, five steady execs: two server inspections,
+- recovery checkpoint: every 30 s, four steady execs: one server inspection,
   inventory and two workspace captures. the final capture fences graph/process/
   settings changes during provider discovery outside the gate; retain it.
 - Checkout: while a right sidebar is drawn, at most one read a minute plus its
@@ -204,5 +204,5 @@ server, `ri_child_user_time + ri_child_system_time` for serve's reaped children.
 Execs come from a temporary isolated-socket test whose tmux path is a counting
 shim, or on the real host from sampling serve's children (a lower bound) or
 `eslogger exec` with operator approval. Wakeups are reported, not gated. Predicted:
-the hub lane's 2 execs per 5 s plus recovery's 5 per 30 s, about 0.57 execs/s, plus
+the hub lane's 2 execs per 5 s plus recovery's 4 per 30 s, about 0.53 execs/s, plus
 0.5/s per attached terminal.
