@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -22,62 +23,48 @@ import (
 //go:embed mac-signing-cert.sha256
 var macSigningCertificate string
 
-func verifyMacSignature(ctx context.Context, path, identifier string) (string, error) {
+func verifyMacSignature(ctx context.Context, path, identifier string) error {
 	if err := exec.CommandContext(ctx, "codesign", "--verify", "--strict", path).Run(); err != nil {
-		return "", fmt.Errorf("invalid mac artifact signature for %s: %w", identifier, err)
+		return fmt.Errorf("invalid mac artifact signature for %s: %w", identifier, err)
 	}
 	scratch, err := os.MkdirTemp("", "skid-signature-")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.RemoveAll(scratch)
-	if err = exec.CommandContext(ctx, "codesign", "--display", "--extract-certificates="+filepath.Join(scratch, "cert"), path).Run(); err != nil {
-		return "", err
+	// Display writes the identifier to stderr, the requirement to stdout and the certificate chain to files.
+	var details bytes.Buffer
+	display := exec.CommandContext(ctx, "codesign", "--display", "--verbose=4", "-r-", "--extract-certificates="+filepath.Join(scratch, "cert"), path)
+	display.Stderr = &details
+	requirement, err := display.Output()
+	if err != nil {
+		return err
 	}
 	certificate, err := os.ReadFile(filepath.Join(scratch, "cert0"))
 	if err != nil {
-		return "", err
+		return err
 	}
 	digest := sha256.Sum256(certificate)
 	if hex.EncodeToString(digest[:]) != strings.TrimSpace(macSigningCertificate) {
-		return "", errors.New("mac artifact signer differs from the pinned certificate")
+		return errors.New("mac artifact signer differs from the pinned certificate")
 	}
-	details, err := exec.CommandContext(ctx, "codesign", "--display", "--verbose=4", path).CombinedOutput()
-	if err != nil {
-		return "", err
-	}
-	found := false
-	for _, line := range strings.Split(string(details), "\n") {
-		if line == "Identifier="+identifier {
-			found = true
-		}
-	}
-	if !found {
-		return "", errors.New("mac artifact signing identifier differs")
-	}
-	requirement, err := exec.CommandContext(ctx, "codesign", "--display", "-r-", path).Output()
-	if err != nil {
-		return "", err
+	if !slices.Contains(strings.Split(details.String(), "\n"), "Identifier="+identifier) {
+		return errors.New("mac artifact signing identifier differs")
 	}
 	leaf := sha1.Sum(certificate)
 	expected := fmt.Sprintf("designated => identifier %q and certificate leaf = H%q", identifier, hex.EncodeToString(leaf[:]))
 	if strings.TrimSpace(string(requirement)) != expected {
-		return "", errors.New("mac artifact designated requirement differs")
+		return errors.New("mac artifact designated requirement differs")
 	}
-	return expected, nil
+	return nil
 }
 
 func sameMacRuntime(ctx context.Context, installed, candidate string) (bool, error) {
-	oldRequirement, err := verifyMacSignature(ctx, installed, "dev.niels.skidbladnir.terminals")
-	if err != nil {
-		return false, err
-	}
-	newRequirement, err := verifyMacSignature(ctx, candidate, "dev.niels.skidbladnir.terminals")
-	if err != nil {
-		return false, err
-	}
-	if oldRequirement != newRequirement {
-		return false, nil
+	// Dependency installation may run after payload validation. Verify both bundles before comparing their contents.
+	for _, app := range []string{installed, candidate} {
+		if err := verifyMacSignature(ctx, app, "dev.niels.skidbladnir.terminals"); err != nil {
+			return false, err
+		}
 	}
 	scratch, err := os.MkdirTemp("", "skid-runtime-compare-")
 	if err != nil {
