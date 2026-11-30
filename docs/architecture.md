@@ -1010,11 +1010,13 @@ gateway freezes a bounded terminal capture, provider page or checkout diff.
 android can also freeze visible screen text, including tmux borders and wraps.
 only a source that observed a pane or a provider item can identify it as such.
 
-a collection page carries each full mark and the delivery state of that mark's
-exact revision. the home reads both from the same stored collection. pages
-contain at most 16 entries and fit the one-mib response budget. a change before
-the next page invalidates its cursor. readers publish the collection after the
-last page. opening a note conflict still reads the individual mark.
+the home reads each mark and its delivery state at the same collection revision.
+a client may name up to 16 mark id/revision pairs it holds for this page. for an
+exact match the home returns the reference and current state. otherwise it
+returns the full mark and state. the client resolves references against the
+values it offered. pages contain at most 16 entries and fit the one-mib
+response budget. a change before the next page invalidates its cursor. readers
+publish after the last page. note conflicts still read the individual mark.
 
 a selection names half-open utf-8 byte ranges on displayed grapheme boundaries.
 keeping it copies its words, nearby lines and origin to the review home.

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
@@ -41,19 +43,44 @@ func reviewResult(w http.ResponseWriter, result any, err error) {
 	writeJSONWithin(w, http.StatusOK, result, api.ReviewResponseLimit, &failure)
 }
 
-func reviewCursor(r *http.Request) (string, error) {
+// Only detail pages accept retained mark revisions. A missing or outdated
+// revision changes the bytes returned for that mark, never its state or order.
+func reviewCursor(r *http.Request, known map[string]int) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q) != 1 || len(q["cursor"]) != 1 || q.Get("cursor") == "" {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) == 0 {
 		return "", review.ErrInvalid
 	}
-	return q.Get("cursor"), nil
+	for name, values := range query {
+		if len(values) != 1 || values[0] == "" {
+			return "", review.ErrInvalid
+		}
+		switch name {
+		case "cursor":
+		case "known":
+			if known == nil {
+				return "", review.ErrInvalid
+			}
+			for token := range strings.SplitSeq(values[0], ",") {
+				id, number, _ := strings.Cut(token, ".")
+				revision, err := strconv.Atoi(number)
+				if _, ok := api.JobIDBytes(id); !ok || err != nil || revision < 1 || strconv.Itoa(revision) != number ||
+					known[id] != 0 || len(known) >= api.ReviewPageEntries {
+					return "", review.ErrInvalid
+				}
+				known[id] = revision
+			}
+		default:
+			return "", review.ErrInvalid
+		}
+	}
+	return query.Get("cursor"), nil
 }
 
 func (g *Gateway) listReviews(w http.ResponseWriter, r *http.Request) {
-	cursor, err := reviewCursor(r)
+	cursor, err := reviewCursor(r, nil)
 	if err != nil || r.ContentLength != 0 {
 		reviewError(w, review.ErrInvalid)
 		return
@@ -97,12 +124,13 @@ func (g *Gateway) reviewDetail(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	cursor, err := reviewCursor(r)
+	known := make(map[string]int)
+	cursor, err := reviewCursor(r, known)
 	if err != nil {
 		reviewError(w, err)
 		return
 	}
-	out, err := g.reviews.Detail(h, cursor)
+	out, err := g.reviews.Detail(h, cursor, known)
 	reviewResult(w, out, err)
 }
 

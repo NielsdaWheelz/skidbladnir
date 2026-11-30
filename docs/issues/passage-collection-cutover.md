@@ -1,6 +1,7 @@
 # passage collection wire cutover
 
-collection pages now return each full mark and its delivery state together.
+collection pages now return each mark and its delivery state together. a reader
+can reuse the exact mark revisions it offered with that page request.
 v0.34.0 readers expect separate summaries and individual reads. mixing a reader
 and home gateway across these versions can lose the collection display.
 

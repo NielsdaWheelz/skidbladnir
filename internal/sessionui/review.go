@@ -332,23 +332,29 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 		states := map[api.ReviewMarkRef]string{}
 		var deliveries []api.ReviewDeliverySummary
 		var turns []api.ReviewAsideTurnRef
+		failed := func(err error) reviewReply {
+			return func(m *reader) tea.Cmd {
+				m.notice = "could not refresh passages: " + reviewError(err)
+				if m.local.Disposition != "" {
+					m.notice += " · last delivery: " + m.local.Disposition
+				}
+				return nil
+			}
+		}
 		for path := base; path != ""; {
 			var detail api.ReviewDetail
 			if err := m.client.Review(m.ctx, machine, "GET", path, nil, &detail); err != nil {
 				if path == base && missingReview(err) {
 					break
 				}
-				return func(m *reader) tea.Cmd {
-					m.notice = "could not refresh passages: " + reviewError(err)
-					if m.local.Disposition != "" {
-						m.notice += " · last delivery: " + m.local.Disposition
-					}
-					return nil
-				}, nil
+				return failed(err), nil
 			}
 			for _, entry := range detail.Marks {
-				marks = append(marks, entry.Mark)
-				states[markRef(entry.Mark)] = entry.State
+				if entry.Mark == nil {
+					return failed(errors.New("home omitted a requested mark")), nil
+				}
+				marks = append(marks, *entry.Mark)
+				states[markRef(*entry.Mark)] = entry.State
 			}
 			turns = append(turns, detail.Asides...)
 			deliveries = append(deliveries, detail.Deliveries...)

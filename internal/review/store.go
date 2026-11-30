@@ -197,7 +197,7 @@ func page(cursor string, revision uint64, total, limit int) (start, end int, nex
 func (s *Store) List(cursor string) (out api.ReviewList, err error) {
 	err = s.read(func(d *document) error {
 		handles := slices.Sorted(maps.Keys(d.Reviews))
-		start, end, next, err := page(cursor, d.Revision, len(handles), 16)
+		start, end, next, err := page(cursor, d.Revision, len(handles), api.ReviewPageEntries)
 		if err != nil {
 			return err
 		}
@@ -210,7 +210,7 @@ func (s *Store) List(cursor string) (out api.ReviewList, err error) {
 	return
 }
 
-func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) {
+func (s *Store) Detail(handle, cursor string, known map[string]int) (out api.ReviewDetail, err error) {
 	err = s.read(func(d *document) error {
 		c, err := d.collection(handle)
 		if err != nil {
@@ -218,7 +218,7 @@ func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) 
 		}
 		asides := c.asideRefs()
 		total := len(c.Marks) + len(c.Deliveries) + len(asides)
-		for limit := 16; ; {
+		for limit := api.ReviewPageEntries; ; {
 			start, end, next, err := page(cursor, c.Revision, total, limit)
 			if err != nil {
 				return err
@@ -227,8 +227,14 @@ func (s *Store) Detail(handle, cursor string) (out api.ReviewDetail, err error) 
 			for i := start; i < end; i++ {
 				if i < len(c.Marks) {
 					m := c.Marks[i].Mark
-					state := c.markState(api.ReviewMarkRef{ID: m.ID, Revision: m.Revision})
-					out.Marks = append(out.Marks, api.ReviewMarkEntry{Mark: m, State: state})
+					ref := api.ReviewMarkRef{ID: m.ID, Revision: m.Revision}
+					entry := api.ReviewMarkEntry{State: c.markState(ref)}
+					if revision, offered := known[m.ID]; offered && revision == m.Revision {
+						entry.Retained = &ref
+					} else {
+						entry.Mark = &m
+					}
+					out.Marks = append(out.Marks, entry)
 				} else if i < len(c.Marks)+len(c.Deliveries) {
 					a := c.Deliveries[i-len(c.Marks)].Delivery
 					out.Deliveries = append(out.Deliveries, api.ReviewDeliverySummary{ID: a.ID, Receipt: a.Receipt})

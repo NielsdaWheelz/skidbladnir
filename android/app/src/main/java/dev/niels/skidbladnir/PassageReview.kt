@@ -278,16 +278,25 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
 
     suspend fun refreshCollection() {
         var next: String? = null
+        val previous = marks
         val entries = mutableListOf<MarkEntry>()
         val actions = mutableListOf<DeliveryRow>()
         val sideTurns = mutableListOf<AsideRef>()
         do {
-            val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = next?.let { mapOf("cursor" to it) }.orEmpty()) }
+            val start = minOf(entries.size, previous.size)
+            val offered = previous.subList(start, minOf(start + 16, previous.size)).associate { (mark) ->
+                MarkVersion(mark.id, mark.revision) to mark
+            }
+            val query = buildMap {
+                next?.let { put("cursor", it) }
+                if (offered.isNotEmpty()) put("known", offered.keys.joinToString(",") { "${it.id}.${it.revision}" })
+            }
+            val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = query) }
             catch (e: ReviewCallFailure) {
                 if (!e.missing || next != null) throw e
                 break
             }
-            entries += detail.marks.orEmpty()
+            detail.marks.orEmpty().mapTo(entries) { it.resolve(offered) }
             actions += detail.deliveries.orEmpty()
             sideTurns += detail.asides.orEmpty()
             next = detail.next
