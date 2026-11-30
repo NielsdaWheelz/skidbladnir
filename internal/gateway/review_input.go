@@ -110,8 +110,6 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	return g.reviews.FinishInput(receipt)
 }
 
-// A read after gateway restart can recover an authoritative worker receipt.
-// It never issues another input operation.
 func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Session, in api.ReviewInput) (string, string) {
 	err := g.agents.NativeReviewInsert(ctx, session, in.EditorRevision, in.Payload)
 	if err == nil {
@@ -126,6 +124,8 @@ func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Sessi
 	return "refused", "open the native prompt and check its caret"
 }
 
+// A read after gateway restart can recover an authoritative worker receipt.
+// It never issues another input operation.
 func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResult bool) (api.ReviewReceipt, error) {
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt
