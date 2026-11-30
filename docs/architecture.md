@@ -2035,7 +2035,19 @@ computer, with the fixed provider url also visible in the terminal.
 
 - Inventory supplies Codex terminal evidence every five seconds. The browser
   reads each host's profile usage once a minute while it runs and on
-  `ctrl-r`, whether the band is open or closed. `u` changes visibility.
+  `ctrl-r`, whether the band is open or closed. a visible codex row shows
+  the reported banked count independently of its allowance windows. `0` is
+  measured and `?` is unknown. profiles bound to the same verified seat share
+  its balance. a profile key spanning different verified seats reads `varies`.
+  an unresolved identity across multiple hosts reads `?`. a lone unverified
+  profile can still display its observed count. claude leaves both cells blank.
+- when the date column fits, the browser reads grant details once per visible
+  verified seat with a fresh positive count, on opening and after each new
+  summary. it cancels obsolete reads and discards their replies. a complete
+  matching list supplies the earliest finite expiry in local calendar time, or
+  `no expiry` if every grant is non-expiring. a missing or capped list, a
+  changed binding or count, and a passed expiry leave the date unknown. zero
+  leaves the date blank. the band only reads. `shift-u` owns grant selection.
 - Values show remaining capacity: 100 minus the whole part of the used
   percentage, stopping at 0 when a provider reports more than 100% used. A `~` marks a value
   read from a terminal.
@@ -2069,8 +2081,8 @@ computer, with the fixed provider url also visible in the terminal.
   window keeps its number, gauge cells and countdown, drawn quiet. A passed
   reset draws no stem, and its countdown shows its age. A profile's name turns
   quiet when its row has at least one window and all of them fade.
-- The band is one grid at every terminal width, 78 cells with the Fable column
-  and 69 without, one line per profile:
+- each visible profile occupies one row. the base grid is 78 cells with the
+  fable column and 69 without. positions below assume a full-width weekly gauge.
 
   | Column | x | Width | Align | Header |
   | --- | --- | --- | --- | --- |
@@ -2081,33 +2093,38 @@ computer, with the fixed provider url also visible in the terminal.
   | Weekly countdown | 54 | 7 | left | `┴ reset` |
   | 5h | 64 | 5 | right | `5h` |
   | 5h countdown | 71 | 7 | left | `reset` |
+  | banked count | after the base grid | at least 6 | right | `banked` |
+  | grant expiry | after banked count | 11 | left | `next expiry` |
 
   A right-aligned header ends at its column's last cell; a left-aligned one
   starts at its x. The Fable column exists when the band's profiles include a
   Claude profile; without it, later columns shift nine cells left. Rows are the
   declared profiles (inventory, then profile-usage reports, then remembered
-  Claude bindings), so readings arriving or lapsing never move the grid. A
+  claude bindings). a visible codex row adds the banked column. the gauge
+  yields space for the count at the existing minimum terminal width. a wider
+  terminal restores the gauge first, then adds the expiry column when it fits.
+  with a six-cell count, dates appear at 91 terminal columns, or 100 with fable. A
   missing window is blank; a window with an unknown amount prints a quiet `—`.
 - The band fits in half the body left by notices and the fold. Profiles past
   its cap become one overflow line. When fewer than three lines fit or the
   grid and margin are too wide, the band keeps its state and stays hidden.
-- The weekly gauge has 24 cells. General 7d left fills `round(left × 48 / 100)`
-  half cells, at least 1 above 0 and at most 47 below 100: heavy `━`, `╾` where
-  it ends mid-cell, light `─` for spent. The plain path fills
-  `round(left × 24 / 100)` whole cells, at least 1 above 0 and at most 23 below
-  100, heavy as `═`. the weekly stem and countdown use the general 7d deadline.
-  While it is ahead, its stem sits in cell `clamp(⌈time left × 24⌉ − 1, 0, 23)`,
+- the weekly gauge has up to 24 cells. for width `w`, general 7d left fills
+  `round(left × 2w / 100)` half cells, bounded to keep the empty and full
+  states distinct. the gauge draws heavy `━`, `╾` for a half cell and light
+  `─` for spent. the plain path rounds to whole cells with the same bounds.
+  a full plain gauge draws `═`. the weekly stem and countdown use the general 7d deadline.
+  While it is ahead, its stem sits in cell `clamp(⌈time left × w⌉ − 1, 0, w − 1)`,
   time left being the share of a seven-day window still to run: `┷` on heavy,
   `┵` on the half cell, `┴` on light, `╧` on plain heavy. An unknown general
   amount leaves a blank track with its stem.
 - The Fable underline runs beneath the weekly gauge on its scale.
-  It spans `round(fable × 24 / 100)` cells from the left, at least 1 above 0
-  and at most 23 below 100, none at 0 or without a Fable amount. On eligible
+  It spans `round(fable × w / 100)` cells from the left, at least 1 above 0
+  and at most `w − 1` below 100, none at 0 or without a Fable amount. On eligible
   plans, the included Fable allowance is half the weekly limit and spends from
   it ([Anthropic's plan terms](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan)).
   Each point of general left funds two of Fable. While Fable is at most twice
   the general amount, the underline is single throughout. Beyond that it is
-  single for `round(2 × general × 24 / 100)` cells, bounded alike and capped
+  single for `round(2 × general × w / 100)` cells, bounded alike and capped
   one cell short of the underline's end. The remaining cells are dotted for
   the unfundable part. With the general amount unknown it is single throughout.
   It is gold, quiet when Fable's window fades. It runs under every glyph in its
@@ -2282,8 +2299,8 @@ computer, with the fixed provider url also visible in the terminal.
   `q` quits with it shown. Opening it uses the last known readings; Claude's
   cache can predate the last gateway poll. The countdown displays whole
   minutes, so `40m` can mean 40 m 59 s. The all-profiles rule is longer than
-  the selected form and gives way first. With the Fable column the grid fills
-  all 78 cells, so a wider column needs a new layout. The selected profile's
+  the selected form and gives way first. the minimum-width band gives the
+  banked count priority over the grant expiry. the selected profile’s
   bold is its only link to the table, and it vanishes under `NO_COLOR` with
   every fade.
 - under `NO_COLOR` a stale codex reading loses its fade. a lapsed deadline
@@ -2291,9 +2308,9 @@ computer, with the fixed provider url also visible in the terminal.
 - fable's deadline controls the fade of its own window. only its amount is printed.
 - The stem sets quota left against time left, an even-spending norm for work
   that comes in bursts: a fresh window reads behind after one burst. It
-  resolves about 4.2 points and states no rate or forecast, though the eye will
+  resolves about 4.2 points at full width and states no rate or forecast, though the eye will
   read one. The 5h window has no stem.
-- The Fable underline resolves whole cells, about 4.2 points. The full path's
+- The Fable underline resolves whole cells, about 4.2 points at full width. The full path's
   general gauge resolves half cells. One reserved dotted cell can stand for an
   excess of a single point. Fable at 0% and a row without Fable both draw no
   underline. The Fable column distinguishes `0%`, blank and `—`.
@@ -2389,7 +2406,7 @@ computer, with the fixed provider url also visible in the terminal.
 - the compact usage band keeps quota in view while
   working, and a fold is the one fold open, takes the keys and locks the
   table. the band is the rule's quota opened out, so it hangs under the rule.
-- The band is a fixed grid. A column is one quantity and a missing window is
+- each visible column aligns across rows. a column is one quantity and a missing window is
   blank, so providers differ only in which cells are empty. the general weekly
   deadline owns its column even when a model-specific deadline differs.
 - Only the week has a gauge. A 5h percentage measures a different allowance

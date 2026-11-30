@@ -40,6 +40,7 @@ type frame struct {
 	foldAt                          int
 	fold                            []line
 	notices, band                   []line
+	bankedReads                     []quotaChoice
 	rule, hints                     line
 }
 
@@ -78,7 +79,7 @@ func (m *model) chrome() frame {
 		f.body -= len(f.notices)
 	}
 	if m.band && m.fold.kind != foldQuota {
-		f.band = m.usageBand(f.bandLimit(), f.width)
+		f.band, f.bankedReads = m.usageBand(f.bandLimit(), f.width)
 		f.body -= len(f.band)
 	}
 	return f

@@ -109,6 +109,7 @@ type model struct {
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ProfileUsage
 	usageNext             time.Time
+	bankReads             map[quotaTarget]*bankRead
 	quotaDetails          quotaDetails
 	quotaReceipts         map[quotaTarget]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
@@ -294,6 +295,12 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.readerClosed(message)
 	case usageMsg:
 		command = tea.Batch(m.acceptUsage(message), m.reconcileQuotaDetail())
+	case bankReadMsg:
+		if m.bankReads[message.target] == message.read {
+			message.read.detail = message.detail
+			message.read.receivedAt = message.receivedAt
+			m.invalidateAccess(message.target.machine, message.failure)
+		}
 	case quotaReadMsg:
 		m.acceptQuotaDetail(message)
 	case quotaRedeemMsg:
@@ -333,13 +340,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
-	m.settle()
-	return m, tea.Batch(command, m.paintSide())
-}
-
-// settle follows every message so the table keeps the cursor in view.
-func (m *model) settle() {
-	m.top = m.frame().top
+	frame := m.frame()
+	m.top = frame.top
+	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads))
 }
 
 func (m *model) onFleet() tea.Cmd {
