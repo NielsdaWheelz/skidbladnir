@@ -43,23 +43,15 @@ type nativeBridge struct {
 
 var bridge = nativeBridge{requests: make(map[uint64]chan nativeEvent), wake: make(chan struct{}, 1)}
 
-// registerApplication admits one installed app to Launch Services. It does not start
-// the notification runtime or request permission; installation owns this call.
-func registerApplication(appPath string) error {
+// Installation registers or stops the exact bundle from the startup thread.
+func manageApplication(command, appPath string) error {
 	path := C.CString(appPath)
 	defer C.free(unsafe.Pointer(path))
-	if status := C.skid_native_register(path); status != 0 {
-		return fmt.Errorf("native app registration failed (%d)", status)
-	}
-	return nil
-}
-
-// stopApplication waits for the exact app to quit after its waiter stops.
-// Its caller must remain on the original main thread while Cocoa advances.
-func stopApplication(appPath string) error {
-	path := C.CString(appPath)
-	defer C.free(unsafe.Pointer(path))
-	if C.skid_native_stop_application(path) != 0 {
+	if command == "register" {
+		if status := C.skid_native_register(path); status != 0 {
+			return fmt.Errorf("native app registration failed (%d)", status)
+		}
+	} else if C.skid_native_stop_application(path) != 0 {
 		return errors.New("notification app did not stop")
 	}
 	return nil

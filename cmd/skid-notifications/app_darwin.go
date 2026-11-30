@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,8 +35,6 @@ type app struct {
 // run is the notification app. Its caller stays on the original main thread,
 // which AppKit owns until the app quits or ctx ends.
 func run(ctx context.Context, configPath, skidPath string) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	if !filepath.IsAbs(configPath) || !filepath.IsAbs(skidPath) {
 		return errors.New("notification app paths must be absolute")
 	}
@@ -235,16 +232,4 @@ func (app *app) openSession(ctx context.Context, ref string) {
 	_ = bridge.call(ctx, "error", struct {
 		Text string `json:"text"`
 	}{text}, nil)
-}
-
-func defaultPaths() (configPath, skidPath string, err error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", "", attention.ErrUnavailable
-	}
-	directory, err := attention.StateDirectory()
-	if err != nil {
-		return "", "", err
-	}
-	return directory, filepath.Join(home, ".local", "share", "skidbladnir", "current", "skidbladnir"), nil
 }
