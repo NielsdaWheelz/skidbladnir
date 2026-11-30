@@ -117,7 +117,7 @@ func (observer *Observer) recoverStore(machines []fleetclient.Machine) {
 			observer.fail("decode", err)
 			return
 		}
-		if file.Format != observerFormat || file.FleetID == "" {
+		if file.Format != observerFormat || !fleet.ValidID(file.FleetID) {
 			observer.fail("decode", errors.New("invalid observer format or fleet identity"))
 			return
 		}

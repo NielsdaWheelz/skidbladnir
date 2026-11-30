@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -104,10 +103,9 @@ func ParseInvitation(line string, now time.Time) (Invitation, error) {
 	if strictjson.Decode(data, &i) != nil {
 		return Invitation{}, invalid
 	}
-	id, err := hex.DecodeString(i.FleetID)
 	_, handleErr := machine.Parse(i.Hub.Machine)
 	_, tokenErr := auth.ParseCredential(i.Token)
-	if err != nil || len(id) != 32 || hex.EncodeToString(id) != i.FleetID || handleErr != nil || !machine.ValidName(i.Hub.Name) || !machine.ValidOrigin(i.Hub.Origin) || tokenErr != nil || !now.Before(i.ExpiresAt) {
+	if !ValidID(i.FleetID) || handleErr != nil || !machine.ValidName(i.Hub.Name) || !machine.ValidOrigin(i.Hub.Origin) || tokenErr != nil || !now.Before(i.ExpiresAt) {
 		return Invitation{}, invalid
 	}
 	return i, nil

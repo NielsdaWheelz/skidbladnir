@@ -209,6 +209,13 @@ func (d document) local() Local {
 	}
 	return l
 }
+
+// ValidID recognizes the canonical spelling of a fleet's 32-byte identity.
+func ValidID(value string) bool {
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == 32 && hex.EncodeToString(decoded) == value
+}
+
 func ValidDeviceID(value string) bool {
 	rest, ok := strings.CutPrefix(value, "d-")
 	decoded, err := hex.DecodeString(rest)
