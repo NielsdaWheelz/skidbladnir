@@ -144,9 +144,9 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 			return Inventory{}, err
 		}
 	}
-	branches, _ := manager.readBranches() // nil Nodes means the sample cannot prove membership.
-	if len(capture.Rows) == 0 {
-		return Inventory{ObservedAt: time.Now().UTC(), Sessions: []Session{}, Profiles: settings.profiles, Recovery: manager.recovery.fact, Server: capture.Server}, nil
+	var branches branchStore
+	if len(capture.Rows) != 0 || manager.branchDirty {
+		branches, _ = manager.readBranches() // nil Nodes means the sample cannot prove membership.
 	}
 	scan := manager.scanCapture(capture)
 	rows, err := manager.normalizeCharacters(ctx, scan, capture.Server)
