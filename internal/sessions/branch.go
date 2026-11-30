@@ -61,25 +61,7 @@ func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, s
 	if err != nil {
 		return api.BranchNode{}, err
 	}
-	if capture.Server == (tmux.ServerIdentity{}) {
-		// Some tmux versions reject the missing target before evaluating the guard.
-		// A fresh bracketed inventory can still establish absence on an exact server.
-		inventory, err := manager.tmux.ReadCurrentInventory(ctx, tmux.ServerIdentity{})
-		if err != nil {
-			return api.BranchNode{}, err
-		}
-		if inventory.Server == (tmux.ServerIdentity{}) {
-			return api.BranchNode{}, branchUnresolved()
-		}
-		capture.Server = inventory.Server
-		for _, row := range inventory.Rows {
-			if row.ID == ref.TmuxID {
-				capture.Rows = []tmux.InventoryRow{row}
-				break
-			}
-		}
-	}
-	if manager.recovery.recipe != nil && manager.recovery.recipe.Attempted {
+	if capture.Server == (tmux.ServerIdentity{}) || manager.recovery.recipe != nil && manager.recovery.recipe.Attempted {
 		return api.BranchNode{}, branchUnresolved()
 	}
 	if err := manager.requireManaged(ctx, tmux.ServerObservation{Identity: capture.Server, SessionCount: len(capture.Rows)}, true); err != nil {

@@ -129,22 +129,12 @@ func (client Client) ReadInventory(ctx context.Context, expected ServerIdentity)
 	return capture, nil
 }
 
-// ReadSession reads session id's row and its exact local options in one client,
-// unguarded by any expected identity. Server is the server observed (B == E,
-// else WorkspaceSourceChanged), zero when none runs. Rows holds the row, or is
-// empty when id is absent. When the client fails (not ctx, not a
-// WorkspaceError) and a listing then lacks id, the result is absent with a zero
-// Server and a nil error.
+// ReadSession reads session id's row and its exact local options in one client.
+// The bracket names the server that produced the row or proved it absent.
+// A zero server means the client found no server. A failed read proves neither.
 func (client Client) ReadSession(ctx context.Context, id string) (InventoryCapture, error) {
 	server, transcript, err := client.batch(ctx, sessionScript(id, commandText("display-message", "-p", "-t", id, rowFormat)))
 	if err != nil {
-		var workspaceErr WorkspaceError
-		if ctx.Err() == nil && !errors.As(err, &workspaceErr) {
-			ids, listErr := client.ListSessionIDs(ctx)
-			if listErr == nil && !slices.Contains(ids, id) {
-				return InventoryCapture{}, nil
-			}
-		}
 		return InventoryCapture{}, err
 	}
 	if server == (ServerIdentity{}) || string(transcript) == "D"+id+"\n" {
