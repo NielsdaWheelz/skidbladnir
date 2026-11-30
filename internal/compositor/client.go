@@ -186,6 +186,21 @@ type StageOutcome struct {
 	Diagnostics []string `json:"diagnostics,omitempty"`
 }
 
+// WriteHandoff publishes a complete stage or popup result in the launcher's
+// existing directory. A late writer cannot recreate a retired browser.
+func WriteHandoff(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".handoff-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
 func (client *Client) Outcome(visit string) (StageOutcome, error) {
 	path := filepath.Join(client.directory, "outcome-"+visit)
 	data, err := privatefile.Read(path, 4096)

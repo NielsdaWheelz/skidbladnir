@@ -8,8 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
 type readerAction struct {
@@ -53,7 +53,7 @@ func (m *reader) live(ref fleetclient.Reference) tea.Cmd {
 		m.notice = "choose a live session"
 		return nil
 	}
-	if err := privatefile.WriteFile(m.handoff+".return", []byte(ref.Encode())); err != nil {
+	if err := compositor.WriteHandoff(m.handoff+".return", []byte(ref.Encode())); err != nil {
 		m.notice = "could not return to terminal"
 		return nil
 	}
