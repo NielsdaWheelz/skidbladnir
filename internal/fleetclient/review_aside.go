@@ -125,7 +125,6 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		// The home verifies by reopening before publishing Result. A reconnect
 		// can finish either half of acknowledgement using that durable seal.
 		if err := client.Review(ctx, host, http.MethodDelete, inputPath+"/result", *t.Result, nil); err != nil {
-			t.CleanupPending = true
 			return t, nil // the verified home answer is readable while execution is offline
 		}
 		var updated api.ReviewAsideTurn
