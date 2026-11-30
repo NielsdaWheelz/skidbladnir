@@ -369,17 +369,20 @@ func writeJSONWithin(writer http.ResponseWriter, status int, value any, limit in
 		writeError(writer, errorInternal)
 		return
 	}
-	payload = append(payload, '\n')
 	if tooLarge != nil {
-		if len(payload) > limit {
+		if len(payload)+1 > limit {
 			writeError(writer, *tooLarge)
 			return
 		}
 		writer.Header().Set("Cache-Control", "no-store")
 	}
+	writeJSONBytes(writer, status, payload)
+}
+
+func writeJSONBytes(writer http.ResponseWriter, status int, payload []byte) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
-	_, _ = writer.Write(payload) // A client disconnect after headers cannot be repaired.
+	_, _ = writer.Write(append(payload, '\n')) // A client disconnect after headers cannot be repaired.
 }
 
 // writeError fills an absent dispatch from the request's default, records the code for the
