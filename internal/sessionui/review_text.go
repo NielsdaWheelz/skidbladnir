@@ -64,9 +64,6 @@ func cellWidth(cell byte, x int) int {
 		return int(cell) - 1
 	}
 }
-func displayCluster(raw string, x int) (string, int) {
-	return displayCell(raw, clusterCell(raw, ansi.StringWidth(raw)), x)
-}
 func displayCell(raw string, cell byte, x int) (string, int) {
 	w := cellWidth(cell, x)
 	switch cell {

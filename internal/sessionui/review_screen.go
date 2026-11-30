@@ -140,42 +140,61 @@ func (m *reader) pageLines(width, height int, hits *[]reviewHit) []string {
 	return result
 }
 
-type editorGlyph struct {
-	raw  string
-	pos  int
-	chip *api.ReviewMark
+// walkEditor lays out immutable draft chips and text at the positions the editor accepts.
+// Draft positions count graphemes and chips. Plain fields address their original UTF-8 bytes.
+func (m *reader) walkEditor(width int, yield func(shown string, hit reviewHit) bool) {
+	x, y, pos := 0, 0, 0
+	emit := func(raw string, naturalWidth int, chip *api.ReviewMark) bool {
+		cell := clusterCell(raw, naturalWidth)
+		if x > 0 && x+cellWidth(cell, x) > width {
+			x, y = 0, y+1
+		}
+		shown, n := displayCell(raw, cell, x)
+		if cell == lineBreak {
+			shown = " "
+		}
+		if !yield(shown, reviewHit{x: x, y: y, w: max(1, n), index: pos, kind: "editor", mark: chip}) {
+			return false
+		}
+		x += n
+		if cell == lineBreak {
+			x, y = 0, y+1
+		}
+		return true
+	}
+	draft := m.panel == "draft"
+	parts := m.local.Draft.Segments
+	if !draft {
+		parts = []draftSegment{textSegment(m.field)}
+	}
+	for _, part := range parts {
+		if chip := part.Reference; chip != nil {
+			label := fmt.Sprintf("[%d]", chip.Number)
+			if !emit(label, len(label), chip) {
+				return
+			}
+			pos++
+			continue
+		}
+		if part.Text == nil {
+			continue
+		}
+		for text := *part.Text; len(text) > 0; {
+			raw, n := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+			if !emit(raw, n, nil) {
+				return
+			}
+			if draft {
+				pos++
+			} else {
+				pos += len(raw)
+			}
+			text = text[len(raw):]
+		}
+	}
+	emit(" ", 1, nil)
 }
 
-func (m *reader) editorGlyphs() ([]editorGlyph, int) {
-	var glyphs []editorGlyph
-	if m.panel == "draft" {
-		pos := 0
-		for _, seg := range m.local.Draft.Segments {
-			if seg.Reference != nil {
-				glyphs = append(glyphs, editorGlyph{fmt.Sprintf("[%d]", seg.Reference.Number), pos, seg.Reference})
-				pos++
-				continue
-			}
-			if seg.Text == nil {
-				continue
-			}
-			s := *seg.Text
-			for i := 0; i < len(s); {
-				j := nextByte(s, i)
-				glyphs = append(glyphs, editorGlyph{s[i:j], pos, nil})
-				pos++
-				i = j
-			}
-		}
-		return append(glyphs, editorGlyph{" ", pos, nil}), m.local.Draft.Caret
-	}
-	for i := 0; i < len(m.field); {
-		j := nextByte(m.field, i)
-		glyphs = append(glyphs, editorGlyph{m.field[i:j], i, nil})
-		i = j
-	}
-	return append(glyphs, editorGlyph{" ", len(m.field), nil}), m.fieldCaret
-}
 func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 	lines := make([]string, h)
 	if h < 1 {
@@ -211,56 +230,47 @@ func (m *reader) margin(w, h, left, top int, hits *[]reviewHit) []string {
 			bodyTop += room
 		}
 	}
-	glyphs, caret := m.editorGlyphs()
-	var body []string
-	var spans []reviewHit
-	var line strings.Builder
-	x, y, cursorLine := 0, 0, 0
-	for _, g := range glyphs {
-		txt, n := displayCluster(g.raw, x)
-		newline := g.raw == "\n" || g.raw == "\r\n"
-		if newline {
-			txt, n = " ", 1
-		}
-		if x > 0 && x+n > w {
-			body = append(body, line.String())
-			line.Reset()
-			x, y = 0, y+1
-			txt, n = displayCluster(g.raw, 0)
-			if newline {
-				txt, n = " ", 1
-			}
-		}
-		if g.chip != nil {
-			txt = gold(txt)
-		}
-		if g.pos == caret {
-			cursorLine = y
-			if m.focus == m.panel {
-				txt = inverse(txt)
-			}
-		}
-		spans = append(spans, reviewHit{x: left + x, y: y, w: max(n, 1), kind: "editor", index: g.pos, mark: g.chip})
-		line.WriteString(txt)
-		x += n
-		if newline {
-			body = append(body, line.String())
-			line.Reset()
-			x, y = 0, y+1
-		}
+	room := h - bodyTop
+	if room <= 0 {
+		return lines
 	}
-	body = append(body, line.String())
-	room := max(0, h-bodyTop)
-	offset := max(0, cursorLine-room+1)
-	for i := 0; i < room && offset+i < len(body); i++ {
-		lines[bodyTop+i] = ansi.Truncate(body[offset+i], w, "")
+	caret := m.fieldCaret
+	if m.panel == "draft" {
+		caret = m.local.Draft.Caret
 	}
-	for _, hit := range spans {
-		hit.y -= offset
-		if hit.y >= 0 && hit.y < room {
-			hit.y += top + bodyTop
-			*hits = append(*hits, hit)
+	offset := 0
+	if caret > 0 {
+		m.walkEditor(w, func(_ string, hit reviewHit) bool {
+			if hit.index != caret {
+				return true
+			}
+			offset = max(0, hit.y-room+1)
+			return false
+		})
+	}
+	rows := make([]strings.Builder, room)
+	m.walkEditor(w, func(text string, hit reviewHit) bool {
+		row := hit.y - offset
+		if row < 0 {
+			return true
 		}
+		if row >= room {
+			return false
+		}
+		if hit.mark != nil {
+			text = gold(text)
+		}
+		if hit.index == caret && m.focus == m.panel {
+			text = inverse(text)
+		}
+		rows[row].WriteString(text)
+		hit.x += left
+		hit.y = top + bodyTop + row
+		*hits = append(*hits, hit)
+		return true
+	})
+	for row := range rows {
+		lines[bodyTop+row] = ansi.Truncate(rows[row].String(), w, "")
 	}
 	return lines
 }
