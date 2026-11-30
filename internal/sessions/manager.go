@@ -67,21 +67,23 @@ type runtimeSettings struct {
 	revision  uint64
 }
 
-func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath string) error {
+// ApplySettings returns true if the requested settings are current, including when already applied.
+// It returns false if cancellation prevented admission.
+func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath string) bool {
 	if err := manager.acquire(ctx); err != nil {
-		return err
+		return false
 	}
 	defer manager.release()
 	current := manager.settings.Load()
 	if current.shellPath == shellPath && slices.Equal(current.profiles, profiles) {
-		return nil
+		return true
 	}
 	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
 	for _, p := range profiles {
 		byKey[p.Key] = p
 	}
 	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, revision: manager.SettingsRevision() + 1})
-	return nil
+	return true
 }
 
 func (manager *Manager) SettingsRevision() uint64 { return manager.settings.Load().revision }
