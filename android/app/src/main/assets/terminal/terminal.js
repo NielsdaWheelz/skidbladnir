@@ -481,7 +481,7 @@
             releaseId: ++releaseId,
             anchorX: Math.max(0, Math.min(1, touch.clientX / window.innerWidth)),
             anchorY: Math.max(0, Math.min(1, touch.clientY / window.innerHeight)),
-            capture: {rows: rows, firstRow: top, startByte: startByte, endByte: endByte,
+            capture: {window: rows.join("\n"), startByte: startByte, endByte: endByte,
                 clippedBefore: top > 0 || buffer.baseY > 0, clippedAfter: bottom + 1 < buffer.length}
         });
     }

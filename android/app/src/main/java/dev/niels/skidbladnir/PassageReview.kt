@@ -130,7 +130,7 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         var body = request(released)
         var submitted = released
         if (released != null && body.toString().encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
-            submitted = ScreenCapture(listOf(released.selected), released.firstRow, 0, released.endByte - released.startByte,
+            submitted = ScreenCapture(released.selected, 0, released.endByte - released.startByte,
                 released.clippedBefore || released.startByte > 0,
                 released.clippedAfter || released.endByte < released.window.encodeToByteArray().size)
             body = request(submitted)
