@@ -27,6 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -48,19 +51,21 @@ internal fun WorkingDirectoryPickerScreen(
 ) {
     val load = picker.load
     // The folder on screen, if any, and the folder last asked for.
-    val (view, candidate) = when (load) {
-        is DirectoryLoad.Loaded -> load.view to load.view.listing.directory
-        is DirectoryLoad.Loading -> load.retained to load.request.directory
-        is DirectoryLoad.Failed -> load.retained to load.candidate
+    val view = load.view
+    val candidate = when (load) {
+        is DirectoryLoad.Loaded -> load.view.listing.directory
+        is DirectoryLoad.Loading -> load.request.directory
+        is DirectoryLoad.Failed -> load.candidate
     }
     // Parent, folders and Use act on the folder on screen, so they wait while another loads.
     val browse = enabled && load !is DirectoryLoad.Loading
-    val visible = view?.let(::visibleWorkingDirectoryEntries).orEmpty()
+    val visible by remember(view) { derivedStateOf { view?.let(::visibleWorkingDirectoryEntries).orEmpty() } }
     val scroll = view?.scroll ?: rememberLazyListState()
     // Compose keeps the first visible row by key; return to the top unless that row is a folder that stays.
-    fun refine(next: DirectoryView) {
+    fun DirectoryView.refineKeepingPosition(filter: String = this.filter, showHidden: Boolean = this.showHidden) {
+        if (!controller.refineWorkingDirectory(this, filter, showHidden)) return
         val first = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scroll.firstVisibleItemIndex }?.key
-        if (visibleWorkingDirectoryEntries(next).none { folderKey(it.index) == first }) scroll.requestScrollToItem(0)
+        if (visible.none { folderKey(it.index) == first }) scroll.requestScrollToItem(0)
     }
     val back = { if (controller.workingDirectoryBack()) onReturnToField() }
     val cancel = { if (controller.cancelWorkingDirectoryPicker()) onReturnToField() }
@@ -121,8 +126,7 @@ internal fun WorkingDirectoryPickerScreen(
                     value = view.filter,
                     onValueChange = { filter ->
                         if (filter.codePointCount(0, filter.length) > MAXIMUM_FILTER_SCALARS) return@OutlinedTextField
-                        refine(view.copy(filter = filter))
-                        controller.updateWorkingDirectoryFilter(filter)
+                        view.refineKeepingPosition(filter = filter)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Filter folders") },
@@ -134,10 +138,7 @@ internal fun WorkingDirectoryPickerScreen(
                 item(key = "hidden") {
                     FilterChip(
                         selected = view.showHidden,
-                        onClick = {
-                            refine(view.copy(showHidden = !view.showHidden))
-                            controller.setWorkingDirectoryHidden(!view.showHidden)
-                        },
+                        onClick = { view.refineKeepingPosition(showHidden = !view.showHidden) },
                         label = { Text(if (view.showHidden) "Hide hidden folders" else "Show hidden folders") },
                         modifier = Modifier.heightIn(min = 48.dp),
                     )

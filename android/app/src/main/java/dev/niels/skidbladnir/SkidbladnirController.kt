@@ -506,15 +506,13 @@ internal class SkidbladnirController(
 
     fun retryWorkingDirectory() {
         val failed = activeWorkingDirectoryPicker()?.load as? DirectoryLoad.Failed ?: return
-        requestDirectory(failed.candidate, failed.retained)
+        requestDirectory(failed.candidate, failed.view)
     }
 
-    fun updateWorkingDirectoryFilter(filter: String) {
-        updateWorkingDirectoryPicker(userEdit = true) { picker -> updateWorkingDirectoryFilter(picker, filter) }
-    }
-
-    fun setWorkingDirectoryHidden(showHidden: Boolean) {
-        updateWorkingDirectoryPicker(userEdit = true) { picker -> setWorkingDirectoryHidden(picker, showHidden) }
+    fun refineWorkingDirectory(view: DirectoryView, filter: String, showHidden: Boolean): Boolean {
+        if (activeWorkingDirectoryPicker()?.load?.view !== view) return false
+        if (view.refine(filter, showHidden)) claimNavigation()
+        return true
     }
 
     fun focusWorkingDirectory() {
@@ -610,19 +608,6 @@ internal class SkidbladnirController(
         return updated
     }
 
-    private fun updateWorkingDirectoryPicker(
-        userEdit: Boolean = false,
-        transform: (WorkingDirectoryPickerState) -> WorkingDirectoryPickerState,
-    ) {
-        updateForge(userEdit) { forge ->
-            val surface = forge.surface as? ForgeSurface.DirectoryPicker ?: return@updateForge forge
-            val picker = transform(surface.picker)
-            if (picker == surface.picker) forge else forge.copy(
-                surface = surface.copy(picker = picker),
-            )
-        }
-    }
-
     private fun activeWorkingDirectoryPicker(): WorkingDirectoryPickerState? {
         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return null
         return (dashboard.forge?.surface as? ForgeSurface.DirectoryPicker)?.picker
@@ -645,7 +630,9 @@ internal class SkidbladnirController(
             surface = ForgeSurface.DirectoryPicker(picker), directorySearch = DirectorySearchState.Idle,
         ))
         machines.request(handle, { GatewayClient.listDirectory(it, directory) }) { result ->
-            updateWorkingDirectoryPicker { it.complete(request, result) }
+            val currentPicker = activeWorkingDirectoryPicker() ?: return@request
+            val next = currentPicker.complete(request, result)
+            if (next !== currentPicker) updateForge { it.copy(surface = ForgeSurface.DirectoryPicker(next)) }
         }
     }
 
