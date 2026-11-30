@@ -61,6 +61,9 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.loading && (!editable || strings.Contains(name, "enter") && !newline || strings.Contains(name, "tab") || strings.Contains(name, "esc")) {
 		return nil
 	}
+	if m.panel == "choose" && m.chooser != nil && (name == "esc" || name == "backspace") {
+		return m.back()
+	}
 	if m.focus == "controls" {
 		a := m.actions()
 		if len(a) == 0 {
@@ -116,7 +119,7 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		case "enter":
 			if n > 0 {
 				if m.panel == "choose" {
-					return m.choices[m.index].selectIt()
+					return m.selectChoice()
 				}
 				m.openMark(m.marks[m.index], false)
 			}
@@ -362,7 +365,7 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 			if h.kind == "list" {
 				m.index = h.index
 				if m.panel == "choose" {
-					return m.choices[h.index].selectIt()
+					return m.selectChoice()
 				}
 				m.openMark(m.marks[h.index], false)
 			}

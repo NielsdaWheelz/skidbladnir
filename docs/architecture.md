@@ -73,6 +73,9 @@ see [account quota](#account-quota-and-usage) and [desktop usage](#desktop-usage
 
 ### Guarantees
 
+- `skid close` exits 0 only when every requested effect completed. an
+  incomplete receipt, including former-parent cleanup alone, exits 1. read the
+  individual terminal, interrupt and cleanup outcomes before another action.
 - skid closes only the exact confirmed session or branch. a parent closes after
   every enumerated descendant. unresolved membership or a changed branch
   prevents the first effect.
@@ -1032,6 +1035,13 @@ an explicit resume uses the original id and bytes when the destination has no
 claim and the home has never seen a receipt. after custody, the destination
 consults the original worker even if another pane has focus.
 
+choosing or canceling a destination restores the invoking field or list, caret
+and scroll. destination inspection leaves the editor usable and sends nothing.
+recovery follows the recorded action. queued or claimed deliveries allow
+inspection. an unknown delivery also permits explicit local archive. retire
+the choice after the local save succeeds. a late receipt updates its original
+action and returns focus only if the same chooser opening still owns it.
+
 managed launch is opt-in for an eligible profile. the worker owns the prompt,
 its caret, approvals, queue and provider connection. direct input binds the
 actual receiving root. queueing reserves a separate root at the next idle
@@ -1381,7 +1391,7 @@ checkout. the browser presents facts from those observations.
 | --- | --- |
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
-| `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's outcome sentence |
+| `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
 | `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation and the live visit; the right sidebar's frame, its checkout read, its clicks and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime, the right sidebar's pane, popups and every control call |
@@ -1468,12 +1478,12 @@ checkout. the browser presents facts from those observations.
    does not enter a session it created. a creation that returns while the stage
    has the keys selects and reports the new row and leaves the visit as it is.
 10. return and selection. a visit's end keeps the view, cursor and open fold and
-    names the session and listing host with its outcome. when the stage gains
+    reports an unexpected end against the session and listing host. when the stage gains
     the keys an open fold closes as its escape would and the cursor selects the
     shown lifetime, as a guest when the view excludes it and inventory still
     lists it. if the shown lifetime is ineligible as a guest, the cursor stays.
-    while a write is in flight the fold and cursor stay and the result lands in
-    its fold. every drawn row has a retained lifetime.
+    a pending write holds input until its receipt. closing retires its proposal
+    in the same update that reconciles the rows. every drawn row has a retained lifetime.
     a close receipt with `terminal: closed` removes that lifetime immediately,
     independent of the interrupt result. a successful inventory replaces its
     peer's rows. a roster removal drops the peer's rows. a rebuild follows a
@@ -1593,8 +1603,10 @@ checkout. the browser presents facts from those observations.
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
   server binds `ctrl-]`, Home, End, the primary button and the plain wheel. It
   records whether the terminal has focus and whether the rail, a window under
-  110 columns or the stage's exit ended the visit. Stage exit 3
-  means a `ReconnectRequired` after `Hello`: the host ended the connection. From
+  110 columns or the stage's exit ended the visit. the stage atomically publishes
+  one bounded outcome per visit. the rail consumes its `kind`, `summary` and
+  independent `diagnostics` once. a missing or invalid outcome leaves the cause
+  unknown. only a generic post-ready disconnect can be explained by a close. From
   162 columns a visit has a third pane, the right sidebar: an empty pane with no
   process that the rail paints, waiting alone in a second window otherwise. Each
   frame carries a number, published once its bytes are in the pane. A click on
@@ -1609,8 +1621,8 @@ checkout. the browser presents facts from those observations.
   session, `/dev/null` on all three streams and the
   browser's environment less `TMUX` and `TMUX_PANE`. One command waits for it
   and never signals it. While it runs the button does nothing; quitting
-  abandons the wait and leaves the child running. Its start, a failed start and
-  a non-zero exit are notices, and an exit by signal reads status 128 plus the
+  abandons the wait and leaves the child running. launching is silent. a failed
+  start or a non-zero exit produces a notice. an exit by signal reads status 128 plus the
   signal.
 
 ### CLI
@@ -1880,8 +1892,14 @@ disclosure changes no visit, input or acknowledgement.
 `x` previews interrupt and close with exact targets and machine names. the
 branch confirmation scrolls through its full list. `s` opens an inline
 question for the selected pane. enter or `y` confirms once against the captured
-mode and targets. before a close preview lands, and on its report, they close
-it like any other key. escape, `n` and `q` cancel. any other key press closes the
+mode and targets. before the preview arrives, enter and `y` do nothing.
+a terminal repeat after readiness counts as a confirmation. the close receipt
+returns control immediately. complete closure is silent. `! details` opens
+exceptional results, including preview, interrupt, cleanup and fence failures.
+each member’s detail distinguishes a skipped close, a refused or unsent request,
+and an unknown outcome. only a confirmed closure removes its lifetime.
+each attempt stays available across later actions until cleared or browser exit.
+escape, `n` and `q` cancel. any other key press closes the
 question or the preview unsent and is consumed, so stray typing cannot hold it
 open for a later enter. the preview's scroll keys, `ctrl-r`, the interrupt
 question's `u` and a visit's two keys keep their own effects. a paste closes
@@ -1903,15 +1921,13 @@ an unconfirmed save keeps its original edit id and choices across escape and
 reopen. the user can reconcile that edit or separately review a predecessor.
 a durable abort releases the draft for editing again.
 
-when its subject disappears a confirmation or editor moves to
-a disabled foot fold naming the captured subject and reason. an unanswered
-question says `nothing sent`. an editor keeps its frozen draft. a sent edit's
-reply reports against its captured subject and ends checking if the subject is
-gone. the disabled fold takes precedence in a one-line body. with room,
-the successor or empty state also draws. escape dismisses the fold. while
-idle, `ctrl-c` quits, `ctrl-r` refreshes and a visit's `ctrl-]` and `ctrl-d`
-work. every other key and paste belongs to the disabled fold and has no effect. reappearance cannot rearm it. a seeded creation draft
-becomes standalone and keeps its fields, focus and any valid search.
+when an interrupt loses its subject before submission, the question closes. a
+captured confirmation key cannot activate the successor until deliberate
+navigation. a lost metadata or parent editor keeps its input and disables save.
+navigation parks its unsaved value and acts once. `! details` exposes parked
+values for copying or discarding, including when the list is empty. an already
+sent write retains its own settlement. a seeded creation draft becomes
+standalone and keeps its fields, focus and any valid search.
 
 `n` opens the terminal chooser at the configured default. it cycles every
 configured machine and sends terminal, home and the selected view's group only
@@ -2182,9 +2198,10 @@ for the palette.
   interrupt question breaks a long name inside a word.
   The rail discards keys it handles while a switch is pending. In the stage,
   keys wait for the new visit and `ctrl-c` can end it before readiness.
-- A detach, session exit, and the gateway's PTY, resize and presence errors
-  share a notice. A rejection of a visit reaches the table as an outcome. The
-  next read confirms any loss of host access.
+- an intentional detach is silent. a close receipt absorbs a generic disconnect
+  from the same visit and closed lifetime in either arrival order. distinct
+  input, restore, protocol and notification faults remain visible. a fresh
+  inventory establishes any loss of host access.
 - `ctrl-c` is refused in flight for up to 15 s; a held `ctrl-c` then quits as soon
   as the outcome lands, possibly unread, and a restart keeps no record. After `n`,
   `N`, `T` or `c`, a creation attaches if the stage fits, unless the stage has
@@ -3180,6 +3197,10 @@ system theme.
   source-scoped forge on an SSH/mosh pane), `text size · N`, then the card's
   lifetime rows `send interrupt` (unconfirmed, toast receipt),
   `close terminal only` and `interrupt and close terminal` (both confirmed).
+  the app process owns a confirmed close across activity recreation. clean
+  completion is silent. an incomplete result leaves a close details action
+  on the current surface. the terminal returns to the dashboard when its
+  exact lifetime closed. details survive later actions until cleared or exit.
   Rows disable while a rename or close is pending or their owner would refuse.
   Inferred status shows only here while attached.
 - The too-small overlay covers terminal and deck above the inset band, so it

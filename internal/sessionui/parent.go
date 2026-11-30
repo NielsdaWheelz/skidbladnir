@@ -19,6 +19,7 @@ type parentEditor struct {
 	edit        *api.ParentEdit
 	unconfirmed bool
 	committed   bool
+	applied     bool // the exact change was acknowledged, even if settlement is still pending
 	pending     *api.ParentGrant
 	settling    bool
 }
@@ -26,6 +27,7 @@ type parentEditor struct {
 func (m *model) openParent() {
 	row := m.selectedRow()
 	id := row.Session.Ref.SessionRef()
+	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
 	if editor := m.parkedParents[id]; editor != nil {
 		m.parentEditor = editor
 		delete(m.parkedParents, id)
@@ -38,12 +40,12 @@ func (m *model) openParent() {
 		} else {
 			m.inform("previous parent change pending · ctrl-e review")
 		}
+		m.fold.ownsNotice = true
 	} else {
 		m.parentEditor = &parentEditor{ref: row.Session.Ref.Reference, expected: api.Relationship{Parent: row.Session.Parent, Revision: row.Session.Revision}, parent: row.Session.Parent}
 		m.parentCandidate()
 		m.inform("")
 	}
-	m.fold = fold{kind: foldParent, name: row.Session.Name, machine: row.Label}
 }
 
 // A parked draft belongs to its exact subject; it must not block independent
@@ -228,6 +230,7 @@ func (m *model) parentKeys() []key {
 					e.edit = nil
 					e.expected = current
 					m.inform("parent changed; review choice")
+					m.fold.ownsNotice = true
 				}
 			}
 			e.saveFocused = true

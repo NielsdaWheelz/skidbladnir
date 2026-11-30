@@ -30,6 +30,8 @@ type CloseOutcome struct {
 	CloseTarget
 	Terminal  string `json:"terminal"`
 	Interrupt string `json:"interrupt"`
+	// Attempt retains local execution facts that the CLI's effect receipt does not carry.
+	Attempt string `json:"-"`
 }
 
 type FenceReleaseFailure struct {
@@ -44,6 +46,19 @@ type CloseReport struct {
 	Failure        *Failure              `json:"failure,omitempty"`
 	CleanupFailure *Failure              `json:"cleanupFailure,omitempty"`
 	FenceFailures  []FenceReleaseFailure `json:"fenceFailures,omitempty"`
+}
+
+// Complete reports whether every requested effect, including cleanup, is confirmed.
+func (report CloseReport) Complete() bool {
+	if len(report.Targets) == 0 || report.Failure != nil || report.CleanupFailure != nil || len(report.FenceFailures) != 0 {
+		return false
+	}
+	for _, target := range report.Targets {
+		if target.Terminal != "closed" || !report.TerminalOnly && target.Interrupt != "written" {
+			return false
+		}
+	}
+	return true
 }
 
 type closeObservation struct {
@@ -197,7 +212,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 	defer cancel()
 	report.TerminalOnly = plan.TerminalOnly
 	for _, target := range plan.Targets {
-		report.Targets = append(report.Targets, CloseOutcome{CloseTarget: target, Terminal: "remaining", Interrupt: "not_sent"})
+		report.Targets = append(report.Targets, CloseOutcome{CloseTarget: target, Terminal: "remaining", Interrupt: "not_sent", Attempt: "skipped"})
 	}
 	if len(report.Targets) == 0 {
 		report.Failure = Failed("BranchChanged", "not_sent").Error
@@ -287,8 +302,10 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 	}
 	for index, target := range plan.Targets {
 		ref, observed := target.Ref, plan.observations[index]
+		outcome := &report.Targets[index]
 		selected, found := client.peerByMachine(ref.Machine)
 		if !found {
+			outcome.Attempt = "not_sent"
 			report.Failure = Failed("machine_unknown", "not_sent").Error
 			return report
 		}
@@ -299,10 +316,16 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			body["paneId"] = ref.PaneID
 		}
 		data, _ := json.Marshal(body)
+		outcome.Attempt = ""
 		result := client.call(ctx, selected, operation, ref.TmuxID, data)
-		outcome := &report.Targets[index]
 		if !result.OK {
 			report.Failure = result.Error
+			if result.Error.Dispatch == "not_sent" {
+				outcome.Attempt = "not_sent"
+				if result.Error.fromGateway {
+					outcome.Attempt = "refused"
+				}
+			}
 			if result.Error.Dispatch == "unknown" {
 				outcome.Terminal = "unknown"
 				if !plan.TerminalOnly {

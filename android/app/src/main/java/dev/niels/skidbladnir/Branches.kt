@@ -1,6 +1,15 @@
 package dev.niels.skidbladnir
 
 import java.util.UUID
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -45,9 +54,72 @@ internal data class BranchMember(
 
 internal data class BranchPlan(val members: List<BranchMember>, val terminalOnly: Boolean)
 
-internal data class BranchOutcome(
-    val closed: Set<SessionLifetime>, val message: String, val complete: Boolean,
+internal data class BranchMemberOutcome(
+    val member: BranchMember, val terminal: TerminalClosure?, val interrupt: TerminalInterrupt?, val failure: GatewayFailure?,
 )
+
+internal data class CloseFenceFailure(val member: BranchMember, val failure: GatewayFailure)
+
+internal class BranchOutcome(
+    val plan: BranchPlan,
+    val members: List<BranchMemberOutcome>,
+    val operationFailure: GatewayFailure?,
+    val parentCleanupFailure: GatewayFailure?,
+    val fenceFailures: List<CloseFenceFailure>,
+) {
+    val closed = members.filter { it.terminal == TerminalClosure.Closed }.map { it.member.lifetime }.toSet()
+    val complete get() = members.isNotEmpty() && members.all {
+        it.terminal == TerminalClosure.Closed && (plan.terminalOnly || it.interrupt == TerminalInterrupt.Written)
+    } && operationFailure == null && parentCleanupFailure == null && fenceFailures.isEmpty()
+}
+
+internal data class CloseDetail(
+    val id: Long, val root: SessionLifetime, val name: String, val host: String,
+    val terminalOnly: Boolean, val previewFailure: GatewayFailure? = null, val outcome: BranchOutcome? = null,
+) {
+    val label get() = "$name on $host"
+}
+
+/** Confirmed work and its receipts survive activity replacement. All state belongs to the main thread. */
+internal class CloseActions {
+    val lanes = MachineLanes()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val latest = MutableStateFlow<BranchOutcome?>(null)
+    val details = mutableStateListOf<CloseDetail>()
+    var pending by mutableStateOf(false)
+        private set
+    private var nextId = 0L
+    var announcedThrough = 0L
+        private set
+
+    fun markAnnounced(id: Long) { announcedThrough = maxOf(announcedThrough, id) }
+
+    fun previewFailed(close: CloseState, failure: GatewayFailure) {
+        details.add(0, CloseDetail(++nextId, close.target.lifetime, close.target.session.tmuxName,
+            close.machine.label.text, close.terminalOnly, previewFailure = failure))
+    }
+
+    fun submit(plan: BranchPlan, credentials: List<MachineCredential>) {
+        check(!pending)
+        pending = true
+        val hosts = credentials.associateBy { it.machine.handle }
+        scope.launch {
+            val result = Branches(hosts::get).close(plan) { handle, change ->
+                val lane = lanes[handle]
+                val fence = ++lane.reserved
+                lane.closeFence = fence
+                lane.dispatch(scope, fence, change).await()
+            }
+            if (!result.complete) {
+                val root = plan.members.last()
+                details.add(0, CloseDetail(++nextId, root.lifetime, root.node.name, root.machineName,
+                    plan.terminalOnly, outcome = result))
+            }
+            pending = false
+            latest.value = result
+        }
+    }
+}
 internal data class CreatedChild(val session: TmuxSession, val warning: String? = null)
 
 private fun operationId() = UUID.randomUUID().toString().replace("-", "")
@@ -60,9 +132,9 @@ private fun <T> GatewayResult<T>.requireSuccess(): T = when (this) {
 }
 
 /** Each request goes directly to its owning machine. A plan holds exact observations through confirmation. */
-internal class Branches(private val machines: Machines) {
+internal class Branches(private val credentialFor: (MachineHandle) -> MachineCredential?) {
     private fun credential(machine: MachineHandle): MachineCredential =
-        machines.credential(machine)?.takeIf { it.machine.origin != null } ?: refuse("branch machine unavailable: ${machine.encoded}")
+        credentialFor(machine)?.takeIf { it.machine.origin != null } ?: refuse("branch machine unavailable: ${machine.encoded}")
 
     private suspend inline fun <T> request(
         ref: SessionLifetime, body: BranchRequest, status: Int, crossinline decode: (String) -> T,
@@ -240,13 +312,19 @@ internal class Branches(private val machines: Machines) {
         GatewayResult.Success(BranchPlan(members, terminalOnly))
     } catch (lost: BranchFailure) { GatewayResult.Failure(lost.failure) }
 
-    suspend fun close(plan: BranchPlan): BranchOutcome {
+    suspend fun close(
+        plan: BranchPlan,
+        changeInventory: suspend (MachineHandle, suspend () -> GatewayResult<TerminalClosure>) -> GatewayResult<TerminalClosure>,
+    ): BranchOutcome {
         val closeId = operationId()
         val mode = if (plan.terminalOnly) "terminal" else "interrupt"
         val prepared = mutableListOf<BranchMember>()
         val outcomes = mutableMapOf<SessionLifetime, TerminalClosure>()
         val interrupts = mutableMapOf<SessionLifetime, TerminalInterrupt>()
-        val errors = mutableListOf<String>()
+        val failures = mutableMapOf<SessionLifetime, GatewayFailure>()
+        var operationFailure: GatewayFailure? = null
+        var parentCleanupFailure: GatewayFailure? = null
+        val fenceFailures: List<CloseFenceFailure>
         try {
             for (machine in plan.members.map { it.lifetime.machine }.distinct()) checkWriter(machine)
             for (member in plan.members.asReversed()) {
@@ -271,7 +349,7 @@ internal class Branches(private val machines: Machines) {
                     change(ref, BranchRequest("unlink", ref.identityToken, registration = stale, closeId = closeId))
                 }
                 val host = credential(ref.machine)
-                val result = machines.changeInventory(ref.machine) {
+                val result = changeInventory(ref.machine) {
                     if (plan.terminalOnly) {
                         when (val closed = GatewayClient.closeTerminal(host, ref, closeId)) {
                             is GatewayResult.Failure -> closed
@@ -286,6 +364,7 @@ internal class Branches(private val machines: Machines) {
                     }
                 }
                 if (result is GatewayResult.Failure) {
+                    failures[ref] = result.failure
                     val notSent = gatewayRefusedBeforeDispatch(result.failure)
                     outcomes[ref] = if (notSent) TerminalClosure.NotClosed else TerminalClosure.Unknown
                     if (!plan.terminalOnly) interrupts[ref] = if (notSent) TerminalInterrupt.NotSent else TerminalInterrupt.Unknown
@@ -308,47 +387,37 @@ internal class Branches(private val machines: Machines) {
                         change(current, BranchRequest("unlink", current.identityToken, registration = checkNotNull(member.registration), closeId = closeId))
                     }
                 } else if (member.node.relationship.parent != null) {
-                    unlinkFromParent(member.node.relationship.parent, ref, member.node.previous, member.node.relationship.revision)
+                    try {
+                        unlinkFromParent(member.node.relationship.parent, ref, member.node.previous, member.node.relationship.revision)
+                    } catch (lost: BranchFailure) {
+                        parentCleanupFailure = lost.failure
+                        break
+                    }
                 }
                 if (interrupts[ref] == TerminalInterrupt.Unknown) break
             }
         } catch (lost: BranchFailure) {
-            errors += lost.message.orEmpty()
+            operationFailure = lost.failure
         } finally {
-            errors += withContext(NonCancellable) {
+            fenceFailures = withContext(NonCancellable) {
                 prepared.filter { outcomes[it.lifetime] != TerminalClosure.Closed }.map { member ->
                     async {
                         val ref = member.lifetime
-                        val released = try {
-                            withTimeoutOrNull(3_000) {
+                        try {
+                            val released = withTimeoutOrNull(3_000) {
                                 settle(ref) { current -> change(current, BranchRequest("release", current.identityToken, closeId = closeId)) }
                                 true
-                            } == true
+                            }
+                            if (released == true) null else CloseFenceFailure(member, GatewayFailure.Transport)
                         } catch (lost: BranchFailure) {
-                            (lost.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound
+                            if ((lost.failure as? GatewayFailure.Api)?.code == ApiErrorCode.SessionNotFound) null
+                            else CloseFenceFailure(member, lost.failure)
                         }
-                        if (released) null else "${member.label}: close fence release unconfirmed."
                     }
                 }.awaitAll().filterNotNull()
             }
         }
-        val lines = plan.members.map { member ->
-            val ref = member.lifetime
-            val closure = when (outcomes[ref]) {
-                TerminalClosure.Closed -> "closed"
-                TerminalClosure.NotClosed -> "left open"
-                TerminalClosure.Unknown -> "closure unknown"
-                null -> "remaining"
-            }
-            val interrupt = if (plan.terminalOnly) "" else when (interrupts[ref]) {
-                TerminalInterrupt.Written -> " · interrupt sent"
-                TerminalInterrupt.Unknown -> " · interrupt unknown"
-                TerminalInterrupt.NotSent, null -> " · interrupt not sent"
-            }
-            "${member.label} · $closure$interrupt"
-        }
-        val closed = outcomes.filterValues { it == TerminalClosure.Closed }.keys
-        return BranchOutcome(closed, (errors + lines).joinToString("\n"),
-            errors.isEmpty() && closed.size == plan.members.size && interrupts.values.all { it == TerminalInterrupt.Written })
+        return BranchOutcome(plan, plan.members.map { BranchMemberOutcome(it, outcomes[it.lifetime], interrupts[it.lifetime], failures[it.lifetime]) },
+            operationFailure, parentCleanupFailure, fenceFailures)
     }
 }

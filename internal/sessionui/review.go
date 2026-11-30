@@ -159,11 +159,14 @@ type reader struct {
 	marks                   []api.ReviewMark
 	states                  map[api.ReviewMarkRef]string
 	deliveries              []api.ReviewDeliverySummary
+	receiptRevision         uint64
 	turns                   []api.ReviewAsideTurnRef
 	width, height           int
 	panel, focus            string
 	control, index, listTop int
 	choices                 []reviewChoice
+	chooser                 *reviewChooser
+	recovering              map[string]bool
 	notice, field, search   string
 	fieldCaret              int
 	mark                    *api.ReviewMark
@@ -179,6 +182,22 @@ type reader struct {
 	pressed                 string
 	fieldReturn             string
 }
+
+// A chooser borrows the action bar. Its caller still owns the editor contents,
+// caret and reading position. Each opening gets its own identity.
+type reviewChooser struct {
+	panel        string
+	index, top   int
+	deliveryID   string
+	deliveryMenu bool
+}
+
+func (m *reader) returnFromChooser() {
+	c := m.chooser
+	m.panel, m.focus, m.index, m.listTop = c.panel, c.panel, c.index, c.top
+	m.chooser, m.choices, m.control = nil, nil, 0
+}
+
 type reviewChoice struct {
 	label    string
 	selectIt func() tea.Cmd
@@ -287,10 +306,12 @@ func (m *reader) task(work func() (reviewReply, error)) tea.Cmd {
 					return next
 				}
 			}
-			if len(m.reconcile) > 0 {
+			for len(m.reconcile) > 0 {
 				id := m.reconcile[0]
 				m.reconcile = m.reconcile[1:]
-				return m.deliver(id, "observe")
+				if next := m.deliver(id, "observe", nil); next != nil {
+					return next
+				}
 			}
 			return nil
 		})
@@ -298,6 +319,7 @@ func (m *reader) task(work func() (reviewReply, error)) tea.Cmd {
 }
 func (m *reader) loadCollection() tea.Cmd {
 	machine, base := m.home.Ref.Machine, m.base()
+	receiptRevision := m.receiptRevision
 	return m.task(func() (reviewReply, error) {
 		var marks []api.ReviewMark
 		states := map[api.ReviewMarkRef]string{}
@@ -327,6 +349,10 @@ func (m *reader) loadCollection() tea.Cmd {
 			}
 		}
 		return func(m *reader) tea.Cmd {
+			// A recovery may have settled a delivery and its marks during this read.
+			if receiptRevision != m.receiptRevision {
+				return m.loadCollection()
+			}
 			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
 			m.reconcile = nil
 			for _, p := range m.local.Pending {
@@ -465,24 +491,36 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 	})
 }
 func (m *reader) choose(title string, c []reviewChoice) {
-	m.panel, m.focus, m.index, m.listTop = "choose", "choose", 0, 0
-	m.choices = c
+	m.panel, m.focus, m.control, m.index, m.listTop = "choose", "choose", 0, 0, 0
+	m.chooser, m.choices = nil, c
 	m.fieldReturn = title
 }
+func (m *reader) selectChoice() tea.Cmd {
+	m.focus = "choose"
+	return m.choices[m.index].selectIt()
+}
+func (m *reader) chooseFromCaller(title string, choices []reviewChoice) {
+	caller := &reviewChooser{panel: m.panel, index: m.index, top: m.listTop}
+	m.choose(title, choices)
+	m.chooser = caller
+}
 func (m *reader) terminals(dest bool) tea.Cmd {
-	panel := m.panel
 	var choices []reviewChoice
 	for _, row := range m.opening.Sessions {
 		choices = append(choices, reviewChoice{row.label(), func() tea.Cmd {
 			if dest {
 				m.dest = row
-				m.panel, m.focus = panel, "controls"
+				m.returnFromChooser()
 				return m.inspect()
 			}
 			return m.capture(row, pageRequest(row.Ref, "terminal", nil, ""))
 		}})
 	}
-	m.choose(map[bool]string{true: "send to", false: "read from"}[dest], choices)
+	if dest {
+		m.chooseFromCaller("send to", choices)
+	} else {
+		m.choose("read from", choices)
+	}
 	return nil
 }
 func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {

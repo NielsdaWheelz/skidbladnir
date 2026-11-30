@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ type rail struct {
 	client    *compositor.Client
 	state     compositor.State
 	visit     *visit
+	closing   *closingVisit
 	moving    bool
 	mutations sync.WaitGroup
 	err       error
@@ -26,6 +29,65 @@ type rail struct {
 type visit struct {
 	ref            fleetclient.Reference
 	id, name, host string
+}
+
+// One terminal visit can end on either side of its close receipt.
+type closingVisit struct {
+	visit      *visit
+	proposal   *branchDialog
+	closed     bool
+	disconnect string
+}
+
+func (m *model) settleClosingVisit(proposal *branchDialog, report fleetclient.CloseReport) {
+	match := m.rail.closing
+	if match == nil || match.proposal != proposal {
+		return
+	}
+	match.closed = slices.ContainsFunc(report.Targets, func(t fleetclient.CloseOutcome) bool {
+		return t.Terminal == "closed" && t.Ref.SessionEqual(match.visit.ref)
+	})
+	if match.disconnect != "" && !match.closed {
+		m.showVisitFailure(match.disconnect)
+	}
+	if !match.closed || match.disconnect != "" || m.rail.visit != match.visit {
+		m.rail.closing = nil
+	}
+}
+
+func (m *model) showVisitFailure(text string) {
+	if (m.busy || m.rail.closing != nil) && m.noticeFailure && m.notice != "" {
+		text = m.notice + " · " + text
+	}
+	m.fail(text)
+}
+
+func (m *model) finishVisit(current *visit, outcome compositor.StageOutcome) {
+	subject := current.subject() + " · "
+	summary := outcome.Summary
+	if outcome.Kind == "" {
+		summary = "attachment ended; its outcome is unknown"
+	}
+	match := m.rail.closing
+	if match != nil && match.visit.id == current.id && match.visit.ref.SessionEqual(current.ref) {
+		if outcome.Kind == compositor.PostReadyDisconnect {
+			if !match.closed {
+				match.disconnect = subject + summary
+			} else {
+				m.rail.closing = nil
+			}
+			summary = ""
+		} else {
+			m.rail.closing = nil
+		}
+	}
+	parts := outcome.Diagnostics
+	if summary != "" {
+		parts = append([]string{summary}, parts...)
+	}
+	if len(parts) != 0 {
+		m.showVisitFailure(subject + strings.Join(parts, " · "))
+	}
 }
 
 func (v *visit) subject() string { return v.name + " on " + v.host }
@@ -116,6 +178,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.width = compositor.RailColumns
 	}
 	if attempt != nil && state.Visit == attempt.id {
+		if match := m.rail.closing; match != nil && match.visit.id != attempt.id && match.closed {
+			m.rail.closing = nil
+		}
 		m.rail.visit = attempt
 	}
 	current := m.rail.visit
@@ -143,23 +208,19 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	subject := current.subject()
 	switch state.End {
 	case "rail":
-		m.inform("detached from " + subject + ".")
 	case "narrow":
 		m.inform(fmt.Sprintf("detached from %s; the window was under %d columns.", subject, compositor.SplitColumns))
 	case "exit":
 		outcome, err := m.rail.client.Outcome(current.id)
-		if err != nil && outcome == "" {
-			m.fail(subject + ": attachment ended; its outcome could not be read; work may continue.")
-			break
+		if err != nil && outcome.Kind == "" {
+			outcome = compositor.StageOutcome{Kind: compositor.StageOther, Summary: "attachment ended; its outcome could not be read"}
+		} else if err != nil {
+			outcome.Diagnostics = append(outcome.Diagnostics, "visit outcome could not be retired")
 		}
-		if outcome == "" {
-			outcome = "attachment ended; no cause was recorded; work may continue"
-		}
-		if state.ExitStatus == compositor.StageEnded {
-			m.inform(subject + ": " + outcome)
-		} else {
-			m.fail(subject + ": " + outcome)
-		}
+		m.finishVisit(current, outcome)
+	}
+	if match := m.rail.closing; match != nil && match.visit == current && state.End != "exit" {
+		m.rail.closing = nil
 	}
 	if attempt != nil && state.Visit != attempt.id {
 		m.fail(m.notice + " attach failed for " + attempt.subject() + ".")

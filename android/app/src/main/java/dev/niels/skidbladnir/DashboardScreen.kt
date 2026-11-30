@@ -46,6 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,7 +55,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button as NativeButton
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -91,6 +103,7 @@ internal fun DashboardScreen(
     Box(modifier = Modifier.fillMaxSize().background(Ink).systemBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
             DashboardTopBar(
+                controller = controller,
                 onReviews = { controller.reviewHistory = true },
                 onMachines = { machineSelection = DashboardMachineSelection.Machines },
                 onNotificationSettings = openNotificationSettings,
@@ -342,6 +355,7 @@ private fun DwarfCollection(
                                         target.session.parent?.let { MenuAction("make top-level", machine.canMutate, false) { controller.clearParent(target) } },
                                     ) + terminalLifetimeActions(
                                         machine.canMutate && !state.terminalControlPending,
+                                        closePending = controller.closeActions.pending,
                                         onStop = { controller.stopTerminal(target) },
                                         onTerminalClose = { controller.requestTerminalClose(target) },
                                         onClose = { controller.requestClose(target) },
@@ -380,6 +394,7 @@ private fun DwarfCollection(
 
 @Composable
 private fun DashboardTopBar(
+    controller: SkidbladnirController,
     onReviews: () -> Unit,
     onMachines: () -> Unit,
     onNotificationSettings: () -> Unit,
@@ -401,6 +416,7 @@ private fun DashboardTopBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        CloseDetailsButton(controller)
         ActionMenuButton(
             description = "dashboard options",
             actions = listOf(
@@ -546,18 +562,30 @@ private fun DashboardMachineSheet(
     }
 }
 
+/** A dialog without a text field can leave the terminal connected to its keyboard. */
+@Composable
+internal fun KeepTerminalKeyboard() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        val flag = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        if (window.attributes.flags and flag == 0) window.addFlags(flag)
+    }
+}
+
 @Composable
 internal fun CloseConfirmation(
     state: CloseState,
     actionAdmissible: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    terminalInput: Boolean = false,
 ) {
     val verb = if (state.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION
     // No ornament near destructive surfaces: the cut-corner shape only.
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
+            if (terminalInput) KeepTerminalKeyboard()
             val count = state.plan?.members?.size ?: 0
             val members = state.plan?.members.orEmpty()
             Text(if (count > 1) {
@@ -569,7 +597,6 @@ internal fun CloseConfirmation(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(when {
                     state.pending -> "$verb in progress…"
-                    state.error != null -> state.error
                     state.plan == null -> "reading the branch…"
                     !actionAdmissible -> "${state.machine.label.text} inventory is not fresh. cancel and check again."
                     state.plan.members.size == 1 -> closeConfirmationBody(state.machine.label, state.target, state.terminalOnly)
@@ -600,12 +627,111 @@ internal fun CloseConfirmation(
 }
 
 @Composable
-internal fun CloseReport(outcome: BranchOutcome, dismiss: () -> Unit) {
+internal fun CloseDetailsButton(controller: SkidbladnirController) {
+    val newest = controller.closeActions.details.firstOrNull() ?: return
+    val color = MaterialTheme.colorScheme.primary.toArgb()
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    AndroidView(
+        modifier = Modifier.height(48.dp).widthIn(min = 48.dp, max = 112.dp),
+        factory = { context ->
+            NativeButton(context, null, android.R.attr.borderlessButtonStyle).apply {
+                text = "close details"
+                isAllCaps = false
+                setSingleLine()
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(color)
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        (host.tag as? CloseDetail)?.let { info.contentDescription = "close details for ${it.label}" }
+                    }
+                }
+            }
+        },
+        update = { button ->
+            button.setOnClickListener { controller.inspectingClose = newest.id }
+            button.tag = newest
+            // The confirmation owns a separate window. A live-region event sent before it gives up focus is lost.
+            if (windowFocused && newest.id > controller.closeActions.announcedThrough) {
+                button.postOnAnimation {
+                    if (button.hasWindowFocus() && button.isShown && button.tag === newest &&
+                        newest.id > controller.closeActions.announcedThrough) {
+                        val accessibility = button.context.getSystemService(AccessibilityManager::class.java)
+                        if (accessibility?.isEnabled != true) {
+                            controller.closeActions.markAnnounced(newest.id)
+                            return@postOnAnimation
+                        }
+                        val event = AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+                            contentChangeTypes = AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
+                            contentDescription = "close details for ${newest.label}"
+                            packageName = button.context.packageName
+                            className = NativeButton::class.java.name
+                            setSource(button)
+                        }
+                        if (button.parent?.requestSendAccessibilityEvent(button, event) == true)
+                            controller.closeActions.markAnnounced(newest.id)
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun CloseReport(detail: CloseDetail, controller: SkidbladnirController) {
+    val details = controller.closeActions.details
+    val index = details.indexOf(detail)
+    val back = { controller.inspectingClose = null }
     AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(if (outcome.complete) "branch closed" else "close results") },
-        text = { Text(outcome.message, Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton(onClick = dismiss) { Text("dismiss") } },
+        onDismissRequest = back,
+        title = {
+            if (controller.state is SkidbladnirUiState.Terminal) KeepTerminalKeyboard()
+            Text("close details · ${detail.label}")
+        },
+        text = {
+            key(detail.id) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (detail.terminalOnly) TERMINAL_ONLY_CLOSE_ACTION else TERMINAL_CLOSE_ACTION)
+                    if (detail.previewFailure != null) {
+                        Text("couldn’t check ${detail.label} · nothing sent")
+                        Text(gatewayFailureMessage(detail.previewFailure))
+                    }
+                    detail.outcome?.let { result ->
+                        for ((member, terminal, interrupt, failure) in result.members) {
+                            val closure = when (terminal) {
+                                TerminalClosure.Closed -> "closed"
+                                TerminalClosure.NotClosed -> if (failure != null && gatewayRefusedBeforeDispatch(failure)) "close refused" else "left open"
+                                TerminalClosure.Unknown -> "closure unknown"
+                                null -> "skipped"
+                            }
+                            val delivery = if (detail.terminalOnly) "" else when (interrupt) {
+                                TerminalInterrupt.Written -> " · interrupt sent"
+                                TerminalInterrupt.Unknown -> " · interrupt unknown"
+                                TerminalInterrupt.NotSent, null -> " · interrupt not sent"
+                            }
+                            Text("${member.label} · $closure$delivery")
+                        }
+                        result.operationFailure?.let { Text(gatewayFailureMessage(it)) }
+                        result.parentCleanupFailure?.let { Text("former parent cleanup unconfirmed · ${gatewayFailureMessage(it)}") }
+                        for ((member, failure) in result.fenceFailures) Text("${member.label} · close fence release unconfirmed · ${gatewayFailureMessage(failure)}")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = back) { Text("back") } },
+        dismissButton = {
+            Column {
+                if (details.size > 1) Row {
+                    TextButton(enabled = index > 0, onClick = { controller.inspectingClose = details[index - 1].id }) { Text("newer") }
+                    TextButton(enabled = index < details.lastIndex, onClick = { controller.inspectingClose = details[index + 1].id }) { Text("older") }
+                }
+                TextButton(onClick = {
+                    details.remove(detail)
+                    controller.inspectingClose = details.getOrNull(index.coerceAtMost(details.lastIndex))?.id
+                }) { Text("clear") }
+            }
+        },
         shape = NidavellirShapes.Card,
     )
 }

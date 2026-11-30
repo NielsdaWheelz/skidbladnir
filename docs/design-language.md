@@ -567,6 +567,13 @@ known direct children hidden by the current view. the parent editor reviews
 the chosen name and host, or `top-level`, with enough lines to distinguish
 choices in the rail. one rule separates the body from the usage band, while
 shown, and the controls. hints use ink and quiet.
+a successful close removes the row and proposal together. visible saves and
+intentional detach need no footer. an interrupt receipt names the session, host
+and confirmed delivery. the first deliberate action clears it and acts. on idle
+it expires on the first five-second tick after two seconds. errors keep their
+specific evidence. `! details` opens a report or parked draft on demand.
+on phone, close details fits the existing bar and leaves the terminal and ime
+in place. choosing a passage destination returns typing to its original field.
 the search box puts `/` in column 2 and its words in column 5: gold `/` and
 bold words while the box has the keys, quiet `/` and plain words in the list.
 its count is quiet.

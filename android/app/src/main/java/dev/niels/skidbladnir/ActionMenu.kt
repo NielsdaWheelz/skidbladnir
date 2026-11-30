@@ -36,13 +36,14 @@ internal class MenuAction(
 // The terminal lifetime verbs in their one order: the interrupt, then the two confirmed closures, most complete last.
 internal fun terminalLifetimeActions(
     enabled: Boolean,
+    closePending: Boolean,
     onStop: () -> Unit,
     onTerminalClose: () -> Unit,
     onClose: () -> Unit,
 ): List<MenuAction> = listOf(
     MenuAction(TERMINAL_STOP_ACTION, enabled, destructive = false, onStop),
-    MenuAction(TERMINAL_ONLY_CLOSE_ACTION, enabled, destructive = true, onTerminalClose),
-    MenuAction(TERMINAL_CLOSE_ACTION, enabled, destructive = true, onClose),
+    MenuAction(TERMINAL_ONLY_CLOSE_ACTION, enabled && !closePending, destructive = true, onTerminalClose),
+    MenuAction(TERMINAL_CLOSE_ACTION, enabled && !closePending, destructive = true, onClose),
 )
 
 // A 48dp overflow trigger, live while any action is, and its menu. An open menu disables items in place as its

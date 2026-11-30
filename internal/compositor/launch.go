@@ -25,7 +25,6 @@ const (
 	SplitColumns = 110
 	SideColumns  = 32
 	WideColumns  = 162
-	StageEnded   = 3 // The host ended the connection.
 )
 
 //go:embed compositor.conf

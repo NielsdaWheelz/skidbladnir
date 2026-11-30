@@ -4,7 +4,9 @@ package terminalclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -26,6 +28,9 @@ var errDetached = errors.New("terminal detached")
 // ErrClientEnded matches a stage's ReconnectRequired frame after Hello.
 var ErrClientEnded = errors.New("the host ended the terminal connection")
 
+// ErrDisconnected is a lost stream after its terminal greeting.
+var ErrDisconnected = errors.New("terminal connection ended; work may continue")
+
 type clientEnded struct{ frame terminal.ErrorFrame }
 
 func (err clientEnded) Error() string { return err.frame.Message }
@@ -34,6 +39,7 @@ func (err clientEnded) Unwrap() error { return ErrClientEnded }
 // Result keeps optional notification failures separate from terminal ownership.
 type Result struct {
 	Err             error
+	RestoreErr      error
 	NotificationErr error
 }
 
@@ -92,7 +98,7 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 			ansi.ResetModifyOtherKeys+ansi.ResetModeLeftRightMargin+ansi.SetTopBottomMargins(0, 0)+ansi.ResetModeAltScreenSaveCursor)
 		restoreErr := term.Restore(int(input.Fd()), original)
 		if writeErr != nil || restoreErr != nil {
-			result.Err = errors.Join(result.Err, errors.New("terminal restoration failed"))
+			result.RestoreErr = errors.New("terminal restoration failed")
 		}
 	}()
 	result.Err = stream(ctx, connection, input, output, columns, rows, resized, presented, stage, settle)
@@ -262,7 +268,24 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			}
 		case event := <-outputs:
 			if event.err != nil {
-				return errors.New("terminal connection ended; work may continue")
+				if ctx.Err() != nil {
+					return errDetached
+				}
+				var transport *net.OpError
+				switch status := websocket.CloseStatus(event.err); status {
+				case websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusNoStatusRcvd:
+					return ErrDisconnected
+				case -1:
+					if errors.Is(event.err, io.EOF) || errors.Is(event.err, io.ErrUnexpectedEOF) || errors.As(event.err, &transport) {
+						return ErrDisconnected
+					}
+					if errors.Is(event.err, websocket.ErrMessageTooBig) {
+						return errors.New("terminal response exceeds the size limit")
+					}
+					return errors.New("invalid terminal stream; work may continue")
+				default:
+					return fmt.Errorf("terminal protocol error (websocket %d); work may continue", status)
+				}
 			}
 			if event.kind == websocket.MessageBinary {
 				if len(event.body) > 0 {
@@ -291,6 +314,10 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 				return errors.New("unexpected terminal greeting")
 			}
 		case event := <-inputs:
+			var inputErr error
+			if event.err != nil && !errors.Is(event.err, io.EOF) {
+				inputErr = errors.New("terminal input unavailable")
+			}
 			forwarded := event.body
 			detach := false
 			if !stage {
@@ -315,11 +342,11 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			}
 			if len(forwarded) > 0 {
 				if err := write(ctx, connection, websocket.MessageBinary, forwarded); err != nil {
-					return err
+					return errors.Join(inputErr, err)
 				}
 			}
 			if detach || event.err != nil {
-				return write(ctx, connection, websocket.MessageText, terminal.EncodeDetach())
+				return errors.Join(inputErr, write(ctx, connection, websocket.MessageText, terminal.EncodeDetach()))
 			}
 		}
 	}

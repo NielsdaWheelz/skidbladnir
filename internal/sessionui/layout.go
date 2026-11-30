@@ -61,11 +61,18 @@ func (m *model) chrome() frame {
 			f.body--
 		}
 	}
-	if m.fold.loss != "" && f.body > 0 {
+	if m.fold.lost != nil && f.body > 0 {
 		// A disabled fold occupies even the last body line.
 		f.fold = m.foldLines(max(1, f.body-1), f.rowWidth)
 	}
-	if limit := f.body - len(f.fold) - 2; limit > 0 && f.width > 0 {
+	room := f.body - len(f.fold)
+	limit := room - 2
+	if room > 0 && m.notice != "" && (m.feedback.text != "" || room > 1 && m.noticeFailure) {
+		// An independent diagnostic needs its own line when a receipt owns
+		// the caption. Preserve a table row whenever the window allows it.
+		limit = max(limit, 1)
+	}
+	if limit > 0 && f.width > 0 {
 		f.notices = m.noticeLines(f.width)
 		f.notices = f.notices[:min(limit, len(f.notices))]
 		f.body -= len(f.notices)
@@ -124,6 +131,16 @@ func (m *model) frame() frame {
 			role = emberRole
 		}
 		caption = line{{text: ansi.Truncate(attention.SingleLine(m.notice), room, "…"), role: role}}
+	case m.feedback.text != "":
+		caption = line{{text: ansi.Truncate(attention.SingleLine(m.feedback.text), room, "…"), role: m.feedback.role}}
+	case m.busy:
+		progress := "working…"
+		if m.fold.kind == foldBranch {
+			progress = "closing " + m.fold.branch.name + "…"
+		} else if m.pending.Operation != "" {
+			progress = m.pending.Operation + " in progress…"
+		}
+		caption = line{{text: ansi.Truncate(attention.SingleLine(progress), room, "…"), role: quietRole}}
 	case m.fold.kind == foldTerminal:
 		caption = line{{text: ansi.Truncate("new terminal on "+attention.SingleLine(m.fold.request.Machine), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:

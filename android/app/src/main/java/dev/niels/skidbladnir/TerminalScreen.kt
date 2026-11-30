@@ -139,6 +139,7 @@ internal fun TerminalScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
         TerminalRail(
+            controller = controller,
             name = state.target.session.tmuxName,
             place = place,
             presence = presence,
@@ -276,6 +277,7 @@ internal fun TerminalScreen(
             actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.connection),
             onDismiss = controller::dismissClose,
             onConfirm = controller::confirmClose,
+            terminalInput = true,
         )
     }
     state.rename?.let { RenameSheet(it, state, controller) }
@@ -289,6 +291,7 @@ internal fun TerminalScreen(
 // terminal invariant 7).
 @Composable
 private fun TerminalRail(
+    controller: SkidbladnirController,
     name: String,
     place: String,
     presence: String,
@@ -319,6 +322,7 @@ private fun TerminalRail(
                 Text(detachLabel, color = Gold, style = MaterialTheme.typography.labelLarge)
             }
             TextButton(onClick = onRead) { Text("Read") }
+            CloseDetailsButton(controller)
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -414,6 +418,7 @@ private fun TerminalSessionSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = NidavellirShapes.Sheet,
     ) {
+        KeepTerminalKeyboard()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -482,6 +487,7 @@ private fun TerminalSessionSheet(
                         ),
                     ) + listOfNotNull(session.parent?.let { MenuAction("make top-level", actionsEnabled, false) { controller.clearParent(state.target) } }) + terminalLifetimeActions(
                         actionsEnabled,
+                        closePending = controller.closeActions.pending,
                         onStop = { controller.stopTerminal(state.target) },
                         onTerminalClose = { controller.requestTerminalClose(state.target) },
                         onClose = { controller.requestClose(state.target) },

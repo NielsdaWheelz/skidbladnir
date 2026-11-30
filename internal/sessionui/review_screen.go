@@ -311,6 +311,7 @@ func (m *reader) View() tea.View {
 		if m.listTop <= m.index && m.index < m.listTop+room {
 			top = m.listTop
 		}
+		m.listTop = top
 		for y := 0; y < room && top+y < n; y++ {
 			i := top + y
 			value := ""
@@ -335,6 +336,9 @@ func (m *reader) View() tea.View {
 		}
 		if n == 0 && room > 0 {
 			lines[2] = "none kept"
+			if m.chooser != nil && m.chooser.deliveryID != "" {
+				lines[2] = "reservation unavailable"
+			}
 		}
 	default:
 		b := m.book
