@@ -80,7 +80,7 @@ internal data class DashboardEntrySnapshot(
 )
 
 internal class DashboardEntryState {
-    private var currentView by mutableStateOf<DashboardViewSelection>(DashboardViewSelection.All)
+    private var currentView by mutableStateOf<DashboardViewSelection>(DashboardViewKey.All)
     private var pendingSnapshot by mutableStateOf<DashboardEntrySnapshot?>(null)
     private var ownedGridState by mutableStateOf(LazyGridState())
     private data class Branch(val parent: ParentChoice, val previousGrid: LazyGridState)
@@ -116,17 +116,16 @@ internal class DashboardEntryState {
     }
 
     fun resolveGroup(labels: List<GroupLabel>) {
-        val selected = currentView as? DashboardViewSelection.Named ?: return
-        if (selected.label != null) return
+        val selected = currentView as? DashboardViewKey.Named ?: return
         val label = labels.firstOrNull { groupFingerprint(it) == selected.fingerprint } ?: return
-        currentView = selected.copy(label = label)
+        currentView = DashboardViewSelection.Group(label)
     }
 
     /** Creation reveals its confirmed group; its pre-render sample cannot qualify for needs input. */
     fun followCreatedMembership(label: GroupLabel?) {
-        if (currentView != DashboardViewSelection.NeedsInput && currentView.matchesGroup(label)) return
+        if (currentView != DashboardViewKey.NeedsInput && currentView.matchesGroup(label)) return
         leaveChildren()
-        currentView = label?.let { DashboardViewSelection.Named(groupFingerprint(it), it) } ?: DashboardViewSelection.Unassigned
+        currentView = label?.let(DashboardViewSelection::Group) ?: DashboardViewKey.Unassigned
         pendingSnapshot = null
         ownedGridState = LazyGridState()
     }
@@ -139,7 +138,7 @@ internal class DashboardEntryState {
 
     fun resetAll() {
         leaveChildren()
-        currentView = DashboardViewSelection.All
+        currentView = DashboardViewKey.All
         pendingSnapshot = null
         ownedGridState = LazyGridState()
     }
@@ -184,7 +183,7 @@ internal class DashboardEntryState {
             if (restored == null) {
                 resetAll()
             } else {
-                currentView = restored.view.selection()
+                currentView = restored.view
                 pendingSnapshot = restored
             }
         }

@@ -11,7 +11,16 @@ internal fun groupLabelOf(draft: String): GroupLabel? = if (draft.isEmpty()) nul
 
 internal fun groupFingerprint(label: GroupLabel) = dashboardFingerprint("skidbladnir.space-label.v1", label.text)
 
-internal sealed interface DashboardViewKey {
+/** A live group name is resolved from inventory. Only its key belongs in the saved task. */
+internal sealed interface DashboardViewSelection {
+    val key: DashboardViewKey
+    data class Group(val label: GroupLabel) : DashboardViewSelection {
+        override val key = DashboardViewKey.Named(groupFingerprint(label))
+    }
+}
+
+internal sealed interface DashboardViewKey : DashboardViewSelection {
+    override val key: DashboardViewKey get() = this
     data object NeedsInput : DashboardViewKey
     data object All : DashboardViewKey
     data object Unassigned : DashboardViewKey
@@ -20,38 +29,18 @@ internal sealed interface DashboardViewKey {
     }
 }
 
-internal sealed interface DashboardViewSelection {
-    val key: DashboardViewKey
-    data object NeedsInput : DashboardViewSelection { override val key = DashboardViewKey.NeedsInput }
-    data object All : DashboardViewSelection { override val key = DashboardViewKey.All }
-    data object Unassigned : DashboardViewSelection { override val key = DashboardViewKey.Unassigned }
-    data class Named(val fingerprint: String, val label: GroupLabel? = null) : DashboardViewSelection {
-        init {
-            require(DashboardCardKey.isFingerprint(fingerprint))
-            require(label == null || groupFingerprint(label) == fingerprint)
-        }
-        override val key = DashboardViewKey.Named(fingerprint)
-    }
-}
-
-internal fun DashboardViewKey.selection(): DashboardViewSelection = when (this) {
-    DashboardViewKey.NeedsInput -> DashboardViewSelection.NeedsInput
-    DashboardViewKey.All -> DashboardViewSelection.All
-    DashboardViewKey.Unassigned -> DashboardViewSelection.Unassigned
-    is DashboardViewKey.Named -> DashboardViewSelection.Named(fingerprint)
-}
-
-internal fun DashboardViewSelection.matchesGroup(label: GroupLabel?): Boolean = when (this) {
-    DashboardViewSelection.NeedsInput, DashboardViewSelection.All -> true
-    DashboardViewSelection.Unassigned -> label == null
-    is DashboardViewSelection.Named -> label != null && groupFingerprint(label) == fingerprint
+internal fun DashboardViewSelection.matchesGroup(label: GroupLabel?): Boolean = when (val view = key) {
+    DashboardViewKey.NeedsInput, DashboardViewKey.All -> true
+    DashboardViewKey.Unassigned -> label == null
+    is DashboardViewKey.Named -> label != null && groupFingerprint(label) == view.fingerprint
 }
 
 internal fun DashboardViewSelection.displayLabel(): String = when (this) {
-    DashboardViewSelection.NeedsInput -> "needs input"
-    DashboardViewSelection.All -> "all"
-    DashboardViewSelection.Unassigned -> "unassigned"
-    is DashboardViewSelection.Named -> label?.text ?: "previously selected group"
+    DashboardViewKey.NeedsInput -> "needs input"
+    DashboardViewKey.All -> "all"
+    DashboardViewKey.Unassigned -> "unassigned"
+    is DashboardViewKey.Named -> "previously selected group"
+    is DashboardViewSelection.Group -> label.text
 }
 
 internal sealed interface GroupDraft {
@@ -60,31 +49,27 @@ internal sealed interface GroupDraft {
 }
 
 internal fun DashboardViewSelection.creationDraft(): GroupDraft = when (this) {
-    DashboardViewSelection.NeedsInput, DashboardViewSelection.All, DashboardViewSelection.Unassigned -> GroupDraft.Chosen("")
-    is DashboardViewSelection.Named -> label?.let { GroupDraft.Chosen(it.text) } ?: GroupDraft.Unresolved
+    DashboardViewKey.NeedsInput, DashboardViewKey.All, DashboardViewKey.Unassigned -> GroupDraft.Chosen("")
+    is DashboardViewKey.Named -> GroupDraft.Unresolved
+    is DashboardViewSelection.Group -> GroupDraft.Chosen(label.text)
 }
 
-internal fun observedGroups(machines: List<MachineState>): List<GroupLabel> = machines
-    .flatMap { it.inventory.lastSnapshot()?.sessions.orEmpty() }
-    .mapNotNull(TmuxSession::group).distinct()
-    .sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
+internal fun observedGroups(machines: List<MachineState>, retained: GroupLabel? = null): List<GroupLabel> = buildSet {
+    for (machine in machines) machine.inventory.lastSnapshot()?.sessions?.mapNotNullTo(this, TmuxSession::group)
+    if (retained != null) add(retained)
+}.sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
 
 /** The view strip's choices in order: needs input, all, observed groups (and a selected label not observed), an unresolved selected group, then unassigned when selected or present. */
 internal fun dashboardViews(machines: List<MachineState>, selected: DashboardViewSelection): List<DashboardViewSelection> {
-    val labels = observedGroups(machines).toMutableList()
-    val selectedGroup = selected as? DashboardViewSelection.Named
-    selectedGroup?.label?.let { if (it !in labels) labels.add(it) }
+    val labels = observedGroups(machines, (selected as? DashboardViewSelection.Group)?.label)
     return buildList<DashboardViewSelection> {
-        add(DashboardViewSelection.NeedsInput)
-        add(DashboardViewSelection.All)
-        labels.sortedWith { first, second -> compareCaseInsensitiveUtf8(first.text, second.text) }
-            .forEach { add(DashboardViewSelection.Named(groupFingerprint(it), it)) }
-        if (selectedGroup != null && selectedGroup.label == null && none { it.key == selectedGroup.key }) {
-            add(selectedGroup)
-        }
-        if (selected == DashboardViewSelection.Unassigned || machines.any { machine ->
+        add(DashboardViewKey.NeedsInput)
+        add(DashboardViewKey.All)
+        labels.forEach { add(DashboardViewSelection.Group(it)) }
+        if (selected is DashboardViewKey.Named && none { it.key == selected }) add(selected)
+        if (selected == DashboardViewKey.Unassigned || machines.any { machine ->
                 machine.inventory.lastSnapshot()?.sessions.orEmpty().any { it.group == null }
-            }) add(DashboardViewSelection.Unassigned)
+            }) add(DashboardViewKey.Unassigned)
     }
 }
 
@@ -191,7 +176,7 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     } ?: parentNotice(target)
 
     fun items(view: DashboardViewSelection, branch: SessionLifetime? = null): List<DashboardItem> {
-        if (view == DashboardViewSelection.NeedsInput) {
+        if (view == DashboardViewKey.NeedsInput) {
             return sessions.filter { it.target.session.isTopLevel && it.status.queued }
                 .sortedBy { it.status.sign }.map { DashboardItem.Session(it) }
         }
@@ -209,7 +194,7 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
                 !view.matchesGroup(row.target.session.group),
             )
         }
-        if (branch != null || view != DashboardViewSelection.All) return rows
+        if (branch != null || view != DashboardViewKey.All) return rows
         val grouped = rows.groupBy { it.visible.target.session.group }
         val labels = grouped.keys.filterNotNull().sortedWith { a, b -> compareCaseInsensitiveUtf8(a.text, b.text) }
         return buildList {
