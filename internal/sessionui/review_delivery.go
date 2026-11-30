@@ -441,7 +441,7 @@ func (m *reader) archiveSend(p pendingSend) bool {
 func (m *reader) priorDeliveries() tea.Cmd {
 	m.chooseFromCaller("deliveries", nil)
 	m.chooser.deliveryMenu = true
-	m.deliveryChoices()
+	m.deliveryChoices(true)
 	return nil
 }
 
@@ -452,11 +452,11 @@ func (m *reader) finishRecovery(caller *reviewChooser, explicit bool) {
 	if explicit && m.chooser == caller && m.focus == "choose" {
 		m.returnFromChooser()
 	} else {
-		m.deliveryChoices()
+		m.deliveryChoices(false)
 	}
 }
 
-func (m *reader) deliveryChoices() {
+func (m *reader) deliveryChoices(selectFirst bool) {
 	caller := m.chooser
 	state := map[string]string{}
 	var ids []string
@@ -478,26 +478,26 @@ func (m *reader) deliveryChoices() {
 	}
 
 	id := caller.deliveryID
-	hadOpen := len(m.choices) > 0
+	previous := m.listItem(m.index).choice
 	m.choices = nil
 	if id == "" {
 		for _, id := range ids {
-			m.choices = append(m.choices, reviewChoice{id + " · " + state[id], func() tea.Cmd {
+			m.choices = append(m.choices, reviewChoice{id, id + " · " + state[id], func() tea.Cmd {
 				child := *caller
 				child.deliveryID = id
 				m.choose("delivery "+id, nil)
 				m.chooser = &child
-				m.deliveryChoices()
+				m.deliveryChoices(true)
 				return nil
 			}})
 		}
 	} else if _, exists := state[id]; exists {
-		m.choices = []reviewChoice{{"inspect destination", func() tea.Cmd { return m.deliver(id, "observe", caller) }}}
+		m.choices = []reviewChoice{{"observe", "inspect destination", func() tea.Cmd { return m.deliver(id, "observe", caller) }}}
 		switch state[id] {
 		case "reserved":
 			m.choices = append(m.choices,
-				reviewChoice{"resume identical submission", func() tea.Cmd { return m.deliver(id, "resume", caller) }},
-				reviewChoice{"discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard", caller) }},
+				reviewChoice{"resume", "resume identical submission", func() tea.Cmd { return m.deliver(id, "resume", caller) }},
+				reviewChoice{"discard", "discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard", caller) }},
 			)
 		case "unknown":
 			p, pending := m.local.pending(id)
@@ -506,7 +506,7 @@ func (m *reader) deliveryChoices() {
 				if !pending {
 					p = pendingSend{ID: id, PayloadKind: "shared", State: "unknown"}
 				}
-				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd {
+				m.choices = append(m.choices, reviewChoice{"archive", "discard and archive this revision", func() tea.Cmd {
 					if m.archiveSend(p) {
 						m.finishRecovery(caller, true)
 					}
@@ -515,9 +515,19 @@ func (m *reader) deliveryChoices() {
 			}
 		}
 	}
-	if m.focus == "controls" && hadOpen && len(m.choices) == 0 {
-		// The first action was open. Preserve the selected action, or land on back.
-		m.control = max(0, m.control-1)
+	if previous == nil && !selectFirst {
+		m.index = -1
+	} else if previous != nil {
+		m.index = slices.IndexFunc(m.choices, func(c reviewChoice) bool { return c.key == previous.key })
+		if m.index < 0 {
+			m.notice = "listing changed. choose again."
+			if m.focus == "controls" {
+				if m.control == 0 {
+					m.focus = "choose"
+				} else {
+					m.control-- // The selected row's open control disappeared.
+				}
+			}
+		}
 	}
-	m.index = min(m.index, max(0, len(m.choices)-1))
 }

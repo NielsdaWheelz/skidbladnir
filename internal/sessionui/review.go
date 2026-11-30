@@ -172,7 +172,7 @@ type reader struct {
 	aside                   asideEditor
 	sharedTurn              *api.ReviewAsideTurn
 	hits                    []reviewHit
-	pressed                 string
+	pressed                 *reviewHit
 	fieldReturn             string
 }
 
@@ -192,6 +192,7 @@ func (m *reader) returnFromChooser() {
 }
 
 type reviewChoice struct {
+	key      string // stable across a delivery menu refresh within this opening
 	label    string
 	selectIt func() tea.Cmd
 }
@@ -379,7 +380,7 @@ func (m *reader) readCollection(observePending bool) tea.Cmd {
 			}
 			m.marks, m.states, m.deliveries, m.turns = marks, states, deliveries, turns
 			if m.panel == "choose" && m.chooser != nil && m.chooser.deliveryMenu {
-				m.deliveryChoices()
+				m.deliveryChoices(false)
 			}
 			if observePending {
 				m.reconcile = nil
@@ -413,7 +414,7 @@ func (m *reader) retainedList() tea.Cmd {
 					break
 				}
 			}
-			choices = append(choices, reviewChoice{row.label() + " · " + label, func() tea.Cmd {
+			choices = append(choices, reviewChoice{label: row.label() + " · " + label, selectIt: func() tea.Cmd {
 				prev := m.home
 				m.home = row
 				if err := m.openDraft(); err != nil {
@@ -524,9 +525,34 @@ func (m *reader) choose(title string, c []reviewChoice) {
 	m.chooser, m.choices = nil, c
 	m.fieldReturn = title
 }
-func (m *reader) selectChoice() tea.Cmd {
-	m.focus = "choose"
-	return m.choices[m.index].selectIt()
+
+// A fold row survives refresh by exact revision. Each chooser opening owns
+// immutable choices; rebuilding it retires its old actions, even under one label.
+type reviewListItem struct {
+	mark   api.ReviewMarkRef
+	choice *reviewChoice
+}
+
+func (m *reader) listItem(i int) reviewListItem {
+	switch {
+	case m.panel == "fold" && i >= 0 && i < len(m.marks):
+		return reviewListItem{mark: markRef(m.marks[i])}
+	case m.panel == "choose" && i >= 0 && i < len(m.choices):
+		return reviewListItem{choice: &m.choices[i]}
+	}
+	return reviewListItem{}
+}
+
+func (m *reader) openSelected() tea.Cmd {
+	item := m.listItem(m.index)
+	if item.choice != nil {
+		m.focus = "choose"
+		return item.choice.selectIt()
+	}
+	if item.mark.ID != "" {
+		m.openMark(m.marks[m.index], false)
+	}
+	return nil
 }
 func (m *reader) chooseFromCaller(title string, choices []reviewChoice) {
 	caller := &reviewChooser{panel: m.panel, index: m.index, top: m.listTop}
@@ -536,7 +562,7 @@ func (m *reader) chooseFromCaller(title string, choices []reviewChoice) {
 func (m *reader) terminals(dest bool) tea.Cmd {
 	var choices []reviewChoice
 	for _, row := range m.opening.Sessions {
-		choices = append(choices, reviewChoice{row.label(), func() tea.Cmd {
+		choices = append(choices, reviewChoice{label: row.label(), selectIt: func() tea.Cmd {
 			if dest {
 				m.dest = row
 				m.returnFromChooser()
@@ -586,7 +612,7 @@ func (m *reader) diffChoices() tea.Cmd {
 		var opts []reviewChoice
 		if report.Repository != nil {
 			for _, f := range report.Repository.Files {
-				opts = append(opts, reviewChoice{f.Code + " " + f.Path, func() tea.Cmd {
+				opts = append(opts, reviewChoice{label: f.Code + " " + f.Path, selectIt: func() tea.Cmd {
 					req := pageRequest(source.Ref, "diff", &f, "")
 					req.Worktree = report.Folder
 					return m.capture(source, req)

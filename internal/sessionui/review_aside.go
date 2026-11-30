@@ -216,7 +216,7 @@ func (m *reader) asideActions() []readerAction {
 				var c []reviewChoice
 				for _, r := range m.opening.Sessions {
 					for _, p := range m.opening.Profiles[r.Ref.Machine] {
-						c = append(c, reviewChoice{p + " · " + r.Host + " · can act in " + r.CWD, func() tea.Cmd {
+						c = append(c, reviewChoice{label: p + " · " + r.Host + " · can act in " + r.CWD, selectIt: func() tea.Cmd {
 							a.setup.Machine, a.setup.Profile, a.setup.CWD = r.Ref.Machine, p, r.CWD
 							m.panel, m.focus = "question", "question"
 							return nil
@@ -237,7 +237,7 @@ func (m *reader) asideActions() []readerAction {
 		actions = append(actions, readerAction{supervisor, func() tea.Cmd {
 			var c []reviewChoice
 			for _, r := range m.opening.Sessions {
-				c = append(c, reviewChoice{r.label(), func() tea.Cmd {
+				c = append(c, reviewChoice{label: r.label(), selectIt: func() tea.Cmd {
 					a.setup.Supervisor = r.Ref.SessionRef()
 					m.panel, m.focus = "question", "question"
 					return nil
@@ -668,10 +668,10 @@ func (m *reader) asideChoices() tea.Cmd {
 		return m.observeAside(0)
 	}
 	for _, p := range m.local.Asides {
-		c = append(c, reviewChoice{"pending question · " + p.Action, func() tea.Cmd { return open(p.ID, p.Action) }})
+		c = append(c, reviewChoice{label: "pending question · " + p.Action, selectIt: func() tea.Cmd { return open(p.ID, p.Action) }})
 	}
 	for _, ref := range m.turns {
-		c = append(c, reviewChoice{"aside " + ref.AsideID + " · " + ref.ActionID, func() tea.Cmd { return open(ref.AsideID, ref.ActionID) }})
+		c = append(c, reviewChoice{label: "aside " + ref.AsideID + " · " + ref.ActionID, selectIt: func() tea.Cmd { return open(ref.AsideID, ref.ActionID) }})
 	}
 	m.choose("asides", c)
 	return nil
