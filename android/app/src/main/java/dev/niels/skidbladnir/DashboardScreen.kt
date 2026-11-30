@@ -107,8 +107,8 @@ internal fun DashboardScreen(
     }
     BackHandler(enabled = branch != null && state.close == null && state.forge == null && state.groupEditor == null &&
         machineSelection == null && inspecting == null, onBack = backFromChildren)
-    val needsInput = if (view == DashboardViewSelection.NeedsInput) items
-        else tree.items(DashboardViewSelection.NeedsInput)
+    val needsInput = if (view == DashboardViewKey.NeedsInput) items
+        else tree.items(DashboardViewKey.NeedsInput)
     val needsInputSign = needsInput.firstOrNull()?.let { (it as DashboardItem.Session).visible.status.sign }
     Box(modifier = Modifier.fillMaxSize().background(Ink).systemBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -227,7 +227,7 @@ private fun DwarfCollection(
     onInspect: (SessionTarget) -> Unit,
 ) {
     val machines = state.machines
-    val needsInputView = entry.view == DashboardViewSelection.NeedsInput
+    val needsInputView = entry.view == DashboardViewKey.NeedsInput
     val keys = items.map(DashboardItem::key)
     val recoveryNotices = machines.mapNotNull { machine ->
         workspaceRecoveryNotice(machine)?.let { machine.machine.handle to it }
@@ -475,7 +475,7 @@ private fun DashboardViewStrip(
                             Text(
                                 text = buildAnnotatedString {
                                     append(choice.displayLabel())
-                                    if (choice == DashboardViewSelection.NeedsInput) {
+                                    if (choice == DashboardViewKey.NeedsInput) {
                                         append(" ")
                                         val face = needsInputSign?.let(::signFace)
                                         withStyle(SpanStyle(
