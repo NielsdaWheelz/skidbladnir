@@ -4,10 +4,10 @@ package group
 import (
 	"encoding/base64"
 	"errors"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
+	"github.com/NielsdaWheelz/skidbladnir/internal/textorder"
 )
 
 var ErrInvalid = errors.New("use 1–64 nfc characters; only interior ordinary spaces, without display controls.")
@@ -68,26 +68,5 @@ func Compare(left, right Label) int {
 	if !left.IsUnassigned() && right.IsUnassigned() {
 		return -1
 	}
-	for index := 0; index < min(len(left.text), len(right.text)); index++ {
-		a, b := left.text[index], right.text[index]
-		if a >= 'A' && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		if a < b {
-			return -1
-		}
-		if a > b {
-			return 1
-		}
-	}
-	if len(left.text) < len(right.text) {
-		return -1
-	}
-	if len(left.text) > len(right.text) {
-		return 1
-	}
-	return strings.Compare(left.text, right.text)
+	return textorder.Compare(left.text, right.text)
 }
