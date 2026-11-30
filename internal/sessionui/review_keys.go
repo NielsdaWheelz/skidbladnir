@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -363,15 +364,18 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 			if e.Button != tea.MouseLeft {
 				return nil
 			}
-			if h.kind == "action" && !m.loading && !m.drag && pressed != nil && pressed.label == h.label {
-				if pressed.item != h.item || h.item != (reviewListItem{}) && h.item != m.listItem(m.index) {
-					m.notice = listingChanged
+			if h.kind == "action" && !m.loading && !m.drag && pressed != nil && pressed.action.label == h.action.label {
+				var current readerAction
+				if actions := m.actions(); h.index < len(actions) {
+					current = actions[h.index]
+				}
+				if pressed.action.operand != h.action.operand || h.action.operand != current.operand {
+					m.notice = cmp.Or(pressed.action.operand, h.action.operand, current.operand).changedNotice()
 					return tea.ClearScreen
 				}
-				a := m.actions()
-				if h.index < len(a) && a[h.index].label == h.label {
+				if current.label == h.action.label {
 					m.control = h.index
-					return a[h.index].run()
+					return current.run()
 				}
 			}
 			if m.drag && h.kind == "page" {

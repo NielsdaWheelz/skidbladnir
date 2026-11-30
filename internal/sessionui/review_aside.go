@@ -187,14 +187,14 @@ func (m *reader) useHistory(s api.ReviewSnapshot) {
 
 func (m *reader) asideActions() []readerAction {
 	a := &m.aside
-	actions := []readerAction{{"back to passage", m.back}, {"edit question", func() tea.Cmd { m.focus.onActions = false; return nil }}, {"newline", func() tea.Cmd { m.typeText("\n"); return nil }}}
+	actions := []readerAction{{label: "back to passage", run: m.back}, {label: "edit question", run: func() tea.Cmd { m.focus.onActions = false; return nil }}, {label: "newline", run: func() tea.Cmd { m.typeText("\n"); return nil }}}
 	if a.action == "" {
 		if a.through != "" {
 			label := "excerpt only"
 			if a.setup.Scope == "excerpt" {
 				label = "through turn " + a.through
 			}
-			actions = append(actions, readerAction{label, func() tea.Cmd {
+			actions = append(actions, readerAction{label: label, run: func() tea.Cmd {
 				if a.setup.Scope == "through" {
 					a.setup.Scope = "excerpt"
 					a.setup.Origin = nil
@@ -205,7 +205,7 @@ func (m *reader) asideActions() []readerAction {
 			}})
 		}
 		if a.setup.Scope == "excerpt" {
-			actions = append(actions, readerAction{"execution profile and directory", func() tea.Cmd {
+			actions = append(actions, readerAction{label: "execution profile and directory", run: func() tea.Cmd {
 				var c []reviewChoice
 				for _, r := range m.opening.Sessions {
 					for _, p := range m.opening.Profiles[r.Ref.Machine] {
@@ -227,7 +227,7 @@ func (m *reader) asideActions() []readerAction {
 				break
 			}
 		}
-		actions = append(actions, readerAction{supervisor, func() tea.Cmd {
+		actions = append(actions, readerAction{label: supervisor, run: func() tea.Cmd {
 			var c []reviewChoice
 			for _, r := range m.opening.Sessions {
 				c = append(c, reviewChoice{label: r.label(), selectIt: func() tea.Cmd {
@@ -252,17 +252,17 @@ func (m *reader) asideActions() []readerAction {
 		if mode == "queue" {
 			label = "queue follow-up"
 		}
-		actions = append(actions, readerAction{label, func() tea.Cmd { return m.ask(mode) }})
+		actions = append(actions, readerAction{label: label, run: func() tea.Cmd { return m.ask(mode) }})
 	}
 	if a.action != "" {
-		actions = append(actions, readerAction{"refresh answer", func() tea.Cmd { return m.observeAside(0) }})
+		actions = append(actions, readerAction{label: "refresh answer", run: func() tea.Cmd { return m.observeAside(0) }})
 	}
 	t := a.turn
 	if p := m.local.pendingQuestion(a.id, a.action); p != nil {
-		actions = append(actions, readerAction{"resume same question", func() tea.Cmd { return m.submitQuestion(p, true) }})
+		actions = append(actions, readerAction{label: "resume same question", run: func() tea.Cmd { return m.submitQuestion(p, true) }})
 	} else if t.AsideID == a.id && t.ActionID == a.action && t.ActionID != "" && t.Receipt == nil && t.Result == nil &&
 		(t.LaunchReceipt == nil || t.LaunchReceipt.State != "unknown" && t.LaunchReceipt.State != "refused") {
-		actions = append(actions, readerAction{"review saved question", func() tea.Cmd {
+		actions = append(actions, readerAction{label: "review saved question", run: func() tea.Cmd {
 			m.sharedTurn = &t
 			m.focus, m.index, m.control = resumePanel.body(), 0, 0
 			return nil
@@ -276,7 +276,7 @@ func (m *reader) asideActions() []readerAction {
 		if a.approval() {
 			label = "needs approval · open aside"
 		}
-		actions = append(actions, readerAction{label, func() tea.Cmd {
+		actions = append(actions, readerAction{label: label, run: func() tea.Cmd {
 			command, err := os.Executable()
 			if err != nil {
 				m.notice = reviewError(err)
@@ -298,7 +298,7 @@ func (m *reader) asideActions() []readerAction {
 		}})
 	}
 	if r := a.turn.Receipt; r != nil && r.ActualRoot != "" && a.turn.Result == nil {
-		actions = append(actions, readerAction{"stop turn " + r.ActualRoot, func() tea.Cmd {
+		actions = append(actions, readerAction{label: "stop turn " + r.ActualRoot, run: func() tea.Cmd {
 			id, action, root, home := a.id, a.action, r.ActualRoot, m.home.Ref
 			return m.task(func() (reviewReply, error) {
 				out, err := m.client.StopAside(m.ctx, home.Machine, home.Handle(), id, action, root)
@@ -307,7 +307,7 @@ func (m *reader) asideActions() []readerAction {
 		}})
 	}
 	if len(a.answer.page.Blocks) != 0 {
-		actions = append(actions, readerAction{"read answer", func() tea.Cmd { return m.answerPage(false) }}, readerAction{"quote answer", func() tea.Cmd { return m.answerPage(true) }})
+		actions = append(actions, readerAction{label: "read answer", run: func() tea.Cmd { return m.answerPage(false) }}, readerAction{label: "quote answer", run: func() tea.Cmd { return m.answerPage(true) }})
 	}
 	return actions
 }
