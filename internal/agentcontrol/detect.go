@@ -66,8 +66,10 @@ const (
 // dimensions a conflict, then clipping; otherwise the classified count. A
 // classifier defect panics; it never reads as unavailable.
 func detect(provider agentruntime.Provider, observation tmuxclient.PaneObservation) detection {
-	read := readProvider(provider, parseScreen(observation))
+	return readProvider(provider, parseScreen(observation)).detection()
+}
 
+func (read reading) detection() detection {
 	conflict, clipped, unknown := false, false, 0
 	if read.activity == api.ActivityUnknown {
 		unknown++
