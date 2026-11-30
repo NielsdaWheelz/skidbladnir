@@ -29,9 +29,10 @@ type Manager struct {
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.
-	admitted    atomic.Pointer[tmuxclient.ServerIdentity]
-	recovery    workspaceRecovery
-	branchDirty bool // an uncertain replacement must sync before it supplies evidence
+	admitted     atomic.Pointer[tmuxclient.ServerIdentity]
+	recovery     workspaceRecovery
+	branchDirty  bool               // an uncertain replacement must sync before it supplies evidence
+	branchDigest *[sha256.Size]byte // last branch document admitted under mutations
 }
 
 func New(config Config) (*Manager, error) {

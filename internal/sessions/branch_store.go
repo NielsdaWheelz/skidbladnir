@@ -3,6 +3,7 @@ package sessions
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -185,19 +186,27 @@ func (manager *Manager) readBranches() (branchStore, error) {
 	if err := manager.syncBranches(); err != nil {
 		return branchStore{}, branchUnresolved()
 	}
-	return readBranchStore(manager.branchFile())
+	return manager.readBranchStore()
 }
 
-func readBranchStore(path string) (branchStore, error) {
-	data, err := privatefile.ReadAll(path)
+func (manager *Manager) readBranchStore() (branchStore, error) {
+	data, err := privatefile.ReadAll(manager.branchFile())
 	if err != nil {
 		return branchStore{}, errors.Join(branchUnresolved(), err)
 	}
-	return decodeBranchStore(data)
+	return manager.decodeBranchStore(data)
 }
 
-func decodeBranchStore(data []byte) (branchStore, error) {
+func (manager *Manager) decodeBranchStore(data []byte) (branchStore, error) {
 	var store branchStore
+	digest := sha256.Sum256(data)
+	if manager.branchDigest != nil && *manager.branchDigest == digest {
+		// These bytes passed every check below. Each caller still owns fresh maps.
+		if json.Unmarshal(data, &store) != nil {
+			return branchStore{}, branchUnresolved()
+		}
+		return store, nil
+	}
 	if strictjson.Decode(data, &store) != nil || store.Nodes == nil {
 		return branchStore{}, branchUnresolved()
 	}
@@ -241,6 +250,7 @@ func decodeBranchStore(data []byte) (branchStore, error) {
 			return branchStore{}, branchUnresolved()
 		}
 	}
+	manager.branchDigest = &digest
 	return store, nil
 }
 
@@ -263,7 +273,7 @@ func (manager *Manager) saveBranches(store branchStore) error {
 		}
 		// The exclusive writer only replaces the file atomically. A different
 		// valid snapshot proves that the previous state survived the attempt.
-		if _, readErr = decodeBranchStore(observed); readErr == nil {
+		if _, readErr = manager.decodeBranchStore(observed); readErr == nil {
 			manager.branchDirty = false
 			return fmt.Errorf("%w: %v", ErrBranchWriteRefused, err)
 		}

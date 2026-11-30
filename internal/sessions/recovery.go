@@ -194,7 +194,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 // before removing a stage left just after v0.34.0 committed its format marker.
 func (manager *Manager) confirmBranchStore() *recoveryFailure {
 	path := manager.branchFile()
-	if _, err := readBranchStore(path); err != nil {
+	if _, err := manager.readBranchStore(); err != nil {
 		return osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
 	}
 	manager.branchDirty = true
