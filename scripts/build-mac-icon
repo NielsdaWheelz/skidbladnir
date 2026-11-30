@@ -1,16 +1,58 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Render the Android launcher layers into the Mac app icon."""
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
 
-# usage: build-mac-icon SOURCE_DIR OUTPUT_ICNS
-# renders the two android launcher drawables into skid.icns; scripts/release and
-# check-release --reproduce share this recipe.
-staging="$(mktemp -d /tmp/skidbladnir-icon.XXXXXX)"
-trap 'rm -R -- "$staging"' EXIT HUP INT TERM
-mkdir "$staging/skid.iconset"
-clang -fobjc-arc -framework AppKit "$1/macos/render-icon.m" -o "$staging/render-icon"
-"$staging/render-icon" \
-  "$1/android/app/src/main/res/drawable/ic_launcher_background.xml" \
-  "$1/android/app/src/main/res/drawable/ic_launcher_foreground.xml" \
-  "$staging/skid.iconset"
-iconutil --convert icns --output "$2" "$staging/skid.iconset"
-chmod 0644 "$2"
+if len(sys.argv) != 3:
+    sys.exit("usage: build-mac-icon SOURCE_DIR OUTPUT_ICNS")
+drawables = Path(sys.argv[1]) / "android/app/src/main/res/drawable"
+output = Path(sys.argv[2])
+android = "{http://schemas.android.com/apk/res/android}"
+vector_attributes = {android + name for name in ("name", "width", "height", "viewportWidth", "viewportHeight")}
+path_attributes = {android + name for name in ("name", "fillColor", "pathData")}
+svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", viewBox="0 0 108 108")
+
+# SVG can paint a partial malformed path. The launcher uses solid, closed polygons.
+# Validate each number as a token: M1.5.5 has two coordinates and M1.5 has one.
+number = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+point = r"\s*0\s*,?\s*0\s*"
+polygons = re.compile(rf"(?:\s*M{point}(?:L{point})+Z)+\s*", re.ASCII)
+for layer in ("background", "foreground"):
+    source = drawables / f"ic_launcher_{layer}.xml"
+    vector = ET.parse(source).getroot()
+    if (vector.tag != "vector" or not len(vector) or vector.attrib.keys() - vector_attributes
+            or vector.get(android + "viewportWidth") != "108" or vector.get(android + "viewportHeight") != "108"):
+        sys.exit(f"unsupported launcher vector: {source}")
+    for path in vector:
+        color = path.get(android + "fillColor", "")
+        data = path.get(android + "pathData", "")
+        if (path.tag != "path" or len(path) or path.attrib.keys() - path_attributes
+                or not re.fullmatch(r"#[0-9a-fA-F]{6}", color) or not polygons.fullmatch(number.sub("0", data))):
+            sys.exit(f"unsupported launcher path: {source}")
+        ET.SubElement(svg, "path", fill=color, d=data)
+
+def interrupted(signum, _frame):
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGHUP, interrupted)
+signal.signal(signal.SIGTERM, interrupted)
+with tempfile.TemporaryDirectory(prefix="skid-icon-") as stage:
+    iconset = Path(stage) / "skid.iconset"
+    iconset.mkdir()
+    source = Path(stage) / "launcher.svg"
+    for points in (16, 32, 128, 256, 512):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            pixels = str(points * scale)
+            svg.set("width", pixels)
+            svg.set("height", pixels)
+            ET.ElementTree(svg).write(source)
+            png = iconset / f"icon_{points}x{points}{suffix}.png"
+            subprocess.run(["sips", "-s", "format", "png", source, "--out", png], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["iconutil", "--convert", "icns", "--output", output, iconset], check=True)
+output.chmod(0o644)
