@@ -350,21 +350,10 @@ private fun TerminalSessionSheet(
     val actionsEnabled = state.stop == null && sheetFree && actionAdmissible
     val shellEnabled = !state.shellPending && sheetFree && actionAdmissible
     val textSize = state.textSize
-    val context = when (execution) {
-        is ExecutionContext.Local -> null
-        is ExecutionContext.Remote -> listOfNotNull(
-            "running on ${execution.machine.label.text}",
-            execution.agent?.let { agentLabel(it.provider, it.label) },
-            "terminal on $owner",
-        ).joinToString(" · ")
-        ExecutionContext.RemoteUnknown -> "remote context unknown · terminal on $owner"
+    val context = execution.remotePlace?.let {
+        listOfNotNull(it, execution.profile, "terminal on $owner").joinToString(" · ")
     }
-    // An unknown remote context has no directory claim to make, not a missing one.
-    val directory = when (execution) {
-        is ExecutionContext.Local -> "directory ${execution.cwd ?: "unavailable"}"
-        is ExecutionContext.Remote -> "directory ${execution.cwd ?: "unavailable"}"
-        ExecutionContext.RemoteUnknown -> null
-    }
+    val directory = if (execution == ExecutionContext.RemoteUnknown) null else "directory ${execution.cwd ?: "unavailable"}"
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

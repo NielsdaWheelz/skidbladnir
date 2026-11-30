@@ -42,25 +42,13 @@ internal fun SessionCard(
 ) {
     val machine = visibleSession.owner
     val session = visibleSession.target.session
-    val context = visibleSession.context
+    val context = machine.executionContext(session, session)
     val terminalMachine = machine.machine.label.text
     val status = visibleSession.status
     val availability = sessionAvailabilityContent(machine)
-    val profile = when (context) {
-        is ExecutionContext.Local -> session.agent?.let { agentLabel(it.provider, it.label) }
-        is ExecutionContext.Remote -> context.agent?.let { agentLabel(it.provider, it.label) }
-        ExecutionContext.RemoteUnknown -> null
-    }
-    val directory = when (context) {
-        is ExecutionContext.Local -> context.cwd
-        is ExecutionContext.Remote -> context.cwd
-        ExecutionContext.RemoteUnknown -> null
-    }
-    val host = when (context) {
-        is ExecutionContext.Local -> terminalMachine
-        is ExecutionContext.Remote -> "running on ${context.machine.label.text} · terminal on $terminalMachine"
-        ExecutionContext.RemoteUnknown -> "remote context unknown · terminal on $terminalMachine"
-    }
+    val profile = context.profile
+    val directory = context.cwd
+    val host = context.remotePlace?.let { "$it · terminal on $terminalMachine" } ?: terminalMachine
     val nameLineHeight = with(LocalDensity.current) { MaterialTheme.typography.titleSmall.lineHeight.toDp() }
     Surface(color = DeepSurface, shape = NidavellirShapes.Card) {
         Box(Modifier.drawBehind { drawRect(Gold.copy(alpha = 0.25f), size = size.copy(height = 1.dp.toPx())) }) {

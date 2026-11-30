@@ -128,7 +128,7 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
         { it.machine.label.text }, { it.machine.handle.encoded })).flatMap { state ->
         state.inventory.lastSnapshot()?.sessionsByTmuxId.orEmpty().map { session ->
             val target = SessionTarget(state.machine.handle, session)
-            VisibleSession(state, target, state.executionContext(session, session),
+            VisibleSession(state, target,
                 sessionStatusContent(state, target, notifications, session))
         }
     }

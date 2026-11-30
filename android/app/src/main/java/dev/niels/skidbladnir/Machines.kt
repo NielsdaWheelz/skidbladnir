@@ -19,8 +19,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal sealed interface ExecutionContext {
-    data class Local(val cwd: String?, val agent: AgentRuntime?) : ExecutionContext
-    data class Remote(val machine: PairedMachine, val cwd: String?, val agent: RemoteAgent?) : ExecutionContext
+    val cwd: String? get() = null
+    data class Local(override val cwd: String?, val agent: AgentRuntime?) : ExecutionContext
+    data class Remote(val machine: PairedMachine, override val cwd: String?, val agent: RemoteAgent?) : ExecutionContext
     data object RemoteUnknown : ExecutionContext
 }
 
