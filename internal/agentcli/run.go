@@ -599,6 +599,14 @@ func parse(args []string) (command, error) {
 	return result, nil
 }
 
+func terminalFile(stream any) *os.File {
+	file, ok := stream.(*os.File)
+	if ok && term.IsTerminal(int(file.Fd())) {
+		return file
+	}
+	return nil
+}
+
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -635,9 +643,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 0
 	}
 	if parsed.request.Operation == "" || parsed.request.Operation == "enter" {
-		input, inOK := stdin.(*os.File)
-		output, outOK := stdout.(*os.File)
-		if !inOK || !outOK || !term.IsTerminal(int(input.Fd())) || !term.IsTerminal(int(output.Fd())) {
+		if terminalFile(stdin) == nil || terminalFile(stdout) == nil {
 			io.WriteString(stderr, "skid browser and enter require stdin and stdout ttys; use skid list\nuse skid --help for commands and examples\n")
 			return 2
 		}
@@ -655,9 +661,24 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}
+	var status *time.Timer
+	var printed chan struct{}
+	if op := parsed.request.Operation; (op == "list" || op == "info") && !parsed.json && terminalFile(stdout) != nil && terminalFile(stderr) != nil {
+		printed = make(chan struct{})
+		status = time.AfterFunc(75*time.Millisecond, func() {
+			fmt.Fprintln(stderr, "waiting for session data...")
+			close(printed)
+		})
+	}
+	report := func(result fleetclient.Result) int {
+		if status != nil && !status.Stop() {
+			<-printed
+		}
+		return render(parsed, result, stdout, stderr)
+	}
 	config, client, err := openFleet(parsed.config)
 	if err != nil {
-		return render(parsed, fleetclient.Failed("configuration_invalid", "not_sent"), stdout, stderr)
+		return report(fleetclient.Failed("configuration_invalid", "not_sent"))
 	}
 	if parsed.request.Operation == "" {
 		return launchBrowser(ctx, config, stdin.(*os.File), stdout.(*os.File), stderr)
@@ -667,7 +688,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		io.WriteString(stderr, "ctrl-] then d detaches; navigation and terminal size are shared\n")
 		ref, failure := client.ResolveTerminal(ctx, parsed.request)
 		if failure != nil {
-			return render(parsed, fleetclient.Result{Error: failure}, stdout, stderr)
+			return report(fleetclient.Result{Error: failure})
 		}
 		result := terminalclient.Run(ctx, client, ref, stdin.(*os.File), stdout.(*os.File))
 		if result.NotificationErr != nil {
@@ -682,19 +703,18 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if parsed.delegate {
 		ref, err := delegateParent(ctx, client.Self())
 		if err != nil {
-			return render(parsed, fleetclient.Failed("ParentUnavailable", "not_sent"), stdout, stderr)
+			return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
 		}
 		parsed.request.Parent = &ref
 	}
 	if parsed.request.Operation == "close" && !parsed.json {
-		input, inOK := stdin.(*os.File)
-		output, outOK := stdout.(*os.File)
-		if inOK && outOK && term.IsTerminal(int(input.Fd())) && term.IsTerminal(int(output.Fd())) {
+		input, output := terminalFile(stdin), terminalFile(stdout)
+		if input != nil && output != nil {
 			return interactiveClose(ctx, client, parsed, input, output, stderr)
 		}
 	}
 	preparePeer(ctx, &parsed.request, client.Self())
-	return render(parsed, client.Execute(ctx, parsed.request), stdout, stderr)
+	return report(client.Execute(ctx, parsed.request))
 }
 
 func render(command command, result fleetclient.Result, stdout, stderr io.Writer) int {

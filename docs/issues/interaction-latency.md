@@ -38,12 +38,18 @@ sending escape directly into the private pane took 103 ms. tmux 3.8 raises the
 partial-key wait to 500 ms while a query is pending, even with its configured
 escape time at zero. [tmux key decoder](https://github.com/tmux/tmux/blob/3.8/tty-keys.c)
 
-the remaining observed gap is human cli silence while an inventory is pending.
-resolve when an interactive slow list or info command acknowledges the wait
-within 400 ms and fast commands stay quiet. preserve complete final stdout,
-partial exit status, exact identity and no replay. json, pipelines and redirected
-streams must retain their existing bytes. a slow peer can still delay the final
-answer until the inventory deadline.
+interactive list and info now print one line to stderr if the read takes over
+75 ms and both output streams are terminals. the timer starts before opening
+the local fleet. warm held reads showed the line at 96–109 ms. the first
+execution of a newly built binary showed it at 340 ms, including launch through
+the mac sandbox. healthy warm reads finished at 22–28 ms with no status line.
+a scoped read with 18,002 fixture entries showed progress at 106 ms, before
+its first request at 681 ms. this is a stress case.
+
+seventeen cases and two concurrent processes on one pty preserved final output,
+exit status and the set of gateway requests. json, pipelines and redirected
+streams keep their original bytes. peer response and scheduling still determine
+completion time. native phone, attachment and provider journeys remain open.
 
 ## known source facts and existing issues
 
