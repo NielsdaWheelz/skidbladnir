@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -203,8 +203,7 @@ internal fun GroupField(
         if (observed.isEmpty()) {
             item(key = "empty") { Text("no observed matches", color = Muted, modifier = Modifier.padding(horizontal = 12.dp)) }
         }
-        // Saveable viewport keys contain no labels; acceptance uses the exact domain value.
-        itemsIndexed(observed, key = { ordinal, _ -> "observed:$ordinal" }) { _, label ->
+        items(observed, key = ::groupFingerprint) { label ->
             SuggestionTextChoice(if (label.text == "unassigned") "group: unassigned" else label.text, { choose(label.text) })
         }
         if (text.isNotEmpty() && GroupLabel(text) !in labels) {
