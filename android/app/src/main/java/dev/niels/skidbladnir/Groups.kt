@@ -135,14 +135,15 @@ internal sealed interface DashboardItem {
 }
 
 /** The dashboard, including each disclosure, projects the same exact session edges. */
-internal class SessionTree(machines: List<MachineState>) {
+internal class SessionTree(machines: List<MachineState>, notifications: NotificationView) {
     private val available = machines.filter {
         it.access == MachineAccess.Ready && (it.inventory is InventoryState.Fresh || it.inventory is InventoryState.Superseded)
     }.map { it.machine.handle }.toSet()
     val sessions = machines.flatMap { state ->
         state.inventory.lastSnapshot()?.sessions.orEmpty().map { session ->
             val target = SessionTarget(state.machine.handle, session)
-            VisibleSession(state.machine, target, state.executionContext(session), sessionStatusContent(state, target))
+            VisibleSession(state.machine, target, state.executionContext(session, session),
+                sessionStatusContent(state, target, notifications, session))
         }
     }.sortedWith(compareBy<VisibleSession> { it.machine.label.text.lowercase(Locale.ROOT) }
         .thenBy { it.machine.label.text }

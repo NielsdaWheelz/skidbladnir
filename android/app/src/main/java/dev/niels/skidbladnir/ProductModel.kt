@@ -307,16 +307,18 @@ internal data class SessionStatusContent(
 }
 
 /** The host's presentation and the phone's overlays for the card, queue and session sheet. */
-internal fun sessionStatusContent(machine: MachineState, target: SessionTarget): SessionStatusContent {
+internal fun sessionStatusContent(
+    machine: MachineState, target: SessionTarget, notifications: NotificationView, observedPane: TmuxSession?,
+): SessionStatusContent {
     val session = target.session
     val status = session.status
-    val notification = machine.notifications[NotificationKey(target)] ?: NotificationPresentation()
     val held = when (machineAvailability(machine)) {
         MachineAvailability.Ready, MachineAvailability.Refreshing -> true
         MachineAvailability.AuthRequired, MachineAvailability.IdentityChanged, MachineAvailability.Reading,
         is MachineAvailability.Stale, is MachineAvailability.Unavailable -> false
     }
-    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle && notification.pendingReady
+    val ready = session.isTopLevel && held && status.sign == SessionSign.Idle &&
+        observedPane != null && notifications.hasPendingReady(NotificationKey(target), observedPane)
     return SessionStatusContent(
         sign = when {
             !held -> SessionSign.Unknown
@@ -331,7 +333,7 @@ internal fun sessionStatusContent(machine: MachineState, target: SessionTarget):
         },
         detail = status.detail ?: session.activeCommand.takeIf { status.evidence == null && session.connection == null },
         evidence = status.evidence,
-        secondary = if (session.isTopLevel && notification.unavailable) "notifications unavailable" else null,
+        secondary = if (session.isTopLevel && notifications.rows == null && observedPane?.agent != null) "notifications unavailable" else null,
     )
 }
 

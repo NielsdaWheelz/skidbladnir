@@ -64,7 +64,6 @@ internal data class MachineState(
     val inventory: InventoryState,
     val pressure: PressureState,
     val remoteContexts: Map<String, ExecutionContext.Remote> = emptyMap(),
-    val notifications: Map<NotificationKey, NotificationPresentation> = emptyMap(),
 ) {
     val canMutate: Boolean get() = when (access) {
         MachineAccess.Ready -> inventory is InventoryState.Fresh
@@ -74,12 +73,10 @@ internal data class MachineState(
     fun inventoryFailed(cause: GatewayFailure): MachineState = copy(inventory = inventory.downgraded(cause))
 }
 
-internal fun MachineState.executionContext(session: TmuxSession): ExecutionContext {
-    val current = (inventory as? InventoryState.Fresh)?.snapshot?.sessions?.singleOrNull {
-        it.sameLifetime(session)
-    }
-    val observed = current ?: session
-    return if (observed.connection == null) ExecutionContext.Local(observed.cwd, observed.agent)
+internal fun MachineState.executionContext(session: TmuxSession, observed: TmuxSession?): ExecutionContext {
+    val current = observed.takeIf { inventory is InventoryState.Fresh }
+    val row = current ?: session
+    return if (row.connection == null) ExecutionContext.Local(row.cwd, row.agent)
     else if (access == MachineAccess.Ready && current != null)
         remoteContexts[session.identityToken] ?: ExecutionContext.RemoteUnknown
     else ExecutionContext.RemoteUnknown

@@ -153,8 +153,6 @@ internal class SkidbladnirController(
 ) {
     var state: SkidbladnirUiState by mutableStateOf(SkidbladnirUiState.Booting)
         private set
-    internal var notificationHealth by mutableStateOf(NotificationHealth.SetupRequired)
-        private set
 
     /** Whether any machine is installed; MainActivity reads this instead of decrypting the store on main. */
     val paired: Boolean get() = machines.all.isNotEmpty()
@@ -169,7 +167,8 @@ internal class SkidbladnirController(
     private val store = MachineStore(applicationContext)
     private val fleetClient = FleetClient(store)
     private val notifications = applicationContext.notificationOwner()
-    private var notificationView = notifications.view.value
+    var notificationView by mutableStateOf(notifications.view.value)
+        private set
     val closeActions = (applicationContext as SkidNotificationApplication).closeActions
     private val machines: Machines = Machines(app, object : Machines.Listener {
         override fun changed() = publish()
@@ -260,7 +259,6 @@ internal class SkidbladnirController(
         app.launch {
             notifications.view.collect { view ->
                 notificationView = view
-                notificationHealth = view.health
                 publish()
             }
         }
@@ -1537,7 +1535,7 @@ internal class SkidbladnirController(
                 leaveTerminal()
                 dashboardEntry.resetViewportAfterAccessLoss()
                 state = SkidbladnirUiState.Dashboard(
-                    machines = machines.all.map(::projected),
+                    machines = machines.all,
                     refreshing = machines.refreshing,
                     notice = message,
                     needsInputSettled = machines.settled,
@@ -1553,9 +1551,9 @@ internal class SkidbladnirController(
         }
     }
 
-    /** The one derivation of machine facts, notification projections and text size into the visible state. */
+    /** The one derivation of machine facts and text size into the visible state. */
     private fun publish(inventoryRead: MachineHandle? = null) {
-        val all = machines.all.map(::projected)
+        val all = machines.all
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
                 // A draft whose outcome was unknown becomes reviewable once its machine reads fresh.
@@ -1586,18 +1584,6 @@ internal class SkidbladnirController(
         }
     }
 
-    /** Every installed machine projection pairs its current facts with its admitted attention outcome. */
-    private fun projected(machine: MachineState): MachineState {
-        val unavailable = notificationView.state == null
-        return machine.copy(notifications = machine.inventory.lastSnapshot()?.sessions.orEmpty().associate { session ->
-            val key = NotificationKey(SessionTarget(machine.machine.handle, session))
-            key to NotificationPresentation(
-                pendingReady = notificationView.hasPendingReady(key, session),
-                unavailable = session.agent != null && unavailable,
-            )
-        })
-    }
-
     private fun publishDashboard(
         notice: String? = null,
         carry: ForgeCarry = forgeCarry(state),
@@ -1605,7 +1591,7 @@ internal class SkidbladnirController(
         val dashboardNotice = notice ?: pendingDashboardNotice
         pendingDashboardNotice = null
         state = SkidbladnirUiState.Dashboard(
-            machines = machines.all.map(::projected),
+            machines = machines.all,
             refreshing = machines.refreshing,
             needsInputSettled = machines.settled,
             notice = dashboardNotice,

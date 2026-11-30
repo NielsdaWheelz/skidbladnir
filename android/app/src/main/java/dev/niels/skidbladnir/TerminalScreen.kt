@@ -118,7 +118,9 @@ internal fun TerminalScreen(
     var sessionSheet by sheet
     val inputAdmissible = terminalInputAdmissible(state.connection, state.viewport)
     val recovering = terminalPageLive(state.connection) && state.viewport == TerminalViewport.TooSmall
-    val execution = state.machine.executionContext(state.target.session)
+    val inventory = state.machine.inventory
+    val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(state.target.session) else null
+    val execution = state.machine.executionContext(state.target.session, observed)
     val owner = state.machine.machine.label.text
     // Where typed input runs, which is the rail's one safety fact: an ssh/mosh
     // pane executes on its destination, never on the machine owning the pane.
@@ -265,6 +267,7 @@ internal fun TerminalScreen(
     if (sessionSheet) {
         TerminalSessionSheet(
             state = state,
+            observedPane = observed?.takeIf { it.activePaneId == state.target.session.activePaneId },
             execution = execution,
             place = place,
             presence = presence,
@@ -383,6 +386,7 @@ private fun TerminalRail(
 @Composable
 private fun TerminalSessionSheet(
     state: SkidbladnirUiState.Terminal,
+    observedPane: TmuxSession?,
     execution: ExecutionContext,
     place: String,
     presence: String,
@@ -391,7 +395,8 @@ private fun TerminalSessionSheet(
 ) {
     val owner = state.machine.machine.label.text
     val session = state.target.session
-    val status = sessionStatusContent(state.machine, state.target)
+    val notifications = controller.notificationView
+    val status = sessionStatusContent(state.machine, state.target, notifications, observedPane)
     val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.connection)
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
     val sheetFree = state.close == null && state.rename == null
@@ -464,7 +469,7 @@ private fun TerminalSessionSheet(
             listOfNotNull(
                 context,
                 directory,
-                if (session.parent != null || session.parentUnresolved) SessionTree(state.machines).parentDescription(state.target) else null,
+                if (session.parent != null || session.parentUnresolved) SessionTree(state.machines, notifications).parentDescription(state.target) else null,
                 status.secondary,
             ).forEach { line ->
                 Text(line, color = Muted, style = MaterialTheme.typography.labelMedium, fontFamily = NidavellirType.Data,
