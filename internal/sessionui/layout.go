@@ -108,7 +108,7 @@ func (m *model) frame() frame {
 	if m.rail.visit != nil {
 		nameRoom-- // the last row cell names the session shown on the stage
 	}
-	f.columns = m.measureColumns(max(0, nameRoom))
+	f.columns = m.fitColumns(max(0, nameRoom))
 	if len(f.fold) != 0 {
 		f.foldAt = f.body - len(f.fold)
 	} else if m.fold.kind != foldNone && (m.fold.foot() || m.cursor >= 0) {
@@ -196,26 +196,33 @@ func (m *model) tableViewport(first, height int) []tablePlacement {
 	return rows
 }
 
-// measureColumns measures retained fleet inventory and configured profiles. Room
-// is what remains after the spine and margin. An admitted place takes the rest.
-func (m *model) measureColumns(room int) tableColumns {
-	columns := tableColumns{width: [columnCount]int{profileColumn: len("unknown"), modelColumn: 20, placeColumn: 24}}
-	target := 0
+// Column extents belong to the current inventory tree. A terminal resize
+// changes which columns fit, not these maximum cell widths.
+type columnExtent struct{ name, group, profile int }
+
+func (m *model) measureExtent() columnExtent {
+	var extent columnExtent
 	for _, peer := range m.peers {
 		for _, profile := range peer.Profiles {
 			width := ansi.StringWidth(displaytext.SingleLine(profile.Key))
-			columns.width[profileColumn] = max(columns.width[profileColumn], width)
+			extent.profile = max(extent.profile, width)
 		}
 		for _, session := range peer.Sessions {
 			node := m.tree[session.Ref.SessionRef()]
-			target = max(target, node.depth*2+ansi.StringWidth(displaytext.SingleLine(node.name())))
+			extent.name = max(extent.name, node.depth*2+ansi.StringWidth(displaytext.SingleLine(node.name())))
 			width := ansi.StringWidth(displaytext.SingleLine(fleetview.GroupHeading(session.Group)))
-			columns.width[groupColumn] = max(columns.width[groupColumn], width)
+			extent.group = max(extent.group, width)
 		}
 	}
-	target = min(target, 40)
-	columns.width[groupColumn] = min(columns.width[groupColumn], 16)
-	columns.width[profileColumn] = min(columns.width[profileColumn], 16)
+	return extent
+}
+
+func (m *model) fitColumns(room int) tableColumns {
+	target := min(m.extent.name, 40)
+	columns := tableColumns{width: [columnCount]int{
+		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
+		modelColumn: 20, placeColumn: 24,
+	}}
 
 	first := profileColumn
 	if m.view.kind == viewNeedsInput {
