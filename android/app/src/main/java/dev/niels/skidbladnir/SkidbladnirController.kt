@@ -151,6 +151,7 @@ internal class SkidbladnirController(
         override fun changed() = publish()
         override fun inventoryReadStarting() = notifications.refresh()
         override fun inventoryRead(handle: MachineHandle) {
+            publish(handle)
             advanceTerminalRename(handle)
             advanceGroupEditor(handle)
             dashboardEntry.resolveGroup(observedGroups(machines.all))
@@ -1167,17 +1168,17 @@ internal class SkidbladnirController(
 
     private fun advanceTerminalRename(handle: MachineHandle) {
         val terminal = state as? SkidbladnirUiState.Terminal ?: return
+        val rename = terminal.rename ?: return
         if (terminal.target.machineHandle != handle) return
         // The caller has just published this machine's Fresh snapshot, so absence means the lifetime ended.
         val observed = terminal.machine.inventory.observedSession(terminal.target.session)
         if (observed == null) {
-            if (terminal.rename == null) return
             leaveTerminal()
             state = terminal.copy(rename = null, connection = TerminalUiStatus.ReconnectRequired(
                 "${terminal.machine.machine.label.text}: that session lifetime is no longer available."))
             return
         }
-        state = terminal.copy(target = terminal.target.copy(session = observed), rename = terminal.rename?.afterRead(observed))
+        state = terminal.copy(rename = rename.afterRead(observed))
     }
 
     /** The machine is already downgraded and unpolled; this routes the ui away from it. */
@@ -1221,7 +1222,7 @@ internal class SkidbladnirController(
     }
 
     /** The one derivation of machine facts, notification projections and text size into the visible state. */
-    private fun publish() {
+    private fun publish(inventoryRead: MachineHandle? = null) {
         val all = machines.all.map(::projected)
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> {
@@ -1238,9 +1239,9 @@ internal class SkidbladnirController(
                 )
             }
             is SkidbladnirUiState.Terminal -> all.firstOrNull { it.machine.handle == current.target.machineHandle }?.let { machine ->
-                // Never retarget a pane: only the same lifetime on the same pane adopts the fresh session.
-                val session = (machine.inventory as? InventoryState.Fresh)?.snapshot?.sessions?.singleOrNull {
-                    it.sameLifetime(current.target.session) && it.activePaneId == current.target.session.activePaneId
+                // A live attachment follows tmux's active pane. Only an accepted read can move its controls to that pane.
+                val session = (machine.inventory as? InventoryState.Fresh)?.observedSession(current.target.session)?.takeIf {
+                    inventoryRead == machine.machine.handle || it.activePaneId == current.target.session.activePaneId
                 }
                 current.copy(
                     machine = machine,

@@ -139,10 +139,10 @@ internal class Machines(
     private val lanes: MachineLanes,
 ) {
     interface Listener {
-        /** Any machine fact changed: republish derived ui state. */
+        /** A machine fact changed outside an accepted inventory read. */
         fun changed()
         fun inventoryReadStarting()
-        /** A read was applied as Fresh. */
+        /** A read was applied as Fresh; publish it before reconciling editors. */
         fun inventoryRead(handle: MachineHandle)
         /** The machine is already downgraded and unpolled. */
         fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api)
@@ -422,13 +422,11 @@ internal class Machines(
             }
             is GatewayResult.Success -> {
                 val response = result.value
-                update(handle) {
-                    it.copy(
-                        access = MachineAccess.Ready,
-                        inventory = InventoryState.Fresh(response),
-                        remoteContexts = carried(it.remoteContexts, it.inventory.lastSnapshot(), response),
-                    )
-                }
+                states[handle] = machine.copy(
+                    access = MachineAccess.Ready,
+                    inventory = InventoryState.Fresh(response),
+                    remoteContexts = carried(machine.remoteContexts, inventory.lastSnapshot(), response),
+                )
                 metadataFences[handle]?.let { if (fence >= it) metadataFences.remove(handle) }
                 listener.inventoryRead(handle)
                 resolveContexts(handle, response)

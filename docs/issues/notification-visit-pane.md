@@ -19,4 +19,4 @@ the user must see the alerted pane. record the decision in the contract. verify
 it with distinct output in a and b, an alert pending on a, and a switch after
 the row read but before first output. check which pane appeared and whether the
 hub still reports a’s alert. android’s inventory adoption is tracked separately.
-[active pane after a poll](terminal-pane-retarget.md)
+[android control target adoption](../../android/app/src/main/java/dev/niels/skidbladnir/SkidbladnirController.kt)
