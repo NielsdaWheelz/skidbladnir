@@ -78,28 +78,26 @@ func (peer ProfileUsagePeer) claudeBindings(previous []claudeBinding) []claudeBi
 	return bindings
 }
 
-// Both the browser and the background gateway can be first to see a reading.
-func (client *Client) rememberClaudePeer(ctx context.Context, peer ProfileUsagePeer) (err error) {
+// Each save is best effort. The browser can display the observation before
+// disk recovers, and the background worker tries again on its next poll.
+func (client *Client) rememberClaudePeer(ctx context.Context, peer ProfileUsagePeer) {
 	for _, reading := range peer.ClaudeAccounts {
-		_, saveErr := claudeusage.Remember(ctx, client.directory, reading)
-		err = errors.Join(err, saveErr)
+		_, _ = claudeusage.Remember(ctx, client.directory, reading)
 	}
 	path := client.bindingPath(peer.Machine)
-	lock, lockErr := privatefile.Lock(ctx, path+".lock")
-	if lockErr != nil {
-		return errors.Join(err, lockErr)
+	lock, err := privatefile.Lock(ctx, path+".lock")
+	if err != nil {
+		return
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
-	previous, readErr := readClaudeBindings(path)
-	if readErr != nil || !peer.ObservedAt.After(previous.ObservedAt) {
-		return errors.Join(err, readErr)
+	defer lock.Close()
+	previous, err := readClaudeBindings(path)
+	if err != nil || !peer.ObservedAt.After(previous.ObservedAt) {
+		return
 	}
-	bindings := peer.claudeBindings(previous.Profiles)
-	data, encErr := json.Marshal(claudeBindings{peer.ObservedAt, bindings})
-	if encErr != nil {
-		return errors.Join(err, encErr)
+	data, err := json.Marshal(claudeBindings{peer.ObservedAt, peer.claudeBindings(previous.Profiles)})
+	if err == nil {
+		_ = privatefile.WriteFile(path, data)
 	}
-	return errors.Join(err, privatefile.WriteFile(path, data))
 }
 
 type ClaudeProfile struct {
@@ -124,7 +122,7 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ClaudeProfi
 
 	byMachine := make(map[string]ProfileUsagePeer)
 	for _, response := range recent {
-		if !response.OK {
+		if response.Error != nil {
 			continue
 		}
 		byMachine[response.Machine] = response

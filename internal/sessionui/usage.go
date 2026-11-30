@@ -68,7 +68,7 @@ func (m *model) acceptUsage(message usageMsg) tea.Cmd {
 		peer := &m.usagePeers[index]
 		peer.failure = received.Error
 		m.invalidateAccess(received.Machine, received.Error)
-		if !received.OK {
+		if received.Error != nil {
 			continue
 		}
 		profiles := make([]usageProfile, len(received.Profiles))

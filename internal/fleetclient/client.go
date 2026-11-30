@@ -413,10 +413,8 @@ type wireRoute struct {
 
 var routes = map[string]wireRoute{
 	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
-	"profile_usage":        {http.MethodGet, api.ProfileUsagePath, false, http.StatusOK},
 	"usage_detail":         {http.MethodGet, api.ProfileUsagePath + "/{id}", false, http.StatusOK},
 	"quota_redeem":         {http.MethodPost, api.ProfileUsagePath + "/{id}/redeem", true, http.StatusOK},
-	"claude_usage":         {http.MethodGet, api.ClaudeUsagePath, false, http.StatusOK},
 	"terminal_context":     {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
 	"directory_search":     {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
 	"terminal_inspect":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
@@ -457,7 +455,7 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	}
 	route.path = strings.Replace(route.path, "{id}", id, 1)
 	limit := MaximumControlBytes
-	if operation == "list" || operation == "branch_capability" || operation == "claude_usage" || operation == "profile_usage" || operation == "usage_detail" {
+	if operation == "list" || operation == "branch_capability" || operation == "usage_detail" {
 		limit = MaximumInventoryBytes
 	}
 	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
@@ -475,13 +473,6 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	if operation == "list" {
 		observed := value.(Peer)
 		observed.ReceivedAt = receivedAt
-		value = observed
-	} else if operation == "profile_usage" || operation == "claude_usage" {
-		observed := value.(ProfileUsagePeer)
-		observed.ReceivedAt = receivedAt
-		if err := client.rememberClaudePeer(ctx, observed); err != nil && operation == "claude_usage" {
-			return Failed("InternalError", route.dispatch())
-		}
 		value = observed
 	}
 	return success(value)
