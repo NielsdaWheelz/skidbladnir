@@ -193,7 +193,7 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.lost != nil:
 		d := m.fold.lost
 		lines = append(lines, line{{text: d.field + "  "}, {text: trimField(d.copyText(), max(0, width-len(d.field)-3), true), bold: true}})
-		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(), width) {
+		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(m), width) {
 			lines = append(lines, line{{text: s, role: quietRole}})
 		}
 		if d.field == "parent" && d.text != "" {

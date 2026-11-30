@@ -2032,7 +2032,8 @@ an untouched orphan keeps its edge. review shows the selected name and host.
 a vanished candidate, unresolved text or stale relationship requires review.
 an unconfirmed save keeps its original edit id and choices across escape and
 reopen. the user can reconcile that edit or separately review a predecessor.
-a durable abort releases the draft for editing again.
+a durable abort releases the draft for editing again. see the
+[desktop parent editor contract](desktop-parent-editor.md) for phase ownership.
 
 when an interrupt loses its subject before submission, the question closes. a
 captured confirmation key cannot activate the successor until deliberate
