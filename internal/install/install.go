@@ -16,13 +16,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 type installer struct {
-	dirs           Directories
+	dirs           appdir.Directories
 	stdout, stderr io.Writer
 }
 
@@ -121,7 +122,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if *version != "" && !versionPattern.MatchString(*version) {
 		return errors.New("version must be vMAJOR.MINOR.PATCH")
 	}
-	dirs, err := Paths()
+	dirs, err := appdir.All()
 	if err != nil {
 		return err
 	}

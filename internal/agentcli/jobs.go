@@ -8,7 +8,7 @@ import (
 	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
@@ -89,7 +89,7 @@ func executeJob(ctx context.Context, arguments []string, stdin io.Reader) (fleet
 	}
 	var err error
 	if *directory == "" {
-		*directory, err = attention.StateDirectory()
+		*directory, err = appdir.State()
 		if err != nil {
 			return fleetclient.Failed("configuration_invalid", "not_sent"), 1
 		}

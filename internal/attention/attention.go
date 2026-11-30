@@ -1,14 +1,8 @@
 // Package attention is the hub's notification contract: the state clients
 // reconcile against and the acknowledgement they return.
-// StateDirectory and ErrUnavailable also serve callers outside
-// notifications until they move (docs/issues/attention-shared-helpers.md).
 package attention
 
-import (
-	"errors"
-	"os"
-	"path/filepath"
-)
+import "errors"
 
 var ErrUnavailable = errors.New("notifications unavailable")
 
@@ -68,19 +62,4 @@ type Handled struct {
 	Slot            string `json:"slot"`
 	Episode         int64  `json:"episode"`
 	ReadyGeneration int64  `json:"readyGeneration"`
-}
-
-func StateDirectory() (string, error) {
-	directory := os.Getenv("XDG_STATE_HOME")
-	if directory == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", ErrUnavailable
-		}
-		directory = filepath.Join(home, ".local", "state")
-	}
-	if !filepath.IsAbs(directory) {
-		return "", ErrUnavailable
-	}
-	return filepath.Join(directory, "skidbladnir"), nil
 }

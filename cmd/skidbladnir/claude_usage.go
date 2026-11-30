@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
-	"github.com/NielsdaWheelz/skidbladnir/internal/install"
 	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
 )
 
@@ -22,11 +22,11 @@ func writeClaudeUsage(out, diagnostics io.Writer) error {
 		return nil
 	}
 	// The formatter stays local even when every fleet gateway is offline.
-	dirs, historyErr := install.Paths()
+	state, historyErr := appdir.State()
 	if historyErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		defer cancel()
-		report, historyErr = claudeusage.Remember(ctx, dirs.State, report)
+		report, historyErr = claudeusage.Remember(ctx, state, report)
 	}
 	if historyErr != nil {
 		fmt.Fprintln(diagnostics, "claude usage history unavailable")

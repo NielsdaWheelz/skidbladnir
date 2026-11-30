@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -26,7 +26,7 @@ import (
 func openFleet(config string) (string, *fleetclient.Client, error) {
 	if config == "" {
 		var err error
-		config, err = attention.StateDirectory()
+		config, err = appdir.State()
 		if err != nil {
 			return "", nil, err
 		}

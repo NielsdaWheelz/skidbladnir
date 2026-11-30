@@ -19,12 +19,12 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fcmpush"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/gateway"
-	"github.com/NielsdaWheelz/skidbladnir/internal/install"
 	"github.com/NielsdaWheelz/skidbladnir/internal/logging"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
@@ -36,7 +36,7 @@ import (
 // constants of the process: when fleet commits a trust change or fails a write,
 // serve returns its error and the supervisor restarts it.
 func serveStandalone(stdout io.Writer) (result error) {
-	directories, err := install.Paths()
+	directories, err := appdir.All()
 	if err != nil {
 		return err
 	}
