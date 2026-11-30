@@ -18,16 +18,11 @@ func (m *reader) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case asideUpdate:
 		cmd = m.acceptAside(msg)
 	case tea.WindowSizeMsg:
-		oldW, _, _ := m.geometry()
-		rows := m.book.rows(max(1, oldW-5))
-		anchor := bookPos{}
-		if len(rows) > 0 {
-			r := rows[min(m.book.top, len(rows)-1)]
-			anchor = bookPos{r.block, r.start}
-		}
 		m.width, m.height = msg.Width, msg.Height
 		w, _, _ := m.geometry()
-		m.book.top = m.book.rowOf(m.book.rows(max(1, w-5)), anchor)
+		if rows := m.book.window(max(1, w-5), m.book.top, 0); len(rows) != 0 {
+			m.book.top = rows[0].pos()
+		}
 		m.drag = false
 		m.pressed = ""
 	case tea.BlurMsg:
@@ -250,8 +245,8 @@ func (m *reader) moveRead(name string, extend bool) {
 	p := b.caret
 	s := b.page.Blocks[p.block].VisibleText
 	w, h, _ := m.geometry()
-	rows := b.rows(max(1, w-5))
-	i := b.rowOf(rows, p)
+	rows := b.window(max(1, w-5), p, h)
+	i := rows.rowOf(p)
 	switch name {
 	case "left", "h":
 		if p.offset > 0 {
@@ -327,8 +322,11 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 			m.aside.scroll = max(0, m.aside.scroll+direction*3)
 			return nil
 		}
-		rows := m.book.rows(max(1, w-5))
-		m.book.top = max(0, min(max(0, len(rows)-h), m.book.top+direction*3))
+		rows := m.book.window(max(1, w-5), m.book.top, h+3)
+		if len(rows) != 0 {
+			i := max(0, min(max(0, len(rows)-h), rows.rowOf(m.book.top)+direction*3))
+			m.book.top = rows[i].pos()
+		}
 		return nil
 	}
 	for _, h := range m.hits {

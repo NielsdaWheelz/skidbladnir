@@ -3,6 +3,7 @@ package sessionui
 import (
 	"cmp"
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -19,12 +20,14 @@ func comparePos(a, b bookPos) int {
 }
 
 type bookLine struct{ block, start, end int }
+type bookRows []bookLine
 type reading struct {
 	page api.ReviewPage
 	// One displayed block can span several canonical page/block addresses.
-	windows       map[int][]api.ReviewPart
-	anchor, caret bookPos
-	top           int
+	windows            map[int][]api.ReviewPart
+	anchor, caret, top bookPos
+	wrapWidth          int
+	wrapped            map[int]bookRows
 	// A retained window starts at WindowStart in the original block.
 	mark *api.ReviewMark
 }
@@ -53,32 +56,65 @@ func prevByte(s string, at int) int {
 	}
 	return prev
 }
-func (b reading) rows(width int) []bookLine {
-	var rows []bookLine
-	for n, block := range b.page.Blocks {
-		s := block.VisibleText
-		start, x := 0, 0
-		for i := 0; i < len(s); {
-			j := nextByte(s, i)
-			raw := s[i:j]
-			if raw == "\n" || raw == "\r\n" {
-				rows = append(rows, bookLine{n, start, i})
-				start, x = j, 0
-			} else {
-				_, w := displayCluster(raw, x)
-				if x > 0 && x+w > width {
-					rows = append(rows, bookLine{n, start, i})
-					start, x = i, 0
-					_, w = displayCluster(raw, x)
-				}
-				x += w
-			}
-			i = j
-		}
-		rows = append(rows, bookLine{n, start, len(s)})
+
+// blockRows derives only the displayed blocks a viewport visits at this width.
+func (b *reading) blockRows(width, n int) bookRows {
+	if b.wrapWidth != width || b.wrapped == nil {
+		b.wrapWidth, b.wrapped = width, make(map[int]bookRows)
 	}
+	if rows := b.wrapped[n]; rows != nil {
+		return rows
+	}
+	var rows bookRows
+	s := b.page.Blocks[n].VisibleText
+	start, x := 0, 0
+	for i := 0; i < len(s); {
+		j := nextByte(s, i)
+		raw := s[i:j]
+		if raw == "\n" || raw == "\r\n" {
+			rows = append(rows, bookLine{n, start, i})
+			start, x = j, 0
+		} else {
+			_, w := displayCluster(raw, x)
+			if x > 0 && x+w > width {
+				rows = append(rows, bookLine{n, start, i})
+				start, x = i, 0
+				_, w = displayCluster(raw, x)
+			}
+			x += w
+		}
+		i = j
+	}
+	rows = append(rows, bookLine{n, start, len(s)})
+	b.wrapped[n] = rows
 	return rows
 }
+
+// window returns up to radius rows on either side of the row containing p.
+// Positions stay meaningful across reflow, without walking every preceding block.
+func (b *reading) window(width int, p bookPos, radius int) bookRows {
+	if len(b.page.Blocks) == 0 {
+		return nil
+	}
+	n := p.block
+	rows := b.blockRows(width, n)
+	start := rows.rowOf(p) - radius
+	for start < 0 && n > 0 {
+		n--
+		rows = b.blockRows(width, n)
+		start += len(rows)
+	}
+	count := 2*radius + 1 + min(0, start)
+	rows = rows[max(0, start):]
+	rows = slices.Clip(rows) // joining a second block must leave the first block's cache intact
+	for len(rows) < count && n+1 < len(b.page.Blocks) {
+		n++
+		next := b.blockRows(width, n)
+		rows = append(rows, next[:min(len(next), count-len(rows))]...)
+	}
+	return rows[:min(len(rows), count)]
+}
+func (r bookLine) pos() bookPos { return bookPos{r.block, r.start} }
 func (b reading) atX(row bookLine, x int) bookPos {
 	s := b.page.Blocks[row.block].VisibleText
 	cells := 0
@@ -93,11 +129,8 @@ func (b reading) atX(row bookLine, x int) bookPos {
 	}
 	return bookPos{row.block, row.end}
 }
-func (b reading) rowOf(rows []bookLine, p bookPos) int {
-	i := slices.IndexFunc(rows, func(row bookLine) bool { return row.block > p.block || row.block == p.block && row.start > p.offset })
-	if i < 0 {
-		return max(0, len(rows)-1)
-	}
+func (rows bookRows) rowOf(p bookPos) int {
+	i := sort.Search(len(rows), func(i int) bool { return comparePos(rows[i].pos(), p) > 0 })
 	return max(0, i-1)
 }
 func (b reading) sorted() (bookPos, bookPos) {
@@ -266,6 +299,7 @@ func (b *reading) appendPage(page api.ReviewPage) {
 			tail := &addresses[len(addresses)-1]
 			same := tail.PageID == part.PageID && tail.BlockID == part.BlockID && tail.EndByte == part.StartByte
 			if same || block.Continues(*last) {
+				delete(b.wrapped, n-1)
 				if same {
 					tail.EndByte = part.EndByte
 				} else {

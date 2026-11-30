@@ -624,7 +624,7 @@ func (m *reader) answerPage(quote bool) tea.Cmd {
 	}
 	s := api.ReviewSource{Kind: "aside", AsideID: a.id, ExchangeID: a.action}
 	page := api.ReviewPage{ID: a.id, Session: child.SessionRef(), TabLabel: "aside", Blocks: []api.ReviewBlock{{ID: a.action, VisibleText: a.answer, Source: s}}}
-	m.returns = append(m.returns, m.book)
+	m.pushReading()
 	m.book = reading{page: page}
 	m.panel, m.focus = "page", "page"
 	m.mark = nil
