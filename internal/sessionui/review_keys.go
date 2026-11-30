@@ -250,14 +250,14 @@ func (m *reader) moveRead(name string, extend bool) {
 	switch name {
 	case "left", "h":
 		if p.offset > 0 {
-			p.offset = prevByte(s, p.offset)
+			p.offset = b.blockCells(p.block).previous(p.offset)
 		} else if p.block > 0 {
 			p.block--
 			p.offset = len(b.page.Blocks[p.block].VisibleText)
 		}
 	case "right", "l":
 		if p.offset < len(s) {
-			p.offset = nextByte(s, p.offset)
+			p.offset = b.blockCells(p.block).next(p.offset)
 		} else if p.block+1 < len(b.page.Blocks) {
 			p.block++
 			p.offset = 0
@@ -276,11 +276,9 @@ func (m *reader) moveRead(name string, extend bool) {
 		}
 		r := rows[i]
 		x := 0
-		for n := r.start; n < p.offset; {
-			j := nextByte(s, n)
-			_, width := displayCluster(s[n:j], x)
-			x += width
-			n = j
+		cells := b.blockCells(p.block)
+		for n := r.start; n < p.offset; n = cells.next(n) {
+			x += cellWidth(cells[n], x)
 		}
 		p = b.atX(rows[max(0, min(len(rows)-1, i+step))], x)
 	default:
@@ -319,7 +317,10 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		}
 		w, h, margin := m.geometry()
 		if margin > 0 && m.panel == "question" && (m.width >= 100 && e.X > w || m.width < 100 && e.Y >= 2+h) {
-			m.aside.scroll = max(0, m.aside.scroll+direction*3)
+			answer := &m.aside.answer
+			if rows := answer.window(margin, answer.top, 3); len(rows) > 0 {
+				answer.top = rows[max(0, min(len(rows)-1, rows.rowOf(answer.top)+direction*3))].pos()
+			}
 			return nil
 		}
 		rows := m.book.window(max(1, w-5), m.book.top, h+3)
