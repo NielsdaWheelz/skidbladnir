@@ -15,8 +15,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 
 private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 private const val MAXIMUM_HTTP_BODY_BYTES = 64 * 1024
@@ -57,19 +59,21 @@ internal fun Response.readGatewayBody(limit: Int = MAXIMUM_HTTP_BODY_BYTES): Str
 @Serializable private class ErrorEnvelope(val code: String, val message: String, val dispatch: String? = null)
 
 /**
- * Total: a proxy status (403, 502–504) or a body that is not a gateway error envelope is a lost response.
+ * An untyped proxy status or a body that is not a gateway error envelope is a lost response.
  * A code this release does not know is still the gateway's answer: it reads as the generic
  * [ApiErrorCode.InternalError], with the gateway's own message and dispatch.
  */
 internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFailure {
-    if (status == 403 || status in 502..504) return GatewayFailure.Transport
+    if (status == 403) return GatewayFailure.Transport
     return try {
         val envelope = productJson.decodeFromString<ErrorEnvelope>(encoded)
         val dispatch = when (envelope.dispatch) {
+            null -> null
             "not_sent" -> MutationDispatch.NotSent
             "unknown" -> MutationDispatch.Unknown
-            else -> null
+            else -> return GatewayFailure.Transport
         }
+        if (envelope.code.isEmpty() || (status in 502..504 && dispatch == null)) return GatewayFailure.Transport
         gatewayApiFailure(envelope.code, envelope.message, dispatch, status)
     } catch (_: IllegalArgumentException) { // includes SerializationException
         GatewayFailure.Transport
@@ -111,9 +115,8 @@ internal object GatewayClient {
     /**
      * The process's one http client. Calls are asynchronous and share its dispatcher, so one host may use every
      * slot: an open terminal's websocket reader holds one for as long as it is attached. Connection retries,
-     * redirects and proxies are off, so a call is sent once, straight to its pinned origin: OkHttp's two remaining
-     * resends need a 503 carrying Retry-After: 0, which skid never sends, or a 421 on an HTTP/2 connection
-     * coalesced across hosts, which each machine's own certificate rules out.
+     * redirects and proxies are off. Call's JSON request bodies are one-shot, including for a 503 or a 421
+     * that OkHttp might otherwise follow up.
      */
     internal val http: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = maxRequests })
@@ -134,6 +137,34 @@ internal object GatewayClient {
 
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
+
+    suspend fun readProfileQuotas(credential: MachineCredential): GatewayResult<ProfileQuotaSummary> =
+        call(credential, "GET", profileQuotasPath, null, 200, {
+            productJson.decodeFromString<ProfileQuotaSummary>(it)
+        }).fromQuotaMachine(credential) { it.machine }
+
+    suspend fun readProfileQuota(credential: MachineCredential, key: ProfileKey): GatewayResult<ProfileQuotaDetail> =
+        call(credential, "GET", profileQuotasPath + key.encoded, null, 200, {
+            productJson.decodeFromString<ProfileQuotaDetail>(it)
+        }).fromQuotaMachine(credential) { it.machine }.let {
+            if (it is GatewayResult.Success && it.value.profile.key != key) GatewayResult.Failure(GatewayFailure.Transport)
+            else it
+        }
+
+    suspend fun redeemQuotaReset(credential: MachineCredential, reset: QuotaConfirmation): GatewayResult<QuotaRedemption> =
+        call(credential, "POST", profileQuotasPath + listOf(reset.target.profile.encoded, "redeem"),
+            reset.body(), 200, { productJson.decodeFromString<QuotaRedemption>(it) })
+
+    private val profileQuotasPath = listOf("v1", "quota", "profiles")
+
+    private fun <T> GatewayResult<T>.fromQuotaMachine(
+        credential: MachineCredential, answer: (T) -> MachineSummary,
+    ): GatewayResult<T> =
+        if (this is GatewayResult.Success && answer(value).handle != credential.machine.handle) {
+            GatewayResult.Failure(gatewayApiFailure(
+                "MachineIdentityMismatch", "The machine identity changed. Fleet reset is required.",
+            ))
+        } else this
 
     suspend fun listDirectory(credential: MachineCredential, directory: HomeDirectory): GatewayResult<DirectoryListing> = call(
         credential, "POST", listOf("v1", "directory-listings"),
@@ -245,7 +276,15 @@ internal object GatewayClient {
         client: OkHttpClient = http,
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.toRequestBody(jsonMediaType)).build())
+        val requestBody = body?.toRequestBody(jsonMediaType)?.let { encoded ->
+            object : RequestBody() {
+                override fun contentType() = encoded.contentType()
+                override fun contentLength() = encoded.contentLength()
+                override fun writeTo(sink: BufferedSink) = encoded.writeTo(sink)
+                override fun isOneShot() = true
+            }
+        }
+        val call = client.newCall(authorizedRequest(credential, segments, query).method(method, requestBody).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

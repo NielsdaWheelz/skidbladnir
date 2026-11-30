@@ -42,6 +42,9 @@ func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	pressed := message.String()
+	if m.quotaDetails.pending {
+		return nil
+	}
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || !m.sessionSearch.typing && pressed == "y") {
 		return nil
 	}
@@ -151,6 +154,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
+	case m.fold.kind == foldQuota:
+		entries = m.quotaDetailKeys()
 	case m.fold.kind == foldBranch:
 		entries = m.branchKeys()
 	case m.fold.kind == foldConfirm:
@@ -303,6 +308,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", group: "browser",
 			act: (*model).refreshManually},
 		m.usageKey(11),
+		{keys: []string{"U"}, show: "U", label: "usage details", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
@@ -345,6 +351,9 @@ func (m *model) visitKeys() []key {
 }
 
 func (m *model) refreshManually() tea.Cmd {
+	if m.fold.kind == foldQuota {
+		return tea.Batch(m.refresh(true), m.refreshUsage(true), m.refreshQuotaDetail())
+	}
 	return tea.Batch(m.refresh(true), m.refreshUsage(true))
 }
 

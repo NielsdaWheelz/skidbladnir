@@ -26,6 +26,7 @@ const (
 	foldTerminal
 	foldKeys
 	foldDetails
+	foldQuota
 )
 
 type fold struct {
@@ -73,6 +74,9 @@ func (f fold) confirmationText() (question, effect string) {
 }
 
 func (f fold) capacity(body int) int {
+	if f.kind == foldQuota {
+		return body
+	}
 	if f.foot() {
 		return body * 11 / 20
 	}
@@ -165,7 +169,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
+	return f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -199,6 +203,8 @@ func (m *model) foldLines(capacity, columns int) []line {
 		}
 	case m.fold.kind == foldDetails:
 		lines = m.actionDetailLines(capacity, width)
+	case m.fold.kind == foldQuota:
+		lines = m.quotaDetailLines(capacity, width)
 	case m.fold.kind == foldBranch:
 		lines = m.fold.branch.lines(capacity, width)
 	case m.fold.kind == foldConfirm:

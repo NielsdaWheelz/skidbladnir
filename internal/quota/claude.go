@@ -18,12 +18,13 @@ import (
 )
 
 type ClaudeSample struct {
-	Reading      api.ClaudeUsage
-	ReadState    string
-	FetchedAt    time.Time // zero unless the cache supplied an admitted quota fact
-	path         string    // selected native config; an atomic replacement keeps its path
-	organization string
-	plan         claudePlan
+	Reading                            api.ClaudeUsage
+	AccountLabel, WorkspaceLabel, Plan string
+	ReadState                          string
+	FetchedAt                          time.Time // zero unless the cache supplied an admitted quota fact
+	path                               string    // selected native config; an atomic replacement keeps its path
+	organization                       string
+	plan                               claudePlan
 }
 
 const claudeFreshFor = time.Minute
@@ -132,9 +133,11 @@ func readClaudeCache(configDir string, gatewayDefault bool) ClaudeSample {
 	// absent/null login in a valid config clears the binding.
 	var config *struct {
 		Account *struct {
-			UUID             string `json:"accountUuid"`
-			Organization     string `json:"organizationUuid"`
-			OrganizationType string `json:"organizationType"`
+			UUID             string          `json:"accountUuid"`
+			Organization     string          `json:"organizationUuid"`
+			OrganizationType string          `json:"organizationType"`
+			Email            json.RawMessage `json:"emailAddress"`
+			OrganizationName json.RawMessage `json:"organizationName"`
 		} `json:"oauthAccount"`
 		Cache json.RawMessage `json:"cachedUsageUtilization"`
 	}
@@ -154,8 +157,13 @@ func readClaudeCache(configDir string, gatewayDefault bool) ClaudeSample {
 	}
 	sample.ReadState = "ok"
 	sample.organization = config.Account.Organization
+	sample.AccountLabel, _ = displayText(config.Account.Email)
+	sample.WorkspaceLabel, _ = displayText(config.Account.OrganizationName)
 	if subscription, ok := strings.CutPrefix(config.Account.OrganizationType, "claude_"); ok {
 		sample.plan = quotaPlan(subscription)
+		if cleanText(subscription) {
+			sample.Plan = subscription
+		}
 	}
 	sample.Reading.Account = fmt.Sprintf("%x", sha256.Sum256([]byte("claude-account\x00"+config.Account.UUID)))
 	var cache struct {

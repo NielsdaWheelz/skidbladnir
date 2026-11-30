@@ -24,6 +24,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +50,7 @@ internal fun ForgeSheet(
     machines: List<MachineState>,
     controller: SkidbladnirController,
 ) {
-    val pickerVisible = forge.surface is ForgeSurface.DirectoryPicker
+    val pageVisible = forge.surface != ForgeSurface.Form
     var lit by remember { mutableStateOf(false) }
     var focusDirectoryOnReturn by remember { mutableStateOf(false) }
     val containerColor by animateColorAsState(
@@ -60,12 +61,13 @@ internal fun ForgeSheet(
     LaunchedEffect(Unit) { lit = true }
 
     ModalBottomSheet(
-        onDismissRequest = controller::dismissForge,
-        modifier = if (pickerVisible) Modifier.fillMaxHeight() else Modifier,
+        onDismissRequest = if (forge.surface == ForgeSurface.Quota) controller::closeForgeQuota else controller::dismissForge,
+        modifier = if (pageVisible) Modifier.fillMaxHeight() else Modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = NidavellirShapes.Sheet,
         containerColor = containerColor,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pickerVisible),
+        sheetGesturesEnabled = forge.quota?.spending == null,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pageVisible),
     ) {
         when (val surface = forge.surface) {
             ForgeSurface.Form -> ForgeFormContent(forge, machines, controller, focusDirectoryOnReturn) {
@@ -77,6 +79,22 @@ internal fun ForgeSheet(
                 enabled = machines.singleOrNull { it.machine.handle == surface.picker.machine.handle }?.canMutate == true,
                 onReturnToField = { focusDirectoryOnReturn = true },
             )
+            ForgeSurface.Quota -> {
+                val quota = checkNotNull(forge.quota)
+                val machine = machines.singleOrNull { it.machine.handle == quota.target.machine }
+                if (machine != null) {
+                    val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == quota.target.profile }
+                    ForgeQuotaScreen(quota, machine, profile, controller)
+                } else {
+                    ModalBackHandler(controller::closeForgeQuota)
+                    SheetForm {
+                        Text("This machine is unavailable.")
+                        TextButton(onClick = controller::closeForgeQuota) {
+                            Text("Back to launch")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -175,6 +193,10 @@ private fun ForgeFormContent(
                 )
             }
             val agent = forge.form.launch as? LaunchChoice.Agent
+            val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
+            if (profile?.provider != null) {
+                ForgeQuotaDisclosure(forge.quota, selected, profile, controller::openForgeQuota)
+            }
             if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (managed in listOf(false, true)) {

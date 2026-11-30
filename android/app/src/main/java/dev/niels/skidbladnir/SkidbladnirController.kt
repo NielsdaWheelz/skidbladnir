@@ -1,6 +1,9 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
+import android.os.SystemClock
+import java.time.Instant
+import java.util.UUID
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -60,6 +63,7 @@ internal data class ForgeState(
     val failure: ForgeFailure,
     val surface: ForgeSurface,
     val directorySearch: DirectorySearchState = DirectorySearchState.Idle,
+    val quota: ForgeQuotaState? = null,
 )
 
 internal fun ForgeState.admissibleSubmission(): ForgeDraft? =
@@ -154,6 +158,7 @@ internal class SkidbladnirController(
             publish(handle)
             advanceTerminalRename(handle)
             advanceGroupEditor(handle)
+            refreshForgeQuotaSummary(handle)
             dashboardEntry.resolveGroup(observedGroups(machines.all))
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
@@ -305,6 +310,8 @@ internal class SkidbladnirController(
             publishDashboard(carry = carry?.takeIf {
                 forgeAuthoritySurvives(it, currentCredentials, stored.credentials)
             } ?: ForgeCarry(null, null))
+            val forge = (state as? SkidbladnirUiState.Dashboard)?.forge
+            if (forge?.surface == ForgeSurface.Quota) refreshForgeQuota()
             watchFleet()
         }
     }
@@ -313,13 +320,26 @@ internal class SkidbladnirController(
         val span = foreground ?: return
         foreground = null
         span.cancel()
+        cancelForgeQuotaReads()
         fleetClient.stopWatching()
         machines.stop()
         leaveTerminal()
         when (val current = state) {
             is SkidbladnirUiState.Dashboard -> state = current.copy(
                 refreshing = false,
-                forge = current.forge?.let(::workingDirectoryPickerAfterForegroundInvalidation),
+                forge = current.forge?.let(::workingDirectoryPickerAfterForegroundInvalidation)?.let { forge ->
+                    forge.copy(quota = forge.quota?.let { quota ->
+                        quota.copy(
+                            reading = false,
+                            selectedGrant = null,
+                            confirmation = null,
+                            spending = null,
+                            summaryFailed = quota.summaryFailed || quota.spending != null,
+                            stale = quota.stale || quota.spending != null,
+                            outcome = quota.spending?.lostResponse() ?: quota.outcome,
+                        )
+                    })
+                },
             )
             is SkidbladnirUiState.Terminal -> publishDashboard()
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> Unit
@@ -643,8 +663,9 @@ internal class SkidbladnirController(
 
     fun dismissForge() {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
-        if (current.forge?.pending != true) {
+        if (current.forge?.pending != true && current.forge?.quota?.spending == null) {
             cancelDirectorySearch()
+            cancelForgeQuotaReads()
             state = current.copy(forge = null)
         }
     }
@@ -657,14 +678,215 @@ internal class SkidbladnirController(
     fun updateForgeDraft(transform: (ForgeForm) -> ForgeForm) {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         val forge = current.forge ?: return
-        if (forge.pending) return
+        if (forge.pending || forge.quota?.spending != null) return
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
-        val updated = updateForgeState(forge, proposed)
+        var updated = updateForgeState(forge, proposed)
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
+        val quotaTarget = updated.form.quotaTarget()
+        val quotaTargetChanged = quotaTarget != forge.form.quotaTarget()
+        if (quotaTargetChanged) {
+            cancelForgeQuotaReads()
+            updated = updated.copy(quota = quotaTarget?.let { ForgeQuotaState(it) })
+            if (updated.surface == ForgeSurface.Quota) updated = updated.copy(surface = ForgeSurface.Form)
+        }
         if (directoryChanged) cancelDirectorySearch()
         state = current.copy(forge = updated)
         if (directoryChanged) scheduleDirectorySearch()
+        if (quotaTargetChanged && quotaTarget != null) refreshForgeQuotaSummary(quotaTarget.machine)
+    }
+
+    private var quotaSummaryRead: Job? = null
+    private var quotaSummaryStarted: Long? = null
+    private var quotaDetailRead: Job? = null
+
+    private fun cancelForgeQuotaReads() {
+        quotaSummaryRead?.cancel()
+        quotaDetailRead?.cancel()
+        quotaSummaryRead = null
+        quotaSummaryStarted = null
+        quotaDetailRead = null
+    }
+
+    private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
+
+    private fun observedQuotaProfile(target: ForgeQuotaTarget): ProfileChoice? =
+        machines[target.machine]?.inventory?.lastSnapshot()?.profiles?.singleOrNull {
+            it.key == target.profile && it.provider != null
+        }
+
+    private fun refreshForgeQuotaSummary(handle: MachineHandle) {
+        val forge = activeForge() ?: return
+        if (forge.surface != ForgeSurface.Form || quotaSummaryRead?.isActive == true) return
+        val target = forge.quota?.target ?: forge.form.quotaTarget() ?: return
+        if (target.machine != handle || !machines.polled(handle) || observedQuotaProfile(target) == null) return
+        val now = SystemClock.elapsedRealtime()
+        if (quotaSummaryStarted?.let { now - it < 60_000 } == true) return
+        quotaSummaryStarted = now
+        if (forge.quota == null) updateForge { it.copy(quota = ForgeQuotaState(target)) }
+        // Use the inventory tick to schedule at most one summary per minute for the selected target.
+        // Detail is read on demand.
+        quotaSummaryRead = machines.request(handle, GatewayClient::readProfileQuotas) { result ->
+            updateForge { current ->
+                val quota = current.quota?.takeIf { it.target === target } ?: return@updateForge current
+                val reading = (result as? GatewayResult.Success)?.value?.let { response ->
+                    response.profiles.singleOrNull { it.key == target.profile }?.let { profile ->
+                        ForgeQuotaSummary(profile, response.claudeAccounts.singleOrNull { it.account == profile.claudeAccount })
+                    }
+                }
+                current.copy(quota = quota.copy(summary = reading ?: quota.summary, summaryFailed = reading == null))
+            }
+        }
+    }
+
+    fun openForgeQuota() {
+        val forge = activeForge() ?: return
+        val target = forge.form.quotaTarget() ?: return
+        if (forge.surface != ForgeSurface.Form || observedQuotaProfile(target) == null) return
+        cancelDirectorySearch()
+        if (quotaSummaryRead?.isActive == true) quotaSummaryStarted = null
+        quotaSummaryRead?.cancel()
+        updateForge { it.copy(
+            surface = ForgeSurface.Quota,
+            quota = forge.quota ?: ForgeQuotaState(target),
+            directorySearch = DirectorySearchState.Idle,
+        ) }
+        refreshForgeQuota()
+    }
+
+    fun closeForgeQuota() {
+        val forge = activeForge() ?: return
+        val quota = forge.quota ?: return
+        if (forge.surface != ForgeSurface.Quota || quota.spending != null) return
+        quotaDetailRead?.cancel()
+        updateForge { it.copy(
+            surface = ForgeSurface.Form,
+            quota = quota.copy(reading = false, selectedGrant = null, confirmation = null),
+        ) }
+        refreshForgeQuotaSummary(quota.target.machine)
+    }
+
+    fun refreshForgeQuota() {
+        val forge = activeForge() ?: return
+        val quota = forge.quota ?: return
+        if (forge.surface != ForgeSurface.Quota || quota.spending != null) return
+        quotaDetailRead?.cancel()
+        val target = quota.target
+        updateForge { it.copy(quota = quota.copy(
+            reading = true, readError = null, selectedGrant = null, confirmation = null,
+        )) }
+        quotaDetailRead = machines.request(target.machine, { GatewayClient.readProfileQuota(it, target.profile) }) { result ->
+            updateForge { current ->
+                val active = current.quota?.takeIf { it.target === target && current.surface == ForgeSurface.Quota }
+                    ?: return@updateForge current
+                current.copy(quota = when (result) {
+                    is GatewayResult.Success -> {
+                        val detail = result.value
+                        val retained = detail.profile.readState == QuotaReadState.Unavailable && active.detail != null &&
+                            detail.profile.provider == AgentProvider.Codex &&
+                            detail.profile.accountScope != null &&
+                            detail.profile.accountScope == active.detail.profile.accountScope
+                        if (retained) active.copy(reading = false, stale = true, readError = "Native usage unavailable.")
+                        else active.copy(
+                            detail = detail, reading = false, stale = false,
+                            summary = ForgeQuotaSummary(detail.profile, detail.claudeUsage), summaryFailed = false,
+                        )
+                    }
+                    is GatewayResult.Failure -> active.copy(
+                        reading = false, stale = active.detail != null, readError = gatewayFailureMessage(result.failure),
+                    )
+                })
+            }
+        }
+        if (quotaDetailRead == null) updateForge { it.copy(quota = quota.copy(
+            selectedGrant = null, confirmation = null, reading = false,
+            stale = quota.detail != null, readError = "This machine is unavailable.",
+        )) }
+    }
+
+    fun selectForgeQuotaGrant(grant: QuotaGrant) = updateForge { forge ->
+        val quota = forge.quota ?: return@updateForge forge
+        if (forge.surface != ForgeSurface.Quota || grant !in quota.selectableGrants(Instant.now())) forge
+        else forge.copy(quota = quota.copy(selectedGrant = grant))
+    }
+
+    fun cancelForgeQuotaGrant() {
+        updateForge { forge -> forge.copy(quota = forge.quota?.copy(selectedGrant = null, confirmation = null)) }
+    }
+
+    fun reviewForgeQuotaSpend() {
+        updateForge { forge ->
+            val quota = forge.quota ?: return@updateForge forge
+            val grant = quota.selectedGrant ?: return@updateForge forge
+            val profile = quota.detail?.profile ?: return@updateForge forge
+            val scope = profile.accountScope ?: return@updateForge forge
+            val seat = profile.report?.seat ?: return@updateForge forge
+            val machine = machines[quota.target.machine] ?: return@updateForge forge
+            if (forge.surface != ForgeSurface.Quota || quota.confirmation != null ||
+                grant !in quota.selectableGrants(Instant.now()) || !machines.canMutate(quota.target.machine)) return@updateForge forge
+            forge.copy(quota = quota.copy(confirmation = QuotaConfirmation(
+                quota.target, scope, seat, grant, UUID.randomUUID().toString(),
+                "${profile.label} · ${machine.machine.label.text}",
+                profile.accountIdentity.joinToString(" · "),
+            )))
+        }
+    }
+
+    fun cancelForgeQuotaConfirmation() {
+        updateForge { forge -> forge.copy(quota = forge.quota?.copy(confirmation = null)) }
+    }
+
+    fun confirmForgeQuotaSpend(confirmation: QuotaConfirmation) {
+        val forge = activeForge() ?: return
+        val quota = forge.quota ?: return
+        if (forge.surface != ForgeSurface.Quota || quota.confirmation !== confirmation ||
+            !machines.canMutate(confirmation.target.machine)) return
+        if (confirmation.grant !in quota.selectableGrants(Instant.now())) {
+            updateForge { it.copy(quota = quota.copy(
+                confirmation = null, selectedGrant = null,
+                outcome = QuotaFeedback(
+                    confirmation, "This reset grant has expired. Refresh before selecting another grant.", QuotaFeedbackKind.NotSent,
+                ),
+            )) }
+            return
+        }
+        updateForge { it.copy(quota = quota.copy(
+            confirmation = null, selectedGrant = null, spending = confirmation, outcome = null,
+        )) }
+        machines.mutate(
+            confirmation.target.machine, Reservation.None,
+            call = { GatewayClient.redeemQuotaReset(it, confirmation) },
+            beforeAccessLoss = { failure ->
+                if (failure.dispatch == MutationDispatch.NotSent) updateForge { current ->
+                    val active = current.quota?.takeIf { it.spending === confirmation } ?: return@updateForge current
+                    current.copy(quota = active.copy(
+                        spending = null, outcome = QuotaFeedback(confirmation, failure.message, QuotaFeedbackKind.NotSent),
+                    ))
+                }
+            },
+        ) { _, result ->
+            val active = activeForge()?.quota?.takeIf { it.spending === confirmation } ?: return@mutate
+            val (outcome, refresh) = when (result) {
+                is GatewayResult.Success -> QuotaFeedback(confirmation, result.value.message) to true
+                is GatewayResult.Failure -> when (val failure = result.failure) {
+                    is GatewayFailure.Api -> when (failure.dispatch) {
+                        MutationDispatch.NotSent -> QuotaFeedback(confirmation, failure.message, QuotaFeedbackKind.NotSent) to true
+                        MutationDispatch.Unknown -> QuotaFeedback(confirmation, failure.message, QuotaFeedbackKind.Unknown) to false
+                        null -> confirmation.lostResponse() to false
+                    }
+                    GatewayFailure.Transport -> confirmation.lostResponse() to false
+                }
+            }
+            updateForge { it.copy(quota = active.copy(
+                spending = null, stale = true, summaryFailed = true, outcome = outcome,
+            )) }
+            if (refresh) refreshForgeQuota()
+        }
+    }
+
+    fun resumeForgeQuota() {
+        val forge = activeForge() ?: return
+        if (forge.surface == ForgeSurface.Quota && forge.quota?.reading != true) refreshForgeQuota()
     }
 
     fun forge() {
@@ -1195,6 +1417,12 @@ internal class SkidbladnirController(
                         pending = false,
                         failure = ForgeFailure.Definite(failure),
                         surface = ForgeSurface.Form,
+                        quota = affectedForge.quota?.let { quota ->
+                            ForgeQuotaState(
+                                quota.target, summaryFailed = true,
+                                outcome = quota.spending?.lostResponse() ?: quota.outcome,
+                            )
+                        },
                         directorySearch = DirectorySearchState.Idle,
                     ) ?: current.forge,
                     close = current.close?.takeUnless { it.target.machineHandle == handle },

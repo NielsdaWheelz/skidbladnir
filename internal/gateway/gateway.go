@@ -118,6 +118,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
 	gateway.routes.HandleFunc("GET "+api.ProfileUsagePath, gateway.readProfileUsage)
 	gateway.routes.HandleFunc("GET "+api.ClaudeUsagePath, gateway.readProfileUsage)
+	gateway.routes.HandleFunc("GET "+api.ProfileUsagePath+"/{key}", gateway.readUsageDetail)
+	mutation("POST "+api.ProfileUsagePath+"/{key}/redeem", gateway.redeemUsage)
 	gateway.routes.HandleFunc("GET /v1/pressure", gateway.readPressure)
 	gateway.routes.HandleFunc("/", func(writer http.ResponseWriter, _ *http.Request) { writeError(writer, errorInvalidRequest) })
 	return gateway
@@ -254,7 +256,7 @@ func (gateway *Gateway) authenticate(writer *trackedResponseWriter, request *htt
 		if failure.Status == http.StatusUnauthorized {
 			writer.Header().Set("WWW-Authenticate", "Bearer")
 		}
-		writeJSON(writer, failure.Status, api.Error{Code: failure.Code, Message: failure.Message}, nil)
+		writeJSON(writer, failure.Status, api.Error{Code: failure.Code, Message: failure.Message, Dispatch: writer.dispatch}, nil)
 	} else {
 		writeError(writer, errorInternal)
 	}

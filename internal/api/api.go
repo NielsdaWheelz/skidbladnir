@@ -195,9 +195,12 @@ type ProfileUsageReport struct {
 
 type ProfileUsage struct {
 	Profile
-	ReadState     string       `json:"readState"`
-	Report        *QuotaReport `json:"report,omitempty"`
-	ClaudeAccount string       `json:"claudeAccount,omitempty"`
+	ReadState      string       `json:"readState"`
+	Report         *QuotaReport `json:"report,omitempty"`
+	ClaudeAccount  string       `json:"claudeAccount,omitempty"`
+	AccountLabel   string       `json:"accountLabel,omitempty"`
+	WorkspaceLabel string       `json:"workspaceLabel,omitempty"`
+	Plan           string       `json:"plan,omitempty"`
 }
 
 // QuotaWindow is one displayed or native account quota window.
@@ -208,9 +211,16 @@ type QuotaWindow struct {
 
 // QuotaReport is a Codex account's native quota observation.
 type QuotaReport struct {
-	ReportedAt time.Time    `json:"reportedAt"`
-	FiveHour   *QuotaWindow `json:"fiveHour,omitempty"`
-	SevenDay   *QuotaWindow `json:"sevenDay,omitempty"`
+	ReportedAt     time.Time    `json:"reportedAt"`
+	FiveHour       *QuotaWindow `json:"fiveHour,omitempty"`
+	SevenDay       *QuotaWindow `json:"sevenDay,omitempty"`
+	Seat           string       `json:"seat,omitempty"`
+	AccountLabel   string       `json:"accountLabel,omitempty"`
+	WorkspaceLabel string       `json:"workspaceLabel,omitempty"`
+	Plan           string       `json:"plan,omitempty"`
+	Meters         []QuotaMeter `json:"meters,omitempty"`
+	BankedCount    *int         `json:"bankedCount,omitempty"`
+	Grants         []QuotaGrant `json:"grants"` // null when detail rows are unavailable
 }
 
 // Error is every gateway error envelope. Dispatch not_sent: no effect happened; unknown: an

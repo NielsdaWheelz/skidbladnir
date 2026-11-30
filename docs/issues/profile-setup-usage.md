@@ -3,8 +3,7 @@
 status: usability proposal from the [workspace review](workspace-coherence.md).
 
 problem: multiple native profile commands already work and desktop usage already
-exists, but configuring those profiles and seeing account evidence on the phone
-remain separate burdens. a launch profile is not proof of the foreground account.
+exists, but configuring and checking those profiles remains a manual task. a launch profile is not proof of the foreground account.
 
 impact: choosing a subscription requires remembering commands, host setup and
 account attribution. hiding uncertainty could cause the wrong account to be used
@@ -13,18 +12,16 @@ or suggest allowance that was never observed.
 evidence: `internal/hostconfig/config.go`, `internal/agentruntime/profile.go`
 (`ResolveProfiles`, `MatchProfile`, `AccountScope`), `internal/sessions/create.go`,
 `internal/quota/quota.go`, `internal/gateway/usage.go`,
-`internal/sessionui/usage.go` and phone `ForgeSheet.kt`. phone source had no native
-quota/usage consumer in the reviewed baseline. the
-[account contract](../architecture.md#account-quota-and-usage) requires one profile
-key to mean one account across hosts; `accountScope` hashes provider plus canonical
-home and is not verified provider account identity.
+`internal/sessionui/usage.go` and phone `ForgeSheet.kt`. forge reads usage for the selected machine and
+profile. `accountScope` identifies the configured provider and canonical home.
+sharing a codex balance across profiles requires a verified user and workspace.
+see the [account contract](../architecture.md#account-quota-and-usage).
 
 ## recommended direction
 
 provide a guided setup/check journey using named native profiles. show the profile,
 execution machine and relevant allowance before launch, with observed age/source or
-unknown state. remember explicit choices visibly. reuse the existing usage owner
-for a compact phone disclosure rather than invent a phone quota collector.
+unknown state. remember explicit choices visibly. the forge disclosure already uses the gateway’s account observation.
 
 distinguish configuration present, command availability, observed foreground
 attribution and provider authentication. a badge proves only its defined check.
