@@ -827,12 +827,17 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		if value.Handle != "" {
 			fmt.Fprintf(stdout, "enter with: skid enter %s --machine %s\n", value.Handle, machineArgument(value.Label))
 		}
-		if value.Failure != nil {
-			fmt.Fprintf(stderr, "start: %s (%s)\n", value.Failure.Code, value.Failure.Dispatch)
-			if value.Failure.Code == "readiness_timeout" {
+		if failure := value.Failure; failure != nil {
+			fmt.Fprintf(stderr, "start: %s (%s)\n", failure.Code, failure.Dispatch)
+			switch failure.Code {
+			case "readiness_timeout":
 				fmt.Fprintln(stderr, "initial input readiness was not observed within the remaining launch budget")
-			} else if value.Failure.Code == "TerminalInputBlocked" {
-				fmt.Fprintln(stderr, fleetview.ErrorMessage(*value.Failure, command.request))
+			case "TerminalInputBlocked":
+				fmt.Fprintln(stderr, fleetview.ErrorMessage(*failure, command.request))
+			default:
+				if message := fleetview.NamingErrorMessage(*failure); value.Creation == "not_sent" && message != "" {
+					fmt.Fprintln(stderr, message)
+				}
 			}
 		}
 		if value.AdmissionFailure != nil {

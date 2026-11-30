@@ -194,7 +194,7 @@ func (m *model) metadataRequest(automatic bool) (request fleetclient.Request, re
 	if automatic {
 		naming = fleetclient.Naming{Mode: "automatic"}
 	} else if !fleetclient.ValidSessionName(editor.draft) {
-		return request, fleetview.ErrorMessage(fleetclient.Failure{Code: "SessionNameInvalid"}, request), false
+		return request, "use 1–64 letters, numbers, underscores, or hyphens. start with a letter or number.", false
 	}
 	if automatic && current.Session.NameMode != "manual" || current.Session.Naming() == naming {
 		return request, "unchanged; save disabled", false
@@ -280,7 +280,7 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		if naming != *editor.request.ExpectedNaming {
 			editor.request.ExpectedNaming = &naming
 			if editor.failure == nil && visible {
-				m.fail(row.Session.Name + " on " + row.Label + ": the session name changed. review and save again.")
+				m.fail(row.Session.Name + " on " + row.Label + ": the session name or naming mode changed. review and save again.")
 				m.fold.ownsNotice = true
 			}
 		}
