@@ -77,7 +77,7 @@ func Open(o Options) (_ *Service, err error) {
 	s := &Service{options: o, machine: handle, origin: o.Origin, path: filepath.Join(o.Directory, "fleet.json"), changed: make(chan struct{}), wake: make(chan struct{}, 1), lock: lock}
 	s.stopped, s.stop = context.WithCancelCause(context.Background())
 	var next document
-	data, err := privatefile.Read(s.path, maximumStateBytes)
+	data, err := privatefile.ReadAll(s.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		data, err := os.ReadFile(o.ConfigPath)

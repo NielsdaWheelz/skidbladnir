@@ -178,7 +178,7 @@ func (l Local) Target(handle string) Target {
 
 // ReadLocal decodes fleet.json tolerantly. serve is its only writer.
 func ReadLocal(directory string) (Local, error) {
-	data, err := privatefile.Read(filepath.Join(directory, "fleet.json"), maximumStateBytes)
+	data, err := privatefile.ReadAll(filepath.Join(directory, "fleet.json"))
 	if err != nil {
 		return Local{}, err
 	}
