@@ -425,6 +425,9 @@ func (store *Store) Ack(id string) error {
 		if err := store.write(value); err != nil {
 			return err
 		}
+	} else if err := privatefile.Sync(filepath.Join(store.dir, id+".json")); err != nil {
+		// A failed directory sync can leave the tombstone visible on retry.
+		return err
 	}
 	return privatefile.Remove(filepath.Join(store.dir, id+".result"))
 }
