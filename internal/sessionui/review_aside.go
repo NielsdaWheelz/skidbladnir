@@ -196,9 +196,13 @@ type asideExchange api.ReviewAsideTurnRef
 
 func (asideExchange) changedNotice() string { return "aside changed, choose again" }
 
-type questionSend struct {
+type asidePassage struct {
 	asideExchange
-	mark                 api.ReviewMarkRef
+	mark api.ReviewMarkRef
+}
+
+type questionSend struct {
+	asidePassage
 	revision             int
 	mode, question, root string
 	target               api.ReviewTarget
@@ -285,8 +289,8 @@ func (m *reader) asideActions() []readerAction {
 			label = "queue follow-up"
 		}
 		req := m.questionRequest(mode)
-		offer := questionSend{asideExchange: exchange, revision: m.local.Questions[editor.key].Revision,
-			mode: mode, question: req.Question, root: req.ObservedRoot, target: a.controls.Target}
+		offer := questionSend{asidePassage: asidePassage{asideExchange: exchange}, revision: m.local.Questions[editor.key].Revision,
+			mode: req.Mode, question: req.Question, root: req.ObservedRoot, target: a.controls.Target}
 		if m.mark != nil {
 			offer.mark = markRef(*m.mark)
 		}
@@ -403,7 +407,7 @@ func (m *reader) ask(req api.ReviewAsideTurnRequest) tea.Cmd {
 	}
 	d := m.local
 	literal := review.RenderAsideQuestion(firstMark, req.Question)
-	q.Text, q.Caret, q.AsideID = m.field, m.fieldCaret, a.id
+	q.Text, q.Caret, q.AsideID = req.Question, m.fieldCaret, a.id
 	q.Mark = markRef(*m.mark)
 	p := &localAside{Revision: q.Revision, ID: a.id, Action: newUUID(), PreviousAction: a.action, Request: req, Caret: m.fieldCaret, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(literal)))}
 	d.Asides = append(slices.Clone(d.Asides), p)
