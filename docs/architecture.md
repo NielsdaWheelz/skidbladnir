@@ -2579,8 +2579,9 @@ question stays visible on the session without generating a new alert.
    body answers 204. Dismiss and click send the episode; a visit (`skid enter`,
    browser entry, the phone's terminal page) reads its row while dialing and,
    after the first nonempty output, sends that row's episode and ready
-   generation. The state read runs beside dialing and never delays output; a
-   detach before any output posts nothing; a failed read or ack is secondary
+   generation. The state read runs beside dialing and never delays output.
+   A detach before the first output posts nothing. In that case `skid enter`
+   also cancels its pending state read. A failed read or ack is secondary
    (`skid enter` prints `notifications unavailable`, its exit unchanged).
    Acknowledging on any device clears everywhere; a watched session alerts like
    any other.

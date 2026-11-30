@@ -66,12 +66,18 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 		return Result{Err: errDimensions}
 	}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer cancel()
 	presented := make(chan struct{})
 	acknowledged := make(chan error, 1)
-	go func() { acknowledged <- acknowledgeVisit(ctx, client, ref.Encode(), presented) }()
+	readCtx, stopRead := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRead()
+	go func() { acknowledged <- acknowledgeVisit(readCtx, client, ref.Encode(), presented) }()
 	defer func() {
 		cancel()
+		select {
+		case <-presented:
+		default:
+			stopRead() // No output was shown, so the hub row cannot be acknowledged.
+		}
 		result.NotificationErr = <-acknowledged
 	}()
 	connection, failure := client.OpenTerminal(ctx, ref)
@@ -110,15 +116,11 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 // concurrently with dialing and never delays output. If the pane or agent was
 // replaced since, the hub's record changed and it ignores the stale capture.
 func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRef string, presented <-chan struct{}) error {
-	state, err := client.NotificationState(context.WithoutCancel(ctx))
+	state, err := client.NotificationState(ctx)
 	select {
 	case <-presented:
 	case <-ctx.Done():
-		select {
-		case <-presented:
-		default:
-			return nil
-		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -131,7 +133,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 			if row.Episode == 0 && row.ReadyGeneration == 0 {
 				return nil
 			}
-			return client.NotificationHandled(context.WithoutCancel(ctx), attention.Handled{Slot: row.Slot, Episode: row.Episode, ReadyGeneration: row.ReadyGeneration})
+			return client.NotificationHandled(ctx, attention.Handled{Slot: row.Slot, Episode: row.Episode, ReadyGeneration: row.ReadyGeneration})
 		}
 	}
 	return nil
