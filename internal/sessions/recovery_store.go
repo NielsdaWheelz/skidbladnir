@@ -184,7 +184,7 @@ func validCheckpointAgents(recipe checkpoint) bool {
 			return false
 		}
 		if target := agent.Resume; target != nil {
-			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !agentruntime.ValidConversationID(target.ID) || len(target.AccountScope) != 64 || strings.ToLower(target.AccountScope) != target.AccountScope {
+			if agent.Reason != "" || !profileKey.MatchString(string(target.Profile)) || !api.ValidUUID(target.ID) || len(target.AccountScope) != 64 || strings.ToLower(target.AccountScope) != target.AccountScope {
 				return false
 			}
 			if _, err := hex.DecodeString(target.AccountScope); err != nil {

@@ -184,22 +184,6 @@ func conversationTitleMatch(provider Provider, name, title string) (bool, bool) 
 	return codexConversationTitleMatch(name, title)
 }
 
-func ValidConversationID(id string) bool {
-	if len(id) != 36 {
-		return false
-	}
-	for i := range len(id) {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if id[i] != '-' {
-				return false
-			}
-		} else if !(id[i] >= '0' && id[i] <= '9' || id[i] >= 'a' && id[i] <= 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func conversationCWD(path string) string {
 	if !filepath.IsAbs(path) {
 		return ""

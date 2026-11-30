@@ -68,7 +68,7 @@ func (g *Gateway) redeemUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, valid := api.JobIDBytes(input.RequestID); !valid || input.Seat == "" || input.AccountScope == "" || input.Grant.ID == "" {
+	if !api.ValidUUID(input.RequestID) || input.Seat == "" || input.AccountScope == "" || input.Grant.ID == "" {
 		writeError(w, errorInvalidRequest)
 		return
 	}

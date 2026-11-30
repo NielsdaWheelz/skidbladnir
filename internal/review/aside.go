@@ -267,7 +267,7 @@ func (s *Store) AsideOrigin(l api.ReviewAsideLaunch) (origin AsideOrigin, err er
 // ClaimAsideLaunch commits ownership before tmux can receive a create. A fresh
 // gateway can observe an abandoned claim but can never spend it again.
 func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.ReviewAsideChild, owned bool, err error) {
-	if _, ok := api.JobIDBytes(id); !ok || l.Setup.Machine != s.machine {
+	if !api.ValidUUID(id) || l.Setup.Machine != s.machine {
 		return out, false, ErrInvalid
 	}
 	if err = validateLaunch(l); err != nil {
@@ -331,10 +331,10 @@ func (s *Store) FinishAsideLaunch(child api.ReviewAsideChild) error {
 }
 
 func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest) (out api.ReviewAsideTurn, err error) {
-	if _, ok := api.JobIDBytes(id); !ok {
+	if !api.ValidUUID(id) {
 		return out, ErrInvalid
 	}
-	if _, ok := api.JobIDBytes(action); !ok || id == action || (r.Mark == nil) != (r.Setup == nil) ||
+	if !api.ValidUUID(action) || id == action || (r.Mark == nil) != (r.Setup == nil) ||
 		(r.Mode != "direct" && r.Mode != "queue") || strings.TrimSpace(r.Question) == "" || strings.ContainsRune(r.Question, 0) || len(r.ObservedRoot) > 256 {
 		return out, ErrInvalid
 	}

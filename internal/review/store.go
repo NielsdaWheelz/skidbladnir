@@ -333,7 +333,7 @@ func (s *Store) Mark(handle, id string) (out api.ReviewMark, err error) {
 }
 
 func (s *Store) Keep(handle, id string, edit api.ReviewMarkEdit) (out api.ReviewMark, err error) {
-	if _, ok := api.JobIDBytes(id); !ok || edit.ExpectedRevision < 0 || (edit.ExpectedRevision == 0) != (edit.Snapshot != nil) {
+	if !api.ValidUUID(id) || edit.ExpectedRevision < 0 || (edit.ExpectedRevision == 0) != (edit.Snapshot != nil) {
 		return out, ErrInvalid
 	}
 	note := ""

@@ -66,7 +66,7 @@ func reviewCursor(r *http.Request, known map[string]int) (string, error) {
 			for token := range strings.SplitSeq(values[0], ",") {
 				id, number, _ := strings.Cut(token, ".")
 				revision, err := strconv.Atoi(number)
-				if _, ok := api.JobIDBytes(id); !ok || err != nil || revision < 1 || strconv.Itoa(revision) != number ||
+				if !api.ValidUUID(id) || err != nil || revision < 1 || strconv.Itoa(revision) != number ||
 					known[id] != 0 || len(known) >= api.ReviewPageEntries {
 					return "", review.ErrInvalid
 				}
@@ -101,7 +101,7 @@ func (g *Gateway) registerReviewRoutes() {
 			}
 			for _, slot := range [...]string{"m", "s", "a"} {
 				if id := r.PathValue(slot); id != "" {
-					if _, ok := api.JobIDBytes(id); !ok {
+					if !api.ValidUUID(id) {
 						reviewError(w, review.ErrInvalid)
 						return
 					}

@@ -51,7 +51,7 @@ func resultPageOffset(query string) (int, bool) {
 func (gateway *Gateway) resultJob(writer http.ResponseWriter, request *http.Request) {
 	id := request.PathValue("id")
 	offset, valid := resultPageOffset(request.URL.RawQuery)
-	if _, ok := api.JobIDBytes(id); !ok || request.ContentLength != 0 || !valid {
+	if !api.ValidUUID(id) || request.ContentLength != 0 || !valid {
 		writeJobError(writer, jobs.ErrInvalid)
 		return
 	}
@@ -73,7 +73,7 @@ func (gateway *Gateway) resultJob(writer http.ResponseWriter, request *http.Requ
 
 func (gateway *Gateway) ackJob(writer http.ResponseWriter, request *http.Request) {
 	id := request.PathValue("id")
-	if _, ok := api.JobIDBytes(id); !ok || request.ContentLength != 0 {
+	if !api.ValidUUID(id) || request.ContentLength != 0 {
 		writeJobError(writer, jobs.ErrInvalid)
 		return
 	}

@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/apparentlymart/go-textseg/v16/textseg"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 func codexConversationCandidates(budget *conversationBudget, home string, queries []ConversationQuery) ([]conversationCandidate, error) {
@@ -38,7 +40,7 @@ func codexConversationCandidates(budget *conversationBudget, home string, querie
 			return nil, err
 		}
 		id := strings.ToLower(record.ID)
-		if !ValidConversationID(id) || record.Name == nil {
+		if !api.ValidUUID(id) || record.Name == nil {
 			return nil, errConversationMetadata
 		}
 		var updated time.Time

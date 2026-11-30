@@ -42,7 +42,7 @@ func executeJob(ctx context.Context, arguments []string, stdin io.Reader) (fleet
 		return invalid, 2
 	}
 	operation, id := arguments[0], arguments[1]
-	if _, ok := api.JobIDBytes(id); !ok || !slices.Contains([]string{"submit", "result", "ack"}, operation) {
+	if !api.ValidUUID(id) || !slices.Contains([]string{"submit", "result", "ack"}, operation) {
 		return invalid, 2
 	}
 	options := flag.NewFlagSet("job", flag.ContinueOnError)
