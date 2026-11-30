@@ -79,21 +79,5 @@ internal fun decodePressureResponse(body: String): PressureResponse {
         PressureSample(current.level, current.phase, current.reasons, signals, current.missing), snapshot.history)
 }
 
-internal sealed interface PressureState {
-    data object Reading : PressureState
-    data class Fresh(val response: PressureResponse) : PressureState
-    data class Stale(val response: PressureResponse, val cause: GatewayFailure) : PressureState
-    data class Unavailable(val cause: GatewayFailure) : PressureState
-}
-
-internal fun PressureState.response(): PressureResponse? = when (this) {
-    PressureState.Reading, is PressureState.Unavailable -> null
-    is PressureState.Fresh -> response
-    is PressureState.Stale -> response
-}
-
-internal fun PressureState.downgraded(cause: GatewayFailure): PressureState = when (this) {
-    is PressureState.Fresh -> PressureState.Stale(response, cause)
-    is PressureState.Stale -> PressureState.Stale(response, cause)
-    PressureState.Reading, is PressureState.Unavailable -> PressureState.Unavailable(cause)
-}
+// A failed read keeps the last successful sample, if one exists.
+internal data class PressureState(val response: PressureResponse? = null, val failed: Boolean = false)

@@ -199,12 +199,12 @@ internal fun machineNotice(machine: MachineState): MachineNotice? {
         )
         is MachineRestriction.Unavailable ->
             MachineNotice("$label: ${gatewayFailureMessage(availability.cause)} Pull down to check again.", tone)
-        null -> when (machine.pressure) {
-            is PressureState.Stale ->
+        null -> when {
+            !machine.pressure.failed -> null
+            machine.pressure.response != null ->
                 MachineNotice("$label: pressure is STALE. Sessions remain current.", tone)
-            is PressureState.Unavailable ->
+            else ->
                 MachineNotice("$label: pressure unavailable. Sessions remain current.", tone)
-            PressureState.Reading, is PressureState.Fresh -> null
         }
     }
 }

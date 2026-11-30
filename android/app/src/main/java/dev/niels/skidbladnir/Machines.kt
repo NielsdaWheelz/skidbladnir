@@ -206,8 +206,8 @@ internal class Machines(
                 current != null && handle !in changed -> current.copy(machine = credential.machine)
                 // Shown, never reachable: no request is ever made without an origin.
                 credential.machine.origin == null -> MachineState(credential.machine, MachineAccess.Ready,
-                    InventoryState.Unreachable(GatewayFailure.Transport), PressureState.Unavailable(GatewayFailure.Transport))
-                else -> MachineState(credential.machine, MachineAccess.Ready, InventoryState.Reading, PressureState.Reading)
+                    InventoryState.Unreachable(GatewayFailure.Transport), PressureState(failed = true))
+                else -> MachineState(credential.machine, MachineAccess.Ready, InventoryState.Reading, PressureState())
             }
         }
         changed.forEach(::stopPoll)
@@ -311,7 +311,7 @@ internal class Machines(
         beforeDrop?.invoke(api)
         stopPoll(handle)
         update(handle) {
-            it.copy(access = access, inventory = it.inventory.downgraded(failure), pressure = it.pressure.downgraded(failure))
+            it.copy(access = access, inventory = it.inventory.downgraded(failure), pressure = it.pressure.copy(failed = true))
         }
         listener.accessLost(handle, api)
         return true
@@ -465,9 +465,9 @@ internal class Machines(
             val result = GatewayClient.readPressure(poll.credential)
             poll.pressureReading = false
             when (result) {
-                is GatewayResult.Success -> update(handle) { it.copy(pressure = PressureState.Fresh(result.value)) }
+                is GatewayResult.Success -> update(handle) { it.copy(pressure = PressureState(result.value)) }
                 is GatewayResult.Failure -> if (!accessFailure(handle, result.failure)) {
-                    update(handle) { it.copy(pressure = it.pressure.downgraded(result.failure)) }
+                    update(handle) { it.copy(pressure = it.pressure.copy(failed = true)) }
                 }
             }
         }
