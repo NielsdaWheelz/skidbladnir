@@ -193,7 +193,7 @@ func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.Sess
 
 // parentRow is the available session a parent choice names, or nil.
 func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
-	if node := m.tree[id]; node != nil && node.row.Session.Ref.SessionRef() == id && node.row.Available && !node.row.Session.ParentUnresolved {
+	if node := m.tree[id]; node != nil && node.row.Available && !node.row.Session.ParentUnresolved {
 		return &node.row
 	}
 	return nil

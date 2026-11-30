@@ -105,6 +105,7 @@ type model struct {
 	notificationLane      lane
 	usageLane             lane
 	tree                  map[api.SessionRef]*treeNode
+	former                map[api.SessionRef]*treeNode
 	expanded              map[api.SessionRef]bool
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ClaudeProfile

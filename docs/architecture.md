@@ -1538,6 +1538,10 @@ checkout. the browser presents facts from those observations.
    identities, mutation inputs or inferred facts. folds keep captured targets
    through refresh, rename, reorder and pane change. an unavailable or replaced
    lifetime disables its action. the gateway rechecks lifetime and pane.
+   the browser indexes current rows by their own lifetime. parent relationships
+   may follow a former lifetime to its sole observed owner on the same host
+   when a current row does not own that reference. conflicting former claims leave the relationship
+   unresolved.
 3. One resolution. A handle resolves once per invocation over one complete
    inventory of its scope (`--machine` narrows it). An exact reference needs no
    inventory, except `info`, which reports its row. parent and close handle

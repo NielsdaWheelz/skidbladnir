@@ -255,7 +255,7 @@ func (m *model) captureLostDraft() {
 	d := &lostDraft{name: m.fold.name, host: m.fold.machine, field: "parent", text: e.query, parent: e, selected: e.parent}
 	d.selectedLabel = m.parentLabel(d.selected)
 	if d.selected != nil {
-		if previous := m.tree[*d.selected]; previous != nil {
+		if previous := m.relatedNode(*d.selected); previous != nil {
 			d.selectedLabel = previous.row.Session.Name + " on " + previous.row.Label
 		}
 	}

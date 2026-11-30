@@ -218,12 +218,12 @@ func (m *model) sideLines() []line {
 		name, mode, label = displaytext.SingleLine(row.Session.Name), row.Session.NameMode, displaytext.SingleLine(row.Label)
 		// Parent and children come from inventory, independent of the browser view.
 		node := m.tree[row.Session.Ref.SessionRef()]
-		if row.Session.ParentUnresolved || node.cyclic {
+		if node.unresolved {
 			parent = []line{quiet("parent unresolved")}
-		} else if id := row.Session.Parent; id != nil {
+		} else if row.Session.Parent != nil {
 			parent = []line{quiet("parent unavailable")}
-			if node := m.tree[*id]; node != nil && m.rowAttachable(node.row) {
-				parent = []line{quiet("parent"), link(node)}
+			if owner := node.relatedParent; owner != nil && m.rowAttachable(owner.row) {
+				parent = []line{quiet("parent"), link(owner)}
 			}
 		}
 		for _, child := range node.children {
