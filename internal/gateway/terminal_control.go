@@ -109,10 +109,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		}
 		var read api.ReadResult
 		_, read, err = gateway.sessions.ReadTerminal(ctx, target, limit)
-		if err != nil {
-			break
+		if err == nil {
+			writeJSONBytes(writer, http.StatusOK, read.EncodeWithin(int(MaximumBodyBytes), func(r api.ReadResult) any { return r }))
+			return
 		}
-		result = read.FitJSON(int(MaximumBodyBytes), func(r api.ReadResult) any { return r })
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
 	case "send":

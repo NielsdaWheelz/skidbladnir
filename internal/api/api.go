@@ -8,7 +8,7 @@
 package api
 
 import (
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -136,24 +136,30 @@ type ReadResult struct {
 	Truncated bool   `json:"truncated"`
 }
 
-// FitJSON keeps the longest complete suffix that fits this wire envelope and its framing newline.
-func (r ReadResult) FitJSON(limit int, envelope func(ReadResult) any) ReadResult {
-	fits := func(read ReadResult) bool {
-		data, _ := EncodeJSON(envelope(read)) // both read envelopes contain only strings and booleans
-		return len(data)+1 <= limit
+// EncodeWithin returns the framed read's JSON without its newline. The limit includes
+// that newline. The envelope publishes the read once, bare or in the CLI success result.
+func (r ReadResult) EncodeWithin(limit int, envelope func(ReadResult) any) []byte {
+	encode := func() []byte {
+		data, _ := EncodeJSON(envelope(r)) // both read envelopes contain only strings and booleans
+		return data
 	}
-	if r.Text == "" || fits(r) {
-		return r
+	encoded := encode()
+	if len(encoded)+1 <= limit || r.Text == "" {
+		return encoded
 	}
-	runes := []rune(r.Text)
-	r.Truncated = true
-	// An initially oversized read must lose at least one rune even when changing false to true saves a byte.
-	cut := sort.Search(len(runes), func(i int) bool {
-		r.Text = string(runes[i+1:])
-		return fits(r)
-	})
-	r.Text = string(runes[min(cut+1, len(runes)):])
-	return r
+	// Oversize reads drop at least one rune, even when true saves a byte.
+	runes := []rune(r.Text)[1:]
+	r.Text, r.Truncated = "", true
+	room := limit - len(encode()) - 1
+	quoted, _ := EncodeJSON(string(runes))
+	remaining := string(quoted[1 : len(quoted)-1])
+	// Go's JSON encoder uses Go-compatible string escapes. Skip one encoded character per rune.
+	for len(remaining) > room && len(runes) > 0 {
+		_, _, remaining, _ = strconv.UnquoteChar(remaining, '"')
+		runes = runes[1:]
+	}
+	r.Text = string(runes)
+	return encode()
 }
 
 type WriteResult struct {

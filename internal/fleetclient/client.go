@@ -591,15 +591,15 @@ func knownRejection(code string) bool {
 }
 
 func (result Result) Encode(operation string) ([]byte, error) {
-	encode := json.Marshal
+	var encoded []byte
 	if operation == "read" && result.OK {
 		read := result.Value.(api.ReadResult)
-		result.Value = read.FitJSON(MaximumControlBytes, func(r api.ReadResult) any { return success(r) })
-		encode = api.EncodeJSON
-	}
-	encoded, err := encode(result)
-	if err != nil {
-		return nil, err
+		encoded = read.EncodeWithin(MaximumControlBytes, func(r api.ReadResult) any { return success(r) })
+	} else {
+		var err error
+		if encoded, err = json.Marshal(result); err != nil {
+			return nil, err
+		}
 	}
 	limit := MaximumControlBytes
 	if operation == "list" {
