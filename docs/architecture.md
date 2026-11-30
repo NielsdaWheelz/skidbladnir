@@ -1830,6 +1830,9 @@ outside skid acknowledge nothing. `all` groups the roots and shows children unde
 their parent in stable order. a group view keeps matching children reachable,
 including when their parent is outside the filter, and identifies that parent.
 unavailable parents leave their children visible with `parent unavailable`.
+on the phone, a current lifetime owns its parent reference ahead of former
+claims. a unique former owner on the named machine links historical ancestry.
+competing former claims make the edge unresolved.
 the desktop and phone read each host independently. during a transfer, those reads can
 disagree about which session is the ancestor. if the observed parent links form
 a cycle, each member appears with `parent unresolved` on desktop or
