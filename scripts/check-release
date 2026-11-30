@@ -7,12 +7,12 @@ case "$(uname -s)" in
   Darwin)
     android_sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
     digest_command=(shasum -a 256)
-    native_archive='skidbladnir-darwin-arm64.tar.gz'
+    native_platform=darwin-arm64
     ;;
   Linux)
     android_sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
     digest_command=(sha256sum)
-    native_archive='skidbladnir-linux-amd64.tar.gz'
+    native_platform=linux-amd64
     ;;
   *)
     printf 'Release checks support only Linux and Darwin\n' >&2
@@ -82,17 +82,6 @@ file_mode() {
     Linux) stat -c '%a' "$1" ;;
   esac
 }
-
-extract_release_archive() (
-  set -euo pipefail
-  local archive="$1"
-  local destination="$2"
-  shift 2
-  # The private staging directory is the confidentiality boundary. Preserve the
-  # release's owned member modes instead of inheriting an operator's umask.
-  umask 022
-  tar -xzf "$archive" -C "$destination" "$@"
-)
 
 find_apkanalyzer() {
   local candidate
@@ -275,19 +264,17 @@ verify_archive() (
   local platform="$4"
   local goos="$5"
   local goarch="$6"
-  local staging_dir
+  local staging_dir="$release_stage/$platform"
   local expected_binary
   local linked
   local module
   verify_archive_metadata "$archive" "$platform" || return 1
-  staging_dir="$(mktemp -d /tmp/skidbladnir-archive-check.XXXXXX)"
-  case "$staging_dir" in
-    /tmp/skidbladnir-archive-check.* | /private/tmp/skidbladnir-archive-check.*) ;;
-    *) printf 'Unexpected archive-check staging directory\n' >&2; return 1 ;;
-  esac
-  # shellcheck disable=SC2064 # bind the path before function scope unwinds.
-  trap "rm -R -- $(printf '%q' "$staging_dir")" EXIT HUP INT TERM
-  extract_release_archive "$archive" "$staging_dir"
+  mkdir "$staging_dir"
+  # The stage is private. Extract owned modes independently of the operator's umask.
+  (
+    umask 022
+    tar -xzf "$archive" -C "$staging_dir"
+  )
   [[ -f "$staging_dir/skidbladnir" && "$(file_mode "$staging_dir/skidbladnir")" == 755 ]] || {
     printf '%s does not contain one mode-0755 regular binary\n' "$(basename "$archive")" >&2
     return 1
@@ -344,6 +331,10 @@ verify_archive() (
   if [[ "$goos" == darwin ]]; then
     verify_mac_floor "$staging_dir/skidbladnir"
   fi
+  if [[ "$platform" == "$native_platform" ]]; then
+    mv "$staging_dir/skidbladnir" "$release_stage/skidbladnir"
+  fi
+  rm -R -- "$staging_dir"
 )
 
 if [[ "${1:-}" == '--android-version' && "$#" -eq 2 ]]; then
@@ -447,15 +438,18 @@ match = re.search(r"release_public_key='([^']+)'", script)
 if not match or match[1] != key:
     raise SystemExit("bootstrap release signing key differs from canonical pin")
 PYKEY
+release_stage="$(mktemp -d /tmp/skidbladnir-release-check.XXXXXX)"
+case "$release_stage" in
+  /tmp/skidbladnir-release-check.* | /private/tmp/skidbladnir-release-check.*) ;;
+  *) printf 'Unexpected release-check staging directory\n' >&2; exit 1 ;;
+esac
+trap 'rm -R -- "$release_stage"' EXIT HUP INT TERM
 for name in SHA256SUMS skidbladnir-linux-amd64.tar.gz skidbladnir-darwin-arm64.tar.gz; do
-  digest="$(mktemp /tmp/skid-release-digest.XXXXXX)"
-  openssl dgst -sha256 -binary "$release_dir/$name" > "$digest"
-  if ! openssl pkeyutl -verify -rawin -pubin -inkey "$source_dir/internal/install/release-public-key.pem" -in "$digest" -sigfile "$release_dir/$name.sig" >/dev/null; then
-    rm -f -- "$digest"
+  openssl dgst -sha256 -binary "$release_dir/$name" > "$release_stage/digest"
+  if ! openssl pkeyutl -verify -rawin -pubin -inkey "$source_dir/internal/install/release-public-key.pem" -in "$release_stage/digest" -sigfile "$release_dir/$name.sig" >/dev/null; then
     printf 'release signature verification failed: %s\n' "$name" >&2
     exit 1
   fi
-  rm -f -- "$digest"
 done
 
 verify_archive "$release_dir/skidbladnir-linux-amd64.tar.gz" "$tag" "$sha" \
@@ -501,14 +495,7 @@ fi
   exit 1
 }
 
-staging_dir="$(mktemp -d /tmp/skidbladnir-release-check.XXXXXX)"
-case "$staging_dir" in
-  /tmp/skidbladnir-release-check.* | /private/tmp/skidbladnir-release-check.*) ;;
-  *) printf 'Unexpected release-check staging directory\n' >&2; exit 1 ;;
-esac
-trap 'rm -R -- "$staging_dir"' EXIT HUP INT TERM
-extract_release_archive "$release_dir/$native_archive" "$staging_dir" skidbladnir
-native_version="$("$staging_dir/skidbladnir" version)"
+native_version="$("$release_stage/skidbladnir" version)"
 [[ "$native_version" == "$tag $sha" ]] || {
   printf 'Native host binary reports %q, want %s %s\n' "$native_version" "$tag" "$sha" >&2
   exit 1
