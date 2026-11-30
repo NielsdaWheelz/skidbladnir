@@ -1164,7 +1164,10 @@ the restore algorithm and the failure vocabulary. The contract:
    unusable targets become explained shells. Each usable conversation launches
    once through the current profile's `resume_command`, in the lowest numeric
    eligible saved pane. links to a reconstructed window use its fresh tmux id,
-   even if its staging index changes. Reconstruction is never merged, rolled back or replayed.
+   even if its staging index changes. the final capture checks a classic tiled
+   layout against the same bounds, nested splits and mapped panes on tmux 3.8.
+   json layouts retain their additional fields, including previous-pane order.
+   Reconstruction is never merged, rolled back or replayed.
    an absent/unavailable destination delays until the existing tick without consuming
    the claim; unmanaged destinations refuse reconstruction. recovery never starts tmux.
 4. One writer holds a flock on `workspace.lock`. Recovery starts after the listener
