@@ -167,7 +167,6 @@ internal class Machines(
     operator fun get(handle: MachineHandle): MachineState? = states[handle]
     fun credential(handle: MachineHandle): MachineCredential? = credentials[handle]
     fun credentials(): List<MachineCredential> = credentials.values.toList()
-    fun polled(handle: MachineHandle): Boolean = handle in polls
     fun canMutate(handle: MachineHandle): Boolean = handle in polls && states[handle]?.canMutate == true
 
     /** Polls every Ready machine with an origin. */
@@ -270,9 +269,9 @@ internal class Machines(
     }
 
     /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
-    fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit) {
-        val poll = polls[handle] ?: return
-        poll.scope.launch { complete(readInLane(handle, poll)) }
+    fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit): Job? {
+        val poll = polls[handle] ?: return null
+        return poll.scope.launch { complete(readInLane(handle, poll)) }
     }
 
     /** A poll-scoped request outside the lane; access loss is routed before [complete]. Null when unpolled. */

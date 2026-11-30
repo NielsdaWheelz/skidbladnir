@@ -35,7 +35,11 @@ internal fun passageCount(count: Int) = if (count == 1) "1 passage" else "$count
 internal typealias ReviewAction = (suspend () -> Unit) -> Unit
 
 internal fun PassageReview.editLocal(change: () -> Unit) {
-    try { change() } catch (e: IOException) { message = "could not save private draft · ${e.localizedMessage}" }
+    val before = book
+    try {
+        change()
+        if (book != before) claimNavigation()
+    } catch (e: IOException) { message = "could not save private draft · ${e.localizedMessage}" }
 }
 
 @Composable internal fun ReviewHistory(machines: List<MachineState>, controller: SkidbladnirController) {
@@ -84,10 +88,11 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
 
 @Composable internal fun PassageReviewScreen(opening: ReviewOpening, machines: List<MachineState>, controller: SkidbladnirController) {
     val context = LocalContext.current
-    val work = remember(opening) { PassageReview(context, opening, controller.reviewGateway) }
+    val work = remember(opening) { PassageReview(context, opening, controller.reviewGateway, controller::claimNavigation) }
     val scope = rememberCoroutineScope()
     val act: ReviewAction = { block ->
         if (!work.busy) {
+            controller.claimNavigation()
             work.busy = true
             scope.launch { try { work.message = null; work.report(action = block) } finally { work.busy = false } }
         }
@@ -104,7 +109,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
             work.report { work.inspect(opening.source) }
             if (opening.retained != null) {
                 work.open(opening.retained)
-                work.view = ReviewView.Reading
+                work.selectView(ReviewView.Reading)
             } else if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
                 work.readPage("phoneScreen")
                 val capture = requireNotNull(work.capture)
@@ -150,9 +155,9 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
     }
     val back = {
         when {
-            work.view == ReviewView.Ask || work.view == ReviewView.Note -> work.view = ReviewView.Reading
-            work.returnToDraft && work.view == ReviewView.Reading -> { work.returnToDraft = false; work.view = ReviewView.Draft }
-            work.view != ReviewView.Reading -> work.view = ReviewView.Reading
+            work.view == ReviewView.Ask || work.view == ReviewView.Note -> work.selectView(ReviewView.Reading)
+            work.returnToDraft && work.view == ReviewView.Reading -> { work.returnToDraft = false; work.selectView(ReviewView.Draft) }
+            work.view != ReviewView.Reading -> work.selectView(ReviewView.Reading)
             else -> controller.closeReview()
         }
     }
@@ -200,10 +205,10 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
                 }
             }
             ReviewBar {
-                TextButton(onClick = { work.view = ReviewView.Fold; act { work.refreshCollection() } }) { Text(passageCount(work.marks.size)) }
-                TextButton(onClick = { work.view = ReviewView.Draft }) { Text("Draft") }
-                if (work.view != ReviewView.Reading) TextButton(onClick = { work.view = ReviewView.Reading }) { Text("Back to passage") }
-                else if (work.returnToDraft) TextButton(onClick = { work.returnToDraft = false; work.view = ReviewView.Draft }) { Text("Back to draft") }
+                TextButton(onClick = { work.selectView(ReviewView.Fold); act { work.refreshCollection() } }) { Text(passageCount(work.marks.size)) }
+                TextButton(onClick = { work.selectView(ReviewView.Draft) }) { Text("Draft") }
+                if (work.view != ReviewView.Reading) TextButton(onClick = { work.selectView(ReviewView.Reading) }) { Text("Back to passage") }
+                else if (work.returnToDraft) TextButton(onClick = { work.returnToDraft = false; work.selectView(ReviewView.Draft) }) { Text("Back to draft") }
             }
         }
     }
@@ -261,14 +266,14 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
                     w.editLocal {
                         val draft = w.book.draft
                         w.save(w.book.copy(draft = draft.replaceChip(at, current)))
-                        w.view = ReviewView.Draft; w.returnToDraft = false
+                        w.selectView(ReviewView.Draft); w.returnToDraft = false
                     }
                 }) { Text("Replace with revision ${current.revision}") }
             }
             ReviewBar {
-                TextButton(onClick = { w.note = m.note; w.view = ReviewView.Note }) { Text("Note [${m.number}]") }
-                TextButton(onClick = { w.view = ReviewView.Ask }) { Text("Ask") }
-                TextButton(onClick = { w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(listOf(m)))); w.view = ReviewView.Draft } }) { Text("Quote") }
+                TextButton(onClick = { w.note = m.note; w.selectView(ReviewView.Note) }) { Text("Note [${m.number}]") }
+                TextButton(onClick = { w.selectView(ReviewView.Ask) }) { Text("Ask") }
+                TextButton(onClick = { w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(listOf(m)))); w.selectView(ReviewView.Draft) } }) { Text("Quote") }
             }
         }
         if (w.pages.isNotEmpty()) TextButton(onClick = { w.snapshot = null; w.activeMark = null }) { Text("Continue reading") }

@@ -63,7 +63,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
         OutlinedTextField(field, ::update, label = { Text("Note") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
             { send("direct") }.takeIf { "direct" in modes }, { send("queue") }.takeIf { "queue" in modes && w.controls?.currentRoot != null }))
         ReviewBar {
-            TextButton(onClick = { act { w.keep(); w.view = ReviewView.Reading } }) { Text("Keep note") }
+            TextButton(onClick = { act { w.keep(); w.selectView(ReviewView.Reading) } }) { Text("Keep note") }
             TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         }
         w.conflict?.let { latest ->
@@ -155,7 +155,7 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                         if ((contact.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
                         contact.consume()
                     } while (contact.pressed)
-                    w.open(mark); w.chipOffset = mapped; w.returnToDraft = true; w.view = ReviewView.Reading
+                    w.open(mark); w.chipOffset = mapped; w.returnToDraft = true; w.selectView(ReviewView.Reading)
                 }
             }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = Bone), visualTransformation = display,
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Gold), onTextLayout = { layout = it })
@@ -177,9 +177,9 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
                 Text(m.snapshot.text, fontFamily = NidavellirType.Data, color = Bone)
                 if (m.note.isNotEmpty()) Text(m.note, color = Bone)
                 ReviewBar {
-                    TextButton(onClick = { w.open(m); w.view = ReviewView.Reading }) { Text("Open capture") }
-                    TextButton(onClick = { w.open(m); w.view = ReviewView.Note }) { Text("Note") }
-                    TextButton(onClick = { w.open(m); w.view = ReviewView.Ask }) { Text("Ask") }
+                    TextButton(onClick = { w.open(m); w.selectView(ReviewView.Reading) }) { Text("Open capture") }
+                    TextButton(onClick = { w.open(m); w.selectView(ReviewView.Note) }) { Text("Note") }
+                    TextButton(onClick = { w.open(m); w.selectView(ReviewView.Ask) }) { Text("Ask") }
                     TextButton(onClick = { delete = m }) { Text("Delete") }
                     if (state == "pending" && "direct" in w.controls?.availableModes.orEmpty())
                         TextButton(enabled = !w.busy, onClick = { act { w.send("direct", listOf(m)) } }) { Text("Send just this") }
@@ -187,11 +187,11 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
             }
         }
         if (w.marks.isNotEmpty()) TextButton(onClick = {
-            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks.map { it.mark }))); w.view = ReviewView.Draft }
+            w.editLocal { w.save(w.book.copy(draft = w.book.draft.insert(w.marks.map { it.mark }))); w.selectView(ReviewView.Draft) }
         }) { Text("Insert in draft") }
         w.book.aside?.let { pending ->
             if (w.asides.none { it.asideId == pending.id && it.actionId == pending.action }) {
-                TextButton(onClick = { w.open(pending.mark); w.view = ReviewView.Ask }) { Text("Open pending question") }
+                TextButton(onClick = { w.open(pending.mark); w.selectView(ReviewView.Ask) }) { Text("Open pending question") }
             }
         }
         for ((index, ref) in w.asides.withIndex()) {

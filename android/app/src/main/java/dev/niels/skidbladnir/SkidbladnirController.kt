@@ -50,6 +50,17 @@ internal sealed interface SkidbladnirUiState {
     ) : SkidbladnirUiState
 }
 
+/** A change of local selection supersedes a pending external navigation; reconfirming it does nothing. */
+internal class NavigationSelection<T>(initial: T, private val changed: () -> Unit) {
+    private var selected by mutableStateOf(initial)
+    operator fun getValue(owner: Any?, property: kotlin.reflect.KProperty<*>): T = selected
+    operator fun setValue(owner: Any?, property: kotlin.reflect.KProperty<*>, value: T) {
+        if (value == selected) return
+        changed()
+        selected = value
+    }
+}
+
 internal fun fleetReconnectCanCancel(state: SkidbladnirUiState.FleetConnect): Boolean =
     state.mode == FleetConnectMode.Reconnect &&
         state.phase != FleetConnectPhase.Connecting && state.phase != FleetConnectPhase.ResetRequired
@@ -159,9 +170,9 @@ internal class SkidbladnirController(
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
     val reviewGateway = ReviewGateway(machines::credential)
-    var review by mutableStateOf<ReviewOpening?>(null)
+    var review by NavigationSelection<ReviewOpening?>(null, ::claimNavigation)
         private set
-    var reviewHistory by mutableStateOf(false)
+    var reviewHistory by NavigationSelection(false, ::claimNavigation)
     var asideReturn by mutableStateOf<ReviewOpening?>(null)
         private set
     private var reviewViewport: TerminalViewport.Fitted? = null
@@ -199,7 +210,8 @@ internal class SkidbladnirController(
     }
 
     private val branches = Branches(machines::credential)
-    var inspectingClose by mutableStateOf<Long?>(null)
+    var inspectingClose by NavigationSelection<Long?>(null, ::claimNavigation)
+
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
     private var attachment: TerminalAttachment? = null
     /** The machine a dashboard stop is in flight on: that machine's access loss drops the stop's completion. */
@@ -208,7 +220,10 @@ internal class SkidbladnirController(
     private var directorySearch: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private var pendingNotificationReference: String? = null
+    private class NotificationOpen(val key: NotificationKey, val attempt: Int) {
+        var read: Job? = null
+    }
+    private var notificationOpen: NotificationOpen? = null
     private var pendingDashboardNotice: String? = null
     private var retainedForgeCarry: ForgeCarry? = null
 
@@ -248,6 +263,7 @@ internal class SkidbladnirController(
         val connectState = state as? SkidbladnirUiState.FleetConnect
         if (connectState?.phase == FleetConnectPhase.Scanning) {
             machines.start(span)
+            resolveNotificationOpen()
             pendingFleetScan?.let { encoded ->
                 pendingFleetScan = null
                 acceptFleetScan(encoded)
@@ -271,45 +287,34 @@ internal class SkidbladnirController(
             machines.install(stored.credentials)
             machines.start(span)
             notifications.fleetChanged()
-            if (stored.unreadable) {
-                state = SkidbladnirUiState.FleetConnect(
+            when {
+                stored.unreadable -> state = SkidbladnirUiState.FleetConnect(
                     mode = connectState?.mode ?: FleetConnectMode.Install,
                     phase = FleetConnectPhase.ResetRequired,
                 )
-                return@launch
-            }
-            if (stored.credentials.isEmpty()) {
-                state = SkidbladnirUiState.FleetConnect(
+                stored.credentials.isEmpty() -> state = SkidbladnirUiState.FleetConnect(
                     mode = FleetConnectMode.Install,
                     phase = if (
                         connectState?.phase == FleetConnectPhase.Connecting ||
                         connectState?.phase == FleetConnectPhase.Failed
-                    ) {
-                        FleetConnectPhase.Failed
-                    } else {
-                        FleetConnectPhase.Ready
-                    },
+                    ) FleetConnectPhase.Failed else FleetConnectPhase.Ready,
                 )
-                return@launch
-            }
-            if (connectState?.mode == FleetConnectMode.Reconnect) {
-                state = connectState.copy(
-                    phase = if (connectState.phase == FleetConnectPhase.Connecting) {
-                        FleetConnectPhase.Failed
-                    } else {
-                        connectState.phase
-                    },
+                connectState?.mode == FleetConnectMode.Reconnect -> state = connectState.copy(
+                    phase = if (connectState.phase == FleetConnectPhase.Connecting) FleetConnectPhase.Failed else connectState.phase,
                 )
-                return@launch
+                else -> {
+                    publishDashboard(carry = carry?.takeIf {
+                        forgeAuthoritySurvives(it, currentCredentials, stored.credentials)
+                    } ?: ForgeCarry(null, null))
+                    watchFleet()
+                }
             }
-            publishDashboard(carry = carry?.takeIf {
-                forgeAuthoritySurvives(it, currentCredentials, stored.credentials)
-            } ?: ForgeCarry(null, null))
-            watchFleet()
+            resolveNotificationOpen()
         }
     }
 
     fun stopForBackground() {
+        claimNavigation()
         val span = foreground ?: return
         foreground = null
         span.cancel()
@@ -340,6 +345,7 @@ internal class SkidbladnirController(
 
     fun requestFleetReconnect() {
         if (state !is SkidbladnirUiState.Dashboard) return
+        claimNavigation()
         state = SkidbladnirUiState.FleetConnect(FleetConnectMode.Reconnect, FleetConnectPhase.Scanning)
     }
 
@@ -461,6 +467,7 @@ internal class SkidbladnirController(
     fun openForge() {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
         if (machines.all.none { it.canMutate } || current.groupEditor != null) return
+        claimNavigation()
         cancelDirectorySearch()
         state = current.copy(
             forge = ForgeState(
@@ -630,6 +637,7 @@ internal class SkidbladnirController(
         val recovery = current.forgeRecovery as? ForgeRecovery.ReviewReady ?: return
         val target = current.machines.singleOrNull { it.machine.handle == recovery.draft.machineHandle } ?: return
         if (!target.canMutate) return
+        claimNavigation()
         state = current.copy(
             forge = ForgeState(
                 ForgeForm(recovery.draft),
@@ -643,7 +651,9 @@ internal class SkidbladnirController(
 
     fun dismissForge() {
         val current = state as? SkidbladnirUiState.Dashboard ?: return
-        if (current.forge?.pending != true) {
+        val forge = current.forge ?: return
+        if (!forge.pending) {
+            claimNavigation()
             cancelDirectorySearch()
             state = current.copy(forge = null)
         }
@@ -661,6 +671,7 @@ internal class SkidbladnirController(
         val proposed = transform(forge.form)
         if (proposed.machineHandle != null && machines[proposed.machineHandle] == null) return
         val updated = updateForgeState(forge, proposed)
+        if (updated != forge) claimNavigation()
         val directoryChanged = updated.form.machineHandle != forge.form.machineHandle || updated.form.cwd != forge.form.cwd
         if (directoryChanged) cancelDirectorySearch()
         state = current.copy(forge = updated)
@@ -764,19 +775,26 @@ internal class SkidbladnirController(
         val machine = machines[target.machineHandle] ?: return
         if (!machine.canMutate) return
         val observed = machine.inventory.observedSession(target.session) ?: return
+        claimNavigation()
         state = dashboard.copy(groupEditor = beginGroupEdit(target.copy(session = observed)))
     }
 
     fun updateGroupDraft(draft: String) {
         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
         val editor = dashboard.groupEditor ?: return
-        state = dashboard.copy(groupEditor = editor.withDraft(draft))
+        val updated = editor.withDraft(draft)
+        if (updated == editor) return
+        claimNavigation()
+        state = dashboard.copy(groupEditor = updated)
     }
 
     fun dismissGroupEditor() {
         val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
         val editor = dashboard.groupEditor ?: return
-        state = dashboard.copy(groupEditor = editor.dismissed())
+        val updated = editor.dismissed()
+        if (updated == editor) return
+        claimNavigation()
+        state = dashboard.copy(groupEditor = updated)
     }
 
     fun submitGroup() {
@@ -817,30 +835,68 @@ internal class SkidbladnirController(
         enterTerminal(target.machineHandle, session)
     }
 
-    /** The click names a lifetime; one lane read supplies the rich session the terminal's controls need. */
+    /** A newer local choice or notification owns navigation, including while the fleet starts. */
+    fun claimNavigation() {
+        val previous = notificationOpen
+        notificationOpen = null
+        previous?.read?.cancel()
+    }
+
     fun openNotificationReference(ref: String) {
-        if (state == SkidbladnirUiState.Booting || foreground == null) {
-            pendingNotificationReference = ref
-            return
-        }
         val key = notificationReference(ref) ?: return
-        val handle = MachineHandle(key.machine)
-        val machine = machines[handle]?.machine
-        if (machine == null || !machines.polled(handle)) {
-            publishDashboard(notice = "that session's machine is unavailable.")
-            return
-        }
-        val attempt = nextAttempt
-        machines.read(handle) { result ->
-            if (nextAttempt != attempt) return@read
-            when (result) {
-                is GatewayResult.Failure -> publishDashboard(notice = machineError(machine, result.failure))
-                is GatewayResult.Success -> {
-                    val session = result.value.sessions.singleOrNull { it.tmuxId == key.tmuxId && it.identityToken == key.identityToken }
-                    if (session == null) publishDashboard(notice = "that session lifetime is no longer available.")
-                    else enterTerminal(handle, session)
+        claimNavigation()
+        notificationOpen = NotificationOpen(key, nextAttempt)
+        if (foreground != null && state != SkidbladnirUiState.Booting) resolveNotificationOpen()
+    }
+
+    private fun resolveNotificationOpen() {
+        val open = notificationOpen ?: return
+        val handle = MachineHandle(open.key.machine)
+        val machine = machines[handle]?.machine?.takeUnless { state is SkidbladnirUiState.FleetConnect }
+        val read = machine?.let {
+            machines.read(handle) { result ->
+                if (notificationOpen !== open) return@read
+                notificationOpen = null
+                if (nextAttempt != open.attempt) return@read
+                when (result) {
+                    is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
+                    is GatewayResult.Success -> {
+                        val session = result.value.sessions.singleOrNull {
+                            it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken
+                        }
+                        if (session == null) notificationFailure("that session lifetime is no longer available.")
+                        else {
+                            review = null
+                            reviewHistory = false
+                            reviewViewport = null
+                            asideReturn = null
+                            inspectingClose = null
+                            enterTerminal(handle, session)
+                        }
+                    }
                 }
             }
+        }
+        if (read == null) {
+            notificationOpen = null
+            notificationFailure("that session's machine is unavailable.")
+        } else {
+            open.read = read
+            read.invokeOnCompletion { cause ->
+                if (cause is kotlinx.coroutines.CancellationException) app.launch {
+                    if (notificationOpen === open) notificationOpen = null
+                }
+            }
+        }
+    }
+
+    private fun notificationFailure(message: String) {
+        val dashboard = state as? SkidbladnirUiState.Dashboard
+        if (dashboard != null && review == null && !reviewHistory && inspectingClose == null &&
+            dashboard.groupEditor == null && dashboard.forge == null && dashboard.close == null) {
+            state = dashboard.copy(notice = message)
+        } else {
+            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -938,11 +994,13 @@ internal class SkidbladnirController(
     fun sendTerminal(attempt: Int, bytes: ByteArray) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.attempt != attempt || current.connection !is TerminalUiStatus.Connected) return
+        claimNavigation()
         attachment?.connection?.send(bytes)
     }
     fun sendTerminalAccessory(attempt: Int, accessory: TerminalAccessory) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.attempt == attempt && terminalInputAdmissible(current.connection, current.viewport)) {
+            claimNavigation()
             attachment?.page?.sendAccessory(accessory)
         }
     }
@@ -959,12 +1017,16 @@ internal class SkidbladnirController(
         if (current.rename != null || current.close != null || terminalTextSizeSheet(textSize.state, current.connection) != null) return
         if (textSize.state !is TerminalTextSizeState.Ready || !terminalPageLive(current.connection)) return
         attachment?.page?.resetInputState()
+        claimNavigation()
         textSize.sheet(open = true)
     }
 
     fun dismissTextSize() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
-        if (terminalTextSizeSheet(textSize.state, current.connection) != null) textSize.sheet(open = false)
+        if (terminalTextSizeSheet(textSize.state, current.connection) != null) {
+            claimNavigation()
+            textSize.sheet(open = false)
+        }
     }
 
     fun decreaseTextSize() = writeTextSize { it - 1 }
@@ -991,6 +1053,7 @@ internal class SkidbladnirController(
             !terminalActionAdmissible(current.machine.canMutate, current.connection)
         ) return
         attachment?.page?.resetInputState()
+        claimNavigation()
         state = current.copy(rename = beginRename(current.target))
     }
 
@@ -998,14 +1061,20 @@ internal class SkidbladnirController(
         val current = state as? SkidbladnirUiState.Terminal ?: return
         val rename = current.rename ?: return
         val updated = rename.withDraft(draft)
-        if (updated != rename) state = current.copy(rename = updated)
+        if (updated != rename) {
+            claimNavigation()
+            state = current.copy(rename = updated)
+        }
     }
 
     fun dismissRename() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         val rename = current.rename ?: return
         val updated = rename.dismissed()
-        if (updated != rename) state = current.copy(rename = updated)
+        if (updated != rename) {
+            claimNavigation()
+            state = current.copy(rename = updated)
+        }
     }
 
     fun submitRename() {
@@ -1046,6 +1115,7 @@ internal class SkidbladnirController(
     }
 
     fun detachToSessions() {
+        if (state is SkidbladnirUiState.Terminal) claimNavigation()
         val presented = attachment?.presented == true
         leaveTerminal()
         publishDashboard()
@@ -1135,6 +1205,7 @@ internal class SkidbladnirController(
             }
             if (result is GatewayResult.Failure) closeActions.previewFailed(close, result.failure)
         }
+        claimNavigation()
     }
 
     fun dismissClose() {
@@ -1281,10 +1352,6 @@ internal class SkidbladnirController(
             forgeRecovery = carry.recovery,
             close = null,
         )
-        pendingNotificationReference?.let { ref ->
-            pendingNotificationReference = null
-            openNotificationReference(ref)
-        }
     }
 
     private fun leaveTerminal() {
