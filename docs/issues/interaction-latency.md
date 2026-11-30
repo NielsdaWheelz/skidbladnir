@@ -1,7 +1,8 @@
 # measure interaction latency and remove unnecessary dependencies
 
-status: performance investigation proposal from the
-[workspace review](workspace-coherence.md); no new latency measurements exist.
+the desktop browser and cli have measured first-response timings. native phone,
+terminal attachment and provider response remain open in the original
+[workspace review](workspace-coherence.md).
 
 problem: the reviews praise t3's responsiveness, but static comparison cannot
 identify skid's actual latency budget. a slow visible journey can arise from work
@@ -11,6 +12,44 @@ confuse those owners.
 
 impact: perceived sluggishness and standing resource cost can distract from work;
 an indiscriminate optimization may weaken target or delivery guarantees instead.
+
+## measured desktop feedback
+
+on 2026-11-29 a macbook ran the public binary at `065d8c3` through a real pty
+with two private loopback gateways. no installed service was reachable. each
+condition ran once. browser measurements end at the first matching private
+tmux pane capture and include polling overhead. cli measurements end at the
+first meaningful output byte. the healthy and refused cases completed in
+20–27 ms. a stalled peer accepted its connection and held its inventory reply
+until the normal 15-second deadline.
+
+| observation | healthy | refused peer | stalled peer |
+|---|---:|---:|---:|
+| first browser frame / healthy row | 313 / 322 ms | 105 / 112 ms | 103 / 112 ms |
+| open quick or full create, search or key map | 10–27 ms | 21–24 ms | 8–27 ms |
+| escape from those controls | 59–79 ms | 58–76 ms | 72–84 ms |
+| unrestricted human list / handle-based info | 24 / 22 ms | 22 / 24 ms | 15,024 / 15,029 ms |
+| healthy scoped list / exact info | 20 / 25 ms | 20 / 21 ms | 27 / 28 ms |
+
+bare escape depends on the outer terminal answering its capability queries.
+with complete xterm replies the ordinary pty measured 75–77 ms in a separate
+control. withholding size and capability replies raised it to 559–588 ms while
+sending escape directly into the private pane took 103 ms. tmux 3.8 raises the
+partial-key wait to 500 ms while a query is pending, even with its configured
+escape time at zero. [tmux key decoder](https://github.com/tmux/tmux/blob/3.8/tty-keys.c)
+
+interactive list and info now print one line to stderr if the read takes over
+75 ms and both output streams are terminals. the timer starts before opening
+the local fleet. warm held reads showed the line at 96–109 ms. the first
+execution of a newly built binary showed it at 340 ms, including launch through
+the mac sandbox. healthy warm reads finished at 22–28 ms with no status line.
+a scoped read with 18,002 fixture entries showed progress at 106 ms, before
+its first request at 681 ms. this is a stress case.
+
+seventeen cases and two concurrent processes on one pty preserved final output,
+exit status and the set of gateway requests. json, pipelines and redirected
+streams keep their original bytes. peer response and scheduling still determine
+completion time. native phone, attachment and provider journeys remain open.
 
 ## known source facts and existing issues
 
