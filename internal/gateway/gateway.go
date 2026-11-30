@@ -60,13 +60,19 @@ type Gateway struct {
 	stateDir      string
 	quota         *quota.Observer
 	routes        *http.ServeMux
-	notSent       map[string]bool // route patterns whose error answers default to dispatch not_sent
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
 	liveMutex     sync.Mutex
 	live          map[*liveConnection]struct{}
 	closing       bool
 	closedDevices map[string]bool
+}
+
+// A matched route supplies its admission policy before any handler runs.
+// Plain http.HandlerFuncs have neither a query nor a default dispatch.
+type endpoint struct {
+	http.HandlerFunc
+	notSent, query bool
 }
 
 func New(config Config) *Gateway {
@@ -85,15 +91,13 @@ func New(config Config) *Gateway {
 		stateDir:      config.StateDir,
 		live:          make(map[*liveConnection]struct{}),
 		closedDevices: make(map[string]bool),
-		notSent:       make(map[string]bool),
 	}
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
 	// A session mutation's error answers were not dispatched unless the handler says unknown. PATCH
 	// rename is not one: its InternalError can follow a tmux naming effect.
 	mutation := func(pattern string, handler http.HandlerFunc) {
-		gateway.routes.HandleFunc(pattern, handler)
-		gateway.notSent[pattern] = true
+		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
 	mutation("POST /v1/sessions", gateway.createSession)
@@ -107,11 +111,11 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
 	mutation("POST /v1/peer-replies/{address}", gateway.peerReply)
 	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
-	gateway.routes.HandleFunc("GET /v1/jobs/{id}", gateway.resultJob)
+	gateway.routes.Handle("GET /v1/jobs/{id}", endpoint{HandlerFunc: gateway.resultJob, query: true})
 	gateway.routes.HandleFunc("DELETE /v1/jobs/{id}", gateway.ackJob)
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
 	gateway.routes.HandleFunc("POST /v1/review-pages/{id}/excerpt", gateway.exportReviewExcerpt)
-	gateway.routes.HandleFunc("GET /v1/reviews", gateway.listReviews)
+	gateway.routes.Handle("GET /v1/reviews", endpoint{HandlerFunc: gateway.listReviews, query: true})
 	gateway.registerReviewRoutes()
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
@@ -165,11 +169,13 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	notifications := strings.HasPrefix(path, "/v1/notifications/")
 	// Clean also rejects trailing slashes, which no route has.
 	canonical := pathpkg.Clean(path) == path
+	var matched endpoint
 	if notifications {
 		route = "/v1/notifications/{operation}"
-	} else if _, pattern := gateway.routes.Handler(request); canonical && pattern != "/" {
+	} else if handler, pattern := gateway.routes.Handler(request); canonical && pattern != "/" {
 		route = pattern[strings.IndexByte(pattern, ' ')+1:]
-		if gateway.notSent[pattern] {
+		matched, _ = handler.(endpoint)
+		if matched.notSent {
 			tracked.dispatch = "not_sent"
 		}
 	}
@@ -185,22 +191,9 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorMachineIdentityMismatch)
 		return
 	}
-	if request.URL.RawQuery != "" {
-		switch route {
-		case "/v1/reviews/{r}/asides/{s}/turns/{a}/result":
-			if request.Method != http.MethodGet && request.Method != http.MethodPut {
-				writeError(tracked, errorInvalidRequest)
-				return
-			}
-		case "/v1/jobs/{id}", "/v1/reviews", "/v1/reviews/{r}", "/v1/review-input/{a}/result":
-			if request.Method != http.MethodGet {
-				writeError(tracked, errorInvalidRequest)
-				return
-			}
-		default:
-			writeError(tracked, errorInvalidRequest)
-			return
-		}
+	if request.URL.RawQuery != "" && (!matched.query || request.Method == http.MethodHead) {
+		writeError(tracked, errorInvalidRequest)
+		return
 	}
 	if request.ContentLength > MaximumBodyBytes {
 		writeError(tracked, errorRequestTooLarge)
