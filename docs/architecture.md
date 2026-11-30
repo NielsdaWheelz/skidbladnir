@@ -1133,6 +1133,10 @@ the refusal. the child stays supervised and can receive a shorter question.
 the home turn get takes no query parameters and immediately returns the turn
 and its collection revision. the execution host’s result get takes an optional
 page offset and waits up to six seconds for the sealed answer.
+after each answer page put, the home returns the next durable byte offset and
+collection revision. a sealed answer also carries its result metadata, and
+`acknowledged` is true once the home has recorded the execution host’s
+acknowledgement. a reader keeps the question and launch from its full turn.
 the home retains sealed results from the execution host. deletion waits for
 verification at home, acknowledgement at the execution host and settlement of
 the supervisor admission. stopping names the active root. folding an answer

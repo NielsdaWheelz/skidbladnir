@@ -111,14 +111,15 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		if err != nil {
 			return t, err
 		}
-		var updated api.ReviewAsideTurn
+		var updated api.ReviewAsideProgress
 		if err := client.Review(ctx, home, http.MethodPut, path+query, page, &updated); err != nil {
 			return t, err
 		}
 		if updated.Result == nil && updated.NextOffset <= t.NextOffset {
 			return t, Failed("protocol_error", "unknown").Error
 		}
-		t = updated
+		t.Revision, t.NextOffset = updated.Revision, updated.NextOffset
+		t.Result, t.Acknowledged = updated.Result, updated.Acknowledged
 	}
 	if !t.Acknowledged {
 		// The home verifies by reopening before publishing Result. A reconnect

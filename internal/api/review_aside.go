@@ -40,6 +40,14 @@ type ReviewAsideBinding struct {
 	Target           *ReviewTarget      `json:"target,omitempty"`
 }
 
+// ReviewAsideProgress is the home receipt for a relayed answer page.
+type ReviewAsideProgress struct {
+	Acknowledged bool               `json:"acknowledged,omitempty"`
+	Revision     uint64             `json:"revision"`
+	NextOffset   int                `json:"nextOffset"`
+	Result       *ReviewAsideResult `json:"result,omitempty"`
+}
+
 type ReviewAsideTurn struct {
 	AdmissionPending bool               `json:"admissionPending,omitempty"`
 	Acknowledged     bool               `json:"acknowledged,omitempty"`

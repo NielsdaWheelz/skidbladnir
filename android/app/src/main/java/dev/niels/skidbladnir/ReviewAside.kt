@@ -3,7 +3,11 @@ package dev.niels.skidbladnir
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+
+@Serializable private data class AsideProgress(val revision: ULong, val nextOffset: Int,
+    val result: JsonObject? = null, val acknowledged: Boolean = false)
 
 internal val LocalAside.turnPath get() = listOf("asides", id, "turns", action)
 // An opened home turn carries only the question. Every private send stores
@@ -181,15 +185,18 @@ internal suspend fun PassageReview.advanceAside(a: LocalAside, resume: Boolean) 
             if (e.wireCode == "JobPending") return
             if (e.wireCode == "JobAcknowledged") {
                 turn = api.read(home.machine, "GET", path)
-                if (turn.objectAt("result") != null) break
+                if (turn.objectAt("result") != null) {
+                    observe(turn)
+                    break
+                }
             }
             throw e
         }
-        turn = api.read(home.machine, "PUT", path + "result", page, mapOf("offset" to offset.toString()))
+        val progress = api.read<AsideProgress>(home.machine, "PUT", path + "result", page, mapOf("offset" to offset.toString()))
+        turn = JsonObject(turn + productJson.encodeToJsonElement(progress).jsonObject)
         if (book.aside?.action == a.action) asideResponse = turn
-        val next = turn.getValue("nextOffset").jsonPrimitive.int
-        if (turn.objectAt("result") == null && next <= offset) throw ReviewCallFailure(null, "answer transfer stopped")
-        offset = next
+        if (progress.result == null && progress.nextOffset <= offset) throw ReviewCallFailure(null, "answer transfer stopped")
+        offset = progress.nextOffset
     }
     if (answerAction == a.action && turn["acknowledged"]?.jsonPrimitive?.booleanOrNull == true) return
     val result = turn.getValue("result").jsonObject
