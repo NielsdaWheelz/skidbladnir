@@ -1,6 +1,9 @@
 package dev.niels.skidbladnir
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.Locale
 
 private const val MAXIMUM_WORKING_DIRECTORY_HISTORY = 32
@@ -22,18 +25,27 @@ internal data class WorkingDirectoryPickerState(
     val history: List<DirectoryView>,
 )
 
-internal data class DirectoryView(
-    val listing: DirectoryListing,
-    val filter: String = "",
-    val showHidden: Boolean = false,
-    /** This view's list position: new with each listing, kept in history and the forge for Back and app switches. */
-    val scroll: LazyListState = LazyListState(),
-)
+/** The accepted listing and its controls survive child reads, Back and app switches together. */
+internal class DirectoryView(val listing: DirectoryListing) {
+    val scroll = LazyListState()
+    var filter by mutableStateOf("")
+        private set
+    var showHidden by mutableStateOf(false)
+        private set
+
+    fun refine(filter: String, showHidden: Boolean): Boolean {
+        if (this.filter == filter && this.showHidden == showHidden) return false
+        this.filter = filter
+        this.showHidden = showHidden
+        return true
+    }
+}
 
 internal sealed interface DirectoryLoad {
-    data class Loading(val request: DirectoryRequest, val retained: DirectoryView?) : DirectoryLoad
-    data class Loaded(val view: DirectoryView) : DirectoryLoad
-    data class Failed(val candidate: HomeDirectory, val retained: DirectoryView?, val failure: DirectoryBrowseFailure) : DirectoryLoad
+    val view: DirectoryView?
+    data class Loading(val request: DirectoryRequest, override val view: DirectoryView?) : DirectoryLoad
+    data class Loaded(override val view: DirectoryView) : DirectoryLoad
+    data class Failed(val candidate: HomeDirectory, override val view: DirectoryView?, val failure: DirectoryBrowseFailure) : DirectoryLoad
 }
 
 internal enum class DirectoryBrowseFailure { Transport, Unavailable, TooLarge, Internal }
@@ -50,7 +62,7 @@ internal fun WorkingDirectoryPickerState.complete(
     return when (result) {
         is GatewayResult.Success -> copy(
             load = DirectoryLoad.Loaded(DirectoryView(result.value)),
-            history = loading.retained?.let { (history + it).takeLast(MAXIMUM_WORKING_DIRECTORY_HISTORY) }
+            history = loading.view?.let { (history + it).takeLast(MAXIMUM_WORKING_DIRECTORY_HISTORY) }
                 ?: history,
         )
         is GatewayResult.Failure -> {
@@ -62,28 +74,10 @@ internal fun WorkingDirectoryPickerState.complete(
                     else -> DirectoryBrowseFailure.Internal
                 }
             }
-            copy(load = DirectoryLoad.Failed(request.directory, loading.retained, browse))
+            copy(load = DirectoryLoad.Failed(request.directory, loading.view, browse))
         }
     }
 }
-
-internal fun updateWorkingDirectoryFilter(
-    picker: WorkingDirectoryPickerState,
-    filter: String,
-): WorkingDirectoryPickerState = picker.updateVisibleDirectoryView { view -> view.copy(filter = filter) }
-
-internal fun setWorkingDirectoryHidden(
-    picker: WorkingDirectoryPickerState,
-    showHidden: Boolean,
-): WorkingDirectoryPickerState = picker.updateVisibleDirectoryView { view -> view.copy(showHidden = showHidden) }
-
-private fun WorkingDirectoryPickerState.updateVisibleDirectoryView(
-    transform: (DirectoryView) -> DirectoryView,
-): WorkingDirectoryPickerState = copy(load = when (val load = load) {
-    is DirectoryLoad.Loaded -> load.copy(view = transform(load.view))
-    is DirectoryLoad.Loading -> load.copy(retained = load.retained?.let(transform))
-    is DirectoryLoad.Failed -> load.copy(retained = load.retained?.let(transform))
-})
 
 /** The folders the view shows, each with its server ordinal as index. */
 internal fun visibleWorkingDirectoryEntries(view: DirectoryView): List<IndexedValue<DirectoryEntry>> {
@@ -124,20 +118,18 @@ private fun String.containsOrderedSubsequence(query: String): Boolean {
 internal fun workingDirectoryPickerAfterForegroundInvalidation(forge: ForgeState): ForgeState {
     val cleared = forge.copy(directorySearch = DirectorySearchState.Idle)
     val surface = cleared.surface as? ForgeSurface.DirectoryPicker ?: return cleared
-    val loading = surface.picker.load as? DirectoryLoad.Loading ?: return cleared
-    val retained = loading.retained ?: return cleared.copy(surface = ForgeSurface.Form)
-    return cleared.copy(surface = surface.copy(picker = surface.picker.copy(load = DirectoryLoad.Loaded(retained))))
+    return if (surface.picker.load is DirectoryLoad.Loading) workingDirectoryBack(cleared) else cleared
 }
 
 internal fun workingDirectoryBack(forge: ForgeState): ForgeState {
     val surface = forge.surface as? ForgeSurface.DirectoryPicker ?: return forge
     val picker = surface.picker
-    val previous = when (val load = picker.load) {
-        is DirectoryLoad.Loading -> load.retained?.let { picker.copy(load = DirectoryLoad.Loaded(it)) }
-        is DirectoryLoad.Failed -> load.retained?.let { picker.copy(load = DirectoryLoad.Loaded(it)) }
-        is DirectoryLoad.Loaded -> picker.history.lastOrNull()?.let {
+    val previous = if (picker.load is DirectoryLoad.Loaded) {
+        picker.history.lastOrNull()?.let {
             picker.copy(load = DirectoryLoad.Loaded(it), history = picker.history.dropLast(1))
         }
+    } else {
+        picker.load.view?.let { picker.copy(load = DirectoryLoad.Loaded(it)) }
     }
     return forge.copy(surface = previous?.let { surface.copy(picker = it) } ?: ForgeSurface.Form)
 }
@@ -162,8 +154,5 @@ internal fun ForgeFailure.afterWorkingDirectoryChoice(): ForgeFailure =
         rejection.code in setOf(ApiErrorCode.WorkingDirectoryInvalid, ApiErrorCode.WorkingDirectoryUnavailable)
     ) ForgeFailure.None else this
 
-internal fun WorkingDirectoryPickerState.actionableDirectoryView(): DirectoryView? = when (val load = load) {
-    is DirectoryLoad.Loading -> null
-    is DirectoryLoad.Loaded -> load.view
-    is DirectoryLoad.Failed -> load.retained
-}
+internal fun WorkingDirectoryPickerState.actionableDirectoryView(): DirectoryView? =
+    if (load is DirectoryLoad.Loading) null else load.view
