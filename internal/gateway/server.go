@@ -28,8 +28,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.stateDir, gateway.logger)
-	stopRecovery := gateway.sessions.StartRecovery(ctx, func(change sessions.RecoveryChange) {
+	stopRecovery, err := gateway.sessions.StartRecovery(ctx, func(change sessions.RecoveryChange) {
 		attrs := []any{"skidbladnir.recovery.at", change.At.UTC().Format(time.RFC3339Nano), "skidbladnir.recovery.state", string(change.Recovery.State)}
 		if savedAt := change.Recovery.SavedAt; savedAt != nil {
 			attrs = append(attrs, "skidbladnir.recovery.saved_at", savedAt.UTC().Format(time.RFC3339Nano))
@@ -54,6 +53,10 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 		}
 		gateway.logger.Info("Workspace.RecoveryChanged", attrs...)
 	})
+	if err != nil {
+		return err
+	}
+	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.stateDir, gateway.logger)
 	defer func() {
 		if err := stopRecovery(); err != nil {
 			result = errors.Join(result, fmt.Errorf("close workspace recovery: %w", err))

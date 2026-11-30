@@ -860,11 +860,13 @@ the branch route accepts `inspect`, `reserve`, `complete`, `prepare`, `release`,
 `unlink`, `set-parent`, `edit-status` and `abort-edit`. the wire types are in
 [branch.go](../internal/api/branch.go).
 
-at cutover, quiesce all branch writers and restart the gateways with tmux running.
-the converter rewrites live birth metadata, store records and recipes. a durable
-old promotion takes precedence, followed by exact live evidence, then a verified
-recipe when it is the only source. unproved records stay held. the host publishes
-its format marker last.
+the gateway reads the format-2 branch store. a new workspace publishes its empty
+store before its format marker after checking for saved or live branch data.
+an unmarked workspace with a saved recipe, branch decisions, an interrupted
+conversion or live family metadata requires the signed v0.34.0 gateway. pause
+branch writers and run that release with the original private state and tmux
+lifetime, then retry. pre-cut close fences remain held after conversion and
+across restore.
 
 ### Remote context
 
@@ -3700,10 +3702,8 @@ fresh installation remains `bash install`, then `skid`.
 Host, desktop and phone ship from one release and consumers decode tolerantly,
 so an additive wire change needs no install order. Removing or retyping a field
 a consumer reads, adding an enum value it branches on, or changing a durable
-format is a lockstep cutover. branch protocol 2 converts the running workspace
-once before publishing its format marker. its live routes admit only the
-current protocol. [converter retirement](issues/branch-migration-retirement.md)
-tracks the remaining installation and fresh-start contract.
+format is a lockstep cutover. branch protocol 2 requires a format-2 workspace.
+v0.34.0 owns the one-time conversion of earlier workspaces.
 each lockstep release records its cross-repo operator steps
 as an issue until the fleet runs it.
 

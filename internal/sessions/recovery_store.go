@@ -158,9 +158,8 @@ func (manager *Manager) readCheckpoint() (*checkpoint, *recoveryFailure) {
 	// it naming the saved process.
 	source, err := tmuxclient.ParseServerIdentity(recipe.Source.Server.Epoch, recipe.Source.Server.PID, recipe.Source.Server.StartTime)
 	marker, markerErr := privatefile.Read(manager.branchFormatFile(), 2)
-	preCutover := errors.Is(markerErr, os.ErrNotExist)
-	if err != nil || source.Epoch == "" || !preCutover && (markerErr != nil || string(marker) != "2\n") ||
-		tmuxclient.ValidateWorkspace(recipe.workspace()) != nil || !manager.restorable(recipe.workspace(), preCutover) {
+	if err != nil || source.Epoch == "" || markerErr != nil || string(marker) != "2\n" ||
+		tmuxclient.ValidateWorkspace(recipe.workspace()) != nil || !manager.restorable(recipe.workspace()) {
 		return nil, invalid
 	}
 	return &recipe, nil

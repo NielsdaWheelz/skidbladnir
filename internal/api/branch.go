@@ -18,13 +18,6 @@ const (
 	BranchCanceled       = "canceled"
 )
 
-// LegacyPromotionRevision names the pre-cut clear of an exact session lifetime.
-// The host conversion reproduces the revision written by the v0.34.0 hub observer.
-func LegacyPromotionRevision(machine, identityToken string) string {
-	digest := sha256.Sum256([]byte("skid legacy promotion " + machine + " " + identityToken))
-	return hex.EncodeToString(digest[:16])
-}
-
 // SessionRef identifies a session across devices and changes to its selected pane.
 type SessionRef struct {
 	Machine       string `json:"machine"`

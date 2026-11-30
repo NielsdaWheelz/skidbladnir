@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -111,19 +112,80 @@ func (manager *Manager) branchFormatFile() string {
 	return manager.branchFile() + ".format"
 }
 
+var errBranchUpgrade = errors.New("branch state needs conversion. run the signed skid v0.34.0 gateway with the original workspace and tmux sessions, then retry")
+
+// A fresh store is safe only when none of the old sources carries a decision.
+// A crash after the empty store publication repeats this same proof under the
+// workspace lock. The marker is the commit.
+func (manager *Manager) ensureBranchFormat(ctx context.Context) error {
+	marker, err := privatefile.Read(manager.branchFormatFile(), 2)
+	if err == nil {
+		if string(marker) != "2\n" {
+			return branchUnresolved()
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	path := manager.branchFile()
+	for _, source := range []string{path + ".cutover", manager.recovery.path} {
+		if _, err := os.Lstat(source); !errors.Is(err, os.ErrNotExist) {
+			return errors.Join(errBranchUpgrade, err)
+		}
+	}
+	const empty = `{"nodes":{}}`
+	data, err := privatefile.Read(path, len(empty))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(errBranchUpgrade, err)
+	}
+	if err == nil && string(data) != empty {
+		return errBranchUpgrade
+	}
+	ctx, cancel := context.WithTimeout(ctx, RecoveryTimeout)
+	defer cancel()
+	live, err := manager.tmux.ReadCurrentInventory(ctx, tmux.ServerIdentity{})
+	if err != nil {
+		return err
+	}
+	for _, row := range live.Rows {
+		if row.LocalSession.Family != "" {
+			return errBranchUpgrade
+		}
+	}
+	if live.Server != (tmux.ServerIdentity{}) {
+		if err := manager.requireManaged(ctx, tmux.ServerObservation{Identity: live.Server, SessionCount: len(live.Rows)}, true); err != nil {
+			return err
+		}
+	}
+	manager.branchDirty = true
+	if err := privatefile.WriteFile(path, []byte(empty)); err != nil {
+		return err
+	}
+	return privatefile.WriteFile(manager.branchFormatFile(), []byte("2\n"))
+}
+
+// A failed replacement may already be visible. Confirm its file and directory
+// before any later read uses that state as evidence.
+func (manager *Manager) syncBranches() error {
+	if manager.branchDirty {
+		if err := privatefile.Sync(manager.branchFile()); err != nil {
+			return err
+		}
+		manager.branchDirty = false
+	}
+	return nil
+}
+
 func (manager *Manager) readBranches() (branchStore, error) {
 	marker, err := privatefile.Read(manager.branchFormatFile(), 2)
 	if err != nil || string(marker) != "2\n" {
 		return branchStore{}, branchUnresolved()
 	}
-	path := manager.branchFile()
-	if manager.branchDirty {
-		if privatefile.Sync(path) != nil {
-			return branchStore{}, branchUnresolved()
-		}
-		manager.branchDirty = false
+	if err := manager.syncBranches(); err != nil {
+		return branchStore{}, branchUnresolved()
 	}
-	return readBranchStore(path)
+	return readBranchStore(manager.branchFile())
 }
 
 func readBranchStore(path string) (branchStore, error) {
