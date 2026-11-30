@@ -54,30 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
-internal sealed interface TerminalUiStatus {
-    data object Preparing : TerminalUiStatus
-    data object Connecting : TerminalUiStatus
-    data class Connected(val attachedClients: Int) : TerminalUiStatus
-    data class ReconnectRequired(val message: String = "Reconnect required.") : TerminalUiStatus
-}
-
-/** The page's last fitted grid, retained independently of the connection. */
-internal sealed interface TerminalViewport {
-    data object Pending : TerminalViewport
-    data class Fitted(val columns: Int, val rows: Int) : TerminalViewport
-    data object TooSmall : TerminalViewport
-}
-
-internal fun terminalActionAdmissible(machineCanMutate: Boolean, connection: TerminalUiStatus): Boolean =
-    machineCanMutate && when (connection) {
-        is TerminalUiStatus.Connected, is TerminalUiStatus.ReconnectRequired -> true
-        TerminalUiStatus.Preparing, TerminalUiStatus.Connecting -> false
-    }
-
-/** User ingress (touch, focus, typing, accessories) needs both an attachment and a fitted grid. */
-internal fun terminalInputAdmissible(connection: TerminalUiStatus, viewport: TerminalViewport): Boolean =
-    connection is TerminalUiStatus.Connected && viewport is TerminalViewport.Fitted
-
 /** The page exists and is still attachable, so its font and recovery surfaces are live. */
 internal fun terminalPageLive(connection: TerminalUiStatus): Boolean = when (connection) {
     TerminalUiStatus.Connecting, is TerminalUiStatus.Connected -> true
@@ -116,11 +92,12 @@ internal fun TerminalScreen(
     }
     val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
     var sessionSheet by sheet
-    val inputAdmissible = terminalInputAdmissible(state.connection, state.viewport)
-    val recovering = terminalPageLive(state.connection) && state.viewport == TerminalViewport.TooSmall
+    val inputAdmissible = terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
+    val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
+    val target = state.target
     val inventory = state.machine.inventory
-    val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(state.target.session) else null
-    val execution = state.machine.executionContext(state.target.session, observed)
+    val observed = if (sessionSheet || inventory is InventoryState.Fresh) inventory.observedSession(target.session) else null
+    val execution = state.machine.executionContext(target.session, observed)
     val owner = state.machine.machine.label.text
     // Where typed input runs, which is the rail's one safety fact: an ssh/mosh
     // pane executes on its destination, never on the machine owning the pane.
@@ -129,7 +106,7 @@ internal fun TerminalScreen(
         is ExecutionContext.Remote -> "${execution.machine.label.text} via $owner"
         ExecutionContext.RemoteUnknown -> "remote via $owner"
     }
-    val presence = terminalPresence(state.connection)
+    val presence = terminalPresence(state.attempt.status)
 
     // The screen is the sole inset owner: the rail pads the status bar and a
     // band under the deck fills the navigation bar or keyboard inset, so both
@@ -143,13 +120,13 @@ internal fun TerminalScreen(
     ) {
         TerminalRail(
             controller = controller,
-            name = state.target.session.tmuxName,
+            name = target.session.tmuxName,
             place = place,
             presence = presence,
-            presenceColor = terminalPresenceColor(state.connection),
+            presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = if (controller.asideReturn != null) controller::returnFromAside else onDetach,
             detachLabel = if (controller.asideReturn != null) "Back to passage" else "Detach",
-            onRead = { controller.read(state.target) },
+            onRead = { controller.readTerminal(state.attempt, target) },
             onSession = { sessionSheet = true },
         )
 
@@ -173,69 +150,37 @@ internal fun TerminalScreen(
                             AndroidView(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { context ->
+                                    val source = state.target
                                     LockedTerminalWebView(
                                         context = context,
                                         nominalTextSizeSp = textSize.nominalSp,
-                                        listener = object : TerminalPageListener {
-                                            override fun onReady(page: TerminalPage) {
-                                                controller.terminalPageReady(state.attempt, page)
-                                            }
-
-                                            override fun onOutputApplied(page: TerminalPage) {
-                                                controller.terminalOutputPresented(state.attempt, page)
-                                            }
-
-                                            override fun onInput(bytes: ByteArray) {
-                                                controller.sendTerminal(state.attempt, bytes)
-                                            }
-
-                                            override fun onResize(columns: Int, rows: Int) {
-                                                controller.resizeTerminal(state.attempt, columns, rows)
-                                            }
-
-                                            override fun onViewportTooSmall() {
-                                                controller.viewportTooSmall(state.attempt)
-                                            }
-
-                                            override fun onPassage(action: PassageAction, capture: ScreenCapture) {
-                                                controller.read(state.target, action, capture)
-                                            }
-
-                                            override fun onModifiersChanged(newModifiers: TerminalModifiers) {
-                                                modifiers = newModifiers
-                                            }
-
-                                            override fun onUnavailable() {
-                                                controller.terminalPageFailed(state.attempt)
-                                            }
-                                        },
+                                        attempt = state.attempt,
+                                        onPassage = { action, capture -> controller.read(source, action, capture) },
+                                        onModifiersChanged = { modifiers = it },
                                     )
                                 },
                                 update = { view ->
                                     view.isEnabled = inputAdmissible
                                     if (!view.isEnabled) view.clearFocus()
                                 },
-                                onRelease = { view ->
-                                    controller.terminalPageDisposed(state.attempt, view)
-                                    view.dispose()
-                                },
+                                onRelease = LockedTerminalWebView::dispose,
                             )
                         }
                     }
 
                     // A failed preference read blocks initialization until Retry succeeds.
                     if (textSize == TerminalTextSizeState.Unavailable &&
-                        state.connection !is TerminalUiStatus.ReconnectRequired
+                        state.attempt.status !is TerminalUiStatus.ReconnectRequired
                     ) {
                         TextSizeUnavailable(onRetry = controller::retryTextSizeRead)
-                    } else when (val connection = state.connection) {
+                    } else when (val connection = state.attempt.status) {
                         TerminalUiStatus.Preparing -> TerminalWaiting("Preparing terminal…")
                         TerminalUiStatus.Connecting -> if (!recovering) TerminalWaiting("Connecting…")
                         is TerminalUiStatus.Connected -> Unit
                         is TerminalUiStatus.ReconnectRequired -> ReconnectPanel(
                             machineLabel = state.machine.machine.label,
                             message = connection.message,
-                            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.connection),
+                            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status),
                             onReattach = controller::reattachTerminal,
                             onSessions = onDetach,
                         )
@@ -245,7 +190,7 @@ internal fun TerminalScreen(
                 TerminalKeyDeck(
                     modifiers = modifiers,
                     enabled = inputAdmissible,
-                    onAccessory = { controller.sendTerminalAccessory(state.attempt, it) },
+                    onAccessory = state.attempt::sendAccessory,
                 )
             }
 
@@ -278,14 +223,14 @@ internal fun TerminalScreen(
     state.close?.let { close ->
         CloseConfirmation(
             state = close,
-            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.connection),
+            actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status),
             onDismiss = controller::dismissClose,
             onConfirm = controller::confirmClose,
             terminalInput = true,
         )
     }
     state.rename?.let { RenameSheet(it, state, controller) }
-    terminalTextSizeSheet(state.textSize, state.connection)?.let { TerminalTextSizeSheet(it, state.connection, controller) }
+    terminalTextSizeSheet(state.textSize, state.attempt.status)?.let { TerminalTextSizeSheet(it, state.attempt.status, controller) }
 }
 
 // The whole top chrome: one stratum, one row. Detach leads; the rest of the
@@ -397,7 +342,7 @@ private fun TerminalSessionSheet(
     val session = state.target.session
     val notifications = controller.notificationView
     val status = sessionStatusContent(state.machine, state.target, notifications, observedPane)
-    val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.connection)
+    val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status)
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
     val sheetFree = state.close == null && state.rename == null
     val renameEnabled = sheetFree && actionAdmissible
@@ -444,7 +389,7 @@ private fun TerminalSessionSheet(
             Text(
                 text = buildAnnotatedString {
                     append("$place · ")
-                    withStyle(SpanStyle(color = terminalPresenceColor(state.connection))) { append(presence) }
+                    withStyle(SpanStyle(color = terminalPresenceColor(state.attempt.status))) { append(presence) }
                 },
                 color = Muted,
                 style = MaterialTheme.typography.labelMedium,
@@ -482,7 +427,7 @@ private fun TerminalSessionSheet(
                 }
                 ActionRow(
                     if (textSize is TerminalTextSizeState.Ready) "text size · ${textSize.nominalSp}" else "text size",
-                    onDismiss, sheetFree && textSize is TerminalTextSizeState.Ready && terminalPageLive(state.connection),
+                    onDismiss, sheetFree && textSize is TerminalTextSizeState.Ready && terminalPageLive(state.attempt.status),
                     perform = controller::openTextSize,
                 )
                 SessionControlRows(state.target, actionsEnabled, actionsEnabled, controller, onDismiss)

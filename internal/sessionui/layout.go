@@ -161,50 +161,32 @@ func (m *model) frame() frame {
 	return f
 }
 
-func (m *model) tableHeadings() []bool {
-	headings := make([]bool, len(m.rows))
-	if m.view.kind != viewAll && m.view.kind != viewSearch || m.width < 14 {
-		return headings
-	}
-	for index, row := range m.rows {
-		headings[index] = index == 0 || m.tree[m.rows[index-1].Session.Ref.SessionRef()].heading != m.tree[row.Session.Ref.SessionRef()].heading
-	}
-	return headings
-}
-
-// On two lines a selected expanded parent and its first child take precedence
-// over a heading that would otherwise displace the child.
+// Headings precede the first session of a group, even when an earlier group is
+// above the viewport. On two lines an expanded parent yields its heading to its child.
 func (m *model) tableViewport(first, height int) []tablePlacement {
-	headings := m.tableHeadings()
-	if height == 2 && first == m.cursor && m.cursor >= 0 {
-		id := m.rows[m.cursor].Session.Ref.SessionRef()
-		if m.expanded[id] && m.tree[id].visibleChildren > 0 {
-			headings[first] = false
-		}
-	}
-	return tableViewport(first, height, headings, m.height >= 24)
-}
-
-// tableViewport puts each heading on the line before the first session. The
-// selected row's line is an anchor for inline folds, independent of their size.
-func tableViewport(first, height int, headings []bool, gap bool) []tablePlacement {
 	var rows []tablePlacement
+	showHeadings := (m.view.kind == viewAll || m.view.kind == viewSearch) && m.width >= 14
 	y := 0
-	for index := first; index < len(headings); index++ {
+	for index := first; index < len(m.rows) && y < height; index++ {
 		heading := -1
-		rowLine := y
-		if headings[index] && (index != first || height > 1) {
-			rowLine++
-			if index != first && gap {
-				rowLine++
+		if showHeadings {
+			ref := m.rows[index].Session.Ref.SessionRef()
+			node := m.tree[ref]
+			startsGroup := index == 0 || node.heading != m.tree[m.rows[index-1].Session.Ref.SessionRef()].heading
+			hideFirst := index == first && (height == 1 || height == 2 && index == m.cursor && m.expanded[ref] && node.visibleChildren > 0)
+			if startsGroup && !hideFirst {
+				if index != first && m.height >= 24 {
+					y++
+				}
+				heading = y
+				y++
 			}
-			heading = rowLine - 1
 		}
-		if rowLine >= height {
+		if y >= height {
 			break
 		}
-		rows = append(rows, tablePlacement{index: index, line: rowLine, heading: heading})
-		y = rowLine + 1
+		rows = append(rows, tablePlacement{index: index, line: y, heading: heading})
+		y++
 	}
 	return rows
 }

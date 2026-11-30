@@ -1002,15 +1002,19 @@ type codexRun struct {
 
 func codexRuns(cells []cell) []codexRun {
 	var runs []codexRun
-	for _, cell := range cells {
-		if len(runs) == 0 || runs[len(runs)-1].bold != cell.style.bold {
-			runs = append(runs, codexRun{bold: cell.style.bold, dim: true, plain: true})
+	for len(cells) > 0 {
+		run := codexRun{bold: cells[0].style.bold, dim: true, plain: true}
+		end := 0
+		for end < len(cells) && cells[end].style.bold == run.bold {
+			cell := cells[end]
+			if cell.text != " " {
+				run.dim, run.plain = run.dim && cell.style.dim, run.plain && !cell.style.dim
+			}
+			end++
 		}
-		run := &runs[len(runs)-1]
-		run.text += cell.text
-		if cell.text != " " {
-			run.dim, run.plain = run.dim && cell.style.dim, run.plain && !cell.style.dim
-		}
+		run.text = cellText(cells[:end])
+		runs = append(runs, run)
+		cells = cells[end:]
 	}
 	return runs
 }

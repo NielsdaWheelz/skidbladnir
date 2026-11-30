@@ -38,7 +38,7 @@ func run(ctx context.Context, configPath, skidPath string) error {
 	if !filepath.IsAbs(configPath) || !filepath.IsAbs(skidPath) {
 		return errors.New("notification app paths must be absolute")
 	}
-	return macnotifications.Own(func(name string) error {
+	return macnotifications.Own(configPath, func(name string) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		app := &app{configPath: configPath, skidPath: skidPath, alerted: make(map[string]int64), hints: make(chan struct{}, 1)}

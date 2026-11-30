@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"slices"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -237,15 +236,7 @@ func (m *model) parentKeys() []key {
 		key{keys: []string{"left"}, show: "←→", label: "choose", rank: 3, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), true); return nil }},
 		key{keys: []string{"right"}, act: func(*model) tea.Cmd { e.choice.cycle(m.parentEditorChoices(), false); return nil }},
 		key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 4, act: func(*model) tea.Cmd { m.editParentQuery(""); return nil }},
-		key{keys: []string{"backspace"}, act: func(*model) tea.Cmd {
-			if e.query != "" {
-				_, n := utf8.DecodeLastRuneInString(e.query)
-				m.editParentQuery(e.query[:len(e.query)-n])
-			} else {
-				m.editParentQuery("")
-			}
-			return nil
-		}},
+		key{keys: []string{"backspace"}, act: (*model).backspace},
 	)
 	return entries
 }
