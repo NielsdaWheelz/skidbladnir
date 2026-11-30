@@ -80,14 +80,15 @@ func (service *Service) Search(ctx context.Context, terms []string) (SearchResul
 	result := SearchResult{Directories: []string{}}
 	seen := map[string]bool{}
 	pathBytes := 0
-	for _, line := range strings.Split(strings.TrimSuffix(output.buffer.String(), "\n"), "\n") {
-		if line == "" && output.buffer.Len() == 0 {
+	for raw := range strings.Lines(output.buffer.String()) {
+		if len(result.Directories) == maximumSearchDirectories {
+			result.Omitted = true
 			break
 		}
+		line := strings.TrimSuffix(raw, "\n")
 		// zoxide lists absolute paths: a "~" line is omitted, never expanded under Home.
 		path, err := service.ParseStart(line)
-		if !filepath.IsAbs(line) || err != nil || CheckStart(path) != nil || seen[path] ||
-			len(result.Directories) == maximumSearchDirectories || pathBytes+len(path) > maximumPathTextBytes {
+		if !filepath.IsAbs(line) || err != nil || seen[path] || pathBytes+len(path) > maximumPathTextBytes || CheckStart(path) != nil {
 			result.Omitted = true
 			continue
 		}
