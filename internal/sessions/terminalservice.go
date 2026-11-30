@@ -22,14 +22,14 @@ func (manager *Manager) admittedServer() tmuxclient.ServerIdentity {
 	return tmuxclient.ServerIdentity{}
 }
 
-// Ownership is cached only for the exact admitted lifetime. Every caller proves
+// Ownership is cached only for a stamped lifetime. Every caller proves
 // that lifetime from a fresh tmux observation before reusing it.
 func (manager *Manager) terminalState(ctx context.Context, observed tmuxclient.ServerObservation, present bool) (terminalservice.State, error) {
 	if present && observed.Identity == manager.admittedServer() {
 		return terminalservice.Managed, nil
 	}
 	observation, err := terminalservice.Inspect(ctx, observed, present)
-	if err == nil && observation.State == terminalservice.Managed {
+	if err == nil && observation.State == terminalservice.Managed && observed.Identity.Epoch != "" {
 		server := observed.Identity
 		manager.admitted.Store(&server)
 	}

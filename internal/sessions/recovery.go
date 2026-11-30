@@ -19,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/catalog"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -144,16 +145,7 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 			manager.recovery.fact.SavedAt = &savedAt
 		}
 		if failure == nil {
-			if err := manager.confirmBranchStore(); err != nil {
-				failure = osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
-			} else {
-				// A previous gateway can exit after the rename and before the
-				// directory sync. Confirm the visible branch decisions on startup.
-				manager.branchDirty = true
-				if _, err := manager.readBranches(); err != nil {
-					failure = osFailure(api.RecoveryPhaseOwnership, "branch_durability", err, api.RecoveryCauseIO)
-				}
-			}
+			failure = manager.confirmBranchStore()
 		}
 	}
 	if failure != nil {
@@ -196,6 +188,27 @@ func (manager *Manager) StartRecovery(parent context.Context, observe func(Recov
 		}
 		return nil
 	}, nil
+}
+
+// Confirm the visible store after any previous gateway's last replacement,
+// before removing a stage left just after v0.34.0 committed its format marker.
+func (manager *Manager) confirmBranchStore() *recoveryFailure {
+	path := manager.branchFile()
+	if _, err := readBranchStore(path); err != nil {
+		return osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
+	}
+	manager.branchDirty = true
+	if err := manager.syncBranches(); err != nil {
+		return osFailure(api.RecoveryPhaseOwnership, "branch_durability", err, api.RecoveryCauseIO)
+	}
+	stage := path + ".cutover"
+	if _, err := os.Lstat(stage); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := privatefile.Remove(stage); err != nil {
+		return osFailure(api.RecoveryPhaseOwnership, "branch_cutover", err, api.RecoveryCauseIO)
+	}
+	return nil
 }
 
 func (manager *Manager) publishRecovery(fact api.Recovery, failure *recoveryFailure) {

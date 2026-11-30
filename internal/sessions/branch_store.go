@@ -158,23 +158,23 @@ func (manager *Manager) ensureBranchFormat(ctx context.Context) error {
 			return err
 		}
 	}
+	manager.branchDirty = true
 	if err := privatefile.WriteFile(path, []byte(empty)); err != nil {
 		return err
 	}
 	return privatefile.WriteFile(manager.branchFormatFile(), []byte("2\n"))
 }
 
-// A signed v0.34.0 converter could commit the format and exit before removing its stage.
-func (manager *Manager) confirmBranchStore() error {
-	path := manager.branchFile()
-	if _, err := readBranchStore(path); err != nil {
-		return err
+// A failed replacement may already be visible. Confirm its file and directory
+// before any later read uses that state as evidence.
+func (manager *Manager) syncBranches() error {
+	if manager.branchDirty {
+		if err := privatefile.Sync(manager.branchFile()); err != nil {
+			return err
+		}
+		manager.branchDirty = false
 	}
-	stage := path + ".cutover"
-	if _, err := os.Lstat(stage); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return privatefile.Remove(stage)
+	return nil
 }
 
 func (manager *Manager) readBranches() (branchStore, error) {
@@ -182,14 +182,10 @@ func (manager *Manager) readBranches() (branchStore, error) {
 	if err != nil || string(marker) != "2\n" {
 		return branchStore{}, branchUnresolved()
 	}
-	path := manager.branchFile()
-	if manager.branchDirty {
-		if privatefile.Sync(path) != nil {
-			return branchStore{}, branchUnresolved()
-		}
-		manager.branchDirty = false
+	if err := manager.syncBranches(); err != nil {
+		return branchStore{}, branchUnresolved()
 	}
-	return readBranchStore(path)
+	return readBranchStore(manager.branchFile())
 }
 
 func readBranchStore(path string) (branchStore, error) {
