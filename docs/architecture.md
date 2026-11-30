@@ -1321,7 +1321,8 @@ own; `/v1/notifications/*` go to the hub's notifier.
 
 1. Request bodies are `application/json`, decoded strictly (`internal/strictjson`):
    duplicate or unknown members, invalid UTF-8 and trailing data are 400, oversize
-   413; a `null` member reads as absent. Responses are same-release data decoded
+   413. an object request rejects a `null` body before dispatch. nullable fields
+   may hold `null`, including an explicit null parent. responses are same-release data decoded
    tolerantly ([rules](rules.md#trust-boundaries)): an undecodable response is a
    lost one, so an observation shows that machine unavailable and a possibly
    dispatched mutation is `unknown`.
