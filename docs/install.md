@@ -228,8 +228,8 @@ On macOS, `skid notifications setup` sets up desktop notifications.
    the invitation it prints.
 6. On the hub, run `skid status`. It lists every device; each computer should
    show its release, its `https://...ts.net:8443` address and `applied`. Run it
-   on the hub: a member lists the other computers as `pending_offline`
-   ([issue](issues/member-status-placeholder.md)).
+   on the hub to see the other computers' last reports. A missing report
+   appears as `unknown`.
 
 Joining replaces the new computer's own fleet of one. Its tmux sessions and
 identity survive. Its `config.yaml` stays on disk but is unused while it is a

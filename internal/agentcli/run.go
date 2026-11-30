@@ -225,9 +225,9 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   whose name the fleet already has needs --name.
 `},
 	{"status", `skid status [--config STATE] [--json]
-  each device in the fleet; for a computer its name, release, origin and
-  configuration: applied, invalid_host or pending_offline. a member shows the
-  other computers pending_offline, since only the hub holds reports.
+  lists each device. this computer shows its current release, origin and
+  configuration. the hub shows the last report from each other computer.
+  configuration is unknown wherever this installation has no report.
 `},
 	{"apply", `skid apply [--json]
   the hub accepts its config.yaml; prints the fleet's status.

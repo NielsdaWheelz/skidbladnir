@@ -407,7 +407,7 @@ on stderr. `-h` or `--help` prints that help on stdout and exits 0:
 | `skid remove DEVICE_ID [--json]` | Removal at the hub |
 | `skid recover [--json]` | A new fleet with this computer as hub, from its cached accepted settings with itself as default machine; restarts; startup then accepts its own `config.yaml` when valid |
 | `skid apply [--json]` | The hub accepts its `config.yaml` |
-| `skid status [--json]` | Members and each computer's last report, `applied`, `invalid_host` or `pending_offline`; no terminal or account content. A member shows the other computers `pending_offline`, since only the hub holds reports |
+| `skid status [--json]` | Lists devices in enrollment order. This computer shows its running release, discovered origin and applied settings state. Only the hub holds the other computers' last reports. A missing report appears as `unknown` |
 
 A command that needs the hub uses loopback and the local bearer on the hub, else
 the hub's origin and this host's fleet bearer; with no hub origin it fails with

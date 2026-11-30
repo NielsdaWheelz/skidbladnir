@@ -71,7 +71,7 @@ func (s *Service) sync(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
-	report := SelfReport{Origin: s.origin, Version: s.options.Version, ApplyStatus: s.doc.Applied.ApplyStatus}
+	report := s.selfReport()
 	revision := s.doc.Fleet.State.StateRevision
 	s.mu.Unlock()
 	if err := hubCall(ctx, hub, "PUT", "/v1/fleet/self", report, nil); err != nil {
@@ -199,7 +199,7 @@ func (s *Service) setOrigin(ctx context.Context, origin string) (Status, error) 
 	s.mu.Lock()
 	s.origin = origin
 	self := Member{DeviceID: s.doc.Fleet.DeviceID, Kind: "computer", Machine: s.machine.String()}
-	report := SelfReport{Origin: origin, Version: s.options.Version, ApplyStatus: s.doc.Applied.ApplyStatus}
+	report := s.selfReport()
 	hub := s.doc.Authority != nil
 	s.mu.Unlock()
 	if hub {
