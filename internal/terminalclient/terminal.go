@@ -154,14 +154,13 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	if err != nil {
 		return errors.New("terminal connection ended before ready")
 	}
-	frame, err := terminal.ParseServerText(body)
-	if err != nil || kind != websocket.MessageText {
+	if kind != websocket.MessageText {
 		return errors.New("invalid terminal greeting")
 	}
-	switch frame := frame.(type) {
-	case terminal.HelloFrame:
-	case terminal.ErrorFrame:
-		return errors.New(frame.Message)
+	switch frame := terminal.ParseServerText(body); frame.Kind {
+	case "Hello":
+	case "Error":
+		return errors.New(frame.Error.Message)
 	default:
 		return errors.New("invalid terminal greeting")
 	}
@@ -301,19 +300,17 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 				}
 				continue
 			}
-			frame, err := terminal.ParseServerText(event.body)
-			if err != nil {
-				return errors.New("invalid terminal response")
-			}
-			switch frame := frame.(type) {
-			case terminal.PresenceFrame:
-			case terminal.ErrorFrame:
-				if stage && frame.Code == terminal.ErrorReconnectRequired {
-					return clientEnded{frame}
+			switch frame := terminal.ParseServerText(event.body); frame.Kind {
+			case "Presence":
+			case "Error":
+				if stage && frame.Error.Code == terminal.ErrorReconnectRequired {
+					return clientEnded{frame.Error}
 				}
-				return errors.New(frame.Message)
-			default:
+				return errors.New(frame.Error.Message)
+			case "Hello":
 				return errors.New("unexpected terminal greeting")
+			default:
+				return errors.New("invalid terminal response")
 			}
 		case event := <-inputs:
 			var inputErr error

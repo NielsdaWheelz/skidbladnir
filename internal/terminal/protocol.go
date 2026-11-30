@@ -41,20 +41,17 @@ type ClientFrame struct {
 	Columns, Rows int
 }
 
-type ServerFrame interface {
-	isServerFrame()
+// ServerFrame is the gateway's text envelope. Each client phase accepts its own kinds.
+type ServerFrame struct {
+	Kind            string     `json:"kind"`
+	AttachedClients int        `json:"attachedClients"`
+	Error           ErrorFrame `json:"error"`
 }
 
-type HelloFrame struct{ AttachedClients int }
-type PresenceFrame struct{ AttachedClients int }
 type ErrorFrame struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
 }
-
-func (HelloFrame) isServerFrame()    {}
-func (PresenceFrame) isServerFrame() {}
-func (ErrorFrame) isServerFrame()    {}
 
 func ValidSize(columns, rows int) bool {
 	return columns >= MinimumColumns && columns <= MaximumColumns && rows >= MinimumRows && rows <= MaximumRows
@@ -110,25 +107,11 @@ func ParseClientText(encoded []byte) (ClientFrame, error) {
 	return ClientFrame{}, ErrInvalidFrame
 }
 
-// ParseServerText reads one gateway frame for the desktop client: tolerant, as rules.md asks of a
-// same-release document. Only the kind is checked; the client branches on it. An Error's message
-// is the gateway's copy and is shown as sent.
-func ParseServerText(encoded []byte) (ServerFrame, error) {
-	var frame struct {
-		Kind            string     `json:"kind"`
-		AttachedClients int        `json:"attachedClients"`
-		Error           ErrorFrame `json:"error"`
-	}
+// ParseServerText returns an empty kind when a known field has an incompatible type.
+func ParseServerText(encoded []byte) ServerFrame {
+	var frame ServerFrame
 	if json.Unmarshal(encoded, &frame) != nil {
-		return nil, ErrInvalidFrame
+		return ServerFrame{}
 	}
-	switch frame.Kind {
-	case "Hello":
-		return HelloFrame{AttachedClients: frame.AttachedClients}, nil
-	case "Presence":
-		return PresenceFrame{AttachedClients: frame.AttachedClients}, nil
-	case "Error":
-		return frame.Error, nil
-	}
-	return nil, ErrInvalidFrame
+	return frame
 }
