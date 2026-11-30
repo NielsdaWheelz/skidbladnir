@@ -51,25 +51,19 @@ type ReviewMarkRef struct {
 	Revision int    `json:"revision"`
 }
 
-type ReviewSegment struct {
-	Text      *string     `json:"text,omitempty"`
-	Reference *ReviewMark `json:"reference,omitempty"`
-}
-
-type ReviewDraft struct {
-	Revision int             `json:"revision"`
-	Segments []ReviewSegment `json:"segments"`
-	Caret    int             `json:"caret"`
+type ReviewDraftLiteral struct {
+	Revision int    `json:"revision"`
+	Payload  string `json:"payload"`
 }
 
 type ReviewDeliveryRequest struct {
-	Session        *SessionRef     `json:"session,omitempty"`
-	Target         ReviewTarget    `json:"target"`
-	Mode           string          `json:"mode"`
-	ObservedRoot   string          `json:"observedRoot,omitempty"`
-	EditorRevision int64           `json:"editorRevision,omitempty"`
-	Marks          []ReviewMarkRef `json:"marks,omitempty"`
-	Draft          *ReviewDraft    `json:"draft,omitempty"`
+	Session        *SessionRef         `json:"session,omitempty"`
+	Target         ReviewTarget        `json:"target"`
+	Mode           string              `json:"mode"`
+	ObservedRoot   string              `json:"observedRoot,omitempty"`
+	EditorRevision int64               `json:"editorRevision,omitempty"`
+	Marks          []ReviewMarkRef     `json:"marks,omitempty"`
+	Literal        *ReviewDraftLiteral `json:"literal,omitempty"`
 }
 
 type ReviewInput struct {

@@ -325,15 +325,15 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         if (selected == null && book.deliveries.any { it.draftRevision == draft.revision && it.receipt?.state != "refused" &&
                 it.receipt?.state != "inserted" }) throw ReviewCallFailure(null, "inspect the earlier action for this draft revision")
         val literal = selected?.joinToString("\n\n") { it.renderText() } ?:
-            draft.segments.joinToString("") { it.text ?: requireNotNull(it.reference).renderText() }
+            draft.literal()
         checkReviewPayload(literal)
         val body = buildJsonObject {
             put("session", productJson.encodeToJsonElement(home)); put("target", bound.target); put("mode", mode)
             if (mode != "insert") bound.currentRoot?.let { put("observedRoot", it) }
             if (mode == "insert") bound.editorRevision?.let { put("editorRevision", it) }
             if (selected != null) put("marks", productJson.encodeToJsonElement(selected.map { MarkVersion(it.id, it.revision) }))
-            else put("draft", buildJsonObject {
-                put("revision", draft.revision); put("segments", productJson.encodeToJsonElement(draft.segments)); put("caret", draft.caret)
+            else put("literal", buildJsonObject {
+                put("revision", draft.revision); put("payload", literal)
             })
         }
         val action = PhoneDelivery(reviewId(), body, reviewDigest(body.toString()), dest.machineHandle, dest.session.tmuxName,
@@ -349,9 +349,13 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val frozen = try { api.read<ReviewDelivery>(home.machine, "GET", path) } catch (e: ReviewCallFailure) {
             if (!e.missing || (!resume && !discard) || local == null || local.inputDigest != null || local.receipt != null) throw e
             if (reviewDigest(local.request.toString()) != local.requestDigest) throw IOException("frozen draft changed")
-            api.reserve(home.machine, path, local.request) {
+            api.reserve(home.machine, path, local.reservation()) {
                 save(book.copy(deliveries = book.deliveries.filterNot { it.id == id }))
             }
+        }
+        if (local != null && (frozen.id != id || frozen.draftRevision != local.draftRevision ||
+            listOf("target", "mode", "observedRoot", "editorRevision").any { local.request[it] != frozen.input[it] })) {
+            throw ReviewCallFailure(null, "reservation differs from the private send")
         }
         if (local != null && local.inputDigest != frozen.digest) {
             require(local.inputDigest == null) { "reservation digest changed" }
@@ -361,8 +365,9 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val machine = MachineHandle(target.getValue("machine").jsonPrimitive.content)
         val known = frozen.receipt ?: local?.receipt
         val witnessed = known?.let { productJson.encodeToJsonElement(it).jsonObject }
+        val ownsPayload = local == null || local.payloadDigest == reviewDigest(frozen.input.getValue("payload").jsonPrimitive.content)
         val observed = api.reconcileInput(machine, id, frozen.input, witnessed, resume, discard) {
-            if (local != null && local.payloadDigest != reviewDigest(frozen.input.getValue("payload").jsonPrimitive.content)) {
+            if (!ownsPayload) {
                 throw ReviewCallFailure(null, "frozen payload differs from the private send · discard this action")
             }
         }
@@ -371,14 +376,15 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         else api.read<ReviewReceipt>(home.machine, "PUT", base + listOf("receipts", id), observed)
         if (local != null) {
             var draft = book.draft
-            if (result.state in setOf("accepted", "steered") && local.draftRevision == draft.revision && !local.discarded) {
+            if (result.state in setOf("accepted", "steered") && local.draftRevision == draft.revision && !local.discarded && ownsPayload) {
                 draft = ReviewDraft(revision = draft.revision + 1)
             }
             save(book.copy(draft = draft, deliveries = book.deliveries.map { if (it.id == id) it.copy(receipt = result,
                 discarded = it.discarded || discard && result.state in setOf("unknown", "refused")) else it }))
         }
         val status = result.label(local?.name ?: machine.encoded) +
-            if (local?.draftRevision != null && local.draftRevision != book.draft.revision && book.draft.segments.isNotEmpty() &&
+            if (!ownsPayload && result.state in setOf("accepted", "steered")) " · saved draft differs"
+            else if (local?.draftRevision != null && local.draftRevision != book.draft.revision && book.draft.segments.isNotEmpty() &&
                 result.state in setOf("accepted","steered")) " · earlier revision sent" else ""
         message = status
         if (deliveries.none { it.id == id && it.receipt == result }) {

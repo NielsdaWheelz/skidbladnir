@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/apparentlymart/go-textseg/v16/textseg"
 )
 
 // RenderMark expands the retained selection. Context windows never enter the message.
@@ -53,45 +52,6 @@ func RenderMark(mark api.ReviewMark) string {
 		result += "\nnote: " + mark.Note
 	}
 	return result
-}
-
-// RenderDraft validates and expands a self-contained revision, including references
-// whose shared marks were edited or removed on another device.
-func RenderDraft(draft api.ReviewDraft) (string, error) {
-	if draft.Revision <= 0 || draft.Caret < 0 {
-		return "", ErrInvalid
-	}
-	var text strings.Builder
-	var length int
-	for _, s := range draft.Segments {
-		if (s.Text == nil) == (s.Reference == nil) {
-			return "", ErrInvalid
-		}
-		if s.Text != nil {
-			for bytes := []byte(*s.Text); len(bytes) > 0; length++ {
-				size, _, _ := textseg.ScanGraphemeClusters(bytes, true)
-				bytes = bytes[size:]
-			}
-			text.WriteString(*s.Text)
-		} else {
-			m := s.Reference
-			if _, ok := api.JobIDBytes(m.ID); !ok || m.Revision <= 0 || m.Number <= 0 {
-				return "", ErrInvalid
-			}
-			if err := ValidateSnapshot(m.Snapshot); err != nil {
-				return "", err
-			}
-			length++
-			text.WriteString(RenderMark(*m))
-		}
-		if text.Len() > api.ReviewTextLimit {
-			return "", ErrOversize
-		}
-	}
-	if draft.Caret > length {
-		return "", ErrInvalid
-	}
-	return text.String(), nil
 }
 
 // RenderMarks preserves collection order and inserts a blank line between notes.

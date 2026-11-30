@@ -1,14 +1,17 @@
 package dev.niels.skidbladnir
 
 import android.content.Context
-import android.icu.text.BreakIterator
 import android.util.AtomicFile
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.io.File
+import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.put
 
 @Serializable internal data class DraftSegment(val text: String? = null, val reference: PassageMark? = null)
 @Serializable internal data class ReviewDraft(
@@ -19,23 +22,7 @@ import kotlinx.serialization.json.JsonObject
 ) {
     val text get() = segments.joinToString("") { it.text ?: "\uFFFC" }
     val selection get() = TextRange(anchor, focus)
-    val caret: Int get() {
-        var remaining = focus
-        var graphemes = 0
-        for (segment in segments) {
-            if (remaining <= 0) break
-            if (segment.reference != null) {
-                graphemes++
-                remaining--
-            } else {
-                val words = segment.text.orEmpty().take(remaining)
-                val iterator = BreakIterator.getCharacterInstance().apply { setText(words) }
-                while (iterator.next() != BreakIterator.DONE) graphemes++
-                remaining -= words.length
-            }
-        }
-        return graphemes
-    }
+    fun literal() = segments.joinToString("") { it.text ?: requireNotNull(it.reference).renderText() }
 
     private fun slice(start: Int, end: Int): List<DraftSegment> = buildList {
         var offset = 0
@@ -91,6 +78,17 @@ import kotlinx.serialization.json.JsonObject
     val requestDigest: String, val destination: MachineHandle, val name: String,
     val draftRevision: Long? = null, val inputDigest: String? = null, val receipt: ReviewReceipt? = null, val discarded: Boolean = false,
     val payloadDigest: String? = null)
+
+// A saved private draft can retain quoted revisions. Only its literal belongs at home.
+internal fun PhoneDelivery.reservation(): JsonObject {
+    val saved = request["draft"] ?: return request
+    val draft = productJson.decodeFromJsonElement<ReviewDraft>(saved)
+    val payload = draft.literal()
+    if (payloadDigest != null && reviewDigest(payload) != payloadDigest) throw IOException("frozen draft changed")
+    return JsonObject(request - "draft" + ("literal" to buildJsonObject {
+        put("revision", draft.revision); put("payload", payload)
+    }))
+}
 
 @Serializable internal data class LocalAside(val id: String, val action: String, val mark: PassageMark,
     val request: JsonObject, val execution: MachineHandle, val questionRevision: Long? = null,

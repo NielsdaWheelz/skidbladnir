@@ -133,11 +133,11 @@ func reviewID() string {
 type pendingSend struct {
 	ID, Digest, PayloadKind, State string
 	Revision                       int
-	Request                        api.ReviewDeliveryRequest
+	Request                        json.RawMessage
 }
 type desktopDraft struct {
 	Home        reviewSession
-	Draft       api.ReviewDraft
+	Draft       editorDraft
 	Pending     []pendingSend
 	Disposition string
 	Asides      []*localAside
@@ -279,15 +279,15 @@ func (m *reader) base() string { return "/v1/reviews/" + m.home.Ref.Handle() }
 func markRef(m api.ReviewMark) api.ReviewMarkRef {
 	return api.ReviewMarkRef{ID: m.ID, Revision: m.Revision}
 }
-func (m *reader) updateDraft(lo, hi int, segs ...api.ReviewSegment) bool {
+func (m *reader) updateDraft(lo, hi int, segs ...draftSegment) bool {
 	d := m.local
 	d.Draft = editSegments(d.Draft, lo, hi, segs...)
 	return m.save(d)
 }
 func (m *reader) insertMarks(marks ...api.ReviewMark) bool {
-	var segs []api.ReviewSegment
+	var segs []draftSegment
 	for _, mark := range marks {
-		segs = append(segs, api.ReviewSegment{Reference: &mark})
+		segs = append(segs, draftSegment{Reference: &mark})
 	}
 	return m.updateDraft(m.local.Draft.Caret, m.local.Draft.Caret, segs...)
 }
