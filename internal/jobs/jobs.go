@@ -116,8 +116,13 @@ func (store *Store) read(id string) (record, error) {
 		return record{}, err
 	}
 	var value record
-	err = json.Unmarshal(data, &value)
-	return value, err
+	if err := json.Unmarshal(data, &value); err != nil {
+		return record{}, err
+	}
+	if value.JobID != id {
+		return record{}, errors.New("job receipt id differs from its filename")
+	}
+	return value, nil
 }
 
 // write holds mu so waiters subscribe before their next read of the record.
