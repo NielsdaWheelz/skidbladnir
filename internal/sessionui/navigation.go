@@ -201,8 +201,9 @@ func (m *model) selectRow(index int) {
 type treeNode struct {
 	row             fleetclient.Row
 	children        []*treeNode // all settled direct children, in inventory order
-	cyclic          bool
-	walk            int // starting index + 1 of the walk that checked this node
+	unresolved      bool
+	relatedParent   *treeNode // observed ancestry, independent of the visible view
+	walk            int       // starting index + 1 of the walk that checked this node
 	queueRank       int
 	visibleChildren int
 	parent          *treeNode
@@ -211,8 +212,18 @@ type treeNode struct {
 	context         string
 }
 
+// relatedNode resolves inventory ancestry and historical labels. A current
+// row owns its reference. Only its own machine can supply a former owner.
+func (m *model) relatedNode(ref api.SessionRef) *treeNode {
+	if node := m.tree[ref]; node != nil {
+		return node
+	}
+	return m.former[ref]
+}
+
 func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Reference) {
 	m.tree = make(map[api.SessionRef]*treeNode)
+	m.former = nil
 	m.firstQueued = ""
 	firstRank := math.MaxInt
 	if m.expanded == nil {
@@ -230,10 +241,22 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 				}
 			}
 			m.tree[s.Ref.SessionRef()] = node
-			for _, former := range s.Previous {
-				m.tree[former] = node
-			}
 			nodes = append(nodes, node)
+		}
+	}
+	for _, node := range nodes {
+		for _, ref := range node.row.Session.Previous {
+			if ref.Machine != node.row.Machine || m.tree[ref] != nil {
+				continue
+			}
+			if m.former == nil {
+				m.former = make(map[api.SessionRef]*treeNode)
+			}
+			if owner, seen := m.former[ref]; seen && owner != node {
+				m.former[ref] = nil
+			} else {
+				m.former[ref] = node
+			}
 		}
 	}
 	for id := range m.expanded {
@@ -246,11 +269,15 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	for _, node := range nodes {
 		session := node.row.Session
 		if session.ParentUnresolved {
-			node.context = "parent unresolved"
+			node.unresolved, node.context = true, "parent unresolved"
 		} else if session.Parent != nil {
-			node.parent = m.tree[*session.Parent]
-			if node.parent == nil && m.view.kind != viewSearch {
-				node.context = "parent unavailable"
+			node.parent = m.relatedNode(*session.Parent)
+			if node.parent == nil {
+				if _, contested := m.former[*session.Parent]; contested {
+					node.unresolved, node.context = true, "parent unresolved"
+				} else if m.view.kind != viewSearch {
+					node.context = "parent unavailable"
+				}
 			}
 		}
 	}
@@ -265,7 +292,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 			// and ordinary roots keep their original relationships.
 			for node.parent != nil {
 				next := node.parent
-				node.parent, node.cyclic, node.context = nil, true, "parent unresolved"
+				node.parent, node.unresolved, node.context = nil, true, "parent unresolved"
 				node = next
 			}
 		}
@@ -292,7 +319,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	var roots []*treeNode
 	for _, node := range nodes {
 		parent := node.parent
-		node.parent = nil
+		node.relatedParent, node.parent = parent, nil
 		if parent != nil {
 			parent.children = append(parent.children, node)
 			switch {

@@ -82,15 +82,10 @@ func (m *model) parkParentEditor() {
 // parentMoveExcluded follows observed relationships across all filters. A held
 // ancestor or repeated lifetime cannot establish a safe destination.
 func (m *model) parentMoveExcluded(id, root api.SessionRef) bool {
-	for node := m.tree[id]; node != nil; {
-		ref := node.row.Session.Ref.SessionRef()
-		if node.row.Session.ParentUnresolved || ref == root || node.cyclic {
+	for node := m.tree[id]; node != nil; node = node.relatedParent {
+		if node.row.Session.Ref.SessionRef() == root || node.unresolved {
 			return true
 		}
-		if node.row.Session.Parent == nil {
-			break
-		}
-		node = m.tree[*node.row.Session.Parent]
 	}
 	return false
 }
@@ -354,7 +349,7 @@ func (m *model) parentLines(width int) []line {
 	if e.settling {
 		id := e.pending.Edit.Child
 		subject := id.TmuxID + " on " + id.Machine
-		if node := m.tree[id]; node != nil {
+		if node := m.relatedNode(id); node != nil {
 			subject = node.row.Session.Name + " on " + node.row.Label
 		}
 		var lines []line
