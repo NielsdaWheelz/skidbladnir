@@ -13,7 +13,3 @@ missing it looks like a broken fleet.
 Evidence: 2026-10-26, after the v0.23.0 update, the hub listed the macbook
 without an origin until `skid connect` ran there. The README, `docs/install.md`
 and the architecture's fleet operations all document the extra step.
-
-Resolved when: `skid join` routes port 8443 and reports the origin, with the
-same Tailscale checks `skid connect` makes, or refuses with the fix it needs; the
-docs drop the extra `skid connect`.

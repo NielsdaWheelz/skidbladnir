@@ -20,7 +20,3 @@ the incident's network change was not observed, so the match is a hypothesis.
 recovery: force-stop `com.tailscale.ipn`, launch its app and reconnect the vpn
 without clearing app data (vpn traffic drops briefly), then check saved gateway
 hostnames and refresh skid's inventories.
-
-resolved when: the phone runs tailscale android 1.104.2 or later, updated in place,
-and the three-machine fleet still loads fresh inventories after a wifi/cellular
-change. if the outage recurs, qualify its cause before crediting the repair.

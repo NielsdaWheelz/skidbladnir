@@ -11,6 +11,3 @@ it.
 Evidence: the precheck in `cmd/skidbladnir/fleet_cli.go` compares the
 preferences' operator with the current user and does not ask which user runs the
 daemon.
-
-Resolved when: connect admits a user whose own `tailscaled` serves the host, or
-the owner accepts the limit here.

@@ -36,8 +36,3 @@ while work continues, needs another discoverable operation/recovery surface and
 clear retained draft ownership; that is disproportionate until demanded. a failed
 submission must retain recoverable local input. this recommendation does not select
 the remaining visual rulings or amend their existing owner decisions.
-
-resolved when: the owner rules on one title weight, casing, pending indicator,
-busy-dismissal rule, partial-expansion rule and drag-handle shape. the rulings
-then live in `SheetForm` or the sheet call sites, and busy journeys show no
-sheet hiding while its controller state remains.

@@ -28,10 +28,3 @@ states. cost: that distinction becomes explicit in the presentation model. avoid
 parallel cache or observation transport. keep failure and return navigation useful,
 and do not open the keyboard or replay input on reconnect. actual attachment can
 resize the shared desktop terminal under `window-size latest`; it is not passive.
-
-resolved when: an approved contract separates the transport lifetime from the
-display/control model, this read goes without fabricating a session or
-reattributing old pane facts, and cold notification clicks, pane or process
-replacement, controls and return are verified on the real phone. phone work needs
-current-turn approval. the [interaction redesign](phone-interaction-redesign.md)
-is separate.

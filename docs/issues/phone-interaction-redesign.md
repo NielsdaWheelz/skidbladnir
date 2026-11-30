@@ -32,9 +32,3 @@ trade-offs are recorded with their owners: automatic return can resize the share
 desktop terminal; pending operations may remain non-dismissable; remembered launch
 choices stay visible and explicitly overridable. the review did not run the phone,
 so these are proposed behaviors and acceptance criteria, not observed improvements.
-
-resolved when: the owner names the high-friction journeys, approves their target
-behaviour and an owned implementation plan, and accepts the result on the real
-phone; or retires the redesign. it uses the existing design language; visual
-changes belong to the [visual redesign](visual-redesign.md). phone operations need
-current-turn approval.

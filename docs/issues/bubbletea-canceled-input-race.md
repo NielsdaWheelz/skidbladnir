@@ -23,9 +23,3 @@ quit leaves bubbletea's killed shutdown path.
 reproduce: in a private pty, run the real browser with a cancelable context,
 cancel after rendering, await `Run`, then close the pty under the race detector.
 no tmux or phone is needed.
-
-resolved when: every shutdown path cancels and joins both workers before closing
-reader resources, qualified for quit, cancellation, input error and killed
-shutdown on darwin and linux with no goroutine or descriptor leak. the owner
-deferred the fix and prefers an upstream release; a fork or vendored patch needs
-its own scope. the [sigterm hang](tui-sigterm-hang.md) may share the cause.

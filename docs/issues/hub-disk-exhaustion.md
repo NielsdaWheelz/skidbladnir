@@ -15,8 +15,4 @@ these observations establish exhaustion, not which workload consumed the space.
 
 follow-up: identify the consumer and temporary growth pattern, then define a
 bounded retention/capacity policy without deleting active work. the owner scoped
-this outside [notification recovery](../architecture.md#12-notifications).
-
-resolved when: the cause is established and the agreed storage policy prevents
-recurrence through the responsible workload. any live inspection or cleanup needs
-the applicable current-turn authorization.
+this outside notification recovery.

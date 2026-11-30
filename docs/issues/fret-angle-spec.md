@@ -11,6 +11,3 @@ redrawing the band from the spec gets a flatter chevron than the app.
 Evidence: `FretCell` runs from (0, 1) to (0.5, 0) to (1, 1) in a unit as wide as
 it is high (`drawFretBand`: `unitWidth = size.height`); atan(1 / 0.5) ≈ 63.4°.
 Found while porting the band to `site/assets/fret-band.svg` on 2026-10-26.
-
-Resolved when: the comment and §7 state the angle the frozen geometry draws, or
-the owner changes the geometry and accepts that every fret band changes.

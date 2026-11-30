@@ -13,10 +13,3 @@ usage or runtime identity. attachment and explicit terminal operations still wor
 evidence: source reading; the
 [npm codex launcher](https://github.com/openai/codex/blob/main/codex-cli/bin/codex.js)
 spawns the native binary with inherited stdio and waits for it.
-
-resolved when: under an accepted scope, with darwin and linux evidence, stock npm
-and waiting-shell launches are recognized without changing how the user starts
-them; identity stays coherent through profile observation, capture and controls;
-background or ambiguous children never select an unrelated provider; raw launches
-need no hooks; a gateway restart rediscovers work. no discovery mechanism is
-authorized by this record.

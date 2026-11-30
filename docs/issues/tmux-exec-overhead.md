@@ -53,8 +53,3 @@ its pid registry to scanning project metadata. their individual cost is unmeasur
 follow-up: measure the specified baseline and incremental client/checkpoint costs
 separately from provider work. reduce only measured unnecessary work while preserving observation
 and recovery correctness. moving resource attribution is not an energy saving.
-
-resolved when: measured on the macbook at N >= 18, with the hub lane active and
-no foreground phone or browser: at most 1.5 tmux execs/s and under 5% of one core
-for serve, its children and the tmux server, with inventory and status results unchanged
-([exec budget](../tmux-exec-budget.md)).

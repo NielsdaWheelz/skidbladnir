@@ -27,9 +27,3 @@ process, responsible identity and prior consent. distinguish new access from the
 same request after a grant, and check restart/update behavior only if reproduction
 implicates them. use disposable content and retain only content-free evidence.
 do not reset the owner's permissions or grant broad access as a diagnostic shortcut.
-
-resolved when: the repeated requests have a reproducible explanation; any defect
-in attribution or identity continuity is repaired and the same approved access
-does not unnecessarily prompt again. required consent for new access remains
-expected. prompt reproduction and installed lifecycle checks require the owner's
-current-turn live-state approval; none were performed in this investigation.

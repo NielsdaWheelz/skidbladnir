@@ -21,9 +21,3 @@ initialized shell -> `claude-work` in a trusted empty owned cwd, colour terminal
 observe the existing waits and notifier without changing cadence or treating idle
 as completion. never replay an earlier target's input; an older lost send receipt
 stays unknown.
-
-resolved when: the behaviour at that boundary is explained, any demonstrated
-defect is repaired at its owner, and guarded input, working, idle, response and the
-hub's ready and acknowledgement are observed on a fresh target, with draft and
-setup refusal and uncertain-write no-replay intact. no native-conversation
-fallback, permission override or weakened admission.

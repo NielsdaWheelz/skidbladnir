@@ -6,7 +6,7 @@ non-main panel row `extra` (`internal/agentcontrol/claude_composer.go:454`) and
 `claudeComposer` refuses idle on it (`:92`), even when the row reads `idle`,
 `waiting`, `awaiting approval` or `N idle agents`. without other work evidence,
 activity stays unknown, reason `partial`. row 11 of the
-[claude grammar](../terminal-observation-claude.md#1-frozen-capability-table)
+claude grammar
 specifies this; it is an accepted limit.
 
 impact: the session shows status unknown after a good capture. idle wait, ready
@@ -21,8 +21,4 @@ without the row read idle. the row's real background state is unverified.
 
 reproduce: with a ready claude composer above a non-main panel row whose state the
 grammar cannot establish, run `skid info <handle> --explain`; expect unknown,
-reason partial. inspecting a live session needs current-turn approval.
-
-resolved when: the panel evidence for running, waiting and idle is qualified
-against real claude and ordinary inventory, ambiguous background work stays
-unknown, and any fixture holds authored dummy content.
+reason partial.

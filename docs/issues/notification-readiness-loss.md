@@ -21,7 +21,7 @@ cause: a failed observer save permanently latched unavailability and stopped its
 owner loop. standalone kept the gateway running, so its supervisor could not
 recover the observer. constructor failures also discarded it.
 
-repair: [architecture §12](../architecture.md#12-notifications) owns automatic
+repair: architecture §12 owns automatic
 five-second readmission, paused attention, durable acknowledgements, current
 configuration, fresh evidence and client hints. corrupt state stays unavailable
 until owner repair. [disk exhaustion](hub-disk-exhaustion.md) remains separate.

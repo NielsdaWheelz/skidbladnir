@@ -62,10 +62,3 @@ identities. eight agents and an unattempted eight-target checkpoint were observe
 the runtime's signature verified under the existing signing identity; obsolete
 skid releases were pruned. these checks do not establish mac privacy attribution,
 grant/denial continuity, crash cleanup, reboot or completed provider turns.
-
-resolved when: the implementation contract's native ownership, crash cleanup,
-signer/requirement and prior permission grant/denial continuity, clean installation,
-update/removal and recovery cases pass on supported hosts. the macbook energy
-budget remains tracked in [exec overhead](tmux-exec-overhead.md); no uncontrolled
-sample closes it. use disposable content; native tests require current-turn approval
-under [AGENTS.md](../../AGENTS.md).

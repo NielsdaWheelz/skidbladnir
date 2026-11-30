@@ -15,15 +15,11 @@ emulator a run starts has never reached a paired state
 
 Evidence: `FleetScanner.kt` calls `GmsBarcodeScanning`;
 `android/app/build.gradle.kts` depends on `play-services-code-scanner`;
-`AndroidManifest.xml` declares no `skid://` intent filter. [Phone](../phone.md#pair)
+`AndroidManifest.xml` declares no `skid://` intent filter. Phone
 says "there is no way to paste an invitation", and the README lists Google Play
 services as a requirement. The publication campaign left this open before its
 stranger walk, which was then dropped (`git show b0dd12a:docs/publication.md`).
 
 Deferred decision: a paste or link fallback is a new capability, so
-[architecture §1](../architecture.md#1-scope) needs an explicit scope and
+architecture §1 needs an explicit scope and
 acceptance change, which is the owner's to make.
-
-Resolved when: the owner scopes a fallback and it ships with the architecture,
-[phone](../phone.md) and README updated, or keeps the scanner as the only path,
-which the docs already state, and deletes this file.

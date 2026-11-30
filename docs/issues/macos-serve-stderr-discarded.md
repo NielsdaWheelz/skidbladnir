@@ -9,7 +9,3 @@ serve writes it to `${XDG_STATE_HOME:-~/.local/state}/skidbladnir/serve.log`
 
 impact: a mac serve that exits at every start (bad yaml, unusable state, tmux
 missing) or panics leaves no reason behind; launchd restarts it silently.
-
-resolved when: the owner picks a bounded mac sink for serve's stderr and it is
-verified on the installed host, or accepts the gap, which then becomes an accepted
-limit in the architecture.

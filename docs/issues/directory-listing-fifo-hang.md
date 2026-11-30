@@ -15,10 +15,3 @@ over http (no response head within 2 s; the 422 `DirectoryListingUnavailable`
 line appears once a writer opens the fifo). linux is untested.
 
 repro: `mkfifo ~/fifo`, then list `~/fifo` from an authenticated client.
-
-resolved when: listing a fifo, socket or other non-directory token answers 422
-`DirectoryListingUnavailable` promptly on darwin and linux, with no goroutine
-left blocked, and every other listing is byte-identical. candidates: reject a
-non-directory with `home.Stat` before `OpenRoot` (a racing swap stays a
-same-user hazard rules.md does not defend), or open without blocking. this is a
-behaviour change and needs the owner's approval.
