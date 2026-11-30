@@ -24,13 +24,9 @@ import (
 
 // Own holds the private file lock for the app's lifetime. The name belongs to
 // its open inode and remains stable across directory aliases and renames.
-func Own(run func(string) error) error { return withEndpoint(true, run) }
+func Own(directory string, run func(string) error) error { return withEndpoint(directory, true, run) }
 
-func withEndpoint(owner bool, run func(string) error) error {
-	directory, err := attention.StateDirectory()
-	if err != nil {
-		return err
-	}
+func withEndpoint(directory string, owner bool, run func(string) error) error {
 	flags := os.O_RDONLY
 	if owner {
 		if err := os.MkdirAll(directory, 0700); err != nil {
@@ -60,7 +56,11 @@ func withEndpoint(owner bool, run func(string) error) error {
 
 // Setup waits for the running app to present the window for this state directory.
 func Setup(ctx context.Context) error {
-	err := withEndpoint(false, func(name string) error {
+	directory, err := attention.StateDirectory()
+	if err != nil {
+		return err
+	}
+	err = withEndpoint(directory, false, func(name string) error {
 		timeout := 3 * time.Second
 		if deadline, ok := ctx.Deadline(); ok {
 			timeout = min(timeout, time.Until(deadline))
