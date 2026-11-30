@@ -81,7 +81,8 @@ type document struct {
 	Revision      uint64
 	Reviews       map[string]*collection
 	Inputs        map[string]InputClaim
-	Retired       map[string]string
+	// Key presence fences deleted home identities. Only aside-result/ keys retain an acknowledgement fingerprint.
+	Retired map[string]string
 }
 
 func (s *Store) load() (document, error) {
@@ -295,22 +296,21 @@ func (s *Store) Delete(handle string) error {
 		if err != nil {
 			return err
 		}
-		if c.asideActive() {
-			return ErrStale
+		if err := c.retireAsides(d.Retired); err != nil {
+			return err
 		}
-		c.retireAsides(d)
 		for _, r := range c.Deliveries {
 			a := r.Delivery
 			if a.Receipt == nil || a.Receipt.State == "claimed" || a.Receipt.State == "queued" {
 				return ErrStale
 			}
-			d.Retired[a.ID] = a.Digest + " " + a.Receipt.State
+			d.Retired[a.ID] = ""
 			if r.DraftKey != "" && a.Receipt.State == "unknown" {
-				d.Retired[r.DraftKey] = "unknown"
+				d.Retired[r.DraftKey] = ""
 			}
 		}
 		for _, m := range c.Marks {
-			d.Retired[handle+"/"+m.Mark.ID] = "deleted"
+			d.Retired[handle+"/"+m.Mark.ID] = ""
 		}
 		d.changed(c)
 		delete(d.Reviews, handle)
@@ -407,7 +407,7 @@ func (s *Store) DeleteMark(handle, id string, expected int) error {
 		if current := c.Marks[index].Mark.Revision; current != expected {
 			return RevisionConflict{current}
 		}
-		d.Retired[handle+"/"+id] = "deleted"
+		d.Retired[handle+"/"+id] = ""
 		c.Marks = slices.Delete(c.Marks, index, index+1)
 		d.changed(c)
 		return nil

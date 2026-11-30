@@ -110,34 +110,22 @@ func (c *collection) asideRefs() []api.ReviewAsideTurnRef {
 	return refs
 }
 
-func (c *collection) asideActive() bool {
-	for _, a := range c.Asides {
-		if a.AdmissionPending {
-			return true
-		}
-		if a.Receipt != nil && (a.Receipt.State == "refused" || a.Receipt.State == "unknown") {
-			continue
-		}
-		for _, t := range a.Turns {
-			if (!t.Sealed || !t.Acknowledged) && (t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (c *collection) retireAsides(d *document) {
+func (c *collection) retireAsides(retired map[string]string) error {
 	for id, a := range c.Asides {
-		d.Retired[id] = digest(a.Launch)
+		if a.AdmissionPending {
+			return ErrStale
+		}
+		launchReleased := a.Receipt != nil && (a.Receipt.State == "refused" || a.Receipt.State == "unknown")
+		retired[id] = ""
 		for _, t := range a.Turns {
-			state := "reserved"
-			if t.Receipt != nil {
-				state = t.Receipt.State
+			needsAnswer := t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown"
+			if !launchReleased && needsAnswer && (!t.Sealed || !t.Acknowledged) {
+				return ErrStale
 			}
-			d.Retired[t.ID] = t.RequestDigest + " " + state
+			retired[t.ID] = ""
 		}
 	}
+	return nil
 }
 
 func (s *Store) removeAsideResults(handle string) error {
