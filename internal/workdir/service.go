@@ -1,7 +1,6 @@
 package workdir
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/textorder"
 )
 
 const (
@@ -189,9 +190,10 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 	if err := ctx.Err(); err != nil {
 		return Listing{}, err
 	}
-	// Every child shares the prefix token+"/", so whole-string order is basename order.
+	// Children carry the same token and slash. Only their names determine order.
+	nameStart := len(token) + 1
 	slices.SortFunc(listing.Children, func(a, b Entry) int {
-		return cmp.Or(strings.Compare(foldASCII(a.Directory), foldASCII(b.Directory)), strings.Compare(a.Directory, b.Directory))
+		return textorder.Compare(a.Directory[nameStart:], b.Directory[nameStart:])
 	})
 	return listing, nil
 }
@@ -240,16 +242,6 @@ func searchable(root *os.Root, relative string) bool {
 	}
 	_, err := root.Stat(probe)
 	return err == nil
-}
-
-func foldASCII(value string) string {
-	folded := []byte(value)
-	for index, character := range folded {
-		if character >= 'A' && character <= 'Z' {
-			folded[index] = character + ('a' - 'A')
-		}
-	}
-	return string(folded)
 }
 
 func validPathText(value string) bool {
