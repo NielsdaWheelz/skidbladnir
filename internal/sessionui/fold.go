@@ -182,6 +182,22 @@ func (f *frame) composeFoot(lines []line) {
 	}
 }
 
+// A text window styles only the visible physical rows of a detail document.
+type textWindow struct {
+	rows []string
+	room int
+}
+
+func (w textWindow) last() int { return max(0, len(w.rows)-w.room) }
+
+func (w textWindow) appendTo(header []line, offset int) []line {
+	at := min(offset, w.last())
+	for _, text := range w.rows[at:min(len(w.rows), at+w.room)] {
+		header = append(header, line{{text: text}})
+	}
+	return header
+}
+
 func (m *model) foldLines(capacity, columns int) []line {
 	if capacity == 0 {
 		return nil
@@ -202,9 +218,10 @@ func (m *model) foldLines(capacity, columns int) []line {
 			}
 		}
 	case m.fold.kind == foldDetails:
-		lines = m.actionDetailLines(capacity, width)
+		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
 	case m.fold.kind == foldQuota:
-		lines = m.quotaDetailLines(capacity, width)
+		header, window := m.quotaWindow(capacity, width)
+		lines = window.appendTo(header, m.quotaDetails.offset)
 	case m.fold.kind == foldBranch:
 		lines = m.fold.branch.lines(capacity, width)
 	case m.fold.kind == foldConfirm:

@@ -553,11 +553,21 @@ func groupDraftDisplay(draft string) string {
 // overflows a one-cell line). ansi.Wrap alone keeps a hyphen with a word piece
 // that already fills the line; Hardwrap breaks it.
 func wrapped(text string, width int) []string {
-	lines := strings.Split(text, "\n")
-	for index, line := range lines {
-		lines[index] = ansi.Hardwrap(ansi.Wrap(displaytext.SingleLine(line), max(1, width), ""), max(1, width), false)
+	return wrappedParagraphs([]string{text}, width)
+}
+
+func wrappedParagraphs(paragraphs []string, width int) []string {
+	var rows []string
+	width = max(1, width)
+	for _, paragraph := range paragraphs {
+		for text := range strings.SplitSeq(paragraph, "\n") {
+			physical := ansi.Hardwrap(ansi.Wrap(displaytext.SingleLine(text), width, ""), width, false)
+			for row := range strings.SplitSeq(physical, "\n") {
+				rows = append(rows, row)
+			}
+		}
 	}
-	return strings.Split(strings.Join(lines, "\n"), "\n")
+	return rows
 }
 
 func cell(text string, width int) string {
