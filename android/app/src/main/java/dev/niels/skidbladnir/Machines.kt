@@ -271,9 +271,9 @@ internal class Machines(
     }
 
     /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
-    fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit) {
-        val poll = polls[handle] ?: return
-        poll.scope.launch { complete(readInLane(handle, poll)) }
+    fun read(handle: MachineHandle, complete: (GatewayResult<SessionsResponse>) -> Unit): Job? {
+        val poll = polls[handle] ?: return null
+        return poll.scope.launch { complete(readInLane(handle, poll)) }
     }
 
     /** A poll-scoped request outside the lane; access loss is routed before [complete]. Null when unpolled. */

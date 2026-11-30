@@ -17,7 +17,11 @@ internal data class ReviewOpening(val home: SessionLifetime, val source: Session
 
 internal enum class ReviewView { Reading, Note, Fold, Draft, Ask }
 
-internal class PassageReview(context: Context, val opening: ReviewOpening, val api: ReviewGateway) {
+internal class PassageReview(context: Context, val opening: ReviewOpening, val api: ReviewGateway, val claimNavigation: () -> Unit) {
+    fun selectView(destination: ReviewView) {
+        if (view != destination) claimNavigation()
+        view = destination
+    }
     val home = opening.home
     val base = listOf("reviews", home.reviewHandle)
     private val file = ReviewDraftFile(context, home)

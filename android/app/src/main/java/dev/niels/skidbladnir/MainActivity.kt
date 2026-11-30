@@ -85,7 +85,8 @@ class MainActivity : ComponentActivity() {
         NotificationEnrollment.schedule(this, androidx.work.ExistingWorkPolicy.KEEP)
     }
 
-    internal fun notificationSetup() {
+    private fun notificationSetup(): android.app.AlertDialog {
+        controller.claimNavigation()
         val owner = applicationContext.notificationOwner()
         val view = owner.view.value
         val unpaired = !controller.paired
@@ -116,7 +117,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        dialog.show()
+        return dialog.show()
     }
 
     override fun onStart() {
@@ -146,7 +147,7 @@ internal fun SkidbladnirApp(
     dashboardEntry: DashboardEntryState,
     scanner: FleetScanner,
     onTailscale: () -> Unit,
-    onNotificationSetup: () -> Unit,
+    onNotificationSetup: () -> android.content.DialogInterface,
 ) {
     val state = controller.state
     controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {

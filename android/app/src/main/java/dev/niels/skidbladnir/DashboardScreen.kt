@@ -46,6 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,19 +85,27 @@ internal fun DashboardScreen(
     state: SkidbladnirUiState.Dashboard,
     entry: DashboardEntryState,
     controller: SkidbladnirController,
-    onNotificationSetup: () -> Unit,
+    onNotificationSetup: () -> android.content.DialogInterface,
 ) {
     val context = LocalContext.current
+    var setupDialog by remember { mutableStateOf<android.content.DialogInterface?>(null) }
+    DisposableEffect(Unit) { onDispose { setupDialog?.dismiss() } }
     val openNotificationSettings = { context.startActivity(context.notificationOwner().settingsIntent()) }
-    var machineSelection by remember { mutableStateOf<DashboardMachineSelection?>(null) }
-    var inspecting by remember { mutableStateOf<SessionTarget?>(null) }
+    val machineChoice = remember { NavigationSelection<DashboardMachineSelection?>(null, controller::claimNavigation) }
+    var machineSelection by machineChoice
+    val sessionChoice = remember { NavigationSelection<SessionTarget?>(null, controller::claimNavigation) }
+    var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
     val tree = SessionTree(machines)
     val branch = entry.branch
     val items = tree.items(view, branch?.lifetime)
+    val backFromChildren = {
+        controller.claimNavigation()
+        entry.backFromChildren()
+    }
     BackHandler(enabled = branch != null && state.close == null && state.forge == null && state.groupEditor == null &&
-        machineSelection == null && inspecting == null, onBack = entry::backFromChildren)
+        machineSelection == null && inspecting == null, onBack = backFromChildren)
     val needsInput = if (view == DashboardViewSelection.NeedsInput) items
         else tree.items(DashboardViewSelection.NeedsInput)
     val needsInputSign = needsInput.firstOrNull()?.let { (it as DashboardItem.Session).visible.status.sign }
@@ -109,10 +118,13 @@ internal fun DashboardScreen(
                 onNotificationSettings = openNotificationSettings,
             )
 
-            DashboardViewStrip(dashboardViews(machines, view), view, needsInputSign, entry::selectView)
+            DashboardViewStrip(dashboardViews(machines, view), view, needsInputSign, { selected ->
+                if (selected.key != view.key) controller.claimNavigation()
+                entry.selectView(selected)
+            })
             if (branch != null) {
                 val name = tree.sessions.firstOrNull { it.target.lifetime == branch.lifetime }?.target?.session?.tmuxName ?: branch.label
-                TextButton(onClick = entry::backFromChildren) { Text("‹  children of $name") }
+                TextButton(onClick = backFromChildren) { Text("‹  children of $name") }
             }
             machines.forEach { machine ->
                 key(machine.machine.handle) {
@@ -122,7 +134,7 @@ internal fun DashboardScreen(
             if (controller.notificationHealth !in setOf(NotificationHealth.Ready, NotificationHealth.Disabled)) NoticePanel(
                 tone = NoticeTone.Degraded, body = notificationHealthMessage(controller.notificationHealth),
                 actions = {
-                    TextButton(onClick = onNotificationSetup) { Text("set up notifications") }
+                    TextButton(onClick = { setupDialog = onNotificationSetup() }) { Text("set up notifications") }
                 },
             )
 
@@ -344,7 +356,10 @@ private fun DwarfCollection(
                                     childCount = item.childCount,
                                     parentUnavailable = item.parentUnavailable,
                                     contextOnly = item.context,
-                                    onChildren = { entry.openChildren(visible) },
+                                    onChildren = {
+                                        controller.claimNavigation()
+                                        entry.openChildren(visible)
+                                    },
                                     actions = listOf(
                                         MenuAction("Read", true, false) { controller.read(target) },
                                         MenuAction("session details", true, false) { onInspect(target) },

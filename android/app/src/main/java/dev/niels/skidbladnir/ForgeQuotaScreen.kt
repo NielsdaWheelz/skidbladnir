@@ -110,7 +110,7 @@ internal fun ForgeQuotaScreen(
                 Text(if (selected == null) "Back to launch" else "Back to allowance")
             }
             TextButton(
-                onClick = controller::refreshForgeQuota,
+                onClick = { controller.refreshForgeQuota(userEdit = true) },
                 enabled = !quota.reading && quota.spending == null,
             ) { Text("Refresh") }
         }
