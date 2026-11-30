@@ -24,6 +24,7 @@
     var terminal = null;
     // Touch gesture state (section "touch gestures"); live from the handshake.
     var gesture = null;
+    var releaseId = 0;
     var longPressMilliseconds = 0;
 
     window.addEventListener("message", acceptPagePort, { once: true });
@@ -477,6 +478,7 @@
         gesture = { state: "Selected", frame: null, timer: null };
         send({
             kind: "SelectionAvailable",
+            releaseId: ++releaseId,
             anchorX: Math.max(0, Math.min(1, touch.clientX / window.innerWidth)),
             anchorY: Math.max(0, Math.min(1, touch.clientY / window.innerHeight)),
             capture: {rows: rows, firstRow: top, startByte: startByte, endByte: endByte,
@@ -815,10 +817,9 @@
         } else if (kind === "FontSize" && typeof payload.fontSizeCssPx === "number") {
             terminal.options.fontSize = payload.fontSizeCssPx;
             scheduleFit();
-        } else if (kind === "ClearSelection") {
-            // The person closed the Copy toolbar. A selection still being made is
-            // newer than any toolbar, so only a released one drops.
-            if (gesture !== null && gesture.state !== "Selecting" && holdsSelection(gesture.state)) {
+        } else if (kind === "ClearSelection" && Number.isSafeInteger(payload.releaseId)) {
+            if (payload.releaseId === releaseId && gesture !== null &&
+                gesture.state !== "Selecting" && holdsSelection(gesture.state)) {
                 cancelGesture(true);
             }
         } else {

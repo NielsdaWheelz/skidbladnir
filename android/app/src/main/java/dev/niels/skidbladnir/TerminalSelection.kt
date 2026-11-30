@@ -37,75 +37,72 @@ internal data class ScreenCapture(
 
 // The native half of the page-owned selection: a floating action toolbar over
 // the page's released selection. Closing it by Copy, Back or a framework
-// dismissal calls onDismissed so the page drops its highlight; hide() closes it
+// dismissal clears that release on its page; hide() closes it
 // quietly because the page already dropped the selection or is being reset.
 // Main-thread only, like the view it belongs to.
 internal class TerminalSelectionToolbar(
     private val view: View,
     private val onPassage: (PassageAction, ScreenCapture) -> Unit,
-    private val onDismissed: () -> Unit,
 ) {
     private var mode: ActionMode? = null
-    private var backDispatcher: OnBackInvokedDispatcher? = null
-    private var capture: ScreenCapture? = null
-    private var anchorX = 0.0
-    private var anchorY = 0.0
-
-    // The floating toolbar does not consume system Back, so an overlay-priority
-    // callback closes it before the screen's detach handler sees Back.
-    private val back = OnBackInvokedCallback { dismiss() }
-
-    private val callback = object : ActionMode.Callback2() {
-        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-            this@TerminalSelectionToolbar.mode = mode
-            backDispatcher = view.findOnBackInvokedDispatcher()?.also {
-                it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, back)
-            }
-            menu.add(Menu.NONE, R.id.terminal_selection_copy_action, Menu.NONE, R.string.terminal_selection_copy)
-                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            for (action in PassageAction.entries) {
-                menu.add(Menu.NONE, action.ordinal + 1, Menu.NONE, action.name)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-            }
-            return true
-        }
-
-        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
-
-        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            val frozen = capture ?: return false
-            if (item.itemId == R.id.terminal_selection_copy_action) copy(frozen.selected)
-            else {
-                val action = PassageAction.entries.getOrNull(item.itemId - 1) ?: return false
-                dismiss()
-                onPassage(action, frozen)
-            }
-            return true
-        }
-
-        // A close this class started has already cleared `mode`, so only the
-        // framework's own dismissal reaches onDismissed.
-        override fun onDestroyActionMode(mode: ActionMode) {
-            if (mode !== this@TerminalSelectionToolbar.mode) return
-            release()
-            onDismissed()
-        }
-
-        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-            val x = (anchorX * (maxOf(1, view.width) - 1)).roundToInt()
-            val y = (anchorY * (maxOf(1, view.height) - 1)).roundToInt()
-            outRect.set(x, y, x + 1, y + 1)
-        }
-    }
+    private var unregisterBack: (() -> Unit)? = null
 
     // The anchors are the release point as fractions of the view, in 0..1.
-    fun show(capture: ScreenCapture, anchorX: Double, anchorY: Double) {
-        this.capture = capture
-        this.anchorX = anchorX
-        this.anchorY = anchorY
+    fun show(capture: ScreenCapture, anchorX: Double, anchorY: Double, clearRelease: () -> Unit) {
+        fun dismiss(shown: ActionMode) {
+            if (shown !== mode) return
+            hide()
+            clearRelease()
+        }
+
+        val callback = object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                this@TerminalSelectionToolbar.mode = mode
+                view.findOnBackInvokedDispatcher()?.let { dispatcher ->
+                    val back = OnBackInvokedCallback { dismiss(mode) }
+                    dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, back)
+                    unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(back) }
+                }
+                menu.add(Menu.NONE, R.id.terminal_selection_copy_action, Menu.NONE, R.string.terminal_selection_copy)
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                for (action in PassageAction.entries) {
+                    menu.add(Menu.NONE, action.ordinal + 1, Menu.NONE, action.name)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                }
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (mode !== this@TerminalSelectionToolbar.mode) return false
+                if (item.itemId == R.id.terminal_selection_copy_action) {
+                    if (copy(capture.selected)) dismiss(mode)
+                } else {
+                    val action = PassageAction.entries.getOrNull(item.itemId - 1) ?: return false
+                    dismiss(mode)
+                    onPassage(action, capture)
+                }
+                return true
+            }
+
+            // A close this class started has already cleared `mode`, so only the
+            // framework's own dismissal clears this release here.
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (mode !== this@TerminalSelectionToolbar.mode) return
+                release()
+                clearRelease()
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                val x = (anchorX * (maxOf(1, view.width) - 1)).roundToInt()
+                val y = (anchorY * (maxOf(1, view.height) - 1)).roundToInt()
+                outRect.set(x, y, x + 1, y + 1)
+            }
+        }
         if (view.startActionMode(callback, ActionMode.TYPE_FLOATING) == null) {
             release()
-            onDismissed()
+            clearRelease()
         }
     }
 
@@ -119,21 +116,15 @@ internal class TerminalSelectionToolbar(
         mode?.invalidateContentRect()
     }
 
-    private fun dismiss() {
-        hide()
-        onDismissed()
-    }
-
     private fun release() {
         mode = null
-        capture = null
-        backDispatcher?.unregisterOnBackInvokedCallback(back)
-        backDispatcher = null
+        unregisterBack?.invoke()
+        unregisterBack = null
     }
 
     // Copy is reachable only while the toolbar is shown, and the host hides it
     // first on every loss of liveness, enablement, attachment or window focus.
-    private fun copy(text: String) {
+    private fun copy(text: String): Boolean {
         val clip = ClipData.newPlainText(view.context.getString(R.string.terminal_selection_clip_label), text)
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, true)
@@ -142,8 +133,8 @@ internal class TerminalSelectionToolbar(
             view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
         } catch (_: SecurityException) {
             Toast.makeText(view.context, R.string.terminal_selection_copy_failed, Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
-        dismiss()
+        return true
     }
 }
