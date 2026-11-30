@@ -261,10 +261,13 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 				session.Agent, session.foreground, session.foregroundFailed = nil, nil, true
 				return session
 			}
-			session.Connection = &Connection{Transport: transport, ID: connectionID(environment)}
+			session.Connection = &api.Connection{Transport: transport, ID: connectionID(environment)}
 			session.Agent = nil
 			session.CWD = ""
 		}
+	}
+	if session.Agent != nil {
+		session.AgentLabel = settings.byKey[session.Agent.Profile].Label
 	}
 	return session
 }
