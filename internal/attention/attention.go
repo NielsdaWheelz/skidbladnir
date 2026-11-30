@@ -1,6 +1,6 @@
 // Package attention is the hub's notification contract: the state clients
 // reconcile against and the acknowledgement they return.
-// SingleLine, StateDirectory and ErrUnavailable also serve callers outside
+// StateDirectory and ErrUnavailable also serve callers outside
 // notifications until they move (docs/issues/attention-shared-helpers.md).
 package attention
 
@@ -8,8 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode"
 )
 
 var ErrUnavailable = errors.New("notifications unavailable")
@@ -70,15 +68,6 @@ type Handled struct {
 	Slot            string `json:"slot"`
 	Episode         int64  `json:"episode"`
 	ReadyGeneration int64  `json:"readyGeneration"`
-}
-
-func SingleLine(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return ' '
-		}
-		return r
-	}, text)
 }
 
 func StateDirectory() (string, error) {

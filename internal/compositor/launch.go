@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
 const (
@@ -112,7 +112,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	if err == nil {
 		return 0, nil
 	}
-	if line := attention.SingleLine(strings.TrimSpace(stderr.String())); line != "" {
+	if line := displaytext.SingleLine(strings.TrimSpace(stderr.String())); line != "" {
 		return 1, fmt.Errorf("tmux: %s", line)
 	}
 	var exit *exec.ExitError

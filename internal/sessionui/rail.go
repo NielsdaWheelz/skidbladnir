@@ -10,8 +10,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
@@ -140,7 +140,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
 	candidate := visit{
-		ref: ref, name: attention.SingleLine(row.Session.Name), host: attention.SingleLine(row.Label),
+		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
 	}
 	client := m.rail.client
 	return m.moveKeys(func() movementResult {

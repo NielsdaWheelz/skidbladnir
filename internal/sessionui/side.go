@@ -14,9 +14,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -202,7 +202,7 @@ func (m *model) sideLines() []line {
 	// A session's name is the rail's own click on that session.
 	link := func(node *treeNode) line {
 		session := node.row.Session
-		text := cutName(attention.SingleLine(session.Name), session.NameMode, names)
+		text := cutName(displaytext.SingleLine(session.Name), session.NameMode, names)
 		if node.row.Machine != current.ref.Machine {
 			text = target(session.Name, node.row.Label, names)
 		}
@@ -215,7 +215,7 @@ func (m *model) sideLines() []line {
 	name, mode, label := current.name, "", current.host
 	var parent, heading, children []line
 	if row != nil {
-		name, mode, label = attention.SingleLine(row.Session.Name), row.Session.NameMode, attention.SingleLine(row.Label)
+		name, mode, label = displaytext.SingleLine(row.Session.Name), row.Session.NameMode, displaytext.SingleLine(row.Label)
 		// Parent and children come from inventory, independent of the browser view.
 		node := m.tree[row.Session.Ref.SessionRef()]
 		if row.Session.ParentUnresolved || node.cyclic {
@@ -254,7 +254,7 @@ func (m *model) sideLines() []line {
 			}
 		}
 	} else {
-		where := attention.SingleLine(report.Folder)
+		where := displaytext.SingleLine(report.Folder)
 		if rest, ok := strings.CutPrefix(where, report.Home); ok && (rest == "" || rest[0] == '/') {
 			where = "~" + rest
 		}
@@ -276,7 +276,7 @@ func (m *model) sideLines() []line {
 		counts = []line{quiet("not in git")}
 		if repository := report.Repository; repository != nil {
 			if repository.WorktreeOf != "" {
-				worktree = []line{quiet("worktree of " + ansi.Truncate(attention.SingleLine(repository.WorktreeOf), sideText-12, "…"))}
+				worktree = []line{quiet("worktree of " + ansi.Truncate(displaytext.SingleLine(repository.WorktreeOf), sideText-12, "…"))}
 			}
 			sharing = []line{quiet("not shared")}
 			if sharedWith = len(repository.SharedWith); sharedWith > 0 {
@@ -294,9 +294,9 @@ func (m *model) sideLines() []line {
 			}
 
 			if repository.Branch != "" {
-				branch = []line{{{text: "   "}, {text: cutName(attention.SingleLine(repository.Branch), "", sideText), role: ink}}}
+				branch = []line{{{text: "   "}, {text: cutName(displaytext.SingleLine(repository.Branch), "", sideText), role: ink}}}
 			} else {
-				branch = []line{{{text: "   "}, {text: "no branch · ", role: quietRole}, {text: attention.SingleLine(repository.Head), role: ink}}}
+				branch = []line{{{text: "   "}, {text: "no branch · ", role: quietRole}, {text: displaytext.SingleLine(repository.Head), role: ink}}}
 			}
 			counts = []line{quiet("nothing uncommitted")}
 			if repository.Changed > 0 {
@@ -322,9 +322,9 @@ func (m *model) sideLines() []line {
 			case repository.Branch == main.Name: // on it: nothing can be unmerged
 			case main.Ahead > 0:
 				words := strconv.Itoa(main.Ahead) + " not in "
-				unmerged = []line{count(main.Ahead, "not in "+ansi.Truncate(attention.SingleLine(main.Name), sideText-ansi.StringWidth(words), "…"))}
+				unmerged = []line{count(main.Ahead, "not in "+ansi.Truncate(displaytext.SingleLine(main.Name), sideText-ansi.StringWidth(words), "…"))}
 			default:
-				unmerged = []line{quiet("all in " + ansi.Truncate(attention.SingleLine(main.Name), sideText-7, "…"))}
+				unmerged = []line{quiet("all in " + ansi.Truncate(displaytext.SingleLine(main.Name), sideText-7, "…"))}
 			}
 			fetched = []line{quiet("no fetch recorded")}
 			if at := repository.FetchedAt; at != nil {
@@ -339,7 +339,7 @@ func (m *model) sideLines() []line {
 			// A file's letter is in the sign cell; its name is the link, its directory a note.
 			changedFiles = repository.Changed
 			for _, file := range repository.Files {
-				path := attention.SingleLine(file.Path)
+				path := displaytext.SingleLine(file.Path)
 				at := strings.LastIndex(strings.TrimSuffix(path, "/"), "/")
 				l := line{{text: " "}, {text: file.Code, role: quietRole}, {text: " "}, {text: cutName(path[at+1:], "", sideText), role: ink}}
 				l[3:].mark(pointerTarget{kind: pointerFile, file: file})

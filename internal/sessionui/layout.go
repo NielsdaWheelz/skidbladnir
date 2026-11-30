@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/charmbracelet/x/ansi"
@@ -131,9 +131,9 @@ func (m *model) frame() frame {
 		if m.noticeFailure {
 			role = emberRole
 		}
-		caption = line{{text: ansi.Truncate(attention.SingleLine(m.notice), room, "…"), role: role}}
+		caption = line{{text: ansi.Truncate(displaytext.SingleLine(m.notice), room, "…"), role: role}}
 	case m.feedback.text != "":
-		caption = line{{text: ansi.Truncate(attention.SingleLine(m.feedback.text), room, "…"), role: m.feedback.role}}
+		caption = line{{text: ansi.Truncate(displaytext.SingleLine(m.feedback.text), room, "…"), role: m.feedback.role}}
 	case m.busy:
 		progress := "working…"
 		if m.fold.kind == foldBranch {
@@ -141,11 +141,11 @@ func (m *model) frame() frame {
 		} else if m.pending.Operation != "" {
 			progress = m.pending.Operation + " in progress…"
 		}
-		caption = line{{text: ansi.Truncate(attention.SingleLine(progress), room, "…"), role: quietRole}}
+		caption = line{{text: ansi.Truncate(displaytext.SingleLine(progress), room, "…"), role: quietRole}}
 	case m.fold.kind == foldTerminal:
-		caption = line{{text: ansi.Truncate("new terminal on "+attention.SingleLine(m.form.machine.Label), room, "…")}}
+		caption = line{{text: ansi.Truncate("new terminal on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.fold.kind == foldDraft && !m.fold.seeded:
-		caption = line{{text: ansi.Truncate("new session on "+attention.SingleLine(m.form.machine.Label), room, "…")}}
+		caption = line{{text: ansi.Truncate("new session on "+displaytext.SingleLine(m.form.machine.Label), room, "…")}}
 	case m.cursor >= 0:
 		caption = m.tableCaption(f, len(f.rows) < len(m.rows), room)
 	}
@@ -216,13 +216,13 @@ func (m *model) measureColumns(room int) tableColumns {
 	target := 0
 	for _, peer := range m.peers {
 		for _, profile := range peer.Profiles {
-			width := ansi.StringWidth(attention.SingleLine(profile.Key))
+			width := ansi.StringWidth(displaytext.SingleLine(profile.Key))
 			columns.width[profileColumn] = max(columns.width[profileColumn], width)
 		}
 		for _, session := range peer.Sessions {
 			node := m.tree[session.Ref.SessionRef()]
-			target = max(target, node.depth*2+ansi.StringWidth(attention.SingleLine(node.name())))
-			width := ansi.StringWidth(attention.SingleLine(fleetview.GroupHeading(session.Group)))
+			target = max(target, node.depth*2+ansi.StringWidth(displaytext.SingleLine(node.name())))
+			width := ansi.StringWidth(displaytext.SingleLine(fleetview.GroupHeading(session.Group)))
 			columns.width[groupColumn] = max(columns.width[groupColumn], width)
 		}
 	}
@@ -266,13 +266,13 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 	if !m.rowAttachable(row) {
 		return cells
 	}
-	cells[groupColumn] = attention.SingleLine(fleetview.GroupHeading(row.Session.Group))
+	cells[groupColumn] = displaytext.SingleLine(fleetview.GroupHeading(row.Session.Group))
 	if agent := m.current(&row).Agent; agent != nil {
-		cells[profileColumn] = attention.SingleLine(agent.Profile)
+		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
 		if cells[profileColumn] == "" {
 			cells[profileColumn] = "unknown"
 		}
-		cells[modelColumn] = attention.SingleLine(m.rowFooter(row))
+		cells[modelColumn] = displaytext.SingleLine(m.rowFooter(row))
 	}
 	return cells
 }
@@ -285,12 +285,12 @@ func (m *model) place(row fleetclient.Row) (host, directory string) {
 		return "", ""
 	}
 	if current.Machine != m.client.Self() {
-		host = ansi.Truncate(attention.SingleLine(current.Label), 12, "…") + ":"
+		host = ansi.Truncate(displaytext.SingleLine(current.Label), 12, "…") + ":"
 	}
 	if current.CWD == "" {
 		return host, unknownPath
 	}
-	cwd := strings.TrimRight(attention.SingleLine(current.CWD), "/")
+	cwd := strings.TrimRight(displaytext.SingleLine(current.CWD), "/")
 	return host, cwd[strings.LastIndex(cwd, "/")+1:] + "/"
 }
 
@@ -358,7 +358,7 @@ func (m *model) tableLines(f frame) []line {
 		ref := row.Session.Ref.SessionRef()
 		node := m.tree[ref]
 		if placement.heading >= 0 {
-			heading := ansi.Truncate(attention.SingleLine(fleetview.GroupHeading(node.heading)), f.width, "…")
+			heading := ansi.Truncate(displaytext.SingleLine(fleetview.GroupHeading(node.heading)), f.width, "…")
 			role := inkRole
 			if node.heading.IsUnassigned() {
 				role = quietRole
@@ -402,7 +402,7 @@ func (m *model) tableLines(f frame) []line {
 		}
 		if showNames {
 			name := span{
-				text: cutName(attention.SingleLine(node.name()), row.Session.NameMode, f.columns.name-indent),
+				text: cutName(displaytext.SingleLine(node.name()), row.Session.NameMode, f.columns.name-indent),
 				role: inkRole,
 				bold: selected || node.queueRank >= 0,
 			}
@@ -448,12 +448,12 @@ func (m *model) tableLines(f frame) []line {
 func (m *model) tableCaption(f frame, hidden bool, room int) line {
 	row := m.selectedRow()
 	view := m.statusView(*row)
-	name := attention.SingleLine(row.Session.Name)
+	name := displaytext.SingleLine(row.Session.Name)
 	caption := line{
 		{text: name},
-		{text: " on " + attention.SingleLine(row.Label)},
+		{text: " on " + displaytext.SingleLine(row.Label)},
 		{text: "   "},
-		{text: attention.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
+		{text: displaytext.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
 	}
 	if m.hostChecking(*row) {
 		caption = append(caption, span{text: " · checking", role: mutedRole, italic: true})
@@ -468,7 +468,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		}
 		caption = append(caption, span{text: " · " + note, role: mutedRole, italic: true})
 	}
-	if detail := attention.SingleLine(view.Detail); detail != "" {
+	if detail := displaytext.SingleLine(view.Detail); detail != "" {
 		caption = append(caption, span{text: " · " + detail, role: mutedRole})
 	}
 
@@ -481,7 +481,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		caption = append(caption, span{text: "   children in all", role: quietRole})
 	}
 	if m.view.kind == viewAll && node.parent != nil && node.heading != row.Session.Group {
-		caption = append(caption, span{text: "   group: " + attention.SingleLine(fleetview.GroupHeading(row.Session.Group)), role: quietRole})
+		caption = append(caption, span{text: "   group: " + displaytext.SingleLine(fleetview.GroupHeading(row.Session.Group)), role: quietRole})
 	}
 	contextEnd := len(caption)
 	for column, fact := range m.rowCells(*row) {

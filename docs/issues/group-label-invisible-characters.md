@@ -2,7 +2,7 @@
 
 problem: `group.Parse` (`internal/group/group.go:36-52`) rejects controls, bidi
 marks and non-ordinary spaces but accepts other invisible code points.
-`attention.SingleLine` prints format characters as spaces (u+200b, u+2060,
+`displaytext.SingleLine` prints format characters as spaces (u+200b, u+2060,
 u+feff, u+00ad) and passes others through (u+034f, u+fe0f, u+3164). distinct labels
 can print identically, a label of only u+200b prints blank, and `all` followed by
 u+034f prints as `all`.

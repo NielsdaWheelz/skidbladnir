@@ -16,6 +16,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
@@ -174,7 +175,7 @@ func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
 	default:
 		out.Summary = result.Err.Error()
 	}
-	out.Summary = attention.SingleLine(out.Summary)
+	out.Summary = displaytext.SingleLine(out.Summary)
 	if limit := 512; len(out.Summary) > limit {
 		for !utf8.RuneStart(out.Summary[limit]) {
 			limit--
