@@ -190,42 +190,45 @@ func (client *Client) callMachine(ctx context.Context, handle, operation, id str
 	return client.call(ctx, target, operation, id, body)
 }
 
-// inventory reads the selected peers concurrently.
-func (client *Client) inventory(ctx context.Context, label string) Result {
-	peers := client.peerSnapshot()
-	if label != "" {
-		selected, ok := client.peerByLabel(label)
+// inventory reads a selected host directly, or the whole fleet concurrently.
+func (client *Client) inventory(ctx context.Context, scope Machine) Result {
+	if scope != (Machine{}) {
+		var selected peer
+		var ok bool
+		if scope.Handle != "" {
+			selected, ok = client.peerByMachine(scope.Handle)
+		} else {
+			selected, ok = client.peerByLabel(scope.Label)
+		}
 		if !ok {
 			return Failed("machine_unknown", "not_sent")
 		}
-		peers = []peer{selected}
+		row := client.inventoryPeer(ctx, selected)
+		return success(Inventory{Partial: !row.OK, Peers: []Peer{row}})
 	}
+	peers := client.peerSnapshot()
 	rows := make([]Peer, len(peers))
 	var pending sync.WaitGroup
 	for index, selected := range peers {
-		pending.Go(func() {
-			result := client.InventoryMachine(ctx, selected.Machine)
-			row := Peer{Label: selected.Label, Machine: selected.Machine, OK: result.OK, Error: result.Error}
-			if result.OK {
-				row = result.Value.(Peer)
-			}
-			rows[index] = row
-		})
+		pending.Go(func() { rows[index] = client.inventoryPeer(ctx, selected) })
 	}
 	pending.Wait()
-	result := Inventory{Peers: rows}
-	for _, row := range rows {
-		if !row.OK {
-			result.Partial = true
-		}
+	partial := slices.ContainsFunc(rows, func(row Peer) bool { return !row.OK })
+	return success(Inventory{Partial: partial, Peers: rows})
+}
+
+func (client *Client) inventoryPeer(ctx context.Context, selected peer) Peer {
+	result := client.InventoryMachine(ctx, selected.Machine)
+	if result.OK {
+		return result.Value.(Peer)
 	}
-	return success(result)
+	return Peer{Label: selected.Label, Machine: selected.Machine, Error: result.Error}
 }
 
 // list is the inventory filtered by group, with each remote row's display
 // context: a complete listing waits for every source's enrichment.
 func (client *Client) list(ctx context.Context, label string, filter *group.Label) Result {
-	result := client.inventory(ctx, label)
+	result := client.inventory(ctx, Machine{Label: label})
 	if !result.OK {
 		return result
 	}
@@ -258,16 +261,13 @@ type resolved struct {
 // resolve finds a request's target in one inventory of its scope. An exact
 // reference needs no inventory except for info, which reports the row.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
-	ref, label := request.Ref, request.Machine
-	if !ref.IsZero() {
+	ref := request.Ref
+	if !ref.IsZero() && request.Operation != "info" {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error
 		}
-		if request.Operation != "info" {
-			return resolved{peer: selected, ref: ref}, nil
-		}
-		label = selected.Label
+		return resolved{peer: selected, ref: ref}, nil
 	}
 	discovery := ctx
 	if request.Operation == "close" || request.Operation == "parent" {
@@ -277,7 +277,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 		defer cancel()
 		discovery = bounded
 	}
-	result := client.inventory(discovery, label)
+	result := client.inventory(discovery, Machine{Label: request.Machine, Handle: ref.Machine})
 	if !result.OK {
 		return resolved{}, result.Error
 	}
