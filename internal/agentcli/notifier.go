@@ -26,7 +26,10 @@ func runNotifications(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintln(stderr, "notification setup is available only on macos")
 		return 2
 	}
-	if macnotifications.Setup(ctx) != nil {
+	stopStatus := waitStatus(stdout, stderr, "waiting for the notification app to respond...")
+	err := macnotifications.Setup(ctx)
+	stopStatus()
+	if err != nil {
 		fmt.Fprintln(stderr, "notification setup unavailable")
 		return 1
 	}
