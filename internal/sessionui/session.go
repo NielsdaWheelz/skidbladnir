@@ -107,7 +107,7 @@ type model struct {
 	tree                  map[api.SessionRef]*treeNode
 	expanded              map[api.SessionRef]bool
 	usagePeers            []usagePeer
-	claudeUsage           []fleetclient.ProfileUsage
+	claudeUsage           []fleetclient.ClaudeProfile
 	usageNext             time.Time
 	bankReads             map[quotaTarget]*bankRead
 	quotaDetails          quotaDetails

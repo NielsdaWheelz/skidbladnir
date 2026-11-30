@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 func quotaAccount(account, workspace, plan string) string {
@@ -177,7 +176,7 @@ func (m *model) codexQuotaText(lines []string, choice *quotaChoice) []string {
 	if d.detail != nil && d.detail.Profile.Report != nil {
 		report := d.detail.Profile.Report
 		sample = usageProfile{
-			profile:    fleetclient.ProfileUsage{Report: report},
+			profile:    api.ProfileUsage{Report: report},
 			observedAt: d.detail.ObservedAt, receivedAt: d.receivedAt,
 		}
 		retained = d.stale

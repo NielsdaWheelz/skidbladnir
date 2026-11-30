@@ -16,7 +16,7 @@ import (
 )
 
 type usageProfile struct {
-	profile                fleetclient.ProfileUsage
+	profile                api.ProfileUsage
 	observedAt, receivedAt time.Time
 }
 type usagePeer struct {
@@ -27,7 +27,7 @@ type usagePeer struct {
 type usageMsg struct {
 	generation uint64
 	peers      []fleetclient.ProfileUsagePeer
-	claude     []fleetclient.ProfileUsage
+	claude     []fleetclient.ClaudeProfile
 }
 
 // Explicit reads coalesce to one successor while a read holds the lane.
@@ -108,7 +108,7 @@ func (m *model) reconcileUsageProfiles(index int, received fleetclient.Peer) boo
 		if found >= 0 {
 			profiles = append(profiles, peer.profiles[found])
 		} else {
-			profiles = append(profiles, usageProfile{profile: fleetclient.ProfileUsage{Profile: profile, ReadState: "ok"}})
+			profiles = append(profiles, usageProfile{profile: api.ProfileUsage{Profile: profile, ReadState: "ok"}})
 			changed = true
 		}
 	}

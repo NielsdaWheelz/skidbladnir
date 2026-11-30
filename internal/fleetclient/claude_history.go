@@ -102,9 +102,14 @@ func (client *Client) rememberClaudePeer(ctx context.Context, peer ProfileUsageP
 	return errors.Join(err, privatefile.WriteFile(path, data))
 }
 
+type ClaudeProfile struct {
+	api.Profile
+	Reading *api.ClaudeUsage
+}
+
 // KnownClaudeUsage prefers a verified local login, then agreeing verified peers.
 // Without a verified login, all remembered accounts for the key must agree.
-func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsage {
+func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ClaudeProfile {
 	client.mu.RLock()
 	self, peers := client.self.Machine, client.peers
 	client.mu.RUnlock()
@@ -180,9 +185,9 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsag
 			}
 		}
 	}
-	rows := make([]ProfileUsage, 0, len(ordered))
+	rows := make([]ClaudeProfile, 0, len(ordered))
 	for _, chosen := range ordered {
-		row := ProfileUsage{Profile: chosen.Profile, ReadState: "unavailable"}
+		row := ClaudeProfile{Profile: chosen.Profile}
 		if chosen.account != "" && !chosen.ambiguous {
 			record := history.accounts[chosen.account]
 			if saved, err := claudeusage.Load(client.directory, chosen.account); err == nil {
@@ -190,8 +195,7 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsag
 			}
 			history.accounts[chosen.account] = record
 			if record.HasReading() {
-				row.Claude = &record
-				row.ReadState = "ok"
+				row.Reading = &record
 			}
 		}
 		rows = append(rows, row)
