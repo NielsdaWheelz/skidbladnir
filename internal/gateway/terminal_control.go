@@ -3,11 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
-	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -133,19 +131,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		if err != nil {
 			break
 		}
-		// Keep the newest text that fits one response: halve from the start on a rune boundary.
-		for {
-			encoded, _ := json.Marshal(read) // strings and a bool always encode
-			if len(encoded)+1 <= int(MaximumBodyBytes) {
-				break
-			}
-			read.Text = read.Text[len(read.Text)/2:]
-			for len(read.Text) > 0 && !utf8.RuneStart(read.Text[0]) {
-				read.Text = read.Text[1:]
-			}
-			read.Truncated = true
-		}
-		result = read
+		result = read.FitJSON(int(MaximumBodyBytes), func(r api.ReadResult) any { return r })
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
 	case "send":

@@ -8,6 +8,7 @@
 package api
 
 import (
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -133,6 +134,26 @@ type ReadResult struct {
 	Source    string `json:"source"`
 	Scope     string `json:"scope"`
 	Truncated bool   `json:"truncated"`
+}
+
+// FitJSON keeps the longest complete suffix that fits this wire envelope and its framing newline.
+func (r ReadResult) FitJSON(limit int, envelope func(ReadResult) any) ReadResult {
+	fits := func(read ReadResult) bool {
+		data, _ := EncodeJSON(envelope(read)) // both read envelopes contain only strings and booleans
+		return len(data)+1 <= limit
+	}
+	if fits(r) {
+		return r
+	}
+	runes := []rune(r.Text)
+	r.Truncated = true
+	// An initially oversized read must lose at least one rune even when changing false to true saves a byte.
+	cut := sort.Search(len(runes), func(i int) bool {
+		r.Text = string(runes[i+1:])
+		return fits(r)
+	})
+	r.Text = string(runes[min(cut+1, len(runes)):])
+	return r
 }
 
 type WriteResult struct {

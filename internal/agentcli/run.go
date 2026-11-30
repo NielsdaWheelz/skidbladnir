@@ -704,6 +704,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 func render(command command, result fleetclient.Result, stdout, stderr io.Writer) int {
 	operation := command.request.Operation
+	if operation == "read" && result.OK && !command.json {
+		value := result.Value.(api.ReadResult)
+		fmt.Fprintf(stderr, "target: %s; source: %s; scope: %s; truncated: %t\n", targetText(command.request, command.machines), value.Source, value.Scope, value.Truncated)
+		if _, err := io.WriteString(stdout, value.Text); err != nil {
+			return 1
+		}
+		return 0
+	}
 	encoded, err := result.Encode(operation)
 	if err != nil {
 		dispatch := "not_sent"
@@ -874,11 +882,6 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				fmt.Fprintf(stdout, "status evidence\n  activity: %s\n  interaction: %s\n  notice: %s\n  reason: %s\n  rules: %s\n", status.Activity, status.Interaction, status.Notice, view.Reason, rules)
 			}
 		}
-	case "read":
-		value := result.Value.(api.ReadResult)
-		fmt.Fprintf(stderr, "target: %s; source: %s; scope: %s; truncated: %t", targetText(command.request, command.machines), value.Source, value.Scope, value.Truncated)
-		fmt.Fprintln(stderr)
-		io.WriteString(stdout, value.Text)
 	case "close":
 		value := result.Value.(fleetclient.CloseReport)
 		if len(value.Proposed) != 0 {
