@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package macnotifications
+package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc -fblocks
@@ -16,10 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
-	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
@@ -46,9 +43,9 @@ type nativeBridge struct {
 
 var bridge = nativeBridge{requests: make(map[uint64]chan nativeEvent), wake: make(chan struct{}, 1)}
 
-// NativeRegister admits one installed app to Launch Services. It does not start
+// registerApplication admits one installed app to Launch Services. It does not start
 // the notification runtime or request permission; installation owns this call.
-func NativeRegister(appPath string) error {
+func registerApplication(appPath string) error {
 	path := C.CString(appPath)
 	defer C.free(unsafe.Pointer(path))
 	if status := C.skid_native_register(path); status != 0 {
@@ -57,9 +54,9 @@ func NativeRegister(appPath string) error {
 	return nil
 }
 
-// NativeStopApplication waits for the exact app to quit after its waiter stops.
+// stopApplication waits for the exact app to quit after its waiter stops.
 // Its caller must remain on the original main thread while Cocoa advances.
-func NativeStopApplication(appPath string) error {
+func stopApplication(appPath string) error {
 	path := C.CString(appPath)
 	defer C.free(unsafe.Pointer(path))
 	if C.skid_native_stop_application(path) != 0 {
@@ -144,50 +141,10 @@ func (native *nativeBridge) call(ctx context.Context, operation string, value, r
 	}
 }
 
-// The private owner file stays open through the app lifetime or setup call.
-// Its identity follows directory aliases and renames. Only one app may own it.
-func setupEndpoint(owner bool) (*os.File, error) {
-	directory, err := attention.StateDirectory()
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(directory, "notifications.sock.lock")
-	if !owner {
-		return os.Open(path)
-	}
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-// Setup waits for the running app to present the window for this state directory.
-func Setup(ctx context.Context) error {
-	state, err := setupEndpoint(false)
-	if err != nil {
-		return attention.ErrUnavailable
-	}
-	defer state.Close()
-	timeout := 3 * time.Second
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
-	}
-	if ctx.Err() != nil || timeout <= 0 || C.skid_native_setup(C.int(state.Fd()), C.double(timeout.Seconds())) == 0 {
-		return attention.ErrUnavailable
-	}
-	return nil
-}
-
-func nativeLoop(state *os.File) error {
-	if C.skid_native_run(C.int(state.Fd())) == 0 {
+func nativeLoop(name string) error {
+	port := C.CString(name)
+	defer C.free(unsafe.Pointer(port))
+	if C.skid_native_run(port) == 0 {
 		return attention.ErrUnavailable
 	}
 	return nil

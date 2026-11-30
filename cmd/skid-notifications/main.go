@@ -8,8 +8,6 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
-
-	"github.com/NielsdaWheelz/skidbladnir/internal/macnotifications"
 )
 
 var releaseVersion = "dev"
@@ -34,9 +32,9 @@ func main() {
 		var err error
 		switch os.Args[1] {
 		case "register":
-			err = macnotifications.NativeRegister(os.Args[2])
+			err = registerApplication(os.Args[2])
 		case "stop":
-			err = macnotifications.NativeStopApplication(os.Args[2])
+			err = stopApplication(os.Args[2])
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -44,7 +42,7 @@ func main() {
 		}
 		return
 	}
-	configPath, skidPath, err := macnotifications.DefaultPaths()
+	configPath, skidPath, err := defaultPaths()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "notifications unavailable")
 		os.Exit(1)
@@ -57,7 +55,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if macnotifications.Run(ctx, *config, *skid) != nil {
+	if run(ctx, *config, *skid) != nil {
 		fmt.Fprintln(os.Stderr, "notifications unavailable")
 		os.Exit(1)
 	}

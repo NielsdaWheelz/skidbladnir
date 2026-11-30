@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package macnotifications
+package main
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/macnotifications"
 )
 
 // app is the notification app's state. Only loop touches its fields, except
@@ -32,31 +33,28 @@ type app struct {
 	hinted               atomic.Uint64 // bumped by the stream on every event
 }
 
-// Run is the notification app. Its caller stays on the original main thread,
+// run is the notification app. Its caller stays on the original main thread,
 // which AppKit owns until the app quits or ctx ends.
-func Run(ctx context.Context, configPath, skidPath string) error {
+func run(ctx context.Context, configPath, skidPath string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if !filepath.IsAbs(configPath) || !filepath.IsAbs(skidPath) {
 		return errors.New("notification app paths must be absolute")
 	}
-	state, err := setupEndpoint(true)
-	if err != nil {
+	return macnotifications.Own(func(name string) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		app := &app{configPath: configPath, skidPath: skidPath, alerted: make(map[string]int64), hints: make(chan struct{}, 1)}
+		var workers sync.WaitGroup
+		workers.Go(func() { app.loop(ctx, cancel) })
+		stop := context.AfterFunc(ctx, nativeStop)
+		err := nativeLoop(name)
+		stop()
+		cancel()
+		bridge.close()
+		workers.Wait()
 		return err
-	}
-	defer state.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	app := &app{configPath: configPath, skidPath: skidPath, alerted: make(map[string]int64), hints: make(chan struct{}, 1)}
-	var workers sync.WaitGroup
-	workers.Go(func() { app.loop(ctx, cancel) })
-	stop := context.AfterFunc(ctx, nativeStop)
-	err = nativeLoop(state)
-	stop()
-	cancel()
-	bridge.close()
-	workers.Wait()
-	return err
+	})
 }
 
 // loop is the app's single owner: it syncs after every hint and native event,
@@ -239,7 +237,7 @@ func (app *app) openSession(ctx context.Context, ref string) {
 	}{text}, nil)
 }
 
-func DefaultPaths() (configPath, skidPath string, err error) {
+func defaultPaths() (configPath, skidPath string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", attention.ErrUnavailable

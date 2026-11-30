@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package macnotifications
+package main
 
 import "github.com/NielsdaWheelz/skidbladnir/internal/attention"
 

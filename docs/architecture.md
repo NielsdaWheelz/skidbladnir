@@ -2504,7 +2504,7 @@ inventory, keeps one record per session lifetime with the owner's
 acknowledgement, projects records into one verdict per session and hints clients
 when that projection changes. Clients reconcile native notices against it and
 keep only one in-memory `alerted: slot -> episode` map per process
-(`internal/notifier`, `internal/macnotifications/reconcile.go`).
+(`internal/notifier`, `cmd/skid-notifications/reconcile.go`).
 
 ```text
 gateways (5 s per machine) -> hub notifier: records -> projection
