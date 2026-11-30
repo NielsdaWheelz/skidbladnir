@@ -4,12 +4,11 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
 // The fleet client resolves the active account and remembers its independent
 // readings across hosts. The browser only projects them at the current time.
-func (m *model) claudeUsageRow(profile fleetclient.Profile) usageRow {
+func (m *model) claudeUsageRow(profile api.Profile) usageRow {
 	for _, known := range m.claudeUsage {
 		if known.Key != profile.Key {
 			continue

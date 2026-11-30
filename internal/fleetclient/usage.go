@@ -11,7 +11,7 @@ import (
 )
 
 type ProfileUsage struct {
-	Profile
+	api.Profile
 	ReadState     string           `json:"readState"`
 	Report        *api.QuotaReport `json:"report,omitempty"`
 	ClaudeAccount string           `json:"claudeAccount,omitempty"`

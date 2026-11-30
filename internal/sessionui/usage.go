@@ -131,7 +131,7 @@ const usageStaleAfter = time.Hour
 // usageRow is one profile at m.now: the one contract between provider
 // selection and drawing.
 type usageRow struct {
-	profile           fleetclient.Profile
+	profile           api.Profile
 	state             string       // "", "checking", "unavailable"; set only when no window is
 	week, fable, five *quotaWindow // nil: no such window
 }
@@ -179,7 +179,7 @@ func usageLater(receivedAt time.Time, machine string, previous time.Time, previo
 // nativeUsage projects one native report across hosts: one with a window still
 // ahead, fresh before stale, then the later receipt; else the latest whose
 // windows have all passed. A host whose access was rejected offers none.
-func (m *model) nativeUsage(profile fleetclient.Profile) usageRow {
+func (m *model) nativeUsage(profile api.Profile) usageRow {
 	var chosen, expired *usageProfile
 	var chosenMachine, expiredMachine string
 	chosenStale, unavailable, absent := false, false, false
@@ -248,7 +248,7 @@ func (m *model) nativeUsage(profile fleetclient.Profile) usageRow {
 		return usageRow{profile: profile, state: "checking"}
 	}
 }
-func (m *model) codexUsage(profile fleetclient.Profile) usageRow {
+func (m *model) codexUsage(profile api.Profile) usageRow {
 	native := m.nativeUsage(profile)
 	nativeSome, nativeFresh := native.windows()
 	if nativeFresh {
@@ -262,7 +262,7 @@ func (m *model) codexUsage(profile fleetclient.Profile) usageRow {
 		if peer.Error != nil || terminal != nil && !usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine) {
 			continue
 		}
-		if !slices.ContainsFunc(peer.Profiles, func(local fleetclient.Profile) bool {
+		if !slices.ContainsFunc(peer.Profiles, func(local api.Profile) bool {
 			return local.Key == profile.Key && local.Provider == profile.Provider
 		}) {
 			continue
@@ -304,9 +304,9 @@ func codexTerminalSample(peer fleetclient.Peer, key, provider string) *api.Termi
 	return candidate
 }
 
-func (m *model) usageProfiles() []fleetclient.Profile {
-	profiles := []fleetclient.Profile{}
-	add := func(profile fleetclient.Profile) {
+func (m *model) usageProfiles() []api.Profile {
+	profiles := []api.Profile{}
+	add := func(profile api.Profile) {
 		for _, present := range profiles {
 			if present.Key == profile.Key {
 				return
@@ -330,7 +330,7 @@ func (m *model) usageProfiles() []fleetclient.Profile {
 	return profiles
 }
 
-func (m *model) usageRows(profiles []fleetclient.Profile) []usageRow {
+func (m *model) usageRows(profiles []api.Profile) []usageRow {
 	rows := make([]usageRow, len(profiles))
 	for index, profile := range profiles {
 		switch profile.Provider {
@@ -470,7 +470,7 @@ const (
 )
 
 // usageGrid includes the Fable column and its gap when a Claude profile is known.
-func usageGrid(profiles []fleetclient.Profile) int {
+func usageGrid(profiles []api.Profile) int {
 	for _, profile := range profiles {
 		if profile.Provider == "Claude" {
 			return usageWidth + usageFable + 2

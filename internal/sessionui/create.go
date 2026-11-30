@@ -97,7 +97,7 @@ func (m *model) directoryAvailable() bool {
 }
 
 func declaresLaunch(peer *fleetclient.Peer, launch string) bool {
-	return launch != "" && slices.ContainsFunc(peer.Profiles, func(profile fleetclient.Profile) bool {
+	return launch != "" && slices.ContainsFunc(peer.Profiles, func(profile api.Profile) bool {
 		return profile.Key == launch
 	})
 }
@@ -246,7 +246,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 
 func (m *model) managedAvailable() bool {
 	peer := m.draftPeer()
-	return peer != nil && m.form.launch.kind == fleetclient.LaunchAgent && slices.ContainsFunc(peer.Profiles, func(p fleetclient.Profile) bool { return p.Key == m.form.launch.profile && p.Managed })
+	return peer != nil && m.form.launch.kind == fleetclient.LaunchAgent && slices.ContainsFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == m.form.launch.profile && p.Managed })
 }
 
 func (m *model) advanceChoice() (string, string) {

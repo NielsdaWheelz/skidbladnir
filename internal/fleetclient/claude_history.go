@@ -17,7 +17,7 @@ import (
 // A profile name belongs to the fleet configuration. Its Claude login can
 // change on one machine independently of that login's measured quota.
 type claudeBinding struct {
-	Profile
+	api.Profile
 	Account  string `json:"account,omitempty"`
 	Verified bool   `json:"verified,omitempty"` // The login was readable in this observation.
 }
@@ -135,7 +135,7 @@ func (client *Client) KnownClaudeUsage(recent ...ProfileUsagePeer) []ProfileUsag
 		verifiedLocal
 	)
 	type choice struct {
-		Profile
+		api.Profile
 		account   string
 		priority  int
 		ambiguous bool
