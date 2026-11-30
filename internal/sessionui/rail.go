@@ -243,7 +243,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	case tea.KeyPressMsg:
 		action = m.onKey(message)
 	case tea.PasteMsg:
-		action = m.onPaste(message)
+		action = m.editText(message.Content, false)
 	case tea.MouseMsg:
 		action = m.pointerInput(message, painted)
 	}
