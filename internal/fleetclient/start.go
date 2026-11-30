@@ -113,7 +113,7 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 			return finish()
 		}
 	}
-	created := client.call(ctx, selected, "start", "", body)
+	created := client.callMachine(ctx, value.Machine, "start", "", body)
 	if !created.OK {
 		failure := *created.Error
 		value.Target, failure.Target = failure.Target, Ref{}
@@ -159,7 +159,7 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 			value.Failure = &Failure{Code: "readiness_timeout", Dispatch: "not_sent"}
 			return finish()
 		}
-		inspected := client.call(ctx, selected, "terminal_inspect", ref.TmuxID, inspectBody)
+		inspected := client.callMachine(ctx, ref.Machine, "terminal_inspect", ref.TmuxID, inspectBody)
 		if !inspected.OK && ctx.Err() != nil {
 			value.Failure = &Failure{Code: "readiness_timeout", Dispatch: "not_sent"}
 			return finish()
@@ -181,7 +181,7 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 			return finish()
 		}
 		if status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone {
-			sent := client.call(ctx, selected, "terminal_send", ref.TmuxID, input)
+			sent := client.callMachine(ctx, ref.Machine, "terminal_send", ref.TmuxID, input)
 			value.ReplyAddressIncluded = &included
 			if !sent.OK {
 				value.Failure = sent.Error

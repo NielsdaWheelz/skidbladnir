@@ -175,13 +175,18 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 
 // InventoryMachine reads one gateway directly, without fleet context enrichment.
 func (client *Client) InventoryMachine(ctx context.Context, handle string) Result {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	return client.callMachine(ctx, handle, "list", "", nil)
+}
+
+// callMachine selects the current route for one request to a captured machine.
+func (client *Client) callMachine(ctx context.Context, handle, operation, id string, body []byte) Result {
 	target, found := client.peerByMachine(handle)
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
-	return client.call(ctx, target, "list", "", nil)
+	return client.call(ctx, target, operation, id, body)
 }
 
 // inventory reads the selected peers concurrently.
