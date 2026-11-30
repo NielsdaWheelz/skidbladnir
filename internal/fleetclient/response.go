@@ -19,17 +19,12 @@ type Agent struct {
 	Profile       string `json:"profile,omitempty"`
 	Label         string `json:"-"` // the host's configured label for Profile
 }
-type ExecutionAgent struct {
-	Provider string `json:"provider"`
-	Profile  string `json:"profile,omitempty"`
-	Label    string `json:"label,omitempty"`
-}
 type ExecutionContext struct {
-	Kind    string          `json:"kind"`
-	Machine string          `json:"machine,omitempty"`
-	Label   string          `json:"label,omitempty"`
-	CWD     string          `json:"cwd,omitempty"`
-	Agent   *ExecutionAgent `json:"agent,omitempty"`
+	Kind    string            `json:"kind"`
+	Machine string            `json:"machine,omitempty"`
+	Label   string            `json:"label,omitempty"`
+	CWD     string            `json:"cwd,omitempty"`
+	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
 	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
