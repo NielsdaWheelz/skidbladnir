@@ -34,19 +34,6 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 	switch arguments[0] {
 	case "rail", "stage", "review-reader":
 		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout)
-	case "claude-usage":
-		if len(arguments) == 2 && (arguments[1] == "-h" || arguments[1] == "--help") {
-			return commandHelp(stdout, "claude-usage")
-		}
-		if len(arguments) != 1 {
-			commandHelp(stderr, "claude-usage")
-			return exitUsage
-		}
-		if err := writeClaudeUsage(stdout, stderr); err != nil {
-			fmt.Fprintln(stderr, "unable to write claude usage")
-			return exitFailure
-		}
-		return 0
 	case "terminal-context":
 		if err := terminalContext(arguments[1:]); err != nil {
 			fmt.Fprintln(stderr, "terminal context unavailable")
@@ -81,29 +68,34 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 			return exitFailure
 		}
 		return 0
-	case "version", "--version":
-		if len(arguments) == 2 && (arguments[1] == "-h" || arguments[1] == "--help") {
-			return commandHelp(stdout, "version")
+	case "version", "--version", "claude-usage", "serve":
+		command := arguments[0]
+		if command == "--version" {
+			command = "version"
 		}
-		if len(arguments) != 1 {
-			commandHelp(stderr, "version")
+		if len(arguments) > 1 {
+			help := agentcli.Help(command)
+			if len(arguments) == 2 && (arguments[1] == "-h" || arguments[1] == "--help") {
+				return help.Print(stdout)
+			}
+			help.Print(stderr)
 			return exitUsage
 		}
-		if _, err := fmt.Fprintf(stdout, "%s %s\n", releaseVersion, releaseSHA); err != nil {
-			return exitFailure
-		}
-		return 0
-	case "serve":
-		if len(arguments) == 2 && (arguments[1] == "-h" || arguments[1] == "--help") {
-			return commandHelp(stdout, "serve")
-		}
-		if len(arguments) != 1 {
-			commandHelp(stderr, "serve")
-			return exitUsage
-		}
-		if err := serveStandalone(stdout); err != nil {
-			fmt.Fprintf(stderr, "skid service: %v\n", err)
-			return exitFailure
+		switch command {
+		case "version":
+			if _, err := fmt.Fprintf(stdout, "%s %s\n", releaseVersion, releaseSHA); err != nil {
+				return exitFailure
+			}
+		case "claude-usage":
+			if err := writeClaudeUsage(stdout, stderr); err != nil {
+				fmt.Fprintln(stderr, "unable to write claude usage")
+				return exitFailure
+			}
+		case "serve":
+			if err := serveStandalone(stdout); err != nil {
+				fmt.Fprintf(stderr, "skid service: %v\n", err)
+				return exitFailure
+			}
 		}
 		return 0
 	case "connect", "join", "remove", "recover", "status", "apply":
@@ -121,13 +113,4 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 	default:
 		return agentcli.Run(context.Background(), arguments, stdin, stdout, stderr)
 	}
-}
-
-// commandHelp writes the help of a command parsed here; agentcli owns the text.
-func commandHelp(w io.Writer, command string) int {
-	text, _ := agentcli.Help(command)
-	if _, err := io.WriteString(w, text); err != nil {
-		return exitFailure
-	}
-	return 0
 }

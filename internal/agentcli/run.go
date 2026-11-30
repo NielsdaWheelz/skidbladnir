@@ -122,9 +122,8 @@ examples
 commands
 `
 
-// commandHelp is each command's own help, in reference order: its synopsis
-// lines, then what it does. names are the commands an entry answers for.
-var commandHelp = []struct{ names, text string }{
+// commandHelp lists the topics in their reference order.
+var commandHelp = [...]struct{ name, text string }{
 	{"browser", `skid
   browses the fleet's sessions and opens their terminals inside a private
   tmux 3.8 or later. stdin and stdout need ttys. an open terminal needs
@@ -240,7 +239,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   service. every other computer then joins again, and each phone re-pairs after
   clearing skid's app data.
 `},
-	{"install update uninstall", `skid install | update [--version vX.Y.Z] [--archive PATH --signature PATH]
+	{"install", `skid install | update [--version vX.Y.Z] [--archive PATH --signature PATH]
 skid uninstall
   own this computer's installation; skid help install, update or uninstall
   explains each.
@@ -274,30 +273,42 @@ skid job ack ID --machine HOST [--config STATE] [--json]
 `},
 }
 
-// Help is skid's help, or one command's when command is not empty; ok is false
-// for an unknown command.
-func Help(command string) (text string, ok bool) {
+// HelpText is one complete help document. Empty means the topic is unknown.
+type HelpText string
+
+func (text HelpText) Print(w io.Writer) int {
+	if _, err := io.WriteString(w, string(text)); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func Help(command string) HelpText {
 	if command == "" {
-		text = usage
-		for _, entry := range commandHelp {
-			text += "\n" + entry.text
+		var sections [1 + len(commandHelp)]string
+		sections[0] = usage
+		for i, entry := range commandHelp {
+			sections[i+1] = entry.text
 		}
-		return text, true
+		return HelpText(strings.Join(sections[:], "\n"))
+	}
+	if command == "update" || command == "uninstall" {
+		command = "install"
 	}
 	for _, entry := range commandHelp {
-		if slices.Contains(strings.Fields(entry.names), command) {
-			return "usage: " + strings.ReplaceAll(entry.text, "\nskid ", "\n       skid "), true
+		if entry.name == command {
+			return HelpText("usage: " + strings.ReplaceAll(entry.text, "\nskid ", "\n       skid "))
 		}
 	}
-	return "", false
+	return ""
 }
 
 type command struct {
-	request           fleetclient.Request
-	config            string
-	json, stdin, help bool
-	delegate          bool
-	machines          []fleetclient.Machine
+	request               fleetclient.Request
+	config                string
+	json, stdin, delegate bool
+	help                  HelpText
+	machines              []fleetclient.Machine
 }
 
 type optionValues map[string]string
@@ -382,7 +393,7 @@ func parse(args []string) (command, error) {
 	}
 	result.config = values["--config"]
 	result.stdin = values.has("--stdin")
-	result.help = values.has("--help")
+	wantsHelp := values.has("--help")
 	result.delegate = values.has("--delegate")
 	result.request.Managed = values.has("--managed")
 	result.request.TerminalOnly = values.has("--terminal-only")
@@ -403,17 +414,18 @@ func parse(args []string) (command, error) {
 		if len(operands) > 2 {
 			return result, errors.New("help takes one command")
 		}
-		result.help, operands = true, operands[1:]
+		wantsHelp, operands = true, operands[1:]
 		if len(operands) > 0 && operands[0] == "help" {
 			operands = operands[1:]
 		}
 	}
-	if result.help {
+	if wantsHelp {
 		if len(operands) > 0 {
-			if _, ok := Help(operands[0]); !ok {
-				return result, errors.New("unknown command")
-			}
 			result.request.Operation = operands[0]
+		}
+		result.help = Help(result.request.Operation)
+		if result.help == "" {
+			return result, errors.New("unknown command")
 		}
 		return result, nil
 	}
@@ -653,12 +665,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return 2
 	}
-	if parsed.help {
-		text, _ := Help(parsed.request.Operation)
-		if _, err := io.WriteString(stdout, text); err != nil {
-			return 1
-		}
-		return 0
+	if parsed.help != "" {
+		return parsed.help.Print(stdout)
 	}
 	if parsed.request.Operation == "" || parsed.request.Operation == "enter" {
 		if terminalFile(stdin) == nil || terminalFile(stdout) == nil {

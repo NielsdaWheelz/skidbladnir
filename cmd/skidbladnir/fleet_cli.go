@@ -18,6 +18,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
 	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
@@ -47,7 +48,7 @@ func fleetCommand(arguments []string, stdin io.Reader, stdout, stderr io.Writer)
 	}
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		return commandHelp(stdout, command)
+		return agentcli.Help(command).Print(stdout)
 	case err == nil && flags.NArg() != 0:
 		err = errors.New("unexpected argument")
 	case err == nil && command == "remove" && !fleet.ValidDeviceID(device):
@@ -55,7 +56,7 @@ func fleetCommand(arguments []string, stdin io.Reader, stdout, stderr io.Writer)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "skid %s: %v\n", command, err)
-		commandHelp(stderr, command)
+		agentcli.Help(command).Print(stderr)
 		return exitUsage
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

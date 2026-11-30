@@ -11,15 +11,11 @@ import (
 )
 
 func runNotifications(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	help, _ := Help("notifications")
 	if slices.Contains(args, "-h") || slices.Contains(args, "--help") {
-		if _, err := io.WriteString(stdout, help); err != nil {
-			return 1
-		}
-		return 0
+		return Help("notifications").Print(stdout)
 	}
 	if len(args) != 1 || args[0] != "setup" {
-		io.WriteString(stderr, help)
+		Help("notifications").Print(stderr)
 		return 2
 	}
 	if runtime.GOOS != "darwin" {
