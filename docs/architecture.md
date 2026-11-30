@@ -1039,7 +1039,10 @@ a selection names half-open utf-8 byte ranges on displayed grapheme boundaries.
 keeping it copies its words, nearby lines and origin to the review home.
 a device keeps its draft segments and caret privately. a quote segment carries
 the revision it cites, so reopening it survives edits, mark deletion and an
-offline origin. the checkout host resolves the displayed worktree and row before
+offline origin. a desktop note, search or question caret follows the displayed
+character when an edit joins its two sides. reopening a question uses the same
+boundary for its saved byte offset.
+the checkout host resolves the displayed worktree and row before
 reading a diff. the retained hunk records its paths and base at capture.
 
 review requests admit 64 kib of encoded json. each send admits 32 kib of
