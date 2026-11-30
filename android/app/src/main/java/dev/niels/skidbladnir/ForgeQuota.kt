@@ -193,11 +193,11 @@ internal data class ForgeQuotaState(
 }
 
 internal fun MachineState.terminalQuota(profile: ProfileChoice, expectedScope: String?): Pair<TerminalQuota, Instant>? {
-    val inventory = (inventory as? InventoryState.Fresh)?.snapshot?.inventory ?: return null
+    val snapshot = (inventory as? InventoryState.Fresh)?.snapshot ?: return null
     if (profile.provider != AgentProvider.Codex || expectedScope == null || profile.accountScope != expectedScope) return null
-    val usage = inventory.sessions.asSequence()
+    val usage = snapshot.sessions.asSequence()
         .filter { it.connection == null && it.agent?.provider == AgentProvider.Codex && it.agent.profile == profile.key }
         .mapNotNull { it.terminalUsage }
         .maxByOrNull { it.windowCount }?.takeIf { it.windowCount > 0 } ?: return null
-    return usage to inventory.observedAt
+    return usage to snapshot.observedAt
 }

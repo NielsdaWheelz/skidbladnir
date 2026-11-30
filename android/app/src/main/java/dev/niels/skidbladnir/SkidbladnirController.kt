@@ -711,7 +711,7 @@ internal class SkidbladnirController(
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
     private fun observedQuotaProfile(target: ForgeQuotaTarget): ProfileChoice? =
-        machines[target.machine]?.inventory?.lastSnapshot()?.inventory?.profiles?.singleOrNull {
+        machines[target.machine]?.inventory?.lastSnapshot()?.profiles?.singleOrNull {
             it.key == target.profile && it.provider != null
         }
 

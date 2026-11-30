@@ -82,7 +82,7 @@ internal fun ForgeSheet(
                 val quota = checkNotNull(forge.quota)
                 val machine = machines.singleOrNull { it.machine.handle == quota.target.machine }
                 if (machine != null) {
-                    val profile = machine.inventory.lastSnapshot()?.inventory?.profiles?.singleOrNull { it.key == quota.target.profile }
+                    val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == quota.target.profile }
                     ForgeQuotaScreen(quota, machine, profile, controller)
                 } else {
                     ModalBackHandler(controller::closeForgeQuota)
