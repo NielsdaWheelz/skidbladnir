@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,19 +109,12 @@ func CheckStart(path string) error {
 // List reads a browse token's child directories: exactly "~" or "~/c1/.../cn".
 // It fails Invalid, Unavailable, TooLarge, or with ctx.Err().
 func (service *Service) List(ctx context.Context, token string) (Listing, error) {
-	relative := "."
-	if token != "~" {
-		rest, found := strings.CutPrefix(token, "~/")
-		if !found || !validPathText(token) {
-			return Listing{}, newError(Invalid)
-		}
-		// An empty component also rejects "~/" and a trailing "/".
-		for _, component := range strings.Split(rest, "/") {
-			if component == "" || component == "." || component == ".." {
-				return Listing{}, newError(Invalid)
-			}
-		}
-		relative = rest
+	relative, nested := strings.CutPrefix(token, "~/")
+	if !validPathText(token) || !fs.ValidPath(token) || (!nested && token != "~") {
+		return Listing{}, newError(Invalid)
+	}
+	if !nested {
+		relative = "."
 	}
 	if err := ctx.Err(); err != nil {
 		return Listing{}, err
@@ -130,8 +124,8 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 		return Listing{}, newError(Unavailable)
 	}
 	defer home.Close()
-	// OpenRoot follows symlinks that stay inside Home.
-	requested, err := home.OpenRoot(relative)
+	// The final dot requires a directory this user may enter.
+	requested, err := home.OpenRoot(relative + "/.")
 	if err != nil {
 		return Listing{}, newError(Unavailable)
 	}
@@ -141,9 +135,6 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 		return Listing{}, newError(Unavailable)
 	}
 	defer directory.Close()
-	if !searchable(home, relative) {
-		return Listing{}, newError(Unavailable)
-	}
 
 	listing := Listing{Directory: token, Children: []Entry{}}
 	if token != "~" {
@@ -163,7 +154,7 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 			if err := ctx.Err(); err != nil {
 				return Listing{}, err
 			}
-			kind, omitted := childKind(home, requested, relative, entry.Name())
+			kind, omitted := childKind(home, requested, relative, entry)
 			canonical := token + "/" + entry.Name()
 			switch {
 			case kind == "":
@@ -200,48 +191,25 @@ func (service *Service) List(ctx context.Context, token string) (Listing, error)
 
 // childKind classifies one entry of the requested directory: a kind to list, or ""
 // with omitted reporting a directory it cannot show. Files and links to files are skipped.
-func childKind(home, requested *os.Root, relative, name string) (kind string, omitted bool) {
-	info, err := requested.Lstat(name)
-	switch {
-	case err != nil:
-		return "", true
-	case info.Mode()&os.ModeSymlink != 0:
-		target, err := requested.Readlink(name)
-		if err != nil || filepath.IsAbs(target) {
+func childKind(home, requested *os.Root, relative string, entry fs.DirEntry) (kind string, omitted bool) {
+	root, path, kind := requested, entry.Name(), "Directory"
+	if entry.Type()&os.ModeSymlink != 0 {
+		// Resolve the complete token from home: the link may name a sibling of its physical parent.
+		root, path, kind = home, filepath.Join(relative, entry.Name()), "SymbolicLink"
+		info, err := root.Stat(path)
+		if err != nil {
 			return "", true
 		}
-		// Resolved lexically against the token, so a "../x" link that stays inside Home is listed.
-		resolved := filepath.Clean(filepath.Join(relative, target))
-		if resolved == ".." || strings.HasPrefix(resolved, "../") {
-			return "", true
-		}
-		info, err = home.Stat(resolved)
-		switch {
-		case err != nil:
-			return "", true
-		case !info.IsDir():
+		if !info.IsDir() {
 			return "", false
-		case !searchable(home, resolved):
-			return "", true
 		}
-		return "SymbolicLink", false
-	case info.IsDir():
-		// os.Root opens every path component, so a listed directory needs read as well as search.
-		if !searchable(requested, name) {
-			return "", true
-		}
-		return "Directory", false
+	} else if !entry.IsDir() {
+		return "", false
 	}
-	return "", false
-}
-
-func searchable(root *os.Root, relative string) bool {
-	probe := relative + "/."
-	if relative == "." {
-		probe = "."
+	if _, err := root.Stat(path + "/."); err != nil {
+		return "", true
 	}
-	_, err := root.Stat(probe)
-	return err == nil
+	return kind, false
 }
 
 func validPathText(value string) bool {

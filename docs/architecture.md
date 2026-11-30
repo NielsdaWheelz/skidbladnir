@@ -1317,8 +1317,8 @@ tmux, a shell, an agent or another gateway.
   text; anything else is `InvalidRequest`. It answers `{machine, directory,
   parentDirectory?, children:[{directory, kind}], omitted}`: the token's immediate
   child directories, read through an `os.Root` at home so nothing escapes it. A
-  symlink is listed as `SymbolicLink` only when its relative target resolves
-  lexically inside home to a searchable directory; files, links to files,
+  symlink is listed as `SymbolicLink` when its relative target resolves from the
+  link's containing directory to a searchable directory inside home. files, links to files,
   absolute or escaping links are skipped, and unreadable or unsearchable
   directories set `omitted`. Children sort ASCII-folded, then exact. More than
   4,096 scanned entries, 256 children, 32 KiB of path text or a 64 KiB response is
