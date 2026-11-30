@@ -35,9 +35,8 @@ type draftQuote struct {
 func (draftQuote) changedNotice() string { return "quote changed, choose again" }
 
 type noteControl struct {
-	mark  api.ReviewMarkRef
-	text  string
-	caret int
+	mark api.ReviewMarkRef
+	text string
 }
 
 func (noteControl) changedNotice() string { return "note changed, choose again" }
@@ -45,6 +44,19 @@ func (noteControl) changedNotice() string { return "note changed, choose again" 
 type noteSend struct {
 	noteControl
 	deliveryOffer
+}
+
+// Each editor defines its contents and caret units. They must still identify
+// the same insertion point when a held button is released.
+type insertionPoint[T comparable] struct {
+	editor T
+	caret  int
+}
+
+func (insertionPoint[T]) changedNotice() string { return "insertion point changed, choose again" }
+
+func newline[T comparable](m *reader, editor T, caret int) readerAction {
+	return readerAction{label: "newline", run: func() tea.Cmd { m.typeText("\n"); return nil }, operand: insertionPoint[T]{editor, caret}}
 }
 
 type readerAction struct {
@@ -194,14 +206,14 @@ func (m *reader) actions() []readerAction {
 				}).operand = quote
 			}
 		}
-		add("newline", func() tea.Cmd { m.typeText("\n"); return nil })
+		a = append(a, newline(m, m.local.Draft.Revision, m.local.Draft.Caret))
 	case notePanel:
 		payload = "just this"
 		note = noteControl{mark: markRef(*m.mark), text: m.field}
 		var mark reviewOperand = noteControl{mark: note.mark}
 		add("keep note", func() tea.Cmd { return m.keepMark("keep", *m.mark, m.field) }).operand = note
 		add("edit note", func() tea.Cmd { m.focus.onActions = false; return nil }).operand = mark
-		add("newline", func() tea.Cmd { m.typeText("\n"); return nil }).operand = noteControl{mark: note.mark, text: m.field, caret: m.fieldCaret}
+		a = append(a, newline(m, note, m.fieldCaret))
 		if m.mark.Revision > 0 {
 			add("compare latest note", m.compareNote).operand = mark
 			add("delete shared mark", m.deleteMark).operand = mark
