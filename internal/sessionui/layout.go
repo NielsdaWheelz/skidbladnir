@@ -85,15 +85,10 @@ func (m *model) chrome() frame {
 	return f
 }
 
-func (m *model) frame() frame {
+// viewport resolves scroll position and visible quota reads after an update.
+func (m *model) viewport() frame {
 	f := m.chrome()
-	reserved := len(f.fold)
-	tableHeight := f.body - reserved
-	nameRoom := f.rowWidth - rowNameStart
-	if m.rail.visit != nil {
-		nameRoom-- // the last row cell names the session shown on the stage
-	}
-	f.columns = m.measureColumns(max(0, nameRoom))
+	tableHeight := f.body - len(f.fold)
 	if m.cursor >= 0 && tableHeight > 0 {
 		f.top = min(max(0, f.top, m.cursor-tableHeight+1), m.cursor)
 		for {
@@ -104,8 +99,18 @@ func (m *model) frame() frame {
 			f.top++
 		}
 	}
-	if reserved != 0 {
-		f.foldAt = tableHeight
+	return f
+}
+
+func (m *model) frame() frame {
+	f := m.viewport()
+	nameRoom := f.rowWidth - rowNameStart
+	if m.rail.visit != nil {
+		nameRoom-- // the last row cell names the session shown on the stage
+	}
+	f.columns = m.measureColumns(max(0, nameRoom))
+	if len(f.fold) != 0 {
+		f.foldAt = f.body - len(f.fold)
 	} else if m.fold.kind != foldNone && (m.fold.foot() || m.cursor >= 0) {
 		lines := m.foldLines(m.fold.capacity(f.body), f.rowWidth)
 		if m.fold.foot() {

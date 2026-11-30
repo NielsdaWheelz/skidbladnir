@@ -344,7 +344,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
-	frame := m.frame()
+	frame := m.viewport()
 	m.top = frame.top
 	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads))
 }
