@@ -484,11 +484,12 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 				return fmt.Errorf("%w: pane facts", invalid)
 			}
 		}
-		left, err := normalizedLayout(window.Layout, paneIDs)
+		classic := !strings.HasPrefix(strings.TrimSpace(window.Layout), "{")
+		left, err := normalizedLayout(window.Layout, paneIDs, classic)
 		if err != nil {
 			return err
 		}
-		right, err := normalizedLayout(fresh.Layout, nil)
+		right, err := normalizedLayout(fresh.Layout, nil, classic)
 		if err != nil {
 			return err
 		}
@@ -500,17 +501,21 @@ func verifyRestoredWorkspace(expected, actual Workspace, sessionIDs, windowIDs, 
 }
 
 // Only comparison maps native pane ids; select-layout receives the original.
-// Native layouts use JSON v2 or checksum-prefixed classic encoding.
-func normalizedLayout(layout string, paneIDs map[string]string) (string, error) {
+// A classic recipe verifies only the tiled tree its source tmux could save.
+func normalizedLayout(layout string, paneIDs map[string]string, classic bool) (string, error) {
 	if strings.HasPrefix(strings.TrimSpace(layout), "{") {
 		document, err := layoutObject(json.RawMessage(layout))
 		if err != nil || string(document["V"]) != "2" {
 			return "", WorkspaceProtocolInvalid
 		}
-		document["L"], err = normalizedLayoutCell(document["L"], paneIDs)
-		if err != nil {
-			return "", err
+		if classic && len(document) != 2 {
+			return "", WorkspaceUnsupported
 		}
+		root, err := normalizedLayoutCell(document["L"], paneIDs, classic)
+		if err != nil || classic {
+			return root, err
+		}
+		document["L"] = json.RawMessage(root)
 		encoded, err := json.Marshal(document)
 		return string(encoded), err
 	}
@@ -569,47 +574,70 @@ func layoutObject(encoded json.RawMessage) (map[string]json.RawMessage, error) {
 	return object, nil
 }
 
-func normalizedLayoutCell(encoded json.RawMessage, paneIDs map[string]string) (json.RawMessage, error) {
+func normalizedLayoutCell(encoded json.RawMessage, paneIDs map[string]string, classic bool) (string, error) {
 	cell, err := layoutObject(encoded)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	var kind string
 	if json.Unmarshal(cell["t"], &kind) != nil {
-		return nil, WorkspaceProtocolInvalid
+		return "", WorkspaceProtocolInvalid
+	}
+	var bounds string
+	if classic {
+		// tmux 3.8 serializes tiled bounds and split orientation in both formats.
+		// Its classic control view silently omits floating panes (the z member).
+		for key := range cell {
+			switch key {
+			case "t", "w", "h", "x", "y", "c", "a", "l", "i", "I":
+			default:
+				return "", WorkspaceUnsupported
+			}
+		}
+		bounds = fmt.Sprintf("%sx%s,%s,%s", cell["w"], cell["h"], cell["x"], cell["y"])
 	}
 	switch kind {
 	case "p":
 		var id string
 		if json.Unmarshal(cell["I"], &id) != nil || !ValidID(id, '%') {
-			return nil, WorkspaceProtocolInvalid
+			return "", WorkspaceProtocolInvalid
 		}
 		if paneIDs != nil {
 			mapped, exists := paneIDs[id]
 			if !exists || !ValidID(mapped, '%') {
-				return nil, WorkspaceProtocolInvalid
+				return "", WorkspaceProtocolInvalid
 			}
-			cell["I"] = json.RawMessage(`"` + mapped + `"`)
+			id = mapped
+			cell["I"] = json.RawMessage(`"` + id + `"`)
+		}
+		if classic {
+			return bounds + "," + strings.TrimPrefix(id, "%"), nil
 		}
 	case "h", "v":
 		var children []json.RawMessage
 		if json.Unmarshal(cell["c"], &children) != nil || len(children) == 0 {
-			return nil, WorkspaceProtocolInvalid
+			return "", WorkspaceProtocolInvalid
 		}
+		parts := make([]string, len(children))
 		for index, child := range children {
-			children[index], err = normalizedLayoutCell(child, paneIDs)
+			parts[index], err = normalizedLayoutCell(child, paneIDs, classic)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
 		}
-		cell["c"], err = json.Marshal(children)
-		if err != nil {
-			return nil, err
+		body := strings.Join(parts, ",")
+		if classic {
+			if kind == "h" {
+				return bounds + "{" + body + "}", nil
+			}
+			return bounds + "[" + body + "]", nil
 		}
+		cell["c"] = json.RawMessage("[" + body + "]")
 	default:
-		return nil, WorkspaceProtocolInvalid
+		return "", WorkspaceProtocolInvalid
 	}
-	return json.Marshal(cell)
+	data, err := json.Marshal(cell)
+	return string(data), err
 }
 
 // CaptureWorkspace reads server's graph and the local metadata of ids in one
