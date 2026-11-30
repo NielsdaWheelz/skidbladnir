@@ -3293,7 +3293,7 @@ Native posts the handshake as a window message carrying the one port:
 | `ImeRequested` | A tap asks for the keyboard |
 | `OutputApplied{bytes}` | xterm wrote one frame; one per frame, in order |
 | `SelectionStarted` | A long press selected; native plays the long-press haptic |
-| `SelectionAvailable{releaseId,anchorX,anchorY,capture}` | frozen rows, first row, selected utf-8 offsets and clipping flags. anchors are fractions of the window. the selected text can be copied locally up to 256 kib |
+| `SelectionAvailable{releaseId,anchorX,anchorY,capture}` | frozen text with a newline between physical rows, relative utf-8 selection offsets and clipping flags. anchors are fractions of the window. the selected text can be copied locally up to 256 kib |
 | `SelectionCleared` | The page dropped a selection it held |
 | `SelectionTooLarge` | The release text exceeded 256 KiB and was cleared |
 | `PageFailure` | The page is dead |

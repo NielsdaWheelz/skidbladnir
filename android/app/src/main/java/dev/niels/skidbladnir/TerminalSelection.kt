@@ -19,18 +19,16 @@ internal enum class PassageAction { Quote, Note, Ask }
 
 @Serializable
 internal data class ScreenCapture(
-    val rows: List<String>,
-    val firstRow: Int,
+    val window: String,
     val startByte: Int,
     val endByte: Int,
     val clippedBefore: Boolean,
     val clippedAfter: Boolean,
 ) {
-    val window: String get() = rows.joinToString("\n")
     val selected: String get() = window.encodeToByteArray().decodeToString(startByte, endByte, throwOnInvalidSequence = true)
 
     init {
-        require(firstRow >= 0 && startByte >= 0 && endByte > startByte && endByte <= window.encodeToByteArray().size)
+        require(startByte >= 0 && endByte > startByte && endByte <= window.encodeToByteArray().size)
         require(endByte - startByte <= 256 * 1024)
     }
 }
