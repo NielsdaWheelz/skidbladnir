@@ -9,21 +9,26 @@ import (
 	"time"
 )
 
-// Level is a sample's level or one signal's state. Only a sample is Unknown and
-// only a signal is Informational.
+// Level is the name of the sampled or held pressure level on the wire.
 type Level string
 
+// An unobserved required metric has no severity.
+type severity string
+
 const (
-	normal        Level = "Normal"
-	warm          Level = "Warm"
-	hot           Level = "Hot"
-	unknown       Level = "Unknown"
-	informational Level = "Informational"
+	unknown severity = ""
+	normal  severity = "Normal"
+	warm    severity = "Warm"
+	hot     severity = "Hot"
 )
 
-var rank = map[Level]int{normal: 0, warm: 1, hot: 2}
+func (s severity) above(other severity) bool {
+	return other == normal && (s == warm || s == hot) || other == warm && s == hot
+}
 
-var below = map[Level]Level{hot: warm, warm: normal}
+type informationalState string
+
+const informational informationalState = "Informational"
 
 // Phase is Recovering while the held level is above the sampled one.
 type Phase string
@@ -59,22 +64,23 @@ type Point struct {
 // Field order is wire order. An unobserved signal is its zero value;
 // an observed zero has a state and stays in the response.
 type Signals struct {
-	CPU             numericSignal  `json:"cpuPercent,omitzero"`
-	Load            numericSignal  `json:"normalizedLoad,omitzero"`
-	MemoryAvailable numericSignal  `json:"memoryAvailablePercent,omitzero"`
-	SwapUsed        numericSignal  `json:"swapUsedPercent,omitzero"`
-	DiskAvailable   numericSignal  `json:"diskAvailablePercent,omitzero"`
-	CPUSome         numericSignal  `json:"cpuPsiSomeAvg60Percent,omitzero"`
-	MemoryFull      numericSignal  `json:"memoryPsiFullAvg60Percent,omitzero"`
-	IOFull          numericSignal  `json:"ioPsiFullAvg60Percent,omitzero"`
-	MemoryPressure  signal[string] `json:"memoryPressure,omitzero"`
+	CPU             infoSignal               `json:"cpuPercent,omitzero"`
+	Load            numericSignal            `json:"normalizedLoad,omitzero"`
+	MemoryAvailable numericSignal            `json:"memoryAvailablePercent,omitzero"`
+	SwapUsed        infoSignal               `json:"swapUsedPercent,omitzero"`
+	DiskAvailable   numericSignal            `json:"diskAvailablePercent,omitzero"`
+	CPUSome         numericSignal            `json:"cpuPsiSomeAvg60Percent,omitzero"`
+	MemoryFull      numericSignal            `json:"memoryPsiFullAvg60Percent,omitzero"`
+	IOFull          numericSignal            `json:"ioPsiFullAvg60Percent,omitzero"`
+	MemoryPressure  signal[string, severity] `json:"memoryPressure,omitzero"`
 }
 
-type numericSignal = signal[float64]
+type numericSignal = signal[float64, severity]
+type infoSignal = signal[float64, informationalState]
 
-type signal[T any] struct {
-	Value T     `json:"value"`
-	State Level `json:"state"`
+type signal[T any, S severity | informationalState] struct {
+	Value T `json:"value"`
+	State S `json:"state"`
 }
 
 func loadSignal(load float64) numericSignal      { return classified(load, 1, 2) }
@@ -136,10 +142,9 @@ func (monitor *Monitor) sample(signals Signals, at time.Time) {
 	// Required signals appear in reason order for both platforms. CPU and swap
 	// are informational. Missing names describe only this host's capabilities.
 	level, reasons, missing := normal, []Reason{}, []string{}
-	unobserved := false
 	for _, metric := range [...]struct {
 		name   string
-		state  Level
+		state  severity
 		reason Reason
 	}{
 		{"memoryAvailablePercent", signals.MemoryAvailable.State, "Memory"},
@@ -149,25 +154,28 @@ func (monitor *Monitor) sample(signals Signals, at time.Time) {
 		{"cpuPsiSomeAvg60Percent", signals.CPUSome.State, "CpuPsi"},
 		{"memoryPsiFullAvg60Percent", signals.MemoryFull.State, "MemoryPsi"},
 		{"ioPsiFullAvg60Percent", signals.IOFull.State, "IoPsi"},
-		{"cpuPercent", signals.CPU.State, ""},
-		{"swapUsedPercent", signals.SwapUsed.State, ""},
 	} {
 		if slices.Contains(unsupported, metric.name) {
 			continue
 		}
 		switch metric.state {
-		case "":
+		case unknown:
 			missing = append(missing, metric.name)
-			unobserved = unobserved || metric.reason != ""
 		case warm, hot:
 			reasons = append(reasons, metric.reason)
-			if rank[metric.state] > rank[level] {
+			if metric.state.above(level) {
 				level = metric.state
 			}
 		}
 	}
-	if unobserved {
+	if len(missing) > 0 {
 		level = unknown
+	}
+	if signals.CPU.State == "" {
+		missing = append(missing, "cpuPercent")
+	}
+	if signals.SwapUsed.State == "" {
+		missing = append(missing, "swapUsedPercent")
 	}
 	slices.Sort(missing)
 	held, phase, heldReasons := monitor.evaluator.observe(level, reasons, at)
@@ -191,32 +199,28 @@ func (monitor *Monitor) sample(signals Signals, at time.Time) {
 // evaluator holds the reported level: it escalates at once and steps down one
 // level per minute spent below the held level.
 type evaluator struct {
-	held          Level // "" until the first known sample
+	held          severity // unknown until the first known sample
 	heldReasons   []Reason
 	steppingSince time.Time // zero when no step-down is armed
 }
 
-func (evaluator *evaluator) observe(level Level, reasons []Reason, at time.Time) (Level, Phase, []Reason) {
-	switch {
-	case level == unknown:
-		evaluator.steppingSince = time.Time{}
-		return level, steady, reasons
-	case evaluator.held == "" || rank[level] >= rank[evaluator.held]:
-		evaluator.held, evaluator.heldReasons, evaluator.steppingSince = level, reasons, time.Time{}
-		return level, steady, reasons
-	case evaluator.steppingSince.IsZero():
-		evaluator.steppingSince = at
-	case at.Sub(evaluator.steppingSince) >= time.Minute:
-		evaluator.held, evaluator.steppingSince = below[evaluator.held], time.Time{}
-		// a step onto the sampled level takes its reasons, which are none at Normal;
-		// a step above it keeps the reasons it held
-		if evaluator.held == level {
-			evaluator.heldReasons = reasons
+func (state *evaluator) observe(level severity, reasons []Reason, at time.Time) (Level, Phase, []Reason) {
+	if level == unknown {
+		state.steppingSince = time.Time{}
+		return "Unknown", steady, reasons
+	}
+	if state.held.above(level) {
+		if state.steppingSince.IsZero() {
+			state.steppingSince = at
+		}
+		if at.Sub(state.steppingSince) < time.Minute {
+			return Level(state.held), recovering, state.heldReasons
+		}
+		if state.held == hot && level == normal {
+			state.held, state.steppingSince = warm, time.Time{}
+			return Level(warm), recovering, state.heldReasons
 		}
 	}
-	phase := steady
-	if rank[evaluator.held] > rank[level] {
-		phase = recovering
-	}
-	return evaluator.held, phase, evaluator.heldReasons
+	*state = evaluator{held: level, heldReasons: reasons}
+	return Level(level), steady, reasons
 }

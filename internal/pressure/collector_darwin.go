@@ -65,18 +65,18 @@ func (collector *collector) collect() Signals {
 		// the kernel's own verdict; any other level leaves memory pressure unobserved
 		switch int(raw.memory_pressure) {
 		case 1:
-			signals.MemoryPressure = signal[string]{Value: "Normal", State: normal}
+			signals.MemoryPressure = signal[string, severity]{Value: "Normal", State: normal}
 		case 2:
-			signals.MemoryPressure = signal[string]{Value: "Warning", State: warm}
+			signals.MemoryPressure = signal[string, severity]{Value: "Warning", State: warm}
 		case 4:
-			signals.MemoryPressure = signal[string]{Value: "Critical", State: hot}
+			signals.MemoryPressure = signal[string, severity]{Value: "Critical", State: hot}
 		}
 	}
 	if raw.valid&16 != 0 {
 		if raw.swap_total == 0 {
-			signals.SwapUsed = numericSignal{0, informational}
+			signals.SwapUsed = infoSignal{0, informational}
 		} else if raw.swap_used <= raw.swap_total {
-			signals.SwapUsed = numericSignal{float64(raw.swap_used) * 100 / float64(raw.swap_total), informational}
+			signals.SwapUsed = infoSignal{float64(raw.swap_used) * 100 / float64(raw.swap_total), informational}
 		}
 	}
 	if raw.valid&32 != 0 && raw.disk_available <= raw.disk_blocks {
