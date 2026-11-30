@@ -89,11 +89,10 @@ func (g *Gateway) recoverAsideChild(ctx context.Context, child api.ReviewAsideCh
 			session.ParentRevision != admission || child.Supervisor == nil || !api.SameParent(session.Parent, child.Supervisor) {
 			continue
 		}
-		node, err := g.sessions.Branch(ctx, session.TmuxID, api.BranchRequest{Protocol: api.BranchProtocol, Action: "inspect", IdentityToken: session.IdentityToken}, nil)
+		birth, err := g.sessions.InspectBranch(ctx, session.TmuxID, session.IdentityToken)
 		if err != nil {
 			return child, err
 		}
-		birth := node.(api.BranchNode)
 		if birth.BirthAdmission == admission && birth.Target.IdentityToken == session.IdentityToken && birth.Target.PaneID == session.ActivePaneID {
 			if target != nil {
 				target = nil

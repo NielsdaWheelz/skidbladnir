@@ -118,7 +118,7 @@ func (manager *Manager) decideParentEdit(ctx context.Context, store branchStore,
 		if !store.admitGrant(request.Grant) || claims.Fence != nil {
 			return nil, branchChanged()
 		}
-		observed, err := manager.inspectBranch(ctx, self, store, false)
+		observed, err := manager.inspectBranch(ctx, self.TmuxID, self.IdentityToken, store)
 		if err != nil {
 			return nil, err
 		}

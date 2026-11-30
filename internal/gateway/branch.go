@@ -15,7 +15,7 @@ import (
 )
 
 var errorBranchProtocolMismatch = apiError{
-	api.Error{Code: string(sessions.ErrorBranchProtocolMismatch), Dispatch: "not_sent", Message: "branch operations require the current skid release. upgrade the participating devices."},
+	api.Error{Code: "BranchProtocolMismatch", Dispatch: "not_sent", Message: "branch operations require the current skid release. upgrade the participating devices."},
 	http.StatusConflict,
 }
 
