@@ -1,6 +1,5 @@
 package dev.niels.skidbladnir
 
-import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.serialization.Serializable
 
@@ -10,17 +9,7 @@ import kotlinx.serialization.Serializable
 /** Empty is unassigned; any other draft goes to the host as typed. */
 internal fun groupLabelOf(draft: String): GroupLabel? = if (draft.isEmpty()) null else GroupLabel(draft)
 
-internal fun groupFingerprint(label: GroupLabel): String {
-    val bytes = label.text.encodeToByteArray()
-    val digest = MessageDigest.getInstance("SHA-256")
-    // The selection fingerprint keeps its original domain across the product rename.
-    digest.update("skidbladnir.space-label.v1".encodeToByteArray())
-    digest.update(byteArrayOf(
-        (bytes.size ushr 24).toByte(), (bytes.size ushr 16).toByte(),
-        (bytes.size ushr 8).toByte(), bytes.size.toByte(),
-    ))
-    return digest.digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-}
+internal fun groupFingerprint(label: GroupLabel) = dashboardFingerprint("skidbladnir.space-label.v1", label.text)
 
 internal sealed interface DashboardViewKey {
     data object NeedsInput : DashboardViewKey
