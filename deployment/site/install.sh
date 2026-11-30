@@ -57,7 +57,7 @@ for account in skid-web skid-web-tunnel; do
 done
 install -d -o root -g root -m 0755 /opt/skid-web/control /srv/skid-web
 install -d -o root -g skid-web -m 0750 /srv/skid-web/releases
-install -d -o root -g root -m 0700 /srv/skid-web/incoming /var/lib/skid-web
+install -d -o root -g root -m 0700 /var/lib/skid-web
 # The tunnel user can traverse to its token; nobody else can list the directory.
 install -d -o root -g root -m 0711 /etc/skid-web
 if [[ -e /etc/skid-web/cloudflared-token ]]; then

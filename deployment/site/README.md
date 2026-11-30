@@ -10,10 +10,13 @@ Big Shoulders and JetBrains Mono, JavaScript only for copy buttons and tabs, und
 the product and links to the docs rather than copying them.
 
 **Pushing `main` publishes.** Every five minutes `skid-web-pull.timer` fetches `main` over https and, when the
-tree of `site/` differs from the one last released, streams `git archive <sha> site` into `release.py install
-<sha>`. That checks the archive (plain files under `site/` only, both pages present), unpacks it to
-`/srv/skid-web/releases/<sha>/`, switches `/srv/skid-web/current` to it, deletes every other release and checks the
-server serves it. No code from the repository runs on the server. Logs: `journalctl -u skid-web-pull`.
+tree of `site/` differs from the one last released, runs `git archive <sha> site`. after git finishes successfully,
+the publisher checks the plain files and directories under `site/` and
+the two required pages, unpacks the release into `/srv/skid-web/releases/<sha>/`, and atomically switches
+`/srv/skid-web/current`. when the server is running, it checks both pages over loopback. visitors can see the
+candidate during this check. a failed check restores the previous selection, or clears it on a first install.
+a successful install deletes every other release. operators can pass a tar on stdin to `release.py install <sha>`
+without access to the git mirror. no code from the fetched repository runs on the server. logs are available through `journalctl -u skid-web-pull`.
 
 - Preview a change as the server will serve it: `python3 deployment/site/serve.py 8000 site`, then
   http://127.0.0.1:8000/.
