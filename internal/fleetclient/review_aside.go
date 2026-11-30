@@ -21,7 +21,7 @@ func asideTurnPath(handle, id, action string) string {
 // ResumeAside requires the literal SHA-256 saved by the originator, or the
 // digest of the frozen home question another paired reader explicitly adopts.
 func (client *Client) ResumeAside(ctx context.Context, home, handle, id, action, literalDigest string) (api.ReviewAsideTurn, error) {
-	if len(literalDigest) != sha256.Size*2 || strings.Trim(literalDigest, "0123456789abcdef") != "" {
+	if !api.ValidSHA256(literalDigest) {
 		return api.ReviewAsideTurn{}, Failed("ReviewStale", "not_sent").Error
 	}
 	return client.reconcileAside(ctx, home, handle, id, action, literalDigest)

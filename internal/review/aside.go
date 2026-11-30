@@ -225,8 +225,8 @@ func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
 	if err := ValidateSnapshot(snap); err != nil {
 		return err
 	}
-	target, cwd, settingsDigest := origin.Target, origin.CWD, origin.SettingsDigest
-	if len(settingsDigest) != 64 || strings.Trim(settingsDigest, "0123456789abcdef") != "" || !filepath.IsAbs(cwd) ||
+	target, cwd := origin.Target, origin.CWD
+	if !api.ValidSHA256(origin.SettingsDigest) || !filepath.IsAbs(cwd) ||
 		!validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine ||
 		!historyScope(snap) || target.Thread != snap.Parts[0].Source.Thread || !strings.EqualFold(target.Foreground.Provider, snap.Parts[0].Source.Provider) {
 		return ErrInvalid
@@ -552,7 +552,7 @@ func (s *Store) answerPath(handle, action string) string {
 }
 func pageData(p api.ReviewAsidePage) ([]byte, error) {
 	if !p.State.Terminal() || p.ActualRoot == "" || len(p.Reason) > 256 ||
-		len(p.SHA256) != 64 || strings.Trim(p.SHA256, "0123456789abcdef") != "" ||
+		!api.ValidSHA256(p.SHA256) ||
 		p.Length < 0 || p.Offset < 0 || p.Offset%api.JobPageSize != 0 || p.Offset > p.Length || p.Offset > 0 && p.Offset == p.Length {
 		return nil, ErrInvalid
 	}

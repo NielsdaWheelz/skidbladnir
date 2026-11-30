@@ -298,7 +298,7 @@ func readOutcome(path string) (outcome, bool, error) {
 	if err != nil {
 		return outcome{}, false, errors.Join(err, file.Close())
 	}
-	if info.Size() != int64(len(header)+result.Length) || len(result.SHA256) != 64 || strings.Trim(result.SHA256, "0123456789abcdef") != "" {
+	if info.Size() != int64(len(header)+result.Length) || !api.ValidSHA256(result.SHA256) {
 		return outcome{}, false, errors.Join(errors.New("invalid sealed result length or digest"), file.Close())
 	}
 	result.file, result.body = file, int64(len(header))
