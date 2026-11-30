@@ -63,8 +63,8 @@ func detectCodex(parsed screen) reading {
 		return unknownReading(causeUnrecognized)
 	}
 	// 2.0 step 4: the surfaces in the grammar's order; the first match wins.
-	for _, surface := range [...]func(screen, int) (reading, bool){codexApproval, codexForm, codexAsyncEditor,
-		codexResume, codexPager, codexWarnings, codexLogin, codexPicker, codexComposer} {
+	for _, surface := range [...]func(screen, int) (reading, bool){codexPress, codexForm, codexAsyncEditor,
+		codexResume, codexPager, codexWarnings, codexPicker, codexComposer} {
 		if read, ok := surface(parsed, end); ok {
 			return read
 		}
@@ -78,9 +78,9 @@ func codexOverlay(interaction api.Interaction, rules ...string) reading {
 	return reading{activity: api.ActivityUnknown, interaction: interaction, composer: composerBlocked, rules: rules}
 }
 
-// codexApproval is rule 1, the `Press` footer (2.3). It word-wraps upward
-// from E, so its first row is the nearest one starting `Press `.
-func codexApproval(screen screen, end int) (reading, bool) {
+// codexPress reads approval, legacy confirmation and login footers (2.3, 2.8).
+// The first two can wrap. Login occupies one row below a cyan selection.
+func codexPress(screen screen, end int) (reading, bool) {
 	if !codexIndented(screen.rows[end]) {
 		return reading{}, false
 	}
@@ -129,11 +129,18 @@ func codexApproval(screen screen, end int) (reading, bool) {
 		return codexOverlay(api.InteractionPermission, "codex.permission.overlay"), true
 	case plain && slices.Equal(labels, []string{"to confirm", "to go back"}):
 		return codexOverlay(api.InteractionQuestion, "codex.question.legacy_confirm"), true
-	default:
-		// `to confirm` alone (cancel unbound), reserve's `to continue working`
-		// and login's `to continue` fall through.
-		return reading{}, false
+	case first == end && dim && len(labels) == 1 && last == "to continue" && runs[1].bold && runs[1].plain:
+		selected := end - 1
+		for selected >= 0 && (screen.rows[selected].blank() || codexIndented(screen.rows[selected])) {
+			selected--
+		}
+		marker := codexRow(screen, selected)
+		if marker.presence == rowParsed && marker.cell(0).text == ">" && marker.cell(0).style.dim &&
+			marker.cell(0).style.fg == codexCyan && marker.cell(1).text == " " {
+			return codexOverlay(api.InteractionSetup, "codex.setup.login"), true
+		}
 	}
+	return reading{}, false
 }
 
 // codexForm is rules 2 and 3, the ` | ` footers of the legacy
@@ -349,26 +356,6 @@ func codexWarnings(screen screen, end int) (reading, bool) {
 		return reading{}, false
 	}
 	return codexOverlay(api.InteractionMenu, "codex.menu.warnings"), true
-}
-
-// codexLogin is rule 8, the first login screen (2.8): `Press K to continue`
-// under options whose selected row is a dim cyan `> N. ` at column 0.
-func codexLogin(screen screen, end int) (reading, bool) {
-	runs := codexRuns(codexCells(screen.rows[end], 2))
-	if !codexIndented(screen.rows[end]) || len(runs) != 3 || !runs[0].dim || runs[0].text != "Press " ||
-		!runs[1].bold || !runs[1].plain || !runs[2].dim || runs[2].text != " to continue" {
-		return reading{}, false
-	}
-	selected := end - 1
-	for selected >= 0 && (screen.rows[selected].blank() || codexIndented(screen.rows[selected])) {
-		selected--
-	}
-	marker := codexRow(screen, selected)
-	if marker.presence != rowParsed || marker.cell(0).text != ">" || !marker.cell(0).style.dim ||
-		marker.cell(0).style.fg != codexCyan || marker.cell(1).text != " " {
-		return reading{}, false
-	}
-	return codexOverlay(api.InteractionSetup, "codex.setup.login"), true
 }
 
 // codexPicker is rule 9 (2.6): an option scan from E finds the selected row,
