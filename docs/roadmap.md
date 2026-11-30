@@ -53,11 +53,10 @@ workspaces.
 - Desktop: [SIGTERM hang](issues/tui-sigterm-hang.md),
   [canceled input race](issues/bubbletea-canceled-input-race.md).
 - Host: [directory listing FIFO hang](issues/directory-listing-fifo-hang.md),
-  [NFC validation](issues/xtext-nfc-validation.md),
+  [objective nfc validation](issues/xtext-nfc-validation.md),
   [invisible label characters](issues/group-label-invisible-characters.md),
   [pane retarget](issues/terminal-pane-retarget.md),
   [agent creation 500](issues/agent-creation-internal-error.md),
-  [member settings validation](issues/member-settings-validation.md),
   [macOS process attribution](issues/macos-process-attribution.md),
   [repeated file-access prompts](issues/macos-permission-prompts.md).
 - Observation: [Claude panel rows](issues/claude-panel-status-unknown.md),

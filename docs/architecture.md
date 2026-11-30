@@ -426,7 +426,9 @@ profiles:                    # ordered; [] is valid and the installed default
    file replaces the accepted settings, advancing revisions only on a change; an
    invalid one answers `ConfigInvalid` and the accepted settings stay. There is no
    file watcher; clients never upload settings; the hub stores accepted settings
-   as JSON, not YAML bytes.
+   as JSON, not YAML bytes. profile labels default to the profile key. an explicit
+   label must contain 1–64 unicode scalars in plain nfc and some non-whitespace
+   text. control characters, bidi controls and line or paragraph separators are refused.
 4. `default_machine` is checked against the fleet's machine names
    case-insensitively at acceptance. A removed machine still named there makes the
    next apply `ConfigInvalid`; until then a default naming no member resolves to
@@ -435,8 +437,10 @@ profiles:                    # ordered; [] is valid and the installed default
    is the configured one or the account's login shell and must be an executable
    bash or zsh; terminal defaults to `apple-terminal`; provider homes default to
    `~/.codex` and `~/.claude` and expand against the destination home. A host
-   whose new settings do not resolve keeps its previous applied settings and
-   reports `invalid_host`, across restarts; membership and revocation still apply.
+   applies the same profile rules to a desired revision read from its fleet file
+   or received from the hub. a host whose new settings do not resolve keeps its
+   previous applied settings across restarts and reports `invalid_host`.
+   membership and revocation still apply.
    A fresh host whose first settings do not resolve refuses to start.
 6. Resolved settings swap into the session manager as one snapshot under its gate
    and affect later launches only; existing sessions keep their launch.
