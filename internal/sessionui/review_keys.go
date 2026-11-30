@@ -138,23 +138,22 @@ func (m *reader) key(k tea.KeyPressMsg) tea.Cmd {
 		if m.focus.panel == draftPanel {
 			d := m.local
 			p := d.Draft.Caret
-			length := draftSize(d.Draft.Segments)
 			switch name {
 			case "left":
 				d.Draft.Caret = max(0, p-1)
 			case "right":
-				d.Draft.Caret = min(length, p+1)
+				d.Draft.Caret = min(draftSize(d.Draft.Segments), p+1)
 			case "home":
 				d.Draft.Caret = 0
 			case "end":
-				d.Draft.Caret = length
+				d.Draft.Caret = draftSize(d.Draft.Segments)
 			case "backspace":
 				if p > 0 {
 					m.updateDraft(p-1, p)
 				}
 				return nil
 			case "delete":
-				if p < length {
+				if p < draftSize(d.Draft.Segments) {
 					m.updateDraft(p, p+1)
 				}
 				return nil
