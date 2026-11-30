@@ -66,14 +66,18 @@ func (d *desktopDraft) editQuestions() {
 }
 
 func (m *reader) editField(text string, caret int) {
-	if m.field == text && m.fieldCaret == caret {
+	changed := text != m.field
+	if !changed && m.fieldCaret == caret {
 		return
+	}
+	if changed {
+		caret = fieldBoundary(text, caret)
 	}
 	if m.panel == "question" {
 		d := m.local
 		key := m.aside.questionKey()
 		q := d.Questions[key]
-		if text != m.field {
+		if changed {
 			q.Revision++
 		}
 		q.Text, q.Caret, q.AsideID = text, caret, m.aside.id
@@ -91,7 +95,7 @@ func (m *reader) editField(text string, caret int) {
 
 func (m *reader) restoreQuestion() {
 	q := m.local.Questions[m.aside.questionKey()]
-	m.field, m.fieldCaret = q.Text, q.Caret
+	m.field, m.fieldCaret = q.Text, fieldBoundary(q.Text, q.Caret)
 }
 
 type asideEditor struct {
