@@ -3142,8 +3142,9 @@ replayed; terminal content stays transient.
   internal to one APK.
 - **Connection status**: `Preparing` (no page) → `Connecting` (page ready) →
   `Connected(attachedClients)`; any failure → `ReconnectRequired(message)`.
-- **Viewport**: `Pending | Fitted(columns, rows) | TooSmall`, published by the
-  page and held natively apart from connection status.
+- **Viewport**: `Pending | Fitted(columns, rows) | TooSmall`, the effective
+  state the attachment derives from page measurements, apart from connection
+  status.
 - **Text size**: one phone-wide nominal size, 12..24 sp in steps of 1,
   default 16. The bounds are product choices, not optima, and the default
   awaits the owner's readability check ([archived sizing acceptance](https://github.com/NielsdaWheelz/skidbladnir/blob/ba60841d3eeefde94eda0aea623f81f4133e88e2/docs/terminal-readable-sizing.md#red--green--refactor-and-acceptance)).
@@ -3185,8 +3186,11 @@ replayed; terminal content stays transient.
    active pane. The first output applied by the owned page acknowledges that
    visit once. Below 20 × 5 the page keeps its last grid and publishes
    `ViewportTooSmall` once per episode; recovery republishes `Resize` even when
-   unchanged. Passage review holds fitted updates and sends the latest one on
-   close if it differs from the effective viewport.
+   unchanged. During passage review, the attachment holds the latest fitted
+   update without changing the effective viewport. A `ViewportTooSmall`
+   measurement takes effect immediately and clears any held fit. Closing review
+   applies a held fit only if it differs from the effective viewport. Without a
+   later valid fit, the viewport stays too small and user input stays disabled.
 6. User ingress (touch, focus, typing, deck) needs `Connected` and `Fitted`.
    Output reaches the page independently. Once connected, xterm's automatic
    replies continue even in a too-small viewport.
