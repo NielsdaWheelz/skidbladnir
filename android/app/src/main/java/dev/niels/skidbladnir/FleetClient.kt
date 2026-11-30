@@ -11,9 +11,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /** The expected failures of hub and fleet-store work: null, so the caller shows its failure state. Anything else is a defect. */
 internal inline fun <T> fleetAttempt(block: () -> T): T? = try {
@@ -66,7 +64,7 @@ internal class FleetClient(private val store: MachineStore) {
         val body = JsonObject(mapOf("token" to JsonPrimitive(value.invitation.token), "deviceId" to JsonPrimitive(value.deviceId),
             "kind" to JsonPrimitive("phone"), "name" to JsonPrimitive("Phone"), "verifier" to JsonPrimitive(verifier)))
         val request = GatewayClient.authorizedRequest(value.credential(value.invitation.hub.paired()), listOf("v1", "fleet", "join"))
-            .removeHeader("Authorization").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            .removeHeader("Authorization").post(body.toString().oneShotJsonBody()).build()
         return (exchange(value, request, 201, 15_000) as? Fetch.Fetched)?.credentials
     }
     /** One hub round trip whose success is a fleet view committed for exactly this identity. */

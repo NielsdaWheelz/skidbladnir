@@ -5,8 +5,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 
 internal enum class NotificationEnrollmentResult { Installed, Conflict, Unavailable }
 
@@ -40,7 +38,7 @@ internal class NotificationClient {
         }
 
     private fun send(credential: MachineCredential, method: String, segments: List<String>, fields: Map<String, JsonPrimitive>): Int? {
-        val body = JsonObject(fields).toString().toRequestBody("application/json".toMediaType())
+        val body = JsonObject(fields).toString().oneShotJsonBody()
         val request = gateway.authorizedRequest(credential, segments).method(method, body).build()
         return try {
             gateway.http.newCall(request).apply { timeout().timeout(5, TimeUnit.SECONDS) }.execute().use { it.code }
