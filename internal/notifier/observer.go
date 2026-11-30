@@ -283,21 +283,25 @@ func (observer *Observer) membership(machines []fleetclient.Machine) {
 	if observer.hosts != nil && slices.EqualFunc(observer.hosts, machines, func(h *host, m fleetclient.Machine) bool { return h.machine == m.Handle }) {
 		return
 	}
-	remaining := make(map[string]*host, len(observer.hosts))
+	// Match repeated handles in occurrence order. Each lane has its own poller.
+	remaining := make(map[string][]*host, len(observer.hosts))
 	for _, current := range observer.hosts {
-		remaining[current.machine] = current
+		remaining[current.machine] = append(remaining[current.machine], current)
 	}
 	hosts := make([]*host, 0, len(machines))
 	for _, machine := range machines {
-		current := remaining[machine.Handle]
-		if current == nil {
+		var current *host
+		if prior := remaining[machine.Handle]; len(prior) > 0 {
+			current, remaining[machine.Handle] = prior[0], prior[1:]
+		} else {
 			current = &host{machine: machine.Handle}
 		}
 		hosts = append(hosts, current)
-		delete(remaining, machine.Handle)
 	}
 	for _, retired := range remaining {
-		retired.stop()
+		for _, current := range retired {
+			current.stop()
+		}
 	}
 	observer.hosts = hosts
 	observer.publish(false)
