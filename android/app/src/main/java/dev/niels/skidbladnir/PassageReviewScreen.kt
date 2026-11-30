@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -37,13 +36,6 @@ internal typealias ReviewAction = (suspend () -> Unit) -> Unit
 
 internal fun PassageReview.editLocal(change: () -> Unit) {
     try { change() } catch (e: IOException) { message = "could not save private draft · ${e.localizedMessage}" }
-}
-
-internal suspend fun PassageReview.report(action: suspend () -> Unit) {
-    try { action() } catch (e: CancellationException) { throw e }
-    catch (e: ReviewCallFailure) { message = e.message }
-    catch (e: IOException) { message = "private review unavailable · ${e.localizedMessage}" }
-    catch (_: IllegalArgumentException) { message = "could not read review data" }
 }
 
 @Composable internal fun ReviewHistory(machines: List<MachineState>, controller: SkidbladnirController) {
@@ -97,7 +89,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
     val act: ReviewAction = { block ->
         if (!work.busy) {
             work.busy = true
-            scope.launch { try { work.message = null; work.report(block) } finally { work.busy = false } }
+            scope.launch { try { work.message = null; work.report(action = block) } finally { work.busy = false } }
         }
     }
     LaunchedEffect(work) {
@@ -208,7 +200,7 @@ internal suspend fun PassageReview.report(action: suspend () -> Unit) {
                 }
             }
             ReviewBar {
-                TextButton(onClick = { work.view = ReviewView.Fold; act { work.refreshCollection() } }) { Text(passageCount(work.rows.size)) }
+                TextButton(onClick = { work.view = ReviewView.Fold; act { work.refreshCollection() } }) { Text(passageCount(work.marks.size)) }
                 TextButton(onClick = { work.view = ReviewView.Draft }) { Text("Draft") }
                 if (work.view != ReviewView.Reading) TextButton(onClick = { work.view = ReviewView.Reading }) { Text("Back to passage") }
                 else if (work.returnToDraft) TextButton(onClick = { work.returnToDraft = false; work.view = ReviewView.Draft }) { Text("Back to draft") }
@@ -263,7 +255,7 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
         CaptureWindow(w, false)
         w.activeMark?.let { m ->
             if (w.returnToDraft) {
-                val current = w.marks.find { it.id == m.id && it.revision > m.revision }
+                val current = w.marks.find { it.mark.id == m.id && it.mark.revision > m.revision }?.mark
                 val at = w.chipOffset
                 if (current != null && at != null) TextButton(onClick = {
                     w.editLocal {
@@ -332,8 +324,10 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
         }
     }
     val ids = w.pages.map { it.id }.toSet()
-    w.marks.filter { mark -> mark.snapshot.parts.any { it.pageId in ids } }.forEach { mark ->
-        TextButton(onClick = { w.open(mark) }) { Text("[${mark.number}]  ${mark.snapshot.text.take(48)}") }
+    for ((mark, _) in w.marks) {
+        if (mark.snapshot.parts.any { it.pageId in ids }) {
+            TextButton(onClick = { w.open(mark) }) { Text("[${mark.number}]  ${mark.snapshot.text.take(48)}") }
+        }
     }
 }
 

@@ -6,6 +6,9 @@ const ReviewTextLimit = 32 << 10
 // ReviewResponseLimit includes the framing newline of a gateway review response.
 const ReviewResponseLimit = 1 << 20
 
+// ReviewPageEntries bounds each collection page and the retained revisions a reader may name.
+const ReviewPageEntries = 16
+
 // ReviewTarget pins the pane and the actor that can receive the effect.
 type ReviewTarget struct {
 	Session    SessionRef     `json:"session"`
@@ -108,11 +111,10 @@ type ReviewList struct {
 	Next    string          `json:"next,omitempty"`
 }
 
-type ReviewMarkSummary struct {
-	ID       string `json:"id"`
-	Number   int    `json:"number"`
-	Revision int    `json:"revision"`
-	State    string `json:"state"`
+type ReviewMarkEntry struct {
+	Mark     *ReviewMark    `json:"mark,omitempty"`
+	Retained *ReviewMarkRef `json:"retained,omitempty"`
+	State    string         `json:"state"`
 }
 
 type ReviewDeliverySummary struct {
@@ -128,7 +130,7 @@ type ReviewAsideTurnRef struct {
 type ReviewDetail struct {
 	Asides     []ReviewAsideTurnRef    `json:"asides"`
 	Review     ReviewSummary           `json:"review"`
-	Marks      []ReviewMarkSummary     `json:"marks"`
+	Marks      []ReviewMarkEntry       `json:"marks"`
 	Deliveries []ReviewDeliverySummary `json:"deliveries"`
 	Next       string                  `json:"next,omitempty"`
 }

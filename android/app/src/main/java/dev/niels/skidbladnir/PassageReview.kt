@@ -41,10 +41,11 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var checkoutFolder: String? = null
     var fileRow by mutableStateOf<JsonObject?>(null)
     var files by mutableStateOf(emptyList<JsonObject>())
-    var marks by mutableStateOf(emptyList<PassageMark>())
-    var rows by mutableStateOf(emptyList<MarkRow>())
+    var marks by mutableStateOf(emptyList<MarkEntry>())
+        private set
     var asides by mutableStateOf(emptyList<AsideRef>())
     var deliveries by mutableStateOf(emptyList<DeliveryRow>())
+        private set
     var controls by mutableStateOf<ReviewControls?>(null)
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
@@ -54,6 +55,14 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
     var answerAction: String? = null
     var answer by mutableStateOf("")
     private var markId = reviewId()
+
+    suspend fun report(failurePrefix: String = "", action: suspend () -> Unit) {
+        val failure = try { action(); return } catch (e: CancellationException) { throw e }
+        catch (e: ReviewCallFailure) { e.message.orEmpty() }
+        catch (e: IOException) { "private review unavailable · ${e.localizedMessage}" }
+        catch (_: IllegalArgumentException) { "could not read review data" }
+        message = failurePrefix + failure
+    }
 
     fun load() {
         book = file.read()
@@ -201,9 +210,10 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val launch = turn.getValue("launch").jsonObject
         val snap = productJson.decodeFromJsonElement<ReviewSnapshot>(turn.objectAt("sourceSnapshot") ?: launch.getValue("snapshot"))
         val version = productJson.decodeFromJsonElement<MarkVersion>(turn.getValue("mark"))
-        val kept = marks.find { it.id == version.id && it.revision == version.revision }
+        val current = marks.find { it.mark.id == version.id }?.mark
+        val kept = current?.takeIf { it.revision == version.revision }
             ?: book.aside?.mark?.takeIf { it.id == version.id && it.revision == version.revision }?.copy(snapshot = snap)
-            ?: PassageMark(version.id, rows.find { it.id == version.id }?.number ?: 0, version.revision, snap, "")
+            ?: PassageMark(version.id, current?.number ?: 0, version.revision, snap, "")
         val original = book.aside?.takeIf { it.id == ref.asideId && it.action == ref.actionId && !it.sharedTurn }
         val local = original ?: LocalAside(ref.asideId, ref.actionId, kept, buildJsonObject { put("question", turn.getValue("question")) },
             MachineHandle(launch.getValue("setup").jsonObject.getValue("machine").jsonPrimitive.content),
@@ -261,35 +271,37 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
         val newerNote = note.takeIf { it != submittedNote }
         open(saved)
         if (newerNote != null) note = newerNote
-        marks = (marks.filter { it.id != saved.id } + saved).sortedBy { it.number }
-        rows = (rows.filter { it.id != saved.id } + MarkRow(saved.id, saved.number, saved.revision, "pending")).sortedBy { it.number }
+        marks = (marks.filter { it.mark.id != saved.id } + MarkEntry(saved, "pending")).sortedBy { it.mark.number }
         save(book.copy(editingMark = saved.takeIf { newerNote != null }, editingNote = newerNote))
         return saved
     }
 
     suspend fun refreshCollection() {
         var next: String? = null
-        val summaries = mutableListOf<MarkRow>()
+        val previous = marks
+        val entries = mutableListOf<MarkEntry>()
         val actions = mutableListOf<DeliveryRow>()
         val sideTurns = mutableListOf<AsideRef>()
         do {
-            val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = next?.let { mapOf("cursor" to it) }.orEmpty()) }
+            val start = minOf(entries.size, previous.size)
+            val offered = previous.subList(start, minOf(start + 16, previous.size)).associate { (mark) ->
+                MarkVersion(mark.id, mark.revision) to mark
+            }
+            val query = buildMap {
+                next?.let { put("cursor", it) }
+                if (offered.isNotEmpty()) put("known", offered.keys.joinToString(",") { "${it.id}.${it.revision}" })
+            }
+            val detail = try { api.read<ReviewDetail>(home.machine, "GET", base, query = query) }
             catch (e: ReviewCallFailure) {
                 if (!e.missing || next != null) throw e
-                rows = emptyList(); marks = emptyList(); deliveries = emptyList()
-                return
+                break
             }
-            summaries += detail.marks.orEmpty()
+            detail.marks.orEmpty().mapTo(entries) { it.resolve(offered) }
             actions += detail.deliveries.orEmpty()
             sideTurns += detail.asides.orEmpty()
             next = detail.next
         } while (!next.isNullOrEmpty())
-        val fresh = summaries.map { row ->
-            marks.firstOrNull { it.id == row.id && it.revision == row.revision }
-                ?: api.read<PassageMark>(home.machine, "GET", base + listOf("marks", row.id))
-        }
-        rows = summaries
-        marks = fresh
+        marks = entries
         asides = sideTurns
         deliveries = actions
     }
@@ -365,9 +377,12 @@ internal class PassageReview(context: Context, val opening: ReviewOpening, val a
             save(book.copy(draft = draft, deliveries = book.deliveries.map { if (it.id == id) it.copy(receipt = result,
                 discarded = it.discarded || discard && result.state in setOf("unknown", "refused")) else it }))
         }
-        deliveries = deliveries.filter { it.id != id } + DeliveryRow(id, result)
-        message = result.label(local?.name ?: machine.encoded) +
+        val status = result.label(local?.name ?: machine.encoded) +
             if (local?.draftRevision != null && local.draftRevision != book.draft.revision && book.draft.segments.isNotEmpty() &&
                 result.state in setOf("accepted","steered")) " · earlier revision sent" else ""
+        message = status
+        if (deliveries.none { it.id == id && it.receipt == result }) {
+            report("$status · could not refresh passages · ") { refreshCollection() }
+        }
     }
 }
