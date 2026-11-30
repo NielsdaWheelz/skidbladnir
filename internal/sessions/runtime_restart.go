@@ -58,15 +58,8 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 	}
 	restart.recipe = *recipe
 	if present {
-		pid, err := strconv.Atoi(observed.Identity.PID)
+		restart.Process, err = ObserveRestartProcess(ctx, observed.Identity)
 		if err != nil {
-			return nil, err
-		}
-		restart.Process, err = process.Observe(process.PID(pid))
-		if err != nil {
-			return nil, err
-		}
-		if err := RefuseRuntimeAncestor(ctx, restart.Process); err != nil {
 			return nil, err
 		}
 	}
@@ -95,34 +88,38 @@ func PrepareRuntimeRestart(ctx context.Context, config Config, observed tmux.Ser
 	return restart, nil
 }
 
-// RefuseRuntimeAncestor prevents an installer from terminating its own terminal
-// before it can provision the replacement. Root launchd/systemd jobs are outside
-// this ancestry; an inherited TMUX string alone is not a process witness.
-func RefuseRuntimeAncestor(ctx context.Context, server process.Observation) error {
-	before, err := process.Observe(server.PID)
-	if err != nil || before.StartIdentity != server.StartIdentity {
-		return errors.New("the selected terminal server changed during ancestry inspection")
+// ObserveRestartProcess binds the selected tmux pid to a kernel lifetime and
+// proves the installer runs outside its process tree. An inherited TMUX value
+// is not evidence of ancestry.
+func ObserveRestartProcess(ctx context.Context, server tmux.ServerIdentity) (process.Observation, error) {
+	serverPID, err := strconv.Atoi(server.PID)
+	if err != nil {
+		return process.Observation{}, err
+	}
+	before, err := process.Observe(process.PID(serverPID))
+	if err != nil {
+		return process.Observation{}, err
 	}
 	pid := process.PID(os.Getpid())
 	for pid > 1 {
-		if pid == server.PID {
-			return errors.New("the installer is running inside the terminal runtime it would stop; run it from an independent native job")
+		if pid == before.PID {
+			return process.Observation{}, errors.New("the installer is running inside the terminal runtime it would stop; run it from an independent native job")
 		}
 		output, err := exec.CommandContext(ctx, "ps", "-o", "ppid=", "-p", strconv.Itoa(int(pid))).Output()
 		if err != nil {
-			return err
+			return process.Observation{}, err
 		}
 		parent, err := strconv.Atoi(strings.TrimSpace(string(output)))
 		if err != nil || parent < 0 || process.PID(parent) == pid {
-			return errors.New("a parent process cannot be inspected during terminal restart")
+			return process.Observation{}, errors.New("a parent process cannot be inspected during terminal restart")
 		}
 		pid = process.PID(parent)
 	}
-	after, err := process.Observe(server.PID)
-	if err != nil || after.StartIdentity != server.StartIdentity {
-		return errors.New("the selected terminal server changed during ancestry inspection")
+	after, err := process.Observe(before.PID)
+	if err != nil || after.StartIdentity != before.StartIdentity {
+		return process.Observation{}, errors.New("the selected terminal server changed during ancestry inspection")
 	}
-	return nil
+	return before, nil
 }
 
 // Recheck proves the selected kernel lifetime, complete graph and every resume

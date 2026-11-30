@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -25,7 +24,6 @@ import (
 
 type restartSelection struct {
 	observed tmux.ServerObservation
-	present  bool
 	process  process.Observation
 }
 
@@ -41,24 +39,14 @@ func inspectRestartSelection(ctx context.Context) (restartSelection, error) {
 		return restartSelection{}, err
 	}
 	observed, present, err := client.InspectServer(ctx)
+	if err != nil || !present {
+		return restartSelection{}, err
+	}
+	source, err := sessions.ObserveRestartProcess(ctx, observed.Identity)
 	if err != nil {
 		return restartSelection{}, err
 	}
-	selection := restartSelection{observed: observed, present: present}
-	if present {
-		pid, err := strconv.Atoi(observed.Identity.PID)
-		if err != nil {
-			return restartSelection{}, err
-		}
-		selection.process, err = process.Observe(process.PID(pid))
-		if err != nil {
-			return restartSelection{}, err
-		}
-		if err := sessions.RefuseRuntimeAncestor(ctx, selection.process); err != nil {
-			return restartSelection{}, err
-		}
-	}
-	return selection, nil
+	return restartSelection{observed: observed, process: source}, nil
 }
 
 func (i *installer) restartConfiguration() (restartSettings, error) {
@@ -117,7 +105,7 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 	if err := checkpoint.Recheck(ctx); err != nil {
 		return err
 	}
-	observed, err := terminalservice.Inspect(ctx, selected.observed, selected.present)
+	observed, err := terminalservice.Inspect(ctx, selected.observed, selected.process.PID != 0)
 	if err != nil {
 		return err
 	}

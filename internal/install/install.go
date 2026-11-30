@@ -253,11 +253,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if selectionErr != nil {
 			return selectionErr
 		}
-		if selection != nil && (chosen.present != selection.present || chosen.present && (chosen.observed.Identity != selection.observed.Identity || chosen.process.StartIdentity != selection.process.StartIdentity)) {
+		if selection != nil && (chosen.observed.Identity != selection.observed.Identity || chosen.process.StartIdentity != selection.process.StartIdentity) {
 			return errors.New("the selected terminal server changed during release preparation")
 		}
 		selection = &chosen
-		before, present = chosen.observed, chosen.present
+		before, present = chosen.observed, chosen.process.PID != 0
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
