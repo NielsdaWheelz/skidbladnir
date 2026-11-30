@@ -337,6 +337,6 @@ func (m *reader) caretMark() *api.ReviewMark { _, chip := m.chipPosition(); retu
 func (m *reader) replaceChip(mark api.ReviewMark) {
 	pos, chip := m.chipPosition()
 	if chip != nil {
-		m.updateDraft(pos, pos+1, api.ReviewSegment{Reference: &mark})
+		m.updateDraft(pos, pos+1, draftSegment{Reference: &mark})
 	}
 }

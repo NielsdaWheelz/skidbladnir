@@ -87,7 +87,7 @@ func (d *document) reserved(id string) bool {
 
 // Reserve freezes exactly the shown revisions and their destination in one durable edit.
 func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
-	if _, ok := api.JobIDBytes(id); !ok || (len(req.Marks) > 0) == (req.Draft != nil) {
+	if _, ok := api.JobIDBytes(id); !ok || (len(req.Marks) > 0) == (req.Literal != nil) {
 		return out, ErrInvalid
 	}
 	err = s.update(func(d *document) error {
@@ -109,8 +109,11 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 		var draftKey string
 		var payload string
 		var revision int
-		if draft := req.Draft; draft != nil {
-			revision = draft.Revision
+		if draft := req.Literal; draft != nil {
+			revision, payload = draft.Revision, draft.Payload
+			if revision <= 0 {
+				return ErrInvalid
+			}
 			// A device owns its revision counter. Another paired device may have the same number.
 			draftKey = digest(struct {
 				Handle, Device string
@@ -128,7 +131,6 @@ func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest
 					return ErrStale
 				}
 			}
-			payload, err = RenderDraft(*draft)
 		} else {
 			seen := map[string]bool{}
 			marks := make([]api.ReviewMark, 0, len(req.Marks))

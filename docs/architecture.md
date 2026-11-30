@@ -1044,7 +1044,9 @@ admits 1 mib so a client can reopen a turn containing both its original
 evidence and its frozen outbound input.
 
 before sending, the device saves its action id, payload digest and originating draft revision.
-the home freezes the selected revisions and exact outbound request. the paired
+for a private draft it sends the rendered text and revision. the caret and surrounding
+quotation context stay on the device. for shared marks it sends their ids and revisions.
+the home resolves those marks and freezes the exact outbound input for either send. the paired
 client carries it to the destination, which persists a claim before contacting
 the actor. another client can read both records using the same id. receipt
 custody, provider acceptance and ambiguous contact have different effects.

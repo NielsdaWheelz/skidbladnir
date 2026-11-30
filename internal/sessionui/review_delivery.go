@@ -156,9 +156,8 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 	var err error
 	d := m.local
 	if kind == "draft" {
-		draft := d.Draft
-		req.Draft = &draft
-		text, err = review.RenderDraft(draft)
+		text, err = d.Draft.literal()
+		req.Literal = &api.ReviewDraftLiteral{Revision: d.Draft.Revision, Payload: text}
 	} else {
 		text, err = review.RenderMarks(marks)
 		for _, mark := range marks {
@@ -183,14 +182,22 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 			m.notice = "this draft revision already has a submission"
 			return nil
 		}
+		if len(req.Marks) == 0 {
+			continue
+		}
+		var saved api.ReviewDeliveryRequest
+		if err := json.Unmarshal(prior.Request, &saved); err != nil {
+			m.notice = "could not read the saved submission"
+			return nil
+		}
 		for _, mr := range req.Marks {
-			if slices.Contains(prior.Request.Marks, mr) {
+			if slices.Contains(saved.Marks, mr) {
 				m.notice = "this note revision already has a submission"
 				return nil
 			}
 		}
 	}
-	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: req, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+	p := pendingSend{ID: reviewID(), PayloadKind: kind, Revision: d.Draft.Revision, Request: encoded, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	d.Pending = append(slices.Clone(d.Pending), p)
 	if !m.save(d) {
 		return nil
@@ -250,14 +257,38 @@ func (m *reader) deliver(id, action string, caller *reviewChooser) tea.Cmd {
 	work := func() (reviewReply, error) {
 		var v api.ReviewDelivery
 		var err error
+		// Preserve the exact saved request until this action needs a new home reservation.
+		var saved struct {
+			api.ReviewDeliveryRequest
+			Draft *editorDraft `json:"draft"`
+		}
+		if p.PayloadKind != "shared" {
+			if err := json.Unmarshal(p.Request, &saved); err != nil {
+				return nil, err
+			}
+		}
 		reserve := action == "first"
 		if !reserve {
 			err = m.client.Review(m.ctx, home, "GET", path, nil, &v)
-			reserve = (action == "resume" || action == "discard") && missingReview(err) && p.Request.Target.PaneID != ""
+			reserve = (action == "resume" || action == "discard") && missingReview(err) && saved.Target.PaneID != ""
 		}
 		if reserve {
-			err = m.client.Review(m.ctx, home, "PUT", path, p.Request, &v)
+			if draft := saved.Draft; draft != nil {
+				text, err := draft.literal()
+				if err != nil {
+					return nil, err
+				}
+				saved.Literal = &api.ReviewDraftLiteral{Revision: draft.Revision, Payload: text}
+			}
+			if literal := saved.Literal; literal != nil && (literal.Revision != p.Revision || fmt.Sprintf("%x", sha256.Sum256([]byte(literal.Payload))) != p.Digest) {
+				return nil, errors.New("reserved words differ from the saved submission")
+			}
+			err = m.client.Review(m.ctx, home, "PUT", path, saved.ReviewDeliveryRequest, &v)
 			if definiteRefusal(err) {
+				// A conflicting PUT can have won after our missing read.
+				if observed := m.client.Review(m.ctx, home, "GET", path, nil, &v); !missingReview(observed) {
+					return nil, err
+				}
 				return func(m *reader) tea.Cmd {
 					d := m.local
 					d.forget(id)
@@ -272,11 +303,16 @@ func (m *reader) deliver(id, action string, caller *reviewChooser) tea.Cmd {
 		if err != nil {
 			return nil, err
 		}
-		if v.Receipt != nil && v.Receipt.State != "claimed" && v.Receipt.State != "queued" {
-			return finish(*v.Receipt), nil
+		if p.PayloadKind != "shared" && (v.ID != id || v.Input.Target != saved.Target || v.Input.Mode != saved.Mode ||
+			v.Input.ObservedRoot != saved.ObservedRoot || v.Input.EditorRevision != saved.EditorRevision ||
+			p.PayloadKind == "draft" && v.DraftRevision != p.Revision || !slices.Equal(v.Marks, saved.Marks)) {
+			return nil, errors.New("reservation differs from the saved submission")
 		}
 		if p.Digest != "" && fmt.Sprintf("%x", sha256.Sum256([]byte(v.Input.Payload))) != p.Digest {
 			return nil, errors.New("reserved words differ from the saved submission")
+		}
+		if v.Receipt != nil && v.Receipt.State != "claimed" && v.Receipt.State != "queued" {
+			return finish(*v.Receipt), nil
 		}
 		target := v.Input.Target.Session.Machine
 		var receipt api.ReviewReceipt
@@ -365,7 +401,7 @@ func (m *reader) settled(p pendingSend, r api.ReviewReceipt) bool {
 		}
 		if p.PayloadKind == "draft" && r.State != "refused" && r.State != "inserted" {
 			if d.Draft.Revision == p.Revision {
-				d.Draft = api.ReviewDraft{Revision: d.Draft.Revision + 1}
+				d.Draft = editorDraft{Revision: d.Draft.Revision + 1}
 			} else {
 				d.Disposition += fmt.Sprintf(" · earlier draft revision %d", p.Revision)
 			}
@@ -391,7 +427,7 @@ func (m *reader) archiveSend(p pendingSend) bool {
 		return false
 	}
 	if p.PayloadKind == "draft" && d.Draft.Revision == p.Revision {
-		d.Draft = api.ReviewDraft{Revision: d.Draft.Revision + 1}
+		d.Draft = editorDraft{Revision: d.Draft.Revision + 1}
 	}
 	d.forget(p.ID)
 	d.Disposition = "submission archived"

@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -323,9 +324,48 @@ func retained(mark api.ReviewMark) reading {
 	return b
 }
 
+type draftSegment struct {
+	Text      *string         `json:"text,omitempty"`
+	Reference *api.ReviewMark `json:"reference,omitempty"`
+}
+
+type editorDraft struct {
+	Revision int            `json:"revision"`
+	Segments []draftSegment `json:"segments"`
+	Caret    int            `json:"caret"`
+}
+
+func (draft editorDraft) literal() (string, error) {
+	if draft.Revision <= 0 {
+		return "", review.ErrInvalid
+	}
+	var text strings.Builder
+	for _, s := range draft.Segments {
+		if (s.Text == nil) == (s.Reference == nil) {
+			return "", review.ErrInvalid
+		}
+		if s.Text != nil {
+			text.WriteString(*s.Text)
+		} else {
+			m := s.Reference
+			if _, ok := api.JobIDBytes(m.ID); !ok || m.Revision <= 0 || m.Number <= 0 {
+				return "", review.ErrInvalid
+			}
+			if err := review.ValidateSnapshot(m.Snapshot); err != nil {
+				return "", err
+			}
+			text.WriteString(review.RenderMark(*m))
+		}
+		if text.Len() > api.ReviewTextLimit {
+			return "", review.ErrOversize
+		}
+	}
+	return text.String(), nil
+}
+
 // A draft counts graphemes in text and one position per reference. Splitting
 // and joining at that boundary keeps both neighbors when a chip is inserted.
-func segmentSize(seg api.ReviewSegment) int {
+func segmentSize(seg draftSegment) int {
 	if seg.Reference != nil {
 		return 1
 	}
@@ -338,15 +378,15 @@ func segmentSize(seg api.ReviewSegment) int {
 	}
 	return n
 }
-func draftSize(parts []api.ReviewSegment) int {
+func draftSize(parts []draftSegment) int {
 	n := 0
 	for _, p := range parts {
 		n += segmentSize(p)
 	}
 	return n
 }
-func textSegment(s string) api.ReviewSegment { return api.ReviewSegment{Text: &s} }
-func splitSegments(parts []api.ReviewSegment, at int) (left, right []api.ReviewSegment) {
+func textSegment(s string) draftSegment { return draftSegment{Text: &s} }
+func splitSegments(parts []draftSegment, at int) (left, right []draftSegment) {
 	for i, p := range parts {
 		n := segmentSize(p)
 		if at >= n {
@@ -368,8 +408,8 @@ func splitSegments(parts []api.ReviewSegment, at int) (left, right []api.ReviewS
 	}
 	return
 }
-func compactText(parts []api.ReviewSegment) []api.ReviewSegment {
-	var out []api.ReviewSegment
+func compactText(parts []draftSegment) []draftSegment {
+	var out []draftSegment
 	for _, p := range parts {
 		if p.Text != nil {
 			if *p.Text == "" {
@@ -384,7 +424,7 @@ func compactText(parts []api.ReviewSegment) []api.ReviewSegment {
 	}
 	return out
 }
-func editSegments(d api.ReviewDraft, lo, hi int, insert ...api.ReviewSegment) api.ReviewDraft {
+func editSegments(d editorDraft, lo, hi int, insert ...draftSegment) editorDraft {
 	left, _ := splitSegments(d.Segments, lo)
 	_, right := splitSegments(d.Segments, hi)
 	left = compactText(append(left, insert...))
