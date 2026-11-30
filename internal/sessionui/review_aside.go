@@ -185,9 +185,20 @@ func (m *reader) useHistory(s api.ReviewSnapshot) {
 	a.Origin = nil
 }
 
+type questionEditor struct {
+	aside, key string
+	mark       api.ReviewMarkRef
+	text       string
+}
+
 func (m *reader) asideActions() []readerAction {
 	a := &m.aside
-	actions := []readerAction{{label: "back to passage", run: m.back}, {label: "edit question", run: func() tea.Cmd { m.focus.onActions = false; return nil }}, {label: "newline", run: func() tea.Cmd { m.typeText("\n"); return nil }}}
+	editor := questionEditor{a.id, a.questionKey(), api.ReviewMarkRef{ID: a.markID, Revision: a.revision}, m.field}
+	actions := []readerAction{
+		{label: "back to passage", run: m.back},
+		{label: "edit question", run: func() tea.Cmd { m.focus.onActions = false; return nil }},
+		newline(m, editor, m.fieldCaret),
+	}
 	if a.action == "" {
 		if a.through != "" {
 			label := "excerpt only"

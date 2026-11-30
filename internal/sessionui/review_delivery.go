@@ -140,6 +140,21 @@ func (m *reader) pendingMarks(yield func(api.ReviewMark) bool) {
 		}
 	}
 }
+
+// The button and the wire request address the same displayed offer.
+type deliveryOffer struct {
+	target         api.ReviewTarget
+	root           string
+	editorRevision int64
+}
+
+func (m *reader) deliveryOffer(mode string) deliveryOffer {
+	if mode == "insert" {
+		return deliveryOffer{target: m.controls.Target, editorRevision: m.controls.EditorRevision}
+	}
+	return deliveryOffer{target: m.controls.Target, root: m.controls.CurrentRoot}
+}
+
 func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 	c := m.controls
 	if !slices.Contains(c.AvailableModes, mode) || c.Target.Session != m.dest.Ref.SessionRef() || c.Target.PaneID != m.dest.Ref.PaneID {
@@ -147,12 +162,8 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 		return nil
 	}
 	home := m.home.Ref.SessionRef()
-	req := api.ReviewDeliveryRequest{Session: &home, Target: c.Target, Mode: mode}
-	if mode == "insert" {
-		req.EditorRevision = c.EditorRevision
-	} else {
-		req.ObservedRoot = c.CurrentRoot
-	}
+	offer := m.deliveryOffer(mode)
+	req := api.ReviewDeliveryRequest{Session: &home, Target: offer.target, Mode: mode, ObservedRoot: offer.root, EditorRevision: offer.editorRevision}
 	var text string
 	var err error
 	d := m.local
