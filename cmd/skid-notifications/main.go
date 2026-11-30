@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 )
 
 var releaseVersion = "dev"
@@ -41,7 +41,7 @@ func main() {
 		return
 	}
 	home, homeErr := os.UserHomeDir()
-	configPath, err := attention.StateDirectory()
+	configPath, err := appdir.State()
 	if err != nil || homeErr != nil {
 		fmt.Fprintln(os.Stderr, "notifications unavailable")
 		os.Exit(1)

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 )
 
@@ -56,9 +57,9 @@ func withEndpoint(directory string, owner bool, run func(string) error) error {
 
 // Setup waits for the running app to present the window for this state directory.
 func Setup(ctx context.Context) error {
-	directory, err := attention.StateDirectory()
+	directory, err := appdir.State()
 	if err != nil {
-		return err
+		return attention.ErrUnavailable
 	}
 	err = withEndpoint(directory, false, func(name string) error {
 		timeout := 3 * time.Second

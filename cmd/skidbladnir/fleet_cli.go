@@ -18,7 +18,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
 	"github.com/mdp/qrterminal/v3"
@@ -61,7 +61,7 @@ func fleetCommand(arguments []string, stdin io.Reader, stdout, stderr io.Writer)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	if directory == "" {
-		directory, err = attention.StateDirectory()
+		directory, err = appdir.State()
 		if err != nil {
 			fmt.Fprintln(stderr, "skid state unavailable")
 			return exitFailure

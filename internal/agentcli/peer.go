@@ -11,7 +11,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
@@ -70,7 +70,7 @@ func StampPeer(ctx context.Context, provider string, pid int) (string, error) {
 	default:
 		return "", errors.New("unknown peer provider")
 	}
-	directory, err := attention.StateDirectory()
+	directory, err := appdir.State()
 	if err != nil {
 		return "", err
 	}
