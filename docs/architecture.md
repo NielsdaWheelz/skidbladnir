@@ -3527,6 +3527,8 @@ installation operation runs at a time (`install.lock`).
 3. Layout: `${XDG_DATA_HOME:-~/.local/share}/skidbladnir/releases/<version>-<sha>`,
    `current` a symlink to one, `~/.local/bin/skid` into `current`. Install
    keeps the terminal runtime at `terminal-runtime/`, beside `releases/`.
+   an existing tree swaps atomically on filesystems that support directory exchange.
+   other volumes use staged displacement and restoration.
    gateway-only updates stop only the gateway/notification jobs, switch `current`,
    prove readiness, then prune old releases. an unchanged normalized runtime payload,
    signer/requirement and effective service definition leave its files/job/pid intact.

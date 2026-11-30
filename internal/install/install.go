@@ -232,6 +232,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err != nil {
 		return err
 	}
+	// A directory exchange leaves the old tree at the staged source. Keep the
+	// runtime outside the gateway payload before either tree can be published.
+	runtimeSource := filepath.Join(payload, "terminal-runtime")
+	stagedRuntime := filepath.Join(stage, "terminal-runtime")
+	if !runtimeChange {
+		if err = os.RemoveAll(runtimeSource); err != nil {
+			return err
+		}
+	} else if runtime.GOOS == "darwin" {
+		if err = os.Rename(runtimeSource, stagedRuntime); err != nil {
+			return fmt.Errorf("terminal runtime staging failed: %w", err)
+		}
+	}
 	var before tmux.ServerObservation
 	var present bool
 	var restartConfig restartSettings
@@ -276,7 +289,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
 		}
 	}()
-	stagedRuntime := filepath.Join(payload, "terminal-runtime")
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -314,8 +326,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if err = i.writeService(terminal); err != nil {
 				return fmt.Errorf("terminal service definition failed: %w", err)
 			}
-		} else if err = os.RemoveAll(stagedRuntime); err != nil {
-			return err
 		}
 		if err = i.startService(ctx, terminal); err != nil {
 			return fmt.Errorf("terminal service startup failed: %w", err)
@@ -324,8 +334,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return fmt.Errorf("terminal service readiness failed: %w", err)
 		}
 		completed = "terminal service replaced and ready; gateway stopped"
-	} else if err = os.RemoveAll(stagedRuntime); err != nil {
-		return err
 	}
 
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
@@ -552,14 +560,31 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-// replaceDirectory returns retainStage when restoring a displaced installation fails.
+// replaceDirectory reports when staging must be kept to recover a displaced tree.
 func replaceDirectory(source, target, previous string) (retainStage bool, err error) {
-	displace := os.Rename(target, previous)
-	if displace != nil && !errors.Is(displace, os.ErrNotExist) {
-		return false, displace
+	if _, err = os.Lstat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, os.Rename(source, target)
+		}
+		return false, err
+	}
+	err = exchangeDirectory(source, target, filepath.Dir(previous))
+	if err == nil {
+		return false, nil
+	}
+	if errno, ok := err.(syscall.Errno); !ok || !errors.Is(errno, errors.ErrUnsupported) {
+		return false, &os.LinkError{Op: "exchange", Old: source, New: target, Err: err}
+	}
+	if err = os.Rename(target, previous); err != nil {
+		// This name was absent in our private stage. A server can move the
+		// old tree there and lose its acknowledgement.
+		if _, inspect := os.Lstat(previous); !errors.Is(inspect, os.ErrNotExist) {
+			return true, fmt.Errorf("inspect displaced installation at %s: %w", previous, errors.Join(err, inspect))
+		}
+		return false, err
 	}
 	err = os.Rename(source, target)
-	if err != nil && displace == nil {
+	if err != nil {
 		if restore := os.Rename(previous, target); restore != nil {
 			return true, fmt.Errorf("%w; could not restore displaced installation from %s: %w", err, previous, restore)
 		}
