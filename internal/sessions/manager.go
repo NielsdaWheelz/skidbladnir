@@ -59,9 +59,7 @@ func New(config Config) (*Manager, error) {
 	return manager, nil
 }
 
-// runtimeSettings is one immutable settings snapshot. profiles is
-// agentruntime.ResolveProfiles output, its only validation; it is shared with
-// callers and never mutated.
+// runtimeSettings is the immutable launch snapshot shared with callers.
 type runtimeSettings struct {
 	profiles  []agentruntime.Profile
 	byKey     map[agentruntime.ProfileKey]agentruntime.Profile

@@ -91,10 +91,7 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 			return restartSettings{}, errors.New("terminal settings differ from the installed gateway's accepted settings; apply them before restarting terminals")
 		}
 	}
-	profiles, err := agentruntime.ResolveProfiles(local.Settings.Profiles)
-	if err != nil {
-		return restartSettings{}, err
-	}
+	profiles := agentruntime.ResolveProfiles(local.Settings, i.dirs.Home)
 	directory, err := workdir.New(i.dirs.Home, "")
 	if err != nil {
 		return restartSettings{}, err

@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -137,9 +138,6 @@ func validate(c *Config) error {
 	if c.Version != 1 {
 		return errors.New("version: required integer 1")
 	}
-	if c.Profiles == nil {
-		return errors.New("profiles: required ordered list")
-	}
 	if c.Shell != "" && !supportedShell(c.Shell) {
 		return errors.New("config.shell: expected absolute bash or zsh path")
 	}
@@ -149,10 +147,18 @@ func validate(c *Config) error {
 	if c.Editor != "" && (strings.TrimSpace(c.Editor) == "" || !utf8.ValidString(c.Editor) || strings.ContainsRune(c.Editor, 0)) {
 		return errors.New("config.editor: expected nonblank command without nul bytes")
 	}
+	return validateProfiles(c.Profiles)
+}
+
+// Both human YAML and saved desired settings pass these rules before they can become launch profiles.
+func validateProfiles(profiles []Profile) error {
+	if profiles == nil {
+		return errors.New("profiles: required ordered list")
+	}
 	name := regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	names := map[string]bool{}
-	for i := range c.Profiles {
-		p := &c.Profiles[i]
+	for i := range profiles {
+		p := &profiles[i]
 		prefix := fmt.Sprintf("profiles[%d]", i)
 		if !name.MatchString(p.Name) {
 			return fmt.Errorf("%s.name: use 1–32 lowercase letters, digits, underscores or hyphens; start with a letter", prefix)
@@ -164,8 +170,11 @@ func validate(c *Config) error {
 		if p.Label == "" {
 			p.Label = p.Name
 		}
-		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || strings.IndexFunc(p.Label, unicode.IsControl) >= 0 {
-			return fmt.Errorf("%s.label: use 1–64 visible characters", prefix)
+		if !utf8.ValidString(p.Label) || utf8.RuneCountInString(p.Label) > 64 || strings.TrimSpace(p.Label) == "" || nfc.Normalize(p.Label) != p.Label ||
+			strings.IndexFunc(p.Label, func(r rune) bool {
+				return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029'
+			}) >= 0 {
+			return fmt.Errorf("%s.label: use 1–64 visible nfc characters without display controls", prefix)
 		}
 		if strings.TrimSpace(p.Command) == "" || !utf8.ValidString(p.Command) || strings.ContainsRune(p.Command, 0) {
 			return fmt.Errorf("%s.command: required command without nul bytes", prefix)
@@ -213,7 +222,10 @@ func (c Config) ValidateMachines(names []string) error {
 // execute ("" when there is no login shell fails it). Provider homes default and
 // expand against home.
 func Resolve(c Config, name, home, loginShell string) (Settings, error) {
-	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: append([]Profile{}, c.Profiles...)}
+	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	if err := validateProfiles(s.Profiles); err != nil {
+		return Settings{}, err
+	}
 	if s.Shell == "" {
 		s.Shell = loginShell
 	}
