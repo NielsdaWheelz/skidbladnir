@@ -111,7 +111,9 @@ internal data class SessionTarget(val machineHandle: MachineHandle, val session:
     val recovery: WorkspaceRecovery,
     val profiles: List<ProfileChoice>,
     val sessions: List<TmuxSession>,
-)
+) {
+    val sessionsByTmuxId by lazy { sessions.sortedBy { it.tmuxId.substring(1).toBigInteger() } }
+}
 
 @Serializable internal enum class WorkspaceRecoveryState {
     @SerialName("tracking") Tracking,

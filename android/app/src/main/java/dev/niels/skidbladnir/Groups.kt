@@ -124,16 +124,14 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     private val available = machines.filter {
         it.access == MachineAccess.Ready && (it.inventory is InventoryState.Fresh || it.inventory is InventoryState.Superseded)
     }.map { it.machine.handle }.toSet()
-    val sessions = machines.flatMap { state ->
-        state.inventory.lastSnapshot()?.sessions.orEmpty().map { session ->
+    val sessions = machines.sortedWith(compareBy({ it.machine.label.text.lowercase(Locale.ROOT) },
+        { it.machine.label.text }, { it.machine.handle.encoded })).flatMap { state ->
+        state.inventory.lastSnapshot()?.sessionsByTmuxId.orEmpty().map { session ->
             val target = SessionTarget(state.machine.handle, session)
-            VisibleSession(state.machine, target, state.executionContext(session, session),
+            VisibleSession(state, target, state.executionContext(session, session),
                 sessionStatusContent(state, target, notifications, session))
         }
-    }.sortedWith(compareBy<VisibleSession> { it.machine.label.text.lowercase(Locale.ROOT) }
-        .thenBy { it.machine.label.text }
-        .thenBy { it.machine.handle.encoded }
-        .thenBy { it.target.session.tmuxId.substring(1).toBigInteger() })
+    }
 
     private val byLifetime = buildMap {
         for (row in sessions) {
@@ -172,14 +170,18 @@ internal class SessionTree(machines: List<MachineState>, notifications: Notifica
     }
 
     fun parentDescription(target: SessionTarget): String? = parentOf(target)?.let {
-        "parent: ${it.target.session.tmuxName} on ${it.machine.label.text}"
+        "parent: ${it.target.session.tmuxName} on ${it.owner.machine.label.text}"
     } ?: parentNotice(target)
 
+    private val needsInput by lazy {
+        sessions.filter { it.target.session.isTopLevel && it.status.queued }
+            .sortedBy { it.status.sign }.map { DashboardItem.Session(it) }
+    }
+
+    val needsInputSign get() = needsInput.firstOrNull()?.visible?.status?.sign
+
     fun items(view: DashboardViewSelection, branch: SessionLifetime? = null): List<DashboardItem> {
-        if (view == DashboardViewKey.NeedsInput) {
-            return sessions.filter { it.target.session.isTopLevel && it.status.queued }
-                .sortedBy { it.status.sign }.map { DashboardItem.Session(it) }
-        }
+        if (view == DashboardViewKey.NeedsInput) return needsInput
         val included = mutableSetOf<SessionLifetime>()
         for (match in sessions) {
             if (!view.matchesGroup(match.target.session.group)) continue
