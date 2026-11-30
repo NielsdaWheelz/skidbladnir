@@ -601,11 +601,12 @@ func (client Client) CaptureWorkspace(ctx context.Context, server ServerIdentity
 	graph := commandText("list-sessions", "-F", "S"+inventoryFields("session_id", "session_name", "session_group", "window_index")) + " ; " +
 		commandText("list-windows", "-a", "-F", "W"+inventoryFields("session_id", "window_index", "window_id", "window_name", "window_width", "window_height", "window_layout", "pane_id", "window_zoomed_flag")) + " ; " +
 		commandText("list-panes", "-a", "-F", "P"+inventoryFields("window_id", "pane_id", "pane_index", "pane_current_path", "pane_pid", "pane_title"))
-	body := commandText("if-shell", "-F", "#{server_sessions}", graph, "")
-	for _, id := range ids {
-		body += " ; " + sessionScript(id, "")
+	scripts := make([]string, len(ids)+1)
+	scripts[0] = commandText("if-shell", "-F", "#{server_sessions}", graph, "")
+	for i, id := range ids {
+		scripts[i+1] = sessionScript(id, "")
 	}
-	observed, transcript, err := client.batch(ctx, body)
+	observed, transcript, err := client.batch(ctx, strings.Join(scripts, " ; "))
 	if err != nil {
 		return Workspace{}, err
 	}
