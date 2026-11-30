@@ -16,7 +16,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	pressed := m.touch.pressed
 	m.touch = touch{}
 	mouse := message.Mouse()
-	if mouse.Mod != 0 || m.busy || m.fold.loss != "" {
+	if mouse.Mod != 0 || m.busy && m.fold.lost == nil {
 		return nil
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
@@ -28,6 +28,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		case tea.MouseWheelUp, tea.MouseWheelDown:
 			switch m.fold.kind {
 			case foldNone:
+				m.feedback = actionCaption{}
 				m.move(delta)
 			case foldBranch:
 				if painted.preview == m.fold.branch && m.currentPointer(mouse.X, mouse.Y).preview == painted.preview {
@@ -36,6 +37,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 			}
 		case tea.MouseWheelLeft, tea.MouseWheelRight:
 			if m.fold.kind == foldNone {
+				m.feedback = actionCaption{}
 				m.step(delta)
 			}
 		}
@@ -76,30 +78,44 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
-// admitsClick is the rule a control of either frame acts under: no write in
-// flight, no lost fold, and no open fold.
+// A row click may park a lost draft and act on the clicked row.
 func (m *model) admitsClick() bool {
-	return !m.busy && m.fold.loss == "" && (m.fold.kind == foldNone)
+	return !m.busy && m.fold.kind == foldNone || m.fold.lost != nil
 }
 
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	if m.fold.lost != nil {
+		if target.kind != pointerAttach && target.kind != pointerDisclose {
+			return nil
+		}
+		m.parkLostDraft()
+	}
+	m.feedback = actionCaption{}
+	m.activationDisarmed = false
 	switch target.kind {
 	case pointerEditor:
 		return m.openEditor()
 	case pointerFile:
 		return m.openDiff(target.file)
-	case pointerAttach:
+	case pointerAttach, pointerDisclose:
+		if target.kind == pointerDisclose {
+			target.ref = m.tree[target.parent].row.Session.Ref.Reference
+		}
 		m.navigateRow(m.rowIndex(target.ref))
+		// Parking input may move the selection while its save still owns the writer.
+		if m.busy {
+			return nil
+		}
+		if target.kind == pointerDisclose {
+			return m.toggleDisclosure()
+		}
 		if refusal := rowGuard("attach", true)(m); refusal != "" {
 			m.fail(refusal)
 			return nil
 		}
 		return m.attach()
-	case pointerDisclose:
-		m.navigateRow(m.rowIndex(m.tree[target.parent].row.Session.Ref.Reference))
-		return m.toggleDisclosure()
 	case pointerChoose:
 		// As in step, a search's highlight keeps its row where the view lists it.
 		highlighted := m.selectedRef()

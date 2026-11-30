@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -157,45 +157,42 @@ func runStage(ctx context.Context, config, outcome, encodedRef string, input, ou
 		return 1
 	}
 	defer os.Remove(temporary.Name())
-	_, writeErr := io.WriteString(temporary, stageOutcome(result))
+	writeErr := json.NewEncoder(temporary).Encode(stageOutcome(result))
 	closeErr := temporary.Close()
 	if writeErr != nil || closeErr != nil || os.Rename(temporary.Name(), outcome) != nil {
 		return 1
 	}
-	if errors.Is(result.Err, terminalclient.ErrClientEnded) {
-		return compositor.StageEnded
-	}
-	return 1
+	return 0
 }
 
-func stageOutcome(result terminalclient.Result) string {
-	errs := []error{result.Err}
-	if joined, ok := result.Err.(interface{ Unwrap() []error }); ok {
-		errs = joined.Unwrap()
+func stageOutcome(result terminalclient.Result) compositor.StageOutcome {
+	out := compositor.StageOutcome{Kind: compositor.StageOther}
+	var failure *fleetclient.Failure
+	switch {
+	case result.Err == nil:
+		out.Summary = "terminal detached"
+	case errors.Is(result.Err, terminalclient.ErrDisconnected):
+		out.Kind = compositor.PostReadyDisconnect
+		out.Summary = result.Err.Error()
+	case errors.Is(result.Err, terminalclient.ErrClientEnded):
+		out.Summary = "the host ended the terminal connection; work may continue"
+	case errors.As(result.Err, &failure):
+		out.Summary = fleetview.ErrorMessage(*failure, fleetclient.Request{})
+	default:
+		out.Summary = result.Err.Error()
 	}
-	parts := make([]string, 0, len(errs)+1)
-	for _, err := range errs {
-		var failure *fleetclient.Failure
-		switch {
-		case err == nil:
-			parts = append(parts, "terminal detached")
-		case errors.Is(err, terminalclient.ErrClientEnded):
-			parts = append(parts, "the host ended the terminal connection; work may continue")
-		case errors.As(err, &failure):
-			parts = append(parts, fleetview.ErrorMessage(*failure, fleetclient.Request{}))
-		default:
-			parts = append(parts, err.Error())
-		}
-	}
-	if result.NotificationErr != nil {
-		parts = append(parts, "notifications unavailable")
-	}
-	line := attention.SingleLine(strings.Join(parts, "; "))
-	if limit := 512; len(line) > limit {
-		for !utf8.RuneStart(line[limit]) {
+	out.Summary = attention.SingleLine(out.Summary)
+	if limit := 512; len(out.Summary) > limit {
+		for !utf8.RuneStart(out.Summary[limit]) {
 			limit--
 		}
-		line = line[:limit]
+		out.Summary = out.Summary[:limit]
 	}
-	return line
+	if result.RestoreErr != nil {
+		out.Diagnostics = append(out.Diagnostics, result.RestoreErr.Error())
+	}
+	if result.NotificationErr != nil {
+		out.Diagnostics = append(out.Diagnostics, "notifications unavailable")
+	}
+	return out
 }

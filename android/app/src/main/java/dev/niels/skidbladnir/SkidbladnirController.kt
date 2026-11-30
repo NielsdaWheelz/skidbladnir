@@ -77,7 +77,6 @@ internal data class CloseState(
     val pending: Boolean,
     val terminalOnly: Boolean = false,
     val plan: BranchPlan? = null,
-    val error: String? = null,
 )
 
 internal data class ForgeCarry(val forge: ForgeState?, val recovery: ForgeRecovery?)
@@ -147,6 +146,7 @@ internal class SkidbladnirController(
     private val fleetClient = FleetClient(store)
     private val notifications = applicationContext.notificationOwner()
     private var notificationView = notifications.view.value
+    val closeActions = (applicationContext as SkidNotificationApplication).closeActions
     private val machines: Machines = Machines(app, object : Machines.Listener {
         override fun changed() = publish()
         override fun inventoryReadStarting() = notifications.refresh()
@@ -156,7 +156,7 @@ internal class SkidbladnirController(
             dashboardEntry.resolveGroup(observedGroups(machines.all))
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
-    })
+    }, closeActions.lanes)
     val reviewGateway = ReviewGateway(machines::credential)
     var review by mutableStateOf<ReviewOpening?>(null)
         private set
@@ -197,11 +197,8 @@ internal class SkidbladnirController(
         openReview(opening)
     }
 
-    private val branches = Branches(machines)
-    private var closing = false
-    var closeReport by mutableStateOf<BranchOutcome?>(null)
-        private set
-    fun dismissCloseReport() { closeReport = null }
+    private val branches = Branches(machines::credential)
+    var inspectingClose by mutableStateOf<Long?>(null)
     private val textSize = TerminalTextSize(applicationContext, app, ::publish)
     private var attachment: TerminalAttachment? = null
     /** The machine a dashboard stop is in flight on: that machine's access loss drops the stop's completion. */
@@ -216,6 +213,23 @@ internal class SkidbladnirController(
     private var retainedForgeCarry: ForgeCarry? = null
 
     init {
+        app.launch {
+            closeActions.latest.collect { outcome ->
+                if (outcome == null) return@collect
+                for (ref in outcome.closed) machines.forget(ref)
+                val current = state
+                fun awaiting(close: CloseState?) = close?.pending == true && close.plan === outcome.plan
+                when (current) {
+                    is SkidbladnirUiState.Dashboard -> if (awaiting(current.close)) state = current.copy(close = null)
+                    is SkidbladnirUiState.Terminal -> if (current.target.lifetime in outcome.closed) {
+                        leaveTerminal()
+                        publishDashboard()
+                    } else if (awaiting(current.close)) state = current.copy(close = null)
+                    else -> Unit
+                }
+                outcome.plan.members.map { it.lifetime.machine }.distinct().forEach(machines::refresh)
+            }
+        }
         app.launch {
             notifications.view.collect { view ->
                 notificationView = view
@@ -801,8 +815,10 @@ internal class SkidbladnirController(
 
     fun openTerminal(target: SessionTarget) {
         if ((state as? SkidbladnirUiState.Dashboard)?.groupEditor != null) return
-        if (machines[target.machineHandle]?.canMutate != true) return
-        enterTerminal(target.machineHandle, target.session)
+        val machine = machines[target.machineHandle] ?: return
+        if (!machine.canMutate) return
+        val session = machine.inventory.observedSession(target.session) ?: return
+        enterTerminal(target.machineHandle, session)
     }
 
     /** The click names a lifetime; one lane read supplies the rich session the terminal's controls need. */
@@ -1094,7 +1110,7 @@ internal class SkidbladnirController(
 
     private fun prepareClose(target: SessionTarget, terminalOnly: Boolean) {
         val machine = machines[target.machineHandle] ?: return
-        if (closing) return
+        if (closeActions.pending || machine.inventory.observedSession(target.session) == null) return
         val close = CloseState(machine.machine, target, false, terminalOnly)
         state = when (val current = state) {
             is SkidbladnirUiState.Dashboard -> if (machine.canMutate && current.groupEditor == null && current.close == null && !current.terminalControlPending) current.copy(close = close) else return
@@ -1111,15 +1127,14 @@ internal class SkidbladnirController(
         }
         foreground?.launch {
             val result = branches.preview(target, terminalOnly)
-            val next = when (result) {
-                is GatewayResult.Success -> close.copy(plan = result.value)
-                is GatewayResult.Failure -> close.copy(error = gatewayFailureMessage(result.failure))
+            val current = state
+            val next = (result as? GatewayResult.Success)?.let { close.copy(plan = it.value) }
+            state = when (current) {
+                is SkidbladnirUiState.Dashboard -> if (current.close === close) current.copy(close = next) else return@launch
+                is SkidbladnirUiState.Terminal -> if (current.close === close) current.copy(close = next) else return@launch
+                else -> return@launch
             }
-            when (val current = state) {
-                is SkidbladnirUiState.Dashboard -> if (current.close === close) state = current.copy(close = next)
-                is SkidbladnirUiState.Terminal -> if (current.close === close) state = current.copy(close = next)
-                else -> Unit
-            }
+            if (result is GatewayResult.Failure) closeActions.previewFailed(close, result.failure)
         }
     }
 
@@ -1139,7 +1154,7 @@ internal class SkidbladnirController(
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> null
         } ?: return
         val plan = close.plan ?: return
-        if (closing || close.pending || !machines.canMutate(close.target.machineHandle)) return
+        if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)
@@ -1149,25 +1164,7 @@ internal class SkidbladnirController(
             }
             else -> return
         }
-        closing = true
-        app.launch {
-            try {
-                val outcome = branches.close(plan)
-                for (ref in outcome.closed) machines.forget(ref)
-                for (machine in plan.members.map { it.lifetime.machine }.distinct()) machines.refresh(machine)
-                when (val latest = state) {
-                    is SkidbladnirUiState.Dashboard -> state = latest.copy(close = null)
-                    is SkidbladnirUiState.Terminal -> if (latest.target.lifetime in outcome.closed) {
-                        leaveTerminal()
-                        publishDashboard()
-                    } else state = latest.copy(close = null)
-                    else -> Unit
-                }
-                if (outcome.complete && plan.members.size == 1) {
-                    android.widget.Toast.makeText(applicationContext, outcome.message, android.widget.Toast.LENGTH_LONG).show()
-                } else closeReport = outcome
-            } finally { closing = false }
-        }
+        closeActions.submit(plan, machines.credentials())
     }
 
     private fun advanceTerminalRename(handle: MachineHandle) {

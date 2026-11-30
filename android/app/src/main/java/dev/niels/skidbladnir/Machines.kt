@@ -1,6 +1,7 @@
 package dev.niels.skidbladnir
 
 import java.util.Locale
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -97,10 +98,22 @@ internal enum class Reservation { None, Inventory, Metadata }
 private const val CADENCE_MILLIS = 5_000L
 
 /** One machine's serial order of mutations and inventory reads. kotlinx Mutex is fair, so the lane is FIFO. */
-private class Lane {
+internal class MachineLane {
     val mutex = Mutex()
     var reserved = 0L
     var completed = 0L
+    var closeFence = 0L
+
+    fun <T> dispatch(scope: CoroutineScope, fence: Long, call: suspend () -> GatewayResult<T>) = scope.async(start = CoroutineStart.UNDISPATCHED) {
+        mutex.withLock {
+            try { call() } finally { completed = fence }
+        }
+    }
+}
+
+internal class MachineLanes {
+    private val lanes = mutableMapOf<MachineHandle, MachineLane>()
+    operator fun get(handle: MachineHandle): MachineLane = lanes.getOrPut(handle, ::MachineLane)
 }
 
 /** One foreground span's polling of one credential; cancelling [scope] drops every read and completion it owns. */
@@ -125,6 +138,7 @@ private class Poll(val credential: MachineCredential, val scope: CoroutineScope)
 internal class Machines(
     private val app: CoroutineScope,
     private val listener: Listener,
+    private val lanes: MachineLanes,
 ) {
     interface Listener {
         /** Any machine fact changed: republish derived ui state. */
@@ -139,8 +153,6 @@ internal class Machines(
     private val credentials = mutableMapOf<MachineHandle, MachineCredential>()
     private val states = mutableMapOf<MachineHandle, MachineState>()
     private val polls = mutableMapOf<MachineHandle, Poll>()
-    /** Never dropped: the serial order and its fences span foreground spans and credential changes. */
-    private val lanes = mutableMapOf<MachineHandle, Lane>()
     private val metadataFences = mutableMapOf<MachineHandle, Long>()
     private var foreground: CoroutineScope? = null
 
@@ -244,13 +256,9 @@ internal class Machines(
         }
     }
 
-    /** A branch spends one confirmed close in its own machine's mutation lane, including while the app backgrounds. */
-    suspend fun <T> changeInventory(handle: MachineHandle, call: suspend () -> GatewayResult<T>): GatewayResult<T> =
-        dispatch(handle, Reservation.Inventory, call).second.await()
-
     private fun <T> dispatch(handle: MachineHandle, reservation: Reservation, call: suspend () -> GatewayResult<T>):
         Pair<Long, Deferred<GatewayResult<T>>> {
-        val lane = lanes.getOrPut(handle, ::Lane)
+        val lane = lanes[handle]
         val fence = ++lane.reserved
         when (reservation) {
             Reservation.None -> Unit
@@ -260,12 +268,7 @@ internal class Machines(
                 supersede(handle, fence)
             }
         }
-        val outcome = app.async {
-            lane.mutex.withLock {
-                try { call() } finally { lane.completed = fence }
-            }
-        }
-        return fence to outcome
+        return fence to lane.dispatch(app, fence, call)
     }
 
     /** One lane read outside coalescing, applied like a poll read; access loss is routed instead of [complete]. */
@@ -332,7 +335,7 @@ internal class Machines(
         val trimmed = InventorySnapshot(snapshot.inventory.copy(
             sessions = snapshot.inventory.sessions.filterNot { it.tmuxId == target.tmuxId && it.identityToken == target.identityToken },
         ))
-        machine.copy(inventory = when (val inventory = machine.inventory) {
+        machine.copy(remoteContexts = machine.remoteContexts - target.identityToken, inventory = when (val inventory = machine.inventory) {
             is InventoryState.Fresh -> InventoryState.Fresh(trimmed)
             is InventoryState.Superseded -> InventoryState.Superseded(trimmed, inventory.requiredMutationFence)
             is InventoryState.Stale -> InventoryState.Stale(trimmed, inventory.cause)
@@ -390,24 +393,26 @@ internal class Machines(
 
     /** One inventory read in [handle]'s lane, applied. Access loss inside it cancels the poll, so it returns only while the poll lives. */
     private suspend fun readInLane(handle: MachineHandle, poll: Poll): GatewayResult<SessionsResponse> {
-        val lane = lanes.getOrPut(handle, ::Lane)
-        val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.listSessions(poll.credential) }
-        applyRead(handle, fence, result)
-        currentCoroutineContext().ensureActive()
-        return result
+        val lane = lanes[handle]
+        while (true) {
+            val (fence, result) = lane.mutex.withLock { lane.completed to GatewayClient.listSessions(poll.credential) }
+            currentCoroutineContext().ensureActive()
+            // Access belongs to the live credential even if this inventory predates a close.
+            when (result) {
+                is GatewayResult.Failure -> accessFailure(handle, result.failure)
+                is GatewayResult.Success -> if (result.value.machine.handle != handle) accessFailure(handle, identityMismatch())
+            }
+            currentCoroutineContext().ensureActive()
+            if (fence < lane.closeFence) continue
+            applyRead(handle, fence, result)
+            currentCoroutineContext().ensureActive()
+            return result
+        }
     }
 
     /** [fence] is the lane's completed mutation fence when the read started. */
     private fun applyRead(handle: MachineHandle, fence: Long, result: GatewayResult<SessionsResponse>) {
         val machine = states[handle] ?: return
-        // Access belongs to the credential, so it is routed whatever the read's order against mutations.
-        when (result) {
-            is GatewayResult.Failure -> if (accessFailure(handle, result.failure)) return
-            is GatewayResult.Success -> if (result.value.machine.handle != handle) {
-                accessFailure(handle, identityMismatch())
-                return
-            }
-        }
         val inventory = machine.inventory
         // Started before a reserved mutation finished: it may not show that mutation.
         if (inventory is InventoryState.Superseded && fence < inventory.requiredMutationFence) return
@@ -476,6 +481,7 @@ internal class Machines(
         poll.contexts?.cancel()
         if (inventory.sessions.none { it.connection?.id != null }) return
         val peers = credentials.values.filter { it.machine.origin != null }
+        val closeFences = peers.associate { it.machine.handle to lanes[it.machine.handle].closeFence }
         poll.contexts = poll.scope.launch {
             val found = mutableMapOf<String, ExecutionContext.Remote>()
             val lookups = mutableMapOf<String, Pair<PairedMachine, TerminalContext>?>()
@@ -506,7 +512,9 @@ internal class Machines(
                     }
                 }
             }
-            if (peers != credentials.values.filter { it.machine.origin != null }) return@launch
+            currentCoroutineContext().ensureActive()
+            if (peers != credentials.values.filter { it.machine.origin != null } ||
+                closeFences.any { (peer, fence) -> lanes[peer].closeFence != fence }) return@launch
             update(handle) { machine ->
                 val current = machine.inventory as? InventoryState.Fresh ?: return@update machine
                 machine.copy(remoteContexts = carried(found, inventory, current.snapshot.inventory))

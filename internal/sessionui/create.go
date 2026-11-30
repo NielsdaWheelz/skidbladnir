@@ -475,7 +475,6 @@ func (m *model) terminalKeys() []key {
 			act: func(m *model) tea.Cmd {
 				request := m.fold.request
 				m.fold = fold{}
-				m.inform("opening terminal on " + request.Machine + "…")
 				return m.execute(request, request.Machine)
 			}},
 		{keys: []string{"left"}, show: "←→", label: "machine", rank: 2,

@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +26,7 @@ const (
 )
 
 type Failure struct {
+	fromGateway          bool             // decoded from an error response to this request
 	ParentEditAborted    bool             `json:"-"` // the child returned a durable abort for this exact edit
 	PendingGrant         *api.ParentGrant `json:"-"`
 	TerminalInputMessage string           `json:"-"`
@@ -567,7 +567,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 	case knownRejection(envelope.Code):
 		dispatch = "not_sent"
 	}
-	failure := &Failure{Code: envelope.Code, Dispatch: dispatch, Message: envelope.Message}
+	failure := &Failure{fromGateway: true, Code: envelope.Code, Dispatch: dispatch, Message: envelope.Message}
 	if envelope.Code == "TerminalInputBlocked" {
 		failure.TerminalInputMessage = envelope.Message
 	}
@@ -624,10 +624,7 @@ func (result Result) ExitCode(operation string) int {
 			return 1
 		}
 	case "close":
-		value := result.Value.(CloseReport)
-		if value.Failure != nil || len(value.FenceFailures) != 0 || slices.ContainsFunc(value.Targets, func(target CloseOutcome) bool {
-			return target.Terminal != "closed" || !value.TerminalOnly && target.Interrupt != "written"
-		}) {
+		if !result.Value.(CloseReport).Complete() {
 			return 1
 		}
 	case "wait":

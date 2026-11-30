@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -194,7 +195,7 @@ func (m *reader) startSend(mode, kind string, marks []api.ReviewMark) tea.Cmd {
 	if !m.save(d) {
 		return nil
 	}
-	return m.deliver(p.ID, "first")
+	return m.deliver(p.ID, "first", nil)
 }
 
 // Reopen only observes an existing reservation and destination claim. Resume is
@@ -210,14 +211,36 @@ func (d desktopDraft) pending(id string) (pendingSend, bool) {
 func (d *desktopDraft) forget(id string) {
 	d.Pending = slices.DeleteFunc(slices.Clone(d.Pending), func(p pendingSend) bool { return p.ID == id })
 }
-func (m *reader) deliver(id, action string) tea.Cmd {
-	p, ok := m.local.pending(id)
-	if !ok {
+func (m *reader) deliver(id, action string, caller *reviewChooser) tea.Cmd {
+	if m.recovering[id] {
 		return nil
 	}
-	base, home := m.base(), m.home.Ref.Machine
+	p, ok := m.local.pending(id)
+	if !ok {
+		if caller == nil {
+			return nil
+		}
+		p = pendingSend{ID: id, PayloadKind: "shared"}
+	}
+	homeRef := m.home.Ref.SessionRef()
+	base, home := m.base(), homeRef.Machine
 	path := base + "/deliveries/" + id
-	return m.task(func() (reviewReply, error) {
+	finish := func(r api.ReviewReceipt) reviewReply {
+		return func(m *reader) tea.Cmd {
+			discard := action == "discard" && r.State == "refused" && r.Reason == "discarded before dispatch"
+			if discard {
+				if !m.archiveSend(p) {
+					return nil
+				}
+			} else if !m.settled(p, r) {
+				return nil
+			}
+			m.rememberReceipt(r)
+			m.finishRecovery(caller, action != "observe")
+			return nil
+		}
+	}
+	work := func() (reviewReply, error) {
 		var v api.ReviewDelivery
 		var err error
 		reserve := action == "first"
@@ -233,6 +256,7 @@ func (m *reader) deliver(id, action string) tea.Cmd {
 					d.forget(id)
 					if m.save(d) {
 						m.notice = reviewError(err)
+						m.finishRecovery(caller, true)
 					}
 					return nil
 				}, nil
@@ -242,12 +266,7 @@ func (m *reader) deliver(id, action string) tea.Cmd {
 			return nil, err
 		}
 		if v.Receipt != nil && v.Receipt.State != "claimed" && v.Receipt.State != "queued" {
-			return func(m *reader) tea.Cmd {
-				if action == "discard" && v.Receipt.State == "unknown" {
-					return m.archiveSend(id)
-				}
-				return m.settled(*v.Receipt)
-			}, nil
+			return finish(*v.Receipt), nil
 		}
 		if p.Digest != "" && fmt.Sprintf("%x", sha256.Sum256([]byte(v.Input.Payload))) != p.Digest {
 			return nil, errors.New("reserved words differ from the saved submission")
@@ -256,7 +275,7 @@ func (m *reader) deliver(id, action string) tea.Cmd {
 		var receipt api.ReviewReceipt
 		inputPath := "/v1/review-input/" + id
 		dispatch := action == "first"
-		if action == "discard" {
+		if action == "discard" && v.Receipt == nil {
 			err = m.client.Review(m.ctx, target, "PUT", inputPath+"/discard", v.Input, &receipt)
 		} else if !dispatch {
 			err = m.client.Review(m.ctx, target, "GET", inputPath, nil, &receipt)
@@ -270,24 +289,38 @@ func (m *reader) deliver(id, action string) tea.Cmd {
 		}
 		var recorded api.ReviewReceipt
 		err = m.client.Review(m.ctx, home, "PUT", base+"/receipts/"+id, receipt, &recorded)
-		return func(m *reader) tea.Cmd {
-			if action == "discard" && (recorded.State == "unknown" || recorded.State == "refused" && recorded.Reason == "discarded before dispatch") {
-				return m.archiveSend(id)
+		return finish(recorded), err
+	}
+	if caller == nil {
+		return m.task(work)
+	}
+	// Recovery belongs to this action id, even if the user leaves its menu.
+	if m.recovering == nil {
+		m.recovering = make(map[string]bool)
+	}
+	m.recovering[id] = true
+	return func() tea.Msg {
+		apply, err := work()
+		return reviewReply(func(m *reader) tea.Cmd {
+			delete(m.recovering, id)
+			if m.home.Ref.SessionRef() != homeRef {
+				return nil
 			}
-			return m.settled(recorded)
-		}, err
-	})
+			if err != nil {
+				m.notice = reviewError(err)
+				return nil
+			}
+			return apply(m)
+		})
+	}
 }
+
 func definiteRefusal(err error) bool {
 	var f *fleetclient.Failure
 	return errors.As(err, &f) && slices.Contains([]string{"ReviewStale", "ReviewNotFound", "InvalidRequest", "RequestTooLarge", "input_limit"}, f.Code)
 }
-func (m *reader) settled(r api.ReviewReceipt) tea.Cmd {
+func (m *reader) settled(p pendingSend, r api.ReviewReceipt) bool {
 	d := m.local
-	p, ok := d.pending(r.ActionID)
-	if !ok {
-		return nil
-	}
 	d.Pending = slices.Clone(d.Pending)
 	for i := range d.Pending {
 		if d.Pending[i].ID == p.ID {
@@ -329,10 +362,10 @@ func (m *reader) settled(r api.ReviewReceipt) tea.Cmd {
 		}
 	default:
 		m.notice = "unrecognized destination receipt"
-		return nil
+		return false
 	}
 	if !m.save(d) {
-		return nil
+		return false
 	}
 	m.notice = d.Disposition
 	if r.State == "refused" || r.State == "inserted" {
@@ -347,69 +380,121 @@ func (m *reader) settled(r api.ReviewReceipt) tea.Cmd {
 			m.states[mr] = r.State
 		}
 	}
-	return nil
+	return true
 }
-func (m *reader) archiveSend(id string) tea.Cmd {
+func (m *reader) archiveSend(p pendingSend) bool {
 	d := m.local
-	p, ok := d.pending(id)
-	if !ok {
-		return nil
-	}
 	data, err := json.Marshal(p)
 	if err == nil {
 		err = privatefile.WriteFile(m.path+"."+p.ID+".discarded", data)
 	}
 	if err != nil {
 		m.notice = "could not archive submission"
-		return nil
+		return false
 	}
 	if p.PayloadKind == "draft" && d.Draft.Revision == p.Revision {
 		d.Draft = api.ReviewDraft{Revision: d.Draft.Revision + 1}
 	}
-	d.forget(id)
+	d.forget(p.ID)
 	d.Disposition = "submission archived"
-	m.save(d)
+	if !m.save(d) {
+		return false
+	}
+	m.notice = d.Disposition
+	return true
+}
+
+func (m *reader) rememberReceipt(r api.ReviewReceipt) {
+	m.receiptRevision++
+	item := api.ReviewDeliverySummary{ID: r.ActionID, Receipt: &r}
+	i := slices.IndexFunc(m.deliveries, func(d api.ReviewDeliverySummary) bool { return d.ID == item.ID })
+	if i < 0 {
+		m.deliveries = append(m.deliveries, item)
+	} else {
+		m.deliveries[i] = item
+	}
+}
+
+func (m *reader) priorDeliveries() tea.Cmd {
+	m.chooseFromCaller("deliveries", nil)
+	m.chooser.deliveryMenu = true
+	m.deliveryChoices()
 	return nil
 }
-func (m *reader) priorDeliveries() tea.Cmd {
-	var choices []reviewChoice
-	seen := map[string]bool{}
-	add := func(id, state string) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		choices = append(choices, reviewChoice{id + " · " + state, func() tea.Cmd {
-			if _, ok := m.local.pending(id); !ok {
-				d := m.local
-				d.Pending = append(slices.Clone(d.Pending), pendingSend{ID: id, PayloadKind: "shared", State: state})
-				if !m.save(d) {
-					return nil
-				}
-			}
-			m.choose("delivery "+id, []reviewChoice{{"inspect destination", func() tea.Cmd { return m.deliver(id, "observe") }}})
-			if state == "unknown" {
-				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd { return m.archiveSend(id) }})
-			} else if state == "reserved" || state == "" {
-				m.choices = append(m.choices, reviewChoice{"resume identical submission", func() tea.Cmd { return m.deliver(id, "resume") }}, reviewChoice{"discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard") }})
-			}
-			return nil
-		}})
+
+func (m *reader) finishRecovery(caller *reviewChooser, explicit bool) {
+	if m.panel != "choose" || m.chooser == nil || !m.chooser.deliveryMenu {
+		return
 	}
+	if explicit && m.chooser == caller && m.focus == "choose" {
+		m.returnFromChooser()
+	} else {
+		m.deliveryChoices()
+	}
+}
+
+func (m *reader) deliveryChoices() {
+	caller := m.chooser
+	state := map[string]string{}
+	var ids []string
 	for _, p := range m.local.Pending {
-		state := p.State
-		if state == "" {
-			state = "reserved"
+		ids = append(ids, p.ID)
+		state[p.ID] = p.State
+		if p.State == "" {
+			state[p.ID] = "reserved"
 		}
-		add(p.ID, state)
 	}
-	for _, item := range m.deliveries {
-		state := "reserved"
-		if item.Receipt != nil {
-			state = item.Receipt.State
+	for _, d := range m.deliveries {
+		if _, ok := state[d.ID]; !ok {
+			ids = append(ids, d.ID)
+			state[d.ID] = "reserved"
 		}
-		add(item.ID, state)
+		if d.Receipt != nil {
+			state[d.ID] = d.Receipt.State
+		}
 	}
-	m.choose("deliveries", choices)
-	return nil
+
+	id := caller.deliveryID
+	hadOpen := len(m.choices) > 0
+	m.choices = nil
+	if id == "" {
+		for _, id := range ids {
+			m.choices = append(m.choices, reviewChoice{id + " · " + state[id], func() tea.Cmd {
+				child := *caller
+				child.deliveryID = id
+				m.choose("delivery "+id, nil)
+				m.chooser = &child
+				m.deliveryChoices()
+				return nil
+			}})
+		}
+	} else if _, exists := state[id]; exists {
+		m.choices = []reviewChoice{{"inspect destination", func() tea.Cmd { return m.deliver(id, "observe", caller) }}}
+		switch state[id] {
+		case "reserved":
+			m.choices = append(m.choices,
+				reviewChoice{"resume identical submission", func() tea.Cmd { return m.deliver(id, "resume", caller) }},
+				reviewChoice{"discard before dispatch", func() tea.Cmd { return m.deliver(id, "discard", caller) }},
+			)
+		case "unknown":
+			p, pending := m.local.pending(id)
+			_, err := os.Stat(m.path + "." + id + ".discarded")
+			if pending || errors.Is(err, os.ErrNotExist) {
+				if !pending {
+					p = pendingSend{ID: id, PayloadKind: "shared", State: "unknown"}
+				}
+				m.choices = append(m.choices, reviewChoice{"discard and archive this revision", func() tea.Cmd {
+					if m.archiveSend(p) {
+						m.finishRecovery(caller, true)
+					}
+					return nil
+				}})
+			}
+		}
+	}
+	if m.focus == "controls" && hadOpen && len(m.choices) == 0 {
+		// The first action was open. Preserve the selected action, or land on back.
+		m.control = max(0, m.control-1)
+	}
+	m.index = min(m.index, max(0, len(m.choices)-1))
 }

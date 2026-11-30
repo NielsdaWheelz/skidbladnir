@@ -15,8 +15,6 @@ type branchDialog struct {
 	request     fleetclient.Request
 	name, label string
 	plan        *fleetclient.ClosePlan
-	report      *fleetclient.CloseReport
-	failure     string
 	offset      int
 	cancel      context.CancelFunc
 }
@@ -51,7 +49,10 @@ func (m *model) onPreview(msg branchPreviewMsg) {
 		return
 	}
 	if msg.failure != nil {
-		msg.dialog.failure = fleetview.ErrorMessage(*msg.failure, msg.dialog.request)
+		d := msg.dialog
+		m.fold = fold{}
+		m.rememberDetail(actionDetail{name: d.name, host: d.label, request: d.request, previewFailure: msg.failure})
+		m.feedback = actionCaption{text: "couldn’t check " + d.name + " on " + d.label + " · nothing sent", role: emberRole}
 		return
 	}
 	root := msg.plan.Targets[len(msg.plan.Targets)-1]
@@ -62,27 +63,6 @@ func (m *model) onPreview(msg branchPreviewMsg) {
 func (d *branchDialog) text(width int) (header, rows []string) {
 	subject := d.name + " on " + d.label
 	switch {
-	case d.report != nil:
-		header = wrapped("close results for "+subject, width)
-		if d.report.Failure != nil {
-			rows = append(rows, wrapped(fleetview.ErrorMessage(*d.report.Failure, d.request), width)...)
-		}
-		if d.report.CleanupFailure != nil {
-			rows = append(rows, wrapped("former parent registration could not be cleared.", width)...)
-		}
-		for _, fence := range d.report.FenceFailures {
-			rows = append(rows, wrapped(fence.Name+" on "+fence.Label+" · close fence release unconfirmed", width)...)
-		}
-		for _, target := range d.report.Targets {
-			outcome := target.Terminal
-			if !d.plan.TerminalOnly {
-				outcome += " · interrupt " + target.Interrupt
-			}
-			rows = append(rows, wrapped(target.Name+" on "+target.Label+" · "+outcome, width)...)
-		}
-	case d.failure != "":
-		header = wrapped("cannot close "+subject, width)
-		rows = wrapped(d.failure, width)
 	case d.plan == nil:
 		header = wrapped("checking what would close with "+subject+"…", width)
 	default:
@@ -118,7 +98,7 @@ func (d *branchDialog) lines(capacity, width int) []line {
 	at := min(d.offset, max(0, len(rows)-room))
 	for _, s := range rows[at:min(len(rows), at+room)] {
 		part := span{text: s}
-		if d.plan != nil && d.report == nil {
+		if d.plan != nil {
 			part.preview = d
 		}
 		lines = append(lines, line{part})
@@ -141,46 +121,52 @@ func (m *model) scrollBranch(delta int) {
 
 func (m *model) branchKeys() []key {
 	d := m.fold.branch
-	dismiss := "cancel"
-	if d.report != nil || d.failure != "" {
-		dismiss = "dismiss"
-	}
 	keys := []key{
-		{keys: []string{"esc", "n", "q"}, show: "esc", label: dismiss, keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true, act: func(m *model) tea.Cmd { d.cancel(); m.fold = fold{}; return nil }},
 		{keys: []string{"up", "k"}, act: func(m *model) tea.Cmd { m.scrollBranch(-1); return nil }},
 		{keys: []string{"down", "j"}, act: func(m *model) tea.Cmd { m.scrollBranch(1); return nil }},
 	}
-	if d.plan != nil && d.report == nil {
-		keys = append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "close", rank: 1,
-			can: func(m *model) string {
-				f := m.chrome()
-				width := f.rowWidth - rowNameStart
-				header, _ := d.text(width)
-				if width < 8 || len(header)+1 > m.fold.capacity(f.body) {
-					return "window too small to confirm this close."
-				}
-				return ""
-			},
-			act: func(m *model) tea.Cmd {
-				m.busy = true
-				client, ctx, plan := m.client, m.ctx, *d.plan
-				return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
-			},
-		})
+	if d.plan == nil {
+		return append(keys, key{keys: []string{"enter", "y"}, act: func(*model) tea.Cmd { return nil }})
 	}
-	return keys
+	return append(keys, key{keys: []string{"enter", "y"}, show: "enter", label: "close", rank: 1,
+		can: func(m *model) string {
+			f := m.chrome()
+			width := f.rowWidth - rowNameStart
+			header, _ := d.text(width)
+			if width < 8 || len(header)+1 > m.fold.capacity(f.body) {
+				return "window too small to confirm this close."
+			}
+			return ""
+		},
+		act: func(m *model) tea.Cmd {
+			m.busy = true
+			m.closing = d
+			if current := m.rail.visit; current != nil && slices.ContainsFunc(d.plan.Targets, func(t fleetclient.CloseTarget) bool { return t.Ref.SessionEqual(current.ref) }) {
+				m.rail.closing = &closingVisit{visit: current, proposal: d}
+			}
+			client, ctx, plan := m.client, m.ctx, *d.plan
+			return func() tea.Msg { return branchClosedMsg{d, client.ConfirmClose(ctx, plan)} }
+		},
+	})
 }
 
 func (m *model) onBranchClosed(msg branchClosedMsg) tea.Cmd {
-	m.busy = false
-	// The report lands in its dialog, so it retires only the notice of keys
-	// refused in flight; an outcome that arrived meanwhile stays.
-	if m.notice == inFlight {
-		m.inform("")
-	}
 	d := msg.dialog
-	d.report = &msg.report
-	d.offset = 0
+	if m.closing != d {
+		return nil
+	}
+	m.closing = nil
+	m.busy = false
+	if m.fold.branch == d {
+		m.fold = fold{}
+	}
+	if !msg.report.Complete() {
+		entry := actionDetail{name: d.name, host: d.label, request: d.request, report: &msg.report}
+		m.rememberDetail(entry)
+		m.feedback = actionCaption{text: entry.closeSummary(), role: emberRole}
+	}
+	m.settleClosingVisit(d, msg.report)
 	// A confirmed closure supersedes reads already in flight even across a fleet rejoin.
 	affected := map[int]bool{}
 	for _, result := range msg.report.Targets {

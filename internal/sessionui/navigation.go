@@ -147,6 +147,7 @@ func (m *model) viewOptions() []selectedView {
 // steps from the view it began in, and its highlight keeps its row where the
 // stepped view lists it.
 func (m *model) step(delta int) {
+	m.activationDisarmed = false
 	highlighted := m.selectedRef()
 	m.endSearch()
 	options := m.viewOptions()
@@ -173,6 +174,7 @@ func (m *model) chooseView(view selectedView) {
 }
 
 func (m *model) move(delta int) {
+	m.activationDisarmed = false
 	next := m.cursor + delta
 	if next >= 0 && next < len(m.rows) {
 		m.navigateRow(next)

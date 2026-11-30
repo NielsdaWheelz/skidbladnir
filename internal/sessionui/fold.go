@@ -25,6 +25,7 @@ const (
 	foldDraft
 	foldTerminal
 	foldKeys
+	foldDetails
 )
 
 type fold struct {
@@ -33,36 +34,36 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
-	loss          string
+	lost          *lostDraft
+	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
 }
 
 func (f fold) metadata() bool {
 	return f.kind == foldRename || f.kind == foldGroup
 }
 
-// A disabled prompt keeps its first loss, even if the target reappears.
+// A lost opening never acquires the successor row, even if its subject returns.
 func (m *model) reconcileRowLoss(lostMachine string) {
 	if lostMachine != "" {
 		switch m.fold.kind {
-		case foldConfirm, foldRename, foldGroup, foldParent:
-			if m.fold.loss == "" {
-				m.fold.loss = "session no longer listed"
-				if m.peerIndex(lostMachine) < 0 {
-					m.fold.loss = "machine removed from fleet"
-				}
+		case foldConfirm:
+			m.feedback = actionCaption{text: m.fold.name + " on " + m.fold.machine + " is no longer listed · interrupt not sent"}
+			m.fold = fold{}
+			m.activationDisarmed = true
+		case foldRename, foldGroup, foldParent:
+			if m.fold.lost == nil {
+				m.captureLostDraft()
 			}
 		case foldDraft:
 			m.fold.seeded = false
 		}
 	}
-	if m.fold.metadata() {
-		if m.fold.loss != "" {
-			m.metadata.checking = false
+	if editor := m.metadata; editor != nil && m.parkedWrite == nil && !m.fold.metadata() && m.rowForReference(editor.request.Ref) == nil {
+		if editor.checking {
+			m.retainDraft(editor.lostDraft())
+		} else {
+			m.metadata = nil
 		}
-		return
-	}
-	if editor := m.metadata; editor != nil && m.rowForReference(editor.request.Ref) == nil {
-		m.metadata = nil
 	}
 }
 
@@ -164,7 +165,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldBranch || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
+	return f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -185,30 +186,19 @@ func (m *model) foldLines(capacity, columns int) []line {
 	var lines []line
 	background := m.ground.raise
 	switch {
-	case m.fold.loss != "":
-		var action, field, verdict string
-		if m.fold.metadata() {
-			action, verdict = m.metadata.request.Operation, "save disabled"
-			field = "name"
-			if m.fold.kind == foldGroup {
-				field = "group"
+	case m.fold.lost != nil:
+		d := m.fold.lost
+		lines = append(lines, line{{text: d.field + "  "}, {text: trimField(d.copyText(), max(0, width-len(d.field)-3), true), bold: true}})
+		for _, s := range wrapped(d.name+" on "+d.host+" is no longer listed · "+d.verdict(), width) {
+			lines = append(lines, line{{text: s, role: quietRole}})
+		}
+		if d.field == "parent" && d.text != "" {
+			for _, s := range wrapped("selected parent  "+d.selectedLabel, width) {
+				lines = append(lines, line{{text: s, role: quietRole}})
 			}
-		} else if m.fold.kind == foldParent {
-			action, verdict = "parent", "save disabled"
-		} else {
-			action, verdict = "interrupt", "nothing sent"
 		}
-		title := action + " " + target(m.fold.name, m.fold.machine, width-ansi.StringWidth(action)-1)
-		loss := m.fold.loss + " · " + verdict
-		if capacity == 1 {
-			lines = append(lines, line{{text: loss, bold: true, role: emberRole}, {text: " · " + title, role: quietRole}})
-			break
-		}
-		lines = append(lines, line{{text: title, bold: true, role: emberRole}})
-		if field != "" {
-			lines = append(lines, line{{text: field + "  ", role: quietRole}, {text: m.metadataDraftDisplay()}})
-		}
-		lines = append(lines, line{{text: loss, role: quietRole}})
+	case m.fold.kind == foldDetails:
+		lines = m.actionDetailLines(capacity, width)
 	case m.fold.kind == foldBranch:
 		lines = m.fold.branch.lines(capacity, width)
 	case m.fold.kind == foldConfirm:
@@ -412,7 +402,7 @@ func (m *model) draftLines(capacity, width int) []line {
 	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
 	switch {
 	case m.busy:
-		note, noteRole = inFlight, quietRole
+		note, noteRole = "creating session…", quietRole
 	case m.noticeFailure:
 		note, noteRole = m.notice, quietRole
 	case m.field == formCreate:

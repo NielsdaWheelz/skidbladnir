@@ -2,6 +2,7 @@ package compositor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
 // StageSize gives the pane size for a session entered at this window size.
@@ -32,7 +35,6 @@ type State struct {
 	Visit         string
 	Live          bool
 	End           string
-	ExitStatus    int
 	StageKeys     bool
 	Returns       int
 	Focused       bool
@@ -93,7 +95,7 @@ func (client *Client) Close() { client.closeWake() }
 func (client *Client) Woken() <-chan struct{} { return client.woken }
 
 func (client *Client) State() (State, error) {
-	const format = "#{window_width}\t#{window_height}\t#{@skid_status}\t#{@skid_returns}\t" +
+	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
 		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_reviews}\t#{@skid_review_visit}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
@@ -101,40 +103,40 @@ func (client *Client) State() (State, error) {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 14 {
+	if len(fields) != 13 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
-	for index, target := range []*int{&state.Columns, &state.Rows, &state.ExitStatus, &state.Returns} {
+	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns} {
 		*target, err = strconv.Atoi(fields[index])
 		if err != nil {
 			return State{}, errors.New("invalid compositor state")
 		}
 	}
-	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" ||
-		fields[8] != "0" && fields[8] != "1" {
+	if fields[3] != "0" && fields[3] != "1" || fields[4] != "0" && fields[4] != "1" ||
+		fields[7] != "0" && fields[7] != "1" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	switch fields[7] {
+	switch fields[6] {
 	case "", "rail", "narrow", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
-	if fields[9] != "1" && fields[9] != "2" && fields[9] != "3" {
+	if fields[8] != "1" && fields[8] != "2" && fields[8] != "3" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.ReviewVisit = fields[13]
-	state.Reviews, err = strconv.Atoi(fields[12])
+	state.ReviewVisit = fields[12]
+	state.Reviews, err = strconv.Atoi(fields[11])
 	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.SideClicks, err = strconv.Atoi(fields[10])
+	state.SideClicks, err = strconv.Atoi(fields[9])
 	if err != nil {
 		return State{}, errors.New("invalid compositor state")
 	}
 	// The click is empty until the first one.
-	if fields[11] != "" || state.SideClicks != 0 {
-		click := strings.Split(fields[11], " ")
+	if fields[10] != "" || state.SideClicks != 0 {
+		click := strings.Split(fields[10], " ")
 		if len(click) != len(state.SideClick) {
 			return State{}, errors.New("invalid compositor state")
 		}
@@ -145,9 +147,9 @@ func (client *Client) State() (State, error) {
 			}
 		}
 	}
-	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
-	state.Visit, state.End = fields[6], fields[7]
-	state.Side = fields[9] == "3"
+	state.Live, state.StageKeys, state.Focused = fields[3] == "1", fields[4] == "1", fields[7] == "1"
+	state.Visit, state.End = fields[5], fields[6]
+	state.Side = fields[8] == "3"
 	return state, nil
 }
 
@@ -167,7 +169,6 @@ func (client *Client) Visit(ref string) (string, error) {
 	args = append(args, ";", "set-option", "-s", "@skid_visit", visit,
 		";", "set-option", "-s", "@skid_live", "1",
 		";", "set-option", "-s", "@skid_end", "",
-		";", "set-option", "-s", "@skid_status", "-1",
 		";", "skid-mark-return",
 		";", "skid-layout")
 	if _, err := client.run(args...); err != nil {
@@ -197,16 +198,36 @@ func (client *Client) whileLive(visit, action string) error {
 	return err
 }
 
-func (client *Client) Outcome(visit string) (string, error) {
+const (
+	PostReadyDisconnect = "post_ready_disconnect"
+	StageOther          = "other"
+)
+
+// StageOutcome keeps independent faults visible when a confirmed close explains a lost stream.
+type StageOutcome struct {
+	Kind        string   `json:"kind"`
+	Summary     string   `json:"summary"`
+	Diagnostics []string `json:"diagnostics,omitempty"`
+}
+
+func (client *Client) Outcome(visit string) (StageOutcome, error) {
 	path := filepath.Join(client.directory, "outcome-"+visit)
-	line, err := os.ReadFile(path)
+	data, err := privatefile.Read(path, 4096)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return StageOutcome{}, nil
 	}
+	removeErr := os.Remove(path)
 	if err != nil {
-		return "", err
+		return StageOutcome{}, errors.Join(err, removeErr)
 	}
-	return string(line), os.Remove(path)
+	var out StageOutcome
+	if err := json.Unmarshal(data, &out); err != nil {
+		return StageOutcome{}, errors.Join(err, removeErr)
+	}
+	if (out.Kind != PostReadyDisconnect && out.Kind != StageOther) || out.Summary == "" {
+		return StageOutcome{}, errors.Join(errors.New("invalid stage outcome"), removeErr)
+	}
+	return out, removeErr
 }
 
 func (client *Client) Paint(gold, quiet string, dim bool) error {

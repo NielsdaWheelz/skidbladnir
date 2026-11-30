@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"slices"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,12 +13,15 @@ import (
 // A metadata editor owns its draft and exact target through post-write reads,
 // including when escape returns to the list before reconciliation completes.
 type metadataEditor struct {
+	name, host   string
 	request      fleetclient.Request
 	draft        string
 	selection    groupSelection
 	saveFocused  bool
 	checking     bool
 	acknowledged bool
+	submitted    bool
+	observed     bool
 	failure      *fleetclient.Failure
 }
 
@@ -52,12 +56,14 @@ func (m *model) openMetadata(operation string) {
 		subject := row.Session.Name + " on " + row.Label + ": "
 		if editor.acknowledged {
 			m.fail(subject + "metadata changed after saving. review and save again.")
+			m.fold.ownsNotice = true
 		} else if editor.failure != nil {
 			m.fail(subject + editor.failureText())
+			m.fold.ownsNotice = true
 		}
 		return
 	}
-	editor := &metadataEditor{request: fleetclient.Request{Operation: operation, Ref: row.Session.Ref.Reference}, draft: row.Session.Group.String()}
+	editor := &metadataEditor{name: row.Session.Name, host: row.Label, request: fleetclient.Request{Operation: operation, Ref: row.Session.Ref.Reference}, draft: row.Session.Group.String()}
 	if operation == "rename" {
 		naming := row.Session.Naming()
 		editor.request.ExpectedNaming = &naming
@@ -92,6 +98,7 @@ func (m *model) metadataKeys() []key {
 				return m.foldRoom(m.fold)
 			},
 			act: func(m *model) tea.Cmd {
+				editor.submitted, editor.observed = true, false
 				editor.request, editor.failure, editor.acknowledged = request, nil, false
 				return m.execute(request, m.fold.name+" on "+m.fold.machine)
 			}}
@@ -200,14 +207,12 @@ func (m *model) completeMetadata(subject string, failure *fleetclient.Failure) {
 	editor := m.metadata
 	editor.failure = failure
 	editor.acknowledged = failure == nil
-	editor.checking = m.fold.loss == "" && (failure == nil || failure.Dispatch == "unknown" || accessRejected(failure) ||
+	editor.checking = failure == nil || failure.Dispatch == "unknown" || accessRejected(failure) ||
 		failure.Code == "SessionNotFound" || failure.Code == "SessionIdentityMismatch" || failure.Code == "InternalError" ||
-		failure.Code == "SessionNameConflict" || failure.Code == "SessionNameChanged")
+		failure.Code == "SessionNameConflict" || failure.Code == "SessionNameChanged"
 	if failure != nil {
 		m.fail(subject + ": " + editor.failureText())
-		return
 	}
-	m.inform(subject + ": metadata saved")
 }
 
 func (editor *metadataEditor) failureText() string {
@@ -218,9 +223,20 @@ func (editor *metadataEditor) failureText() string {
 }
 
 func (m *model) reconcileMetadata(machine string, observed []group.Label) {
+	// Reconcile the submitted request even after its draft was parked or discarded.
+	for i := len(m.metadataChecks) - 1; i >= 0; i-- {
+		e := m.metadataChecks[i]
+		if e.request.Ref.Machine != machine {
+			continue
+		}
+		if row := m.rowForReference(e.request.Ref); row != nil && row.Available {
+			e.observe(*row)
+			m.metadataChecks = slices.Delete(m.metadataChecks, i, i+1)
+		}
+	}
 	editor := m.metadata
 	editing := m.fold.metadata()
-	if editor == nil || editing && m.fold.loss != "" {
+	if editor == nil {
 		return
 	}
 	if editor.request.Operation == "group" {
@@ -234,39 +250,29 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 		return
 	}
 	selected := m.selectedRow()
-	visible := m.fold.kind != foldNone && m.fold.kind != foldConfirm && m.fold.kind != foldBranch && selected != nil && editor.request.Ref.SessionEqual(selected.Session.Ref.Reference)
+	visible := editing && m.fold.lost == nil && selected != nil && editor.request.Ref.SessionEqual(selected.Session.Ref.Reference)
 	if editor.checking {
-		editor.checking = false
-		matches := row.Session.Group == editor.request.Group
-		if editor.request.Operation == "rename" {
-			matches = row.Session.Naming() == *editor.request.Naming
-		}
+		matches := editor.observe(*row)
 		uncertain := editor.failure != nil && editor.failure.Dispatch == "unknown"
 		if matches && (editor.acknowledged || uncertain) {
-			if visible && editing {
+			if visible {
 				m.fold = fold{}
 			}
-			m.metadata = nil
+			if m.fold.lost == nil {
+				m.metadata = nil
+			}
 			if !visible {
 				return
 			}
 			subject := row.Session.Name + " on " + row.Label + ": "
 			if uncertain {
 				m.fail(subject + "request outcome unknown; requested metadata observed")
-			} else if editor.request.Operation == "rename" {
-				m.inform(subject + "name saved")
-				if editor.request.Naming.Mode == "automatic" {
-					m.inform(subject + "automatic naming enabled")
-				}
-			} else if editor.request.Group.IsUnassigned() {
-				m.inform(subject + "group cleared")
-			} else {
-				m.inform(subject + "group assigned")
 			}
 			return
 		}
 		if editor.acknowledged && visible {
 			m.fail(row.Session.Name + " on " + row.Label + ": metadata changed after saving. review and save again.")
+			m.fold.ownsNotice = true
 		}
 	}
 	if editor.request.Operation == "rename" {
@@ -275,7 +281,17 @@ func (m *model) reconcileMetadata(machine string, observed []group.Label) {
 			editor.request.ExpectedNaming = &naming
 			if editor.failure == nil && visible {
 				m.fail(row.Session.Name + " on " + row.Label + ": the session name changed. review and save again.")
+				m.fold.ownsNotice = true
 			}
 		}
 	}
+}
+
+func (editor *metadataEditor) observe(row fleetclient.Row) bool {
+	editor.checking = false
+	editor.observed = row.Session.Group == editor.request.Group
+	if editor.request.Operation == "rename" {
+		editor.observed = row.Session.Naming() == *editor.request.Naming
+	}
+	return editor.observed
 }

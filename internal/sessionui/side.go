@@ -454,9 +454,14 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 	// One that cannot be attached to is refused with the rail as it was.
 	if target.kind == pointerAttach && m.rowIndex(target.ref) < 0 {
 		row := m.rowForReference(target.ref)
-		if refusal := m.attachGuard(*row); refusal != "" {
-			m.fail(refusal)
-			return nil
+		if !m.busy {
+			if refusal := m.attachGuard(*row); refusal != "" {
+				m.fail(refusal)
+				return nil
+			}
+		}
+		if m.fold.lost != nil {
+			m.parkLostDraft()
 		}
 		if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 			m.chooseView(selectedView{})
@@ -477,7 +482,6 @@ func (m *model) openEditor() tea.Cmd {
 	}
 	s.editing = true
 	subject := s.visit.subject()
-	m.inform(subject + ": editor command started.")
 	command := exec.Command("/bin/sh", "-c", m.client.Editor(), "sh", s.report.Folder)
 	command.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "TMUX=") || strings.HasPrefix(value, "TMUX_PANE=")

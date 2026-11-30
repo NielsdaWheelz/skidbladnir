@@ -58,9 +58,19 @@ type model struct {
 	cursor                int
 	guest                 bool
 	busy                  bool
+	closing               *branchDialog // submitted proposal, independent of the fold on screen
 	width, height         int
 	notice                string
 	noticeFailure         bool
+	feedback              actionCaption
+	activationDisarmed    bool
+	history               []actionDetail
+	nextDetail            uint64
+	detailIndex           int
+	detailOffset          int
+	detailsFrom           foldKind
+	metadataChecks        []*metadataEditor
+	parkedWrite           *lostDraft // original editor still owns the outstanding request
 	pending               fleetclient.Request
 	fold                  fold
 	band                  bool
@@ -106,6 +116,13 @@ type model struct {
 		from   selectedView
 		row    fleetclient.Reference
 	}
+}
+
+// A receipt can use the existing caption without taking any table input.
+type actionCaption struct {
+	text    string
+	role    role
+	expires time.Time
 }
 
 // Run browses until quit, cancels its reads and joins any compositor mutation.
@@ -163,6 +180,9 @@ func (m *model) revealTick() tea.Cmd {
 }
 
 func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
+	if m.fold.ownsNotice {
+		m.inform("")
+	}
 	m.pending = request
 	m.busy = true
 	machine := request.Ref.Machine
@@ -246,6 +266,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		m.blurred = false
 	case tickMsg:
+		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
+			m.feedback = actionCaption{}
+		}
 		// The terminal never reports the pointer leaving: a hover ends once it
 		// has rested a whole tick.
 		if m.touch.rested {
@@ -324,6 +347,12 @@ func (m *model) onFleet() tea.Cmd {
 // onAction reports a finished action. Keys and paste are refused while busy,
 // so the action's pending request and fold still own its result.
 func (m *model) onAction(message actionMsg) tea.Cmd {
+	if parked := m.parkedWrite; parked != nil {
+		defer func() {
+			m.releaseDraftOwner(parked)
+			m.parkedWrite = nil
+		}()
+	}
 	operation, result := m.pending.Operation, message.result
 	if (operation == "start" || operation == "shell") && m.ctx.Err() != nil {
 		return nil // the browser is closing: never enter what it created
@@ -354,6 +383,9 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 			m.invalidateAccess(machine, result.Error)
 		}
 		m.onActionFailure(operation, message.subject, result.Error)
+		if m.fold.metadata() || m.fold.kind == foldParent {
+			m.fold.ownsNotice = true
+		}
 		refresh := m.refreshMutation(index)
 		if actual >= 0 && actual != index {
 			return tea.Batch(refresh, m.refreshInventory(actual, true))
@@ -387,22 +419,29 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 		}
 		if report.SettlementFailure != nil {
 			m.fail("previous parent change settlement pending; use ctrl-e to review")
+			m.fold.ownsNotice = true
 		} else if editor != nil && editor.committed {
-			m.fold = fold{}
-			m.parentEditor = nil
+			editor.committed, editor.applied = false, true
+			if m.fold.lost == nil && m.parkedWrite == nil {
+				m.fold = fold{}
+				m.parentEditor = nil
+			}
 			if report.CleanupFailure != nil {
 				m.inform("parent changed · former parent cleanup pending")
-			} else {
-				m.inform("parent changed; settlement complete")
 			}
 		} else if report.CleanupFailure != nil {
 			m.inform("previous parent change settled · former parent cleanup pending; review and save")
 		} else {
 			m.inform("previous parent change settled; review and save")
+			m.fold.ownsNotice = true
 		}
 		return m.refresh(true)
 	case "set-parent":
 		report := result.Value.(fleetclient.ParentEditResult)
+		if e := m.parentEditor; e != nil {
+			e.applied = true
+			e.unconfirmed = false
+		}
 		text := message.subject + ": parent changed"
 		if report.CleanupFailure != nil {
 			text += " · former parent cleanup pending"
@@ -416,16 +455,23 @@ func (m *model) onAction(message actionMsg) tea.Cmd {
 				m.parentEditor.pending = report.PendingGrant
 				m.parentEditor.saveFocused = true
 			}
-		} else {
+		} else if m.fold.lost == nil && m.parkedWrite == nil {
 			m.fold = fold{}
 			m.parentEditor = nil
+		} else {
+			m.parentEditor.edit = nil
 		}
-		m.inform(text)
+		if report.CleanupFailure != nil || report.SettlementFailure != nil {
+			m.inform(text)
+			m.fold.ownsNotice = m.fold.kind == foldParent
+		}
 	default:
 		receipt := result.Value.(api.WriteResult)
 		text := message.subject + ": " + fleetview.WriteText(operation, receipt)
 		if receipt.Outcome == "unknown" {
 			m.fail(text)
+		} else if operation == "stop" {
+			m.feedback = actionCaption{text: message.subject + " · interrupt sent · stopping unconfirmed", expires: m.now.Add(2 * time.Second)}
 		} else {
 			m.inform(text)
 		}
@@ -529,14 +575,12 @@ func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.C
 		return nil
 	}
 	if m.rail.state.StageKeys {
-		m.inform(value.Session.Name + " created on " + value.Label + ".")
 		return nil
 	}
 	if !m.stageFits() {
 		m.fail("terminal created on " + value.Label + "; " + attachSize + ".")
 		return nil
 	}
-	m.inform("opening terminal on " + value.Label + "…")
 	return m.enter(created)
 }
 
@@ -578,8 +622,10 @@ func (m *model) onSearch(message searchMsg) tea.Cmd {
 }
 
 // A notice's tone travels with its text: failures read as ember, all else plain.
-func (m *model) inform(text string) { m.notice, m.noticeFailure = text, false }
-func (m *model) fail(text string)   { m.notice, m.noticeFailure = text, true }
+func (m *model) inform(text string) {
+	m.notice, m.noticeFailure, m.fold.ownsNotice = text, false, false
+}
+func (m *model) fail(text string) { m.notice, m.noticeFailure, m.fold.ownsNotice = text, true, false }
 
 // accessRejected reports a failure that holds for its whole host until the next inventory.
 func accessRejected(failure *fleetclient.Failure) bool {

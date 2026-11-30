@@ -35,6 +35,9 @@ class MainActivity : ComponentActivity() {
         dashboardEntry = DashboardEntryState()
         dashboardEntry.install(savedStateRegistry)
         controller = SkidbladnirController(applicationContext, dashboardEntry)
+        controller.inspectingClose = savedInstanceState?.getLong("inspectedClose")?.takeIf { id ->
+            controller.closeActions.details.any { it.id == id }
+        }
         scanner = FleetScanner(this)
         if (savedInstanceState == null) acceptNotificationClick(intent)
         // The app is dark whatever the system theme, so the system bars always
@@ -120,6 +123,11 @@ class MainActivity : ComponentActivity() {
         controller.start()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        controller.inspectingClose?.let { outState.putLong("inspectedClose", it) }
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStop() {
         controller.stopForBackground()
         super.onStop()
@@ -140,7 +148,9 @@ internal fun SkidbladnirApp(
     onNotificationSetup: () -> Unit,
 ) {
     val state = controller.state
-    controller.closeReport?.let { CloseReport(it, controller::dismissCloseReport) }
+    controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {
+        CloseReport(it, controller)
+    }
     val context = LocalContext.current
     BackHandler(enabled = state is SkidbladnirUiState.Dashboard && state.forge != null) {
         controller.dismissForge()

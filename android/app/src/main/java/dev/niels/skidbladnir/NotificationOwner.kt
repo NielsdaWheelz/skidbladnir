@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 
 class SkidNotificationApplication : Application() {
     internal lateinit var firebasePush: FirebasePush
+    internal val closeActions = CloseActions()
     internal val notifications by lazy { NotificationOwner(this) }
     override fun onCreate() {
         super.onCreate()

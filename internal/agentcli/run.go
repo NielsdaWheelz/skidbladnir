@@ -684,8 +684,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")
 		}
-		if result.Err != nil {
-			fmt.Fprintln(stderr, result.Err)
+		if err := errors.Join(result.Err, result.RestoreErr); err != nil {
+			fmt.Fprintln(stderr, err)
 			return 1
 		}
 		return 0

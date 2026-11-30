@@ -16,10 +16,15 @@ import (
 // onPaste appends to the focused text: the search box, a metadata draft or a
 // create field.
 func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
-	if m.busy || m.fold.loss != "" {
+	if d := m.fold.lost; d != nil {
+		d.text += message.Content
+		return nil
+	}
+	if m.busy {
 		return nil
 	}
 	if m.sessionSearch.typing {
+		m.activationDisarmed = false
 		m.editSearch(m.view.words + message.Content)
 	}
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused {
@@ -34,20 +39,13 @@ func (m *model) onPaste(message tea.PasteMsg) tea.Cmd {
 	return nil
 }
 
-// inFlight is the notice for a key refused while a write is in flight.
-const inFlight = "operation in flight; delivery will be reported"
-
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	pressed := message.String()
-	if m.notice != "" && len(m.chrome().notices) == 0 {
-		m.inform("")
-	}
-	if m.busy {
-		m.inform(inFlight)
+	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || !m.sessionSearch.typing && pressed == "y") {
 		return nil
 	}
-	if pressed == "ctrl+c" {
+	if !m.busy && pressed == "ctrl+c" {
 		return tea.Quit
 	}
 
@@ -60,17 +58,26 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 				entry.onRefusal(m)
 			}
 			m.fail(refusal)
+			m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
 			return nil
 		}
+		if m.notice != "" && len(m.chrome().notices) == 0 {
+			m.inform("")
+		}
+		m.feedback = actionCaption{}
 		return entry.act(m)
 	}
-	if m.fold.kind == foldParent && (m.parentEditor.unconfirmed || m.parentEditor.committed || m.parentEditor.settling) {
+	if m.busy && m.fold.lost == nil {
+		return nil
+	}
+	if m.fold.lost == nil && m.fold.kind == foldParent && (m.parentEditor.unconfirmed || m.parentEditor.committed || m.parentEditor.settling) {
 		return nil
 	}
 	if pressed == "ctrl+r" {
 		return m.refreshManually()
 	}
-	if m.fold.loss != "" {
+	if d := m.fold.lost; d != nil {
+		d.text += message.Text
 		return nil
 	}
 	// Any other key closes a question, so stray typing cannot hold it open for a
@@ -80,6 +87,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.sessionSearch.typing && message.Text != "" {
+		m.activationDisarmed = false
 		m.editSearch(m.view.words + message.Text)
 	}
 	if m.fold.metadata() && !m.metadata.checking && !m.metadata.saveFocused && message.Text != "" {
@@ -123,20 +131,26 @@ func (k key) refusal(m *model) string {
 }
 
 func (m *model) keys() []key {
+	if m.busy {
+		// The submitted request retains the writer. Its vanished draft can
+		// still be edited, parked, inspected, copied, or discarded locally.
+		switch {
+		case m.fold.lost != nil:
+			return m.lostKeys()
+		case m.parkedWrite != nil && m.fold.kind == foldDetails:
+			return m.detailKeys()
+		case m.parkedWrite != nil && m.fold.kind == foldNone && len(m.history) > 0:
+			return []key{m.detailsKey()}
+		default:
+			return nil
+		}
+	}
 	var entries []key
 	switch {
-	case m.fold.loss != "":
-		entries = []key{{keys: []string{"esc"}, show: "esc", label: "dismiss", keep: true,
-			act: func(m *model) tea.Cmd {
-				if m.fold.metadata() {
-					m.metadata = nil
-				}
-				if m.fold.kind == foldParent {
-					m.parkParentEditor()
-				}
-				m.fold = fold{}
-				return nil
-			}}}
+	case m.fold.lost != nil:
+		entries = m.lostKeys()
+	case m.fold.kind == foldDetails:
+		entries = m.detailKeys()
 	case m.fold.kind == foldBranch:
 		entries = m.branchKeys()
 	case m.fold.kind == foldConfirm:
@@ -147,7 +161,6 @@ func (m *model) keys() []key {
 					question := m.fold
 					m.fold = fold{}
 					subject := question.name + " on " + question.machine
-					m.inform(subject + ": " + question.request.Operation + " in progress")
 					return m.execute(question.request, subject)
 				}},
 			{keys: []string{"esc", "n", "q"}, show: "esc", label: "cancel", keep: true,
@@ -169,6 +182,10 @@ func (m *model) keys() []key {
 		// as it keeps any fold.
 		for _, entry := range m.tableKeys() {
 			if entry.keys[0] != "q" && entry.keys[0] != "?" && entry.keys[0] != "esc" {
+				if entry.keys[0] == "!" {
+					entries = append(entries, entry)
+					continue
+				}
 				act := entry.act
 				entry.rank, entry.act = 0, func(m *model) tea.Cmd { m.fold = fold{}; return act(m) }
 				entries = append(entries, entry)
@@ -270,7 +287,6 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				row := m.selectedRow()
-				m.inform("opening terminal on " + row.Label + "…")
 				return m.execute(fleetclient.Request{Operation: "shell", Ref: row.Session.Ref.Reference}, row.Session.Name+" on "+row.Label)
 			}},
 		{keys: []string{"r"}, show: "r", label: "rename…", group: "session", rank: 5, can: editGuard(foldRename, "rename"), act: func(m *model) tea.Cmd { m.openMetadata("rename"); return nil }},
@@ -293,6 +309,7 @@ func (m *model) tableKeys() []key {
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},
 		{keys: []string{"q"}, show: "q", label: "quit", group: "browser", keep: m.rail.visit == nil,
 			act: func(*model) tea.Cmd { return tea.Quit }},
+		m.detailsKey(),
 	}
 	if row := m.selectedRow(); row != nil && m.view.kind != viewNeedsInput && m.view.kind != viewSearch && len(m.tree[row.Session.Ref.SessionRef()].children) > 0 {
 		label := "expand"
@@ -452,6 +469,7 @@ func queuedGuard(direction int) func(*model) string {
 
 func queuedMove(direction int) func(*model) tea.Cmd {
 	return func(m *model) tea.Cmd {
+		m.activationDisarmed = false
 		m.selectRow(m.nextQueued(direction))
 		return nil
 	}
@@ -461,10 +479,6 @@ func (m *model) keyHints(width int) line {
 	if m.rail.state.StageKeys {
 		return appendHint(appendHint(nil, key{show: "ctrl-]", label: "browse"}), key{show: "F6", label: "read"})
 	}
-	if m.busy {
-		return nil
-	}
-
 	entries := m.keys()
 	slices.SortStableFunc(entries, func(a, b key) int { return a.rank - b.rank })
 	var kept []key

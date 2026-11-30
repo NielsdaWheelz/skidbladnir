@@ -19,6 +19,8 @@ type readerAction struct {
 
 func (m *reader) back() tea.Cmd {
 	switch {
+	case m.panel == "choose" && m.chooser != nil:
+		m.returnFromChooser()
 	case m.panel == "resume":
 		m.sharedTurn = nil
 		m.panel, m.focus, m.control = "question", "question", 0
@@ -95,7 +97,7 @@ func (m *reader) actions() []readerAction {
 		return []readerAction{{"back to aside", m.back}, {"resume saved question", m.resumeShared}}
 	case "choose":
 		if len(m.choices) > 0 {
-			add("open", func() tea.Cmd { return m.choices[m.index].selectIt() })
+			add("open", m.selectChoice)
 		}
 		add("back", m.back)
 	case "page":
@@ -193,7 +195,7 @@ func (m *reader) actions() []readerAction {
 		add("destination · "+m.dest.Name, func() tea.Cmd { return m.terminals(true) })
 		add("refresh controls", m.inspect)
 	}
-	if len(m.local.Pending) > 0 && m.panel != "fold" {
+	if len(m.local.Pending) > 0 && m.panel != "fold" && m.panel != "choose" {
 		add("inspect deliveries", m.priorDeliveries)
 	}
 	if !m.home.Ref.IsZero() {
