@@ -78,82 +78,75 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	page := api.ReviewPage{Capabilities: []string{"copy", "quote", "note", "ask"}, Session: api.SessionRef{Machine: g.machine.String(), TmuxID: target.TmuxID, IdentityToken: target.IdentityToken}}
 	var err error
 	var origin *review.AsideOrigin
-	if in.Kind == "phoneScreen" {
+	var session sessions.Session
+	switch in.Kind {
+	case "phoneScreen":
 		page.TabLabel, page.WorkspaceLabel, err = g.sessions.SessionLabels(ctx, target.TmuxID, target.IdentityToken)
 		if err == nil {
 			page.ClippedBefore, page.ClippedAfter = *in.ClippedBefore, *in.ClippedAfter
 			page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "phoneScreen"}, VisibleText: *in.ScreenText}}
 		}
-	} else {
-		var session sessions.Session
-		var actor api.ReviewTarget
-		if in.Kind == "conversation" {
-			session, actor, err = g.reviewActor(ctx, target)
-		} else {
-			session, err = g.sessions.ResolveTerminal(ctx, target)
+	case "terminal":
+		var read api.ReadResult
+		session, read, err = g.sessions.ReadTerminal(ctx, target, 32<<10)
+		page.ClippedBefore = read.Truncated
+		page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "terminal", PaneID: target.PaneID, Scope: read.Scope}, VisibleText: read.Text}}
+	case "diff":
+		session, err = g.sessions.ResolveTerminal(ctx, target)
+		if err == nil {
+			page.Blocks, page.ClippedAfter, err = g.checkout.Diff(ctx, session.CWD, in.Worktree, *in.File)
 		}
+	case "conversation":
+		var actor api.ReviewTarget
+		session, actor, err = g.reviewActor(ctx, target)
 		if err != nil {
-			writeError(w, terminalFailure(err))
+			break
+		}
+		if session.Agent == nil || session.Agent.WorkerSocket == "" {
+			writeError(w, errorTerminalUnavailable)
 			return
 		}
+		var cursor, expectedThread string
+		if in.Cursor != "" {
+			cursor, expectedThread, err = g.pages.ProviderCursor(in, actor)
+			if errors.Is(err, review.ErrMissing) {
+				writeError(w, errorReviewPageMissing)
+				return
+			}
+			if err != nil {
+				reviewError(w, err)
+				return
+			}
+		}
+		var native managedworker.Page
+		native, err = managedworker.ReviewPage(ctx, session.Agent.WorkerSocket, cursor, expectedThread)
+		if err != nil {
+			break
+		}
+		current, closing, e := g.reviewActor(ctx, target)
+		if e != nil {
+			err = e
+			break
+		}
+		if current.Agent == nil || *current.Agent != *session.Agent || closing != actor {
+			err = sessions.ErrTerminalTargetChanged
+			break
+		}
+		actor.Thread = native.Thread
+		origin = &review.AsideOrigin{Target: actor, CWD: native.CWD, Model: native.Model, Effort: native.Effort, SettingsDigest: native.SettingsDigest}
+		page.Blocks, page.NextCursor, page.ClippedBefore = native.Blocks, native.NextCursor, native.ClippedBefore
+		page.OmittedBefore = native.OmittedBefore
+		if native.SettingsDigest == "" || actor.Profile == "" || actor.Account == "" {
+			for i := range page.Blocks {
+				page.Blocks[i].Source.Cutoff = ""
+			}
+		}
+		page.ClippedAfter = native.NextCursor != ""
+	}
+	if in.Kind != "phoneScreen" {
 		page.TabLabel, page.WorkspaceLabel = session.TmuxName, session.Group.String()
 		if session.Agent != nil && session.Agent.WorkerSocket != "" {
 			page.Capabilities = append(page.Capabilities, "conversation")
-		}
-		switch in.Kind {
-		case "terminal":
-			value, e := g.agents.TerminalRead(ctx, target, 32<<10)
-			err = e
-			if e == nil {
-				page.ClippedBefore = value.Truncated
-				page.Blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "terminal", PaneID: target.PaneID, Scope: value.Scope}, VisibleText: value.Text}}
-			}
-		case "diff":
-			page.Blocks, page.ClippedAfter, err = g.checkout.Diff(ctx, session.CWD, in.Worktree, *in.File)
-		case "conversation":
-			if session.Agent == nil || session.Agent.WorkerSocket == "" {
-				writeError(w, errorTerminalUnavailable)
-				return
-			}
-			var cursor, expectedThread string
-			if in.Cursor != "" {
-				cursor, expectedThread, err = g.pages.ProviderCursor(in, actor)
-				if errors.Is(err, review.ErrMissing) {
-					writeError(w, errorReviewPageMissing)
-					return
-				}
-				if err != nil {
-					reviewError(w, err)
-					return
-				}
-			}
-			var native managedworker.Page
-			native, err = managedworker.ReviewPage(ctx, session.Agent.WorkerSocket, cursor, expectedThread)
-			if err != nil {
-				break
-			}
-			current, closing, e := g.reviewActor(ctx, target)
-			if e != nil {
-				err = e
-				break
-			}
-			if current.Agent == nil || *current.Agent != *session.Agent || closing != actor {
-				err = sessions.ErrTerminalTargetChanged
-				break
-			}
-			actor.Thread = native.Thread
-			origin = &review.AsideOrigin{Target: actor, CWD: native.CWD, Model: native.Model, Effort: native.Effort, SettingsDigest: native.SettingsDigest}
-			page.Blocks, page.NextCursor, page.ClippedBefore = native.Blocks, native.NextCursor, native.ClippedBefore
-			page.OmittedBefore = native.OmittedBefore
-			if native.SettingsDigest == "" || actor.Profile == "" || actor.Account == "" {
-				for i := range page.Blocks {
-					page.Blocks[i].Source.Cutoff = ""
-				}
-			}
-			page.ClippedAfter = native.NextCursor != ""
-		default:
-			writeError(w, errorInvalidRequest)
-			return
 		}
 	}
 	switch {
