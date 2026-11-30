@@ -96,9 +96,9 @@ type model struct {
 	blurred               bool
 	paintedPointer        pointerHit
 	touch                 touch
-	notifications         attention.State
+	firstQueued           api.StatusSign
+	pendingReadyByPaneRef map[fleetclient.Reference]*attention.Foreground
 	notificationFailed    bool
-	notificationQualified bool
 	rail                  rail
 	side                  side
 	inventoryLanes        []*inventoryLane

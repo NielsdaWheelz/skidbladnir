@@ -272,8 +272,8 @@ func (m *model) header(room int) line {
 		switch view.kind {
 		case viewNeedsInput:
 			t.fixed, t.sign = "needs input ", span{text: " "}
-			if queue := m.queue(); len(queue) > 0 {
-				t.sign = signSpan(m.statusView(queue[0]).Sign)
+			if m.firstQueued != "" {
+				t.sign = signSpan(m.firstQueued)
 			}
 		case viewAll:
 			t.fixed = "all"
@@ -535,24 +535,11 @@ func (m *model) emptyTable() string {
 	return "no sessions in this view"
 }
 
-func (m *model) statusView(row fleetclient.Row) fleetview.StatusView {
-	ready := !row.Session.ParentUnresolved && (row.Session.Parent == nil && row.Available && m.notificationQualified && m.notificationReady(row.Session) || m.heldReady(row))
-	return fleetview.ProjectStatus(row.Session, m.rowAttachable(row), ready)
-}
-
-func (m *model) rowChecking(row fleetclient.Row) bool {
-	return m.hostChecking(row) || m.heldReady(row)
-}
-
 // hostChecking reports a row without remote actions whose host has not failed a
 // read: its host is unobserved or being re-read after a metadata change.
 func (m *model) hostChecking(row fleetclient.Row) bool {
 	index := m.peerIndex(row.Machine)
 	return !row.Available && index >= 0 && checking(m.peers[index])
-}
-
-func (m *model) rowAvailable(row fleetclient.Row) bool {
-	return row.Available && !m.heldReady(row)
 }
 
 func groupDraftDisplay(draft string) string {

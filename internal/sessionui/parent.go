@@ -126,7 +126,7 @@ func (m *model) parentRefusal() string {
 	if row == nil {
 		return "session no longer listed; save disabled"
 	}
-	if !m.rowAvailable(*row) {
+	if !row.Available {
 		return m.rowRefusal(*row, "save")
 	}
 	if row.Session.ParentUnresolved && !e.unconfirmed {

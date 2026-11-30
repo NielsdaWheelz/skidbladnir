@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 
@@ -69,9 +70,6 @@ func (m *model) rebuild() {
 	m.reconcileRowLoss(lostMachine)
 
 	m.buildTree(retained)
-	if m.view.kind == viewNeedsInput {
-		m.rows = m.queue()
-	}
 	m.guest = false
 	m.cursor = min(0, len(m.rows)-1)
 	if selected == nil {
@@ -197,46 +195,36 @@ func (m *model) selectRow(index int) {
 	m.cursor = min(index, len(m.rows)-1)
 }
 
-func (m *model) queue() []fleetclient.Row {
-	var rows []fleetclient.Row
-	for _, peer := range m.peers {
-		for _, session := range peer.Sessions {
-			row := peer.Row(session)
-			if m.queued(row) {
-				rows = append(rows, row)
-			}
-		}
-	}
-	slices.SortStableFunc(rows, func(a, b fleetclient.Row) int {
-		return cmp.Compare(fleetview.QueueRank(m.statusView(a).Sign), fleetview.QueueRank(m.statusView(b).Sign))
-	})
-	return rows
-}
-
-func (m *model) queued(row fleetclient.Row) bool {
-	return !row.Session.ParentUnresolved && row.Session.Parent == nil && fleetview.QueueRank(m.statusView(row).Sign) >= 0
-}
-
 // A row keeps its own group. Its heading in all is the visible root's group.
 type treeNode struct {
-	row      fleetclient.Row
-	children []*treeNode
-	count    int
-	parent   *treeNode
-	depth    int
-	heading  group.Label
-	context  string
+	row       fleetclient.Row
+	children  []*treeNode
+	count     int
+	queueRank int
+	parent    *treeNode
+	depth     int
+	heading   group.Label
+	context   string
 }
 
 func (m *model) buildTree(selected *fleetclient.Row) {
 	m.tree = make(map[api.SessionRef]*treeNode)
+	m.firstQueued = ""
+	firstRank := math.MaxInt
 	if m.expanded == nil {
 		m.expanded = make(map[api.SessionRef]bool)
 	}
 	var nodes []*treeNode
 	for _, peer := range m.peers {
 		for _, s := range peer.Sessions {
-			node := &treeNode{row: peer.Row(s), heading: s.Group}
+			node := &treeNode{row: peer.Row(s), heading: s.Group, queueRank: -1}
+			if s.Parent == nil && !s.ParentUnresolved {
+				sign := m.statusView(node.row).Sign
+				node.queueRank = fleetview.QueueRank(sign)
+				if node.queueRank >= 0 && node.queueRank < firstRank {
+					m.firstQueued, firstRank = sign, node.queueRank
+				}
+			}
 			m.tree[s.Ref.SessionRef()] = node
 			for _, former := range s.Previous {
 				m.tree[former] = node
@@ -302,7 +290,9 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	var appendBranch func(*treeNode, int, group.Label)
 	appendBranch = func(node *treeNode, depth int, heading group.Label) {
 		node.depth, node.heading = depth, heading
-		m.rows = append(m.rows, node.row)
+		if m.view.kind != viewNeedsInput {
+			m.rows = append(m.rows, node.row)
+		}
 		if m.expanded[node.row.Session.Ref.SessionRef()] {
 			for _, child := range node.children {
 				appendBranch(child, depth+1, heading)
@@ -311,6 +301,13 @@ func (m *model) buildTree(selected *fleetclient.Row) {
 	}
 	for _, root := range roots {
 		appendBranch(root, 0, root.heading)
+	}
+	if m.view.kind == viewNeedsInput {
+		queued := slices.DeleteFunc(nodes, func(n *treeNode) bool { return n.queueRank < 0 })
+		slices.SortStableFunc(queued, func(a, b *treeNode) int { return cmp.Compare(a.queueRank, b.queueRank) })
+		for _, node := range queued {
+			m.rows = append(m.rows, node.row)
+		}
 	}
 }
 

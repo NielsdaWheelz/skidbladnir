@@ -17,7 +17,7 @@ type inventoryLane struct {
 	contextRead      lane
 	settled, writing bool
 	// Exact lifetimes that read ready before the host or hub was fenced.
-	ready []fleetclient.Reference
+	ready map[api.SessionRef]bool
 }
 
 // observing gates reads when the browser is closing.
@@ -98,9 +98,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
 		}
-		if !message.result.OK || m.notificationQualified || m.notificationFailed {
-			owner.ready = nil
-		}
+		owner.ready = nil
 		m.afterInventory(machine)
 	}
 	var trailing tea.Cmd
@@ -183,10 +181,10 @@ func (m *model) fenceInventory(index int) {
 func (m *model) checkInventory(index int) {
 	peer := &m.peers[index]
 	if peer.OK {
-		var ready []fleetclient.Reference
+		ready := make(map[api.SessionRef]bool)
 		for _, session := range peer.Sessions {
 			if m.statusView(peer.Row(session)).Sign == api.SignReady {
-				ready = append(ready, session.Ref.Reference)
+				ready[session.Ref.SessionRef()] = true
 			}
 		}
 		m.inventoryLanes[index].ready = ready

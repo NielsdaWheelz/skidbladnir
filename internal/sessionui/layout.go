@@ -404,7 +404,7 @@ func (m *model) tableLines(f frame) []line {
 			name := span{
 				text: cutName(attention.SingleLine(node.name()), row.Session.NameMode, f.columns.name-indent),
 				role: inkRole,
-				bold: selected || m.queued(row),
+				bold: selected || node.queueRank >= 0,
 			}
 			if !m.rowAttachable(row) {
 				name.role = quietRole
@@ -455,7 +455,7 @@ func (m *model) tableCaption(f frame, hidden bool, room int) line {
 		{text: "   "},
 		{text: attention.SingleLine(view.Label), role: signSpan(view.Sign).role, italic: !m.rowAttachable(*row)},
 	}
-	if m.rowChecking(*row) {
+	if m.hostChecking(*row) {
 		caption = append(caption, span{text: " · checking", role: mutedRole, italic: true})
 	}
 	if m.guest {

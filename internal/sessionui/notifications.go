@@ -2,11 +2,11 @@ package sessionui
 
 import (
 	"context"
-	"slices"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 )
 
 func (m *model) refreshNotifications(manual bool) tea.Cmd {
@@ -26,7 +26,17 @@ func (m *model) acceptNotifications(message notificationMsg) tea.Cmd {
 		return nil
 	}
 	if current && m.observing() {
-		m.notifications, m.notificationFailed, m.notificationQualified = message.state, message.err != nil, message.err == nil
+		m.notificationFailed = message.err != nil
+		m.pendingReadyByPaneRef = make(map[fleetclient.Reference]*attention.Foreground)
+		for _, machine := range message.state.Machines {
+			for _, row := range machine.Sessions {
+				if row.ReadyGeneration != 0 {
+					if ref, err := fleetclient.DecodeReference(row.Ref); err == nil {
+						m.pendingReadyByPaneRef[ref] = row.Foreground
+					}
+				}
+			}
+		}
 		for index, peer := range m.peers {
 			if peer.OK || m.notificationFailed {
 				m.inventoryLanes[index].ready = nil
@@ -40,25 +50,17 @@ func (m *model) acceptNotifications(message notificationMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) heldReady(row fleetclient.Row) bool {
-	if row.Session.ParentUnresolved || row.Session.Parent != nil || m.notificationFailed || row.Available && m.notificationQualified {
-		return false
-	}
-	index := m.peerIndex(row.Machine)
-	return index >= 0 && slices.ContainsFunc(m.inventoryLanes[index].ready, row.Session.Ref.SessionEqual)
-}
-
-// notificationReady reports the hub's pending ready for this exact lifetime and
-// agent. ProjectStatus shows it only while the direct row is idle: direct
-// inventory qualifies readiness and never creates it.
-func (m *model) notificationReady(session fleetclient.Session) bool {
-	encoded := session.Ref.Encode() // the hub's rows carry encoded references
-	for _, machine := range m.notifications.Machines {
-		for _, row := range machine.Sessions {
-			if row.Ref == encoded {
-				return row.ReadyGeneration != 0 && attention.SameForeground(row.Foreground, fleetclient.NotificationForeground(session))
-			}
+// A fresh root qualifies a hub ready for this exact pane and agent. While a
+// mutation checks its host, the root keeps only the readiness it had at the fence.
+func (m *model) statusView(row fleetclient.Row) fleetview.StatusView {
+	ready := false
+	if session := row.Session; session.Parent == nil && !session.ParentUnresolved {
+		if row.Available {
+			foreground, pending := m.pendingReadyByPaneRef[session.Ref.Reference]
+			ready = pending && attention.SameForeground(foreground, fleetclient.NotificationForeground(session))
+		} else if index := m.peerIndex(row.Machine); index >= 0 {
+			ready = m.inventoryLanes[index].ready[session.Ref.SessionRef()]
 		}
 	}
-	return false
+	return fleetview.ProjectStatus(row.Session, m.rowAttachable(row), ready)
 }
