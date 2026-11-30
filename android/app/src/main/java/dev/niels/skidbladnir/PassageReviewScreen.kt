@@ -109,7 +109,7 @@ internal fun PassageReview.editLocal(change: () -> Unit) {
             work.report { work.inspect(opening.source) }
             if (opening.retained != null) {
                 work.open(opening.retained)
-                work.selectView(ReviewView.Reading)
+                work.view = ReviewView.Reading
             } else if (!opening.captureConsumed && opening.capture != null && opening.action != null) work.report {
                 work.readPage("phoneScreen")
                 val capture = requireNotNull(work.capture)
@@ -280,8 +280,10 @@ internal fun targetLabel(target: SessionTarget, machines: List<MachineState>) =
         return
     }
     val text = w.text
-    var find by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    val finding = remember { NavigationSelection(false, w.claimNavigation) }
+    var find by finding
+    val search = remember { NavigationSelection("", w.claimNavigation) }
+    var query by search
     val reveal = remember { BringIntoViewRequester() }
     val readerScope = rememberCoroutineScope()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }

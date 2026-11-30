@@ -91,8 +91,10 @@ internal fun DashboardScreen(
     var setupDialog by remember { mutableStateOf<android.content.DialogInterface?>(null) }
     DisposableEffect(Unit) { onDispose { setupDialog?.dismiss() } }
     val openNotificationSettings = { context.startActivity(context.notificationOwner().settingsIntent()) }
-    var machineSelection by remember { NavigationSelection<DashboardMachineSelection?>(null, controller::claimNavigation) }
-    var inspecting by remember { NavigationSelection<SessionTarget?>(null, controller::claimNavigation) }
+    val machineChoice = remember { NavigationSelection<DashboardMachineSelection?>(null, controller::claimNavigation) }
+    var machineSelection by machineChoice
+    val sessionChoice = remember { NavigationSelection<SessionTarget?>(null, controller::claimNavigation) }
+    var inspecting by sessionChoice
     val machines = state.machines
     val view = entry.view
     val tree = SessionTree(machines)

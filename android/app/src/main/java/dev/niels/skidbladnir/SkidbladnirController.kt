@@ -220,7 +220,7 @@ internal class SkidbladnirController(
     private var directorySearch: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class NotificationOpen(val key: NotificationKey, val attempt: Int) {
+    private class NotificationOpen(val key: NotificationKey) {
         var read: Job? = null
     }
     private var notificationOpen: NotificationOpen? = null
@@ -684,6 +684,7 @@ internal class SkidbladnirController(
         val draft = forge.admissibleSubmission() ?: return
         val handle = draft.machineHandle
         if (!machines.canMutate(handle)) return
+        claimNavigation()
         state = current.copy(
             forge = forge.copy(
                 pending = true,
@@ -803,6 +804,7 @@ internal class SkidbladnirController(
         val handle = editor.target.machineHandle
         val machine = machines[handle] ?: return
         if (!editor.groupAdmits(machine) || !machines.canMutate(handle)) return
+        claimNavigation()
         val label = groupLabelOf(editor.draft)
         val sending = editor.copy(phase = EditPhase.Sending, error = null, labelRejection = null)
         state = dashboard.copy(groupEditor = sending)
@@ -832,6 +834,7 @@ internal class SkidbladnirController(
         val machine = machines[target.machineHandle] ?: return
         if (!machine.canMutate) return
         val session = machine.inventory.observedSession(target.session) ?: return
+        claimNavigation()
         enterTerminal(target.machineHandle, session)
     }
 
@@ -845,7 +848,7 @@ internal class SkidbladnirController(
     fun openNotificationReference(ref: String) {
         val key = notificationReference(ref) ?: return
         claimNavigation()
-        notificationOpen = NotificationOpen(key, nextAttempt)
+        notificationOpen = NotificationOpen(key)
         if (foreground != null && state != SkidbladnirUiState.Booting) resolveNotificationOpen()
     }
 
@@ -857,7 +860,6 @@ internal class SkidbladnirController(
             machines.read(handle) { result ->
                 if (notificationOpen !== open) return@read
                 notificationOpen = null
-                if (nextAttempt != open.attempt) return@read
                 when (result) {
                     is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
                     is GatewayResult.Success -> {
@@ -994,13 +996,11 @@ internal class SkidbladnirController(
     fun sendTerminal(attempt: Int, bytes: ByteArray) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.attempt != attempt || current.connection !is TerminalUiStatus.Connected) return
-        claimNavigation()
         attachment?.connection?.send(bytes)
     }
     fun sendTerminalAccessory(attempt: Int, accessory: TerminalAccessory) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.attempt == attempt && terminalInputAdmissible(current.connection, current.viewport)) {
-            claimNavigation()
             attachment?.page?.sendAccessory(accessory)
         }
     }
@@ -1092,6 +1092,7 @@ internal class SkidbladnirController(
         val handle = current.target.machineHandle
         if (!machines.canMutate(handle)) return
         val attempt = current.attempt
+        claimNavigation()
         state = current.copy(rename = sending)
         machines.mutate(handle, Reservation.Metadata, {
             GatewayClient.renameSession(it, sending.target, sending.expectedNaming, naming)
@@ -1108,6 +1109,7 @@ internal class SkidbladnirController(
     fun reattachTerminal() {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (current.close?.pending == true || !terminalActionAdmissible(current.machine.canMutate, current.connection)) return
+        claimNavigation()
         enterTerminal(
             current.target.machineHandle,
             current.machine.inventory.observedSession(current.target.session) ?: current.target.session,
@@ -1209,10 +1211,15 @@ internal class SkidbladnirController(
     }
 
     fun dismissClose() {
-        state = when (val current = state) {
+        val current = state
+        val next = when (current) {
             is SkidbladnirUiState.Dashboard -> if (current.close?.pending == true) current else current.copy(close = null)
             is SkidbladnirUiState.Terminal -> if (current.close?.pending == true) current else current.copy(close = null)
             SkidbladnirUiState.Booting, is SkidbladnirUiState.FleetConnect -> current
+        }
+        if (next != current) {
+            claimNavigation()
+            state = next
         }
     }
 
@@ -1225,6 +1232,7 @@ internal class SkidbladnirController(
         } ?: return
         val plan = close.plan ?: return
         if (closeActions.pending || close.pending || !machines.canMutate(close.target.machineHandle)) return
+        claimNavigation()
         val pending = close.copy(pending = true)
         state = when (current) {
             is SkidbladnirUiState.Dashboard -> current.copy(close = pending)

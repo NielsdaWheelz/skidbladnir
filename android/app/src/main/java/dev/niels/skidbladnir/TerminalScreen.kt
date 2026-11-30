@@ -114,7 +114,8 @@ internal fun TerminalScreen(
             ),
         )
     }
-    var sessionSheet by remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
+    val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
+    var sessionSheet by sheet
     val inputAdmissible = terminalInputAdmissible(state.connection, state.viewport)
     val recovering = terminalPageLive(state.connection) && state.viewport == TerminalViewport.TooSmall
     val execution = state.machine.executionContext(state.target.session)

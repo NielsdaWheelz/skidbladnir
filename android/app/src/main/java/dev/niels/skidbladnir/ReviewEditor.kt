@@ -63,7 +63,7 @@ internal fun Modifier.reviewKeys(value: TextFieldValue, focus: FocusManager, dir
         OutlinedTextField(field, ::update, label = { Text("Note") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
             { send("direct") }.takeIf { "direct" in modes }, { send("queue") }.takeIf { "queue" in modes && w.controls?.currentRoot != null }))
         ReviewBar {
-            TextButton(onClick = { act { w.keep(); w.selectView(ReviewView.Reading) } }) { Text("Keep note") }
+            TextButton(onClick = { act { w.keep(); w.view = ReviewView.Reading } }) { Text("Keep note") }
             TextButton(onClick = { update(field.newline()) }) { Text("Newline") }
         }
         w.conflict?.let { latest ->
@@ -167,7 +167,8 @@ private class ChipDisplay(private val draft: ReviewDraft) : VisualTransformation
 }
 
 @Composable internal fun ReviewFold(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>, act: ReviewAction) {
-    var delete by remember { mutableStateOf<PassageMark?>(null) }
+    val deletion = remember { NavigationSelection<PassageMark?>(null, w.claimNavigation) }
+    var delete by deletion
     val pending = w.marks.filter { it.state == "pending" }.map { it.mark }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (w.marks.isEmpty()) Text("no kept passages", color = Muted)
