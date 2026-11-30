@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -63,29 +64,32 @@ func (manager *Manager) ResolveTerminal(ctx context.Context, target TerminalTarg
 	return session, nil
 }
 
-// CaptureTerminal is the public plain-text read between two full resolutions
-// of target. A foreground that could not be sampled, or that differs between
-// the resolutions, makes the read ErrTerminalUnavailable.
-func (manager *Manager) CaptureTerminal(ctx context.Context, target TerminalTarget, maxBytes int) (tmuxclient.Capture, error) {
+// ReadTerminal captures plain text between two resolutions of the same foreground.
+// The opening observation owns the labels and capabilities of the captured bytes.
+func (manager *Manager) ReadTerminal(ctx context.Context, target TerminalTarget, maxBytes int) (Session, api.ReadResult, error) {
 	before, err := manager.ResolveTerminal(ctx, target)
 	if err == nil && before.ForegroundFailed() {
 		err = ErrTerminalUnavailable
 	}
 	if err != nil {
-		return tmuxclient.Capture{}, err
+		return Session{}, api.ReadResult{}, err
 	}
 	capture, err := manager.tmux.CapturePane(ctx, target.paneTarget(), maxBytes)
 	if err != nil {
-		return tmuxclient.Capture{}, err
+		return Session{}, api.ReadResult{}, err
 	}
 	after, err := manager.ResolveTerminal(ctx, target)
 	if err == nil && (after.ForegroundFailed() || !sameForeground(before, after)) {
 		err = ErrTerminalUnavailable
 	}
 	if err != nil {
-		return tmuxclient.Capture{}, err
+		return Session{}, api.ReadResult{}, err
 	}
-	return capture, nil
+	scope := "terminal_history"
+	if capture.Alternate {
+		scope = "visible"
+	}
+	return before, api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
 }
 
 // ObservePane captures the bounded screen regions of session's exact target and

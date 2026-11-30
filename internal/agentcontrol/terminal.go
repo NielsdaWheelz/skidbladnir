@@ -25,20 +25,6 @@ var (
 
 func (err *TerminalInputBlockedError) Error() string { return "terminal input blocked: " + err.Reason }
 
-// TerminalRead captures at most limit bytes of terminal text: the retained
-// history, or the visible screen of an alternate-screen program.
-func (service *Service) TerminalRead(ctx context.Context, target sessions.TerminalTarget, limit int) (api.ReadResult, error) {
-	capture, err := service.sessions.CaptureTerminal(ctx, target, limit)
-	if err != nil {
-		return api.ReadResult{}, err
-	}
-	scope := "terminal_history"
-	if capture.Alternate {
-		scope = "visible"
-	}
-	return api.ReadResult{Text: capture.Text, Source: "terminal", Scope: scope, Truncated: capture.Truncated}, nil
-}
-
 // TerminalSend pastes only into a freshly recognized local provider's empty
 // ordinary composer: activity working or idle, interaction none. Initial sends
 // also require the requested profile, idle activity and no notice. It resolves

@@ -108,7 +108,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			limit = *input.MaxBytes
 		}
 		var read api.ReadResult
-		read, err = gateway.agents.TerminalRead(ctx, target, limit)
+		_, read, err = gateway.sessions.ReadTerminal(ctx, target, limit)
 		if err != nil {
 			break
 		}
