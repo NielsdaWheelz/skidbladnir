@@ -66,11 +66,17 @@ func Call(ctx context.Context, t Target, method, path string, body, result any) 
 	if err != nil {
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maximumStateBytes+1))
+	// The local status projects the installed fleet and its reports into a larger document.
+	localStatus := t.Origin == LocalOrigin && method == http.MethodGet && path == "/v1/local/status" && response.StatusCode == http.StatusOK
+	var reader io.Reader = response.Body
+	if !localStatus {
+		reader = io.LimitReader(reader, maximumStateBytes+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err = errors.Join(err, response.Body.Close()); err != nil {
 		return err
 	}
-	if len(data) > maximumStateBytes {
+	if !localStatus && len(data) > maximumStateBytes {
 		return errors.New("fleet response too large")
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
