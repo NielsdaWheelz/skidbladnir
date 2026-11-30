@@ -18,7 +18,6 @@ const (
 	ErrorBranchConfirmationRequired ErrorCode = "BranchConfirmationRequired"
 	ErrorBranchChanged              ErrorCode = "BranchChanged"
 	ErrorBranchUnresolved           ErrorCode = "BranchUnresolved"
-	ErrorBranchProtocolMismatch     ErrorCode = "BranchProtocolMismatch"
 )
 
 func branchChanged() error {
@@ -27,10 +26,6 @@ func branchChanged() error {
 
 func branchUnresolved() error {
 	return newSessionError(ErrorBranchUnresolved, "branch ownership is unresolved. inspect the involved machines.")
-}
-
-func branchConfirmation() error {
-	return newSessionError(ErrorBranchConfirmationRequired, "closing this branch requires confirmation.")
 }
 
 func ValidSessionRef(ref api.SessionRef) bool {
@@ -43,21 +38,28 @@ func ValidBranchID(id string) bool {
 	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
-func branchProtocolMismatch() error {
-	return newSessionError(ErrorBranchProtocolMismatch, "branch operations require the current skid release. upgrade the participating devices.")
-}
-
-func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, store branchStore, lookupPrevious bool) (api.BranchNode, error) {
-	if lookupPrevious {
-		if current, ok := store.Restored[ref.IdentityToken]; ok {
-			ref = current
-		}
+// InspectBranch observes a session's current branch, following a proven restoration.
+func (manager *Manager) InspectBranch(ctx context.Context, id, token string) (api.BranchNode, error) {
+	if err := manager.acquire(ctx); err != nil {
+		return api.BranchNode{}, err
 	}
-	server, err := parseLifetime(ref.TmuxID, ref.IdentityToken)
+	defer manager.release()
+	store, err := manager.readBranches()
 	if err != nil {
 		return api.BranchNode{}, err
 	}
-	capture, err := manager.tmux.ReadSession(ctx, ref.TmuxID)
+	if current, ok := store.Restored[token]; ok {
+		id, token = current.TmuxID, current.IdentityToken
+	}
+	return manager.inspectBranch(ctx, id, token, store)
+}
+
+func (manager *Manager) inspectBranch(ctx context.Context, id, token string, store branchStore) (api.BranchNode, error) {
+	server, err := parseLifetime(id, token)
+	if err != nil {
+		return api.BranchNode{}, err
+	}
+	capture, err := manager.tmux.ReadSession(ctx, id)
 	if err != nil {
 		return api.BranchNode{}, err
 	}
@@ -68,7 +70,7 @@ func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, s
 		return api.BranchNode{}, err
 	}
 	if capture.Server != server {
-		if _, mapped := store.Restored[ref.IdentityToken]; mapped {
+		if _, mapped := store.Restored[token]; mapped {
 			return api.BranchNode{}, branchChanged()
 		}
 		if proven, ok := store.Completed[server.SessionToken("$0")]; !ok || proven != capture.Server {
@@ -81,25 +83,25 @@ func (manager *Manager) inspectBranch(ctx context.Context, ref api.SessionRef, s
 		recipe := manager.recovery.recipe
 		if manager.recovery.fact.State == api.RecoveryBroken || manager.recovery.fact.State == api.RecoveryDelayed ||
 			recipe != nil && (recipe.Source.Server != capture.Server ||
-				recipe.Source.Server == server && slices.ContainsFunc(recipe.Sessions, func(s tmux.WorkspaceSession) bool { return s.Key == ref.TmuxID })) {
+				recipe.Source.Server == server && slices.ContainsFunc(recipe.Sessions, func(s tmux.WorkspaceSession) bool { return s.Key == id })) {
 			return api.BranchNode{}, branchUnresolved()
 		}
 		return api.BranchNode{}, sessionNotFound()
 	}
 	row := capture.Rows[0]
-	relation, birth, err := store.project(ref.IdentityToken, row.LocalSession.Family)
+	relation, birth, err := store.project(token, row.LocalSession.Family)
 	if err != nil {
 		return api.BranchNode{}, err
 	}
-	claims := store.claims(ref.IdentityToken)
-	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: ref.IdentityToken, PaneID: row.PaneID}, Name: row.Name,
+	claims := store.claims(token)
+	return api.BranchNode{Target: api.Target{TmuxID: row.ID, IdentityToken: token, PaneID: row.PaneID}, Name: row.Name,
 		Relationship: relation, Previous: birth.Previous, BirthAdmission: birth.Admission,
 		Children: append([]api.BranchRegistration{}, claims.Children...), Pending: claims.pending()}, nil
 }
 
 func (manager *Manager) Branch(ctx context.Context, id string, request api.BranchRequest, verifyGrant func(context.Context, api.ParentGrant) (bool, error)) (any, error) {
-	if request.Protocol != api.BranchProtocol {
-		return nil, branchProtocolMismatch()
+	if request.Action == "inspect" {
+		return manager.InspectBranch(ctx, id, request.IdentityToken)
 	}
 	var grantFailure error
 	if request.Grant != nil && request.Action != "abort-edit" {
@@ -136,11 +138,11 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		}
 		return api.ParentEditReceipt{Disposition: api.ParentEditUnseen}, nil
 	}
-	if request.Action != "inspect" && store.current(self) != self {
+	if store.current(self) != self {
 		return nil, branchChanged()
 	}
 	claims := store.claims(self.IdentityToken)
-	if claims.Unresolved && request.Action != "inspect" {
+	if claims.Unresolved {
 		return nil, branchUnresolved()
 	}
 
@@ -169,13 +171,11 @@ func (manager *Manager) Branch(ctx context.Context, id string, request api.Branc
 		return nil, manager.retireBranchRegistration(store, claims, *request.Registration)
 	}
 
-	node, err := manager.inspectBranch(ctx, self, store, request.Action == "inspect")
+	node, err := manager.inspectBranch(ctx, id, request.IdentityToken, store)
 	if err != nil {
 		return nil, err
 	}
 	switch request.Action {
-	case "inspect":
-		return node, nil
 	case "reserve":
 		if prior, ok := claims.Reservations[request.ID]; ok {
 			if prior.Machine == request.Machine && equalGrant(prior.Grant, request.Grant) {
@@ -231,7 +231,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 	if err != nil {
 		return "", err
 	}
-	node, err := manager.inspectBranch(ctx, api.SessionRef{Machine: manager.recovery.machine.String(), TmuxID: id, IdentityToken: token}, store, false)
+	node, err := manager.inspectBranch(ctx, id, token, store)
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +240,7 @@ func (manager *Manager) BeginClose(ctx context.Context, id, token, pane, mode, c
 		return "", branchUnresolved()
 	}
 	if len(claims.Children) > 0 {
-		return "", branchConfirmation()
+		return "", newSessionError(ErrorBranchConfirmationRequired, "closing this branch requires confirmation.")
 	}
 	if pane != "" && pane != node.Target.PaneID {
 		return "", ErrTerminalTargetChanged
