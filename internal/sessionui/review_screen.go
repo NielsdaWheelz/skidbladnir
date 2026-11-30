@@ -450,6 +450,10 @@ func (m *reader) View() tea.View {
 	v := tea.NewView(strings.Join(lines[:min(h, max(1, m.height))], "\n"))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
-	v.OnMouse = func(msg tea.MouseMsg) tea.Cmd { m.hits = hits; return nil }
+	readingID := m.readingID
+	v.OnMouse = func(tea.MouseMsg) tea.Cmd {
+		m.hits, m.paintedReadingID = hits, readingID
+		return nil
+	}
 	return v
 }

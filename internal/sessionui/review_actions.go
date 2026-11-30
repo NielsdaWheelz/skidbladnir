@@ -31,7 +31,7 @@ func (m *reader) back() tea.Cmd {
 	case m.draftReturn && m.panel == "page":
 		m.panel, m.focus, m.draftReturn = "draft", "draft", false
 		if n := len(m.returns); n > 0 {
-			m.book = m.returns[n-1]
+			m.replaceReading(m.returns[n-1])
 			m.returns = m.returns[:n-1]
 			m.mark = m.book.mark
 		}
@@ -39,7 +39,7 @@ func (m *reader) back() tea.Cmd {
 		m.panel, m.focus = "page", "page"
 	case len(m.returns) > 0:
 		n := len(m.returns) - 1
-		m.book = m.returns[n]
+		m.replaceReading(m.returns[n])
 		m.returns = m.returns[:n]
 		m.mark = m.book.mark
 		m.focus = "page"

@@ -147,6 +147,7 @@ type reader struct {
 	inspectID               uint64
 	local                   desktopDraft
 	book                    reading
+	readingID               uint64
 	returns                 []reading
 	marks                   []api.ReviewMark
 	states                  map[api.ReviewMarkRef]string
@@ -172,6 +173,7 @@ type reader struct {
 	aside                   asideEditor
 	sharedTurn              *api.ReviewAsideTurn
 	hits                    []reviewHit
+	paintedReadingID        uint64
 	pressed                 *reviewHit
 	fieldReturn             string
 }
@@ -422,7 +424,8 @@ func (m *reader) retainedList() tea.Cmd {
 					m.notice = reviewError(err)
 					return nil
 				}
-				m.source, m.dest, m.book, m.returns = row, row, reading{}, nil
+				m.source, m.dest, m.returns = row, row, nil
+				m.replaceReading(reading{})
 				m.mark = nil
 				m.panel, m.focus = "fold", "fold"
 				return m.loadCollection()
@@ -506,7 +509,7 @@ func (m *reader) capture(row reviewSession, req api.ReviewPageRequest) tea.Cmd {
 					m.book.caret = m.book.anchor
 				}
 			} else {
-				m.book = capturedPage(page)
+				m.replaceReading(capturedPage(page))
 			}
 			m.source, m.kind, m.file, m.worktree = row, req.Kind, req.File, req.Worktree
 			m.returns = nil
@@ -582,11 +585,19 @@ func (m *reader) pushReading() {
 	m.book.wrapped = nil
 	m.returns = append(m.returns, m.book)
 }
+
+// A replacement retires the painted offsets and any drag that began in them.
+// Appending and rewrapping keep the active reading's byte addresses.
+func (m *reader) replaceReading(book reading) {
+	m.book, m.drag = book, false
+	m.readingID++
+}
+
 func (m *reader) openMark(mark api.ReviewMark, fromDraft bool) {
 	if m.book.mark == nil {
 		m.pushReading()
 	}
-	m.book = retained(mark)
+	m.replaceReading(retained(mark))
 	m.mark = &mark
 	m.panel, m.focus = "page", "page"
 	m.draftReturn = fromDraft

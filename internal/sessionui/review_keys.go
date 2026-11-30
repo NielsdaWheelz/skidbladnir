@@ -329,6 +329,13 @@ func (m *reader) mouse(msg tea.MouseMsg) tea.Cmd {
 		if e.Y != h.y || e.X < h.x || e.X >= h.x+h.w {
 			continue
 		}
+		if h.kind == "page" && m.paintedReadingID != m.readingID {
+			// An unchanged render can keep the old frame's mouse handler.
+			if _, press := msg.(tea.MouseClickMsg); press && e.Button == tea.MouseLeft && !m.loading {
+				return tea.ClearScreen
+			}
+			break
+		}
 		switch msg.(type) {
 		case tea.MouseClickMsg:
 			if e.Button != tea.MouseLeft || m.loading && (h.kind != "editor" || m.panel != "question") {
