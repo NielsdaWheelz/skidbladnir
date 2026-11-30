@@ -414,7 +414,7 @@ func validate(ctx context.Context, payload string) (releaseManifest, error) {
 			{filepath.Join(payload, "Skid.app"), "dev.niels.skidbladnir"},
 			{filepath.Join(payload, "terminal-runtime", "SkidTerminals.app"), "dev.niels.skidbladnir.terminals"},
 		} {
-			if _, err = verifyMacSignature(ctx, artifact.path, artifact.id); err != nil {
+			if err = verifyMacSignature(ctx, artifact.path, artifact.id); err != nil {
 				return manifest, err
 			}
 		}
