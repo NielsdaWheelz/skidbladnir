@@ -267,33 +267,8 @@ func (m *model) codexTerminalUsage(profile fleetclient.Profile) usageRow {
 			continue
 		}
 		absent = true
-		var candidate *fleetclient.Session
-		count := 0
-		for index := range peer.Sessions {
-			session := &peer.Sessions[index]
-			if session.Agent == nil {
-				unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
-				continue
-			}
-			if session.Agent.Provider != profile.Provider || session.Agent.Profile != profile.Key || session.Connection != nil {
-				continue
-			}
-			unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
-			usage := session.TerminalUsage
-			if usage == nil {
-				continue
-			}
-			known := 0
-			if usage.FiveHour != nil {
-				known++
-			}
-			if usage.SevenDay != nil {
-				known++
-			}
-			if candidate == nil || known > count || known == count && fleetclient.CompareSessions(*session, *candidate) < 0 {
-				candidate, count = session, known
-			}
-		}
+		candidate, unknown := codexTerminalSample(peer, profile.Key, profile.Provider)
+		unavailable = unavailable || unknown
 		if candidate != nil && (terminal == nil || usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine)) {
 			terminal, machine, receivedAt = candidate, peer.Machine, peer.ReceivedAt
 		}
@@ -315,6 +290,39 @@ func (m *model) codexTerminalUsage(profile fleetclient.Profile) usageRow {
 	default:
 		return usageRow{profile: profile, state: "checking"}
 	}
+}
+
+// codexTerminalSample chooses the most complete attributable local reading on one host.
+func codexTerminalSample(peer fleetclient.Peer, key, provider string) (*fleetclient.Session, bool) {
+	unavailable := false
+	var candidate *fleetclient.Session
+	count := 0
+	for index := range peer.Sessions {
+		session := &peer.Sessions[index]
+		if session.Agent == nil {
+			unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
+			continue
+		}
+		if session.Agent.Provider != provider || session.Agent.Profile != key || session.Connection != nil {
+			continue
+		}
+		unavailable = unavailable || session.TerminalStatus.Source == api.SourceUnavailable
+		usage := session.TerminalUsage
+		if usage == nil {
+			continue
+		}
+		known := 0
+		if usage.FiveHour != nil {
+			known++
+		}
+		if usage.SevenDay != nil {
+			known++
+		}
+		if candidate == nil || known > count || known == count && fleetclient.CompareSessions(*session, *candidate) < 0 {
+			candidate, count = session, known
+		}
+	}
+	return candidate, unavailable
 }
 
 func (m *model) usageProfiles() []fleetclient.Profile {

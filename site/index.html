@@ -134,7 +134,7 @@
     <p>Most of the <a href="https://github.com/NielsdaWheelz/skidbladnir/blob/main/docs/architecture.md">architecture</a> follows from five constraints.</p>
     <ol class="constraints">
       <li>tmux is the store and the process supervisor: skid keeps no session database, and a restart re-lists tmux.</li>
-      <li>Every effect is guarded in tmux on an exact lifetime and attempted at most once; a lost completion is unknown, never replayed.</li>
+      <li>tmux guards terminal actions on an exact lifetime. the gateway checks the selected account and grant before redeeming a banked reset. a lost completion is unknown.</li>
       <li>Execution is host-local: no gateway acts for another, no computer relays terminal bytes, and one machine's failure fences only its own rows and actions.</li>
       <li>Status, attention, usage and remote context are sampled inference: evidence for a human, never authority for an effect.</li>
       <li>One owner, one trust domain: the tailnet plus one bearer per device.</li>
@@ -150,7 +150,7 @@
       <li>durable command receipts or replay;</li>
       <li>scheduling, autonomous orchestration or a task protocol;</li>
       <li>execution proxying, or moving, broadcasting, failing over or waking across machines, or automatic hub election;</li>
-      <li>a durable inventory; quota enforcement, manual reset settings or Claude account queries; or git or project discovery;</li>
+      <li>a durable inventory; quota enforcement, reset purchases or general account administration; or git or project discovery;</li>
       <li>arbitrary host setup or tailnet policy automation, or a terminal embedded in another app;</li>
       <li>containment between one user's agents, or anything multi-user.</li>
     </ul>

@@ -77,7 +77,7 @@ func (m *model) chrome() frame {
 		f.notices = f.notices[:min(limit, len(f.notices))]
 		f.body -= len(f.notices)
 	}
-	if m.band {
+	if m.band && m.fold.kind != foldQuota {
 		f.band = m.usageBand(f.bandLimit(), f.width)
 		f.body -= len(f.band)
 	}
@@ -153,7 +153,7 @@ func (m *model) frame() frame {
 		return f
 	}
 	var quota line
-	if len(f.band) == 0 {
+	if len(f.band) == 0 && m.fold.kind != foldQuota {
 		quota = m.weeklyQuota(f.width - caption.width() - 6)
 	}
 	f.rule = rule(caption, quota, f.width)

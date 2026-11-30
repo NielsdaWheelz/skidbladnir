@@ -12,6 +12,7 @@ internal sealed interface ForgeFailure {
 
 internal sealed interface ForgeSurface {
     data object Form : ForgeSurface
+    data object Quota : ForgeSurface
     data class DirectoryPicker(val picker: WorkingDirectoryPickerState) : ForgeSurface
 }
 

@@ -109,6 +109,8 @@ type model struct {
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ProfileUsage
 	usageNext             time.Time
+	quotaDetails          quotaDetails
+	quotaReceipts         map[quotaTarget]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -283,7 +285,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case fleetMsg:
-		command = m.onFleet()
+		command = tea.Batch(m.onFleet(), m.reconcileQuotaDetail())
 	case checkoutMsg:
 		m.acceptCheckout(message)
 	case editorMsg:
@@ -291,9 +293,21 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case reviewClosed:
 		command = m.readerClosed(message)
 	case usageMsg:
-		command = m.acceptUsage(message)
+		command = tea.Batch(m.acceptUsage(message), m.reconcileQuotaDetail())
+	case quotaReadMsg:
+		m.acceptQuotaDetail(message)
+	case quotaRedeemMsg:
+		command = m.acceptQuotaRedemption(message)
+	case quotaHandoffMsg:
+		d := &m.quotaDetails
+		if d.target == message.target && d.generation == message.generation {
+			d.handoff = "opened claude usage settings · verify the browser login there"
+			if message.err != nil {
+				d.handoff = "could not open the browser · use the address above"
+			}
+		}
 	case inventoryMsg:
-		command = m.acceptInventory(message)
+		command = tea.Batch(m.acceptInventory(message), m.reconcileQuotaDetail())
 	case contextMsg:
 		command = m.acceptContext(message)
 	case notificationMsg:
