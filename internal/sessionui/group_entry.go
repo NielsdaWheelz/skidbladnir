@@ -41,6 +41,9 @@ func groupChoices(draft string, observed []group.Label) []groupChoice {
 	matches := []match{}
 	exact := false
 	for _, label := range observed {
+		if label.IsUnassigned() {
+			continue // offered once after all named choices
+		}
 		text := label.String()
 		value := fold(text)
 		rank := -1

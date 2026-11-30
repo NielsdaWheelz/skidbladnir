@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -735,18 +736,21 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		list := result.Value.(fleetclient.Inventory)
 		table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(table, "machine\tsession\tterminal\tprovider/profile\tstate\tgroup\tdirectory")
+		rows := make(map[group.Label][]fleetclient.Row)
 		owners := make(map[string]fleetclient.Peer, len(list.Peers))
 		for _, peer := range list.Peers {
 			owners[peer.Machine] = peer
+			for _, session := range peer.Sessions {
+				rows[session.Group] = append(rows[session.Group], peer.Row(session))
+			}
 			if !peer.OK {
 				fmt.Fprintf(table, "%s\t\t\t\tunavailable: %s\t\t\n", peer.Label, peer.Error.Code)
 			} else if len(peer.Sessions) == 0 {
 				fmt.Fprintf(table, "%s\tno matching sessions\t\t\t\t\t\n", peer.Label)
 			}
 		}
-		groups := fleetclient.Groups(list.Peers, group.Filter{})
-		for _, group := range groups {
-			for _, entry := range group.Rows {
+		for _, label := range slices.SortedFunc(maps.Keys(rows), group.Compare) {
+			for _, entry := range rows[label] {
 				row := entry.Session
 				current := row.Current(owners[entry.Machine])
 				machine, provider := entry.Label, "terminal"
@@ -766,7 +770,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 					}
 				}
 				// The cli keeps no notification store, so no row is ready.
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false).State, fleetview.GroupHeading(group.Label), current.CWD)
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", machine, row.Name, row.TerminalHandle, provider, fleetview.ProjectStatus(row, true, false).State, fleetview.GroupHeading(label), current.CWD)
 			}
 		}
 		if list.Partial {

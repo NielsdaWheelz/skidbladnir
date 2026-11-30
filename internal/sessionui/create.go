@@ -174,9 +174,7 @@ func (m *model) parentChoices(query string, excluded *api.SessionRef) []api.Sess
 		if !peer.OK {
 			continue
 		}
-		sessions := slices.Clone(peer.Sessions)
-		slices.SortStableFunc(sessions, fleetclient.CompareSessions)
-		for _, s := range sessions {
+		for _, s := range peer.Sessions {
 			if s.ParentUnresolved {
 				continue
 			}
