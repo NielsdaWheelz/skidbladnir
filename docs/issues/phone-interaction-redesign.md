@@ -18,7 +18,7 @@ recommended sequence: [preserve terminal context](phone-terminal-continuity.md),
 then consider [launch presets](project-launch-presets.md),
 [fleet search](fleet-search.md) and [profile visibility](profile-setup-usage.md).
 existing fleet groups, stable dashboard anchors, direct card entry and shared
-`terminalLifetimeActions` already provide the foundations. do not replace them
+`SessionControlRows` already provide the foundations. do not replace them
 with parallel navigation or action owners.
 
 interaction criteria: retain selection and scroll across terminal visits; keep

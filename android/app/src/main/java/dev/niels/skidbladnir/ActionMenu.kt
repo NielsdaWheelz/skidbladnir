@@ -12,6 +12,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,38 +26,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-// A surface lists its actions once; its menu or sheet renders that list through `ActionRows`.
-internal class MenuAction(
-    val label: String,
-    val enabled: Boolean,
-    val destructive: Boolean,
-    val perform: () -> Unit,
-)
-
-// The terminal lifetime verbs in their one order: the interrupt, then the two confirmed closures, most complete last.
-internal fun terminalLifetimeActions(
-    enabled: Boolean,
-    closePending: Boolean,
-    onStop: () -> Unit,
-    onTerminalClose: () -> Unit,
-    onClose: () -> Unit,
-): List<MenuAction> = listOf(
-    MenuAction(TERMINAL_STOP_ACTION, enabled, destructive = false, onStop),
-    MenuAction(TERMINAL_ONLY_CLOSE_ACTION, enabled && !closePending, destructive = true, onTerminalClose),
-    MenuAction(TERMINAL_CLOSE_ACTION, enabled && !closePending, destructive = true, onClose),
-)
-
-// A 48dp overflow trigger, live while any action is, and its menu. An open menu disables items in place as its
-// list recomposes. `markCenterY` aligns the mark to the caller's content; the target stays 48dp from the anchor's top.
 @Composable
 internal fun ActionMenuButton(
     description: String,
-    actions: List<MenuAction>,
     markCenterY: Dp,
     modifier: Modifier = Modifier,
+    actions: @Composable (() -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val enabled = actions.any(MenuAction::enabled)
     Box(modifier) {
         Box(
             modifier = Modifier
@@ -64,16 +41,11 @@ internal fun ActionMenuButton(
                 .clickable(
                     interactionSource = null,
                     indication = AngularIndication(NidavellirShapes.Chip),
-                    enabled = enabled,
                     onClick = { expanded = true },
                 )
                 .semantics { contentDescription = description },
         ) {
-            val color = when {
-                expanded -> Gold
-                enabled -> Muted
-                else -> Muted.copy(alpha = NidavellirMotion.DisabledAlpha.Content)
-            }
+            val color = if (expanded) Gold else Muted
             // Square studs: the design language has no circles.
             Canvas(Modifier.size(48.dp)) {
                 val stud = 3.dp.toPx()
@@ -93,45 +65,65 @@ internal fun ActionMenuButton(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            ActionRows(actions) { expanded = false }
+            actions { expanded = false }
         }
     }
 }
 
-// The rows of one action list for menus and the terminal's session sheet; each row dismisses its surface first.
 @Composable
-internal fun ActionRows(actions: List<MenuAction>, dismiss: () -> Unit) {
-    actions.forEachIndexed { index, action ->
-        // A rule opens the destructive run, so colour is not its only cue.
-        if (action.destructive && actions.getOrNull(index - 1)?.destructive == false) {
-            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Bone.copy(alpha = 0.12f))
-        }
-        // M3's DropdownMenuItem hardcodes a circular ripple, so the row is built here with the angular flash.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = AngularIndication(NidavellirShapes.Chip),
-                    enabled = action.enabled,
-                    onClick = {
-                        dismiss()
-                        action.perform()
-                    },
-                )
-                .padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = action.label,
-                color = when {
-                    !action.enabled -> Bone.copy(alpha = NidavellirMotion.DisabledAlpha.Content)
-                    action.destructive -> noticeToneColor(NoticeTone.Failure)
-                    else -> Bone
+internal fun SessionControlRows(
+    target: SessionTarget,
+    canChangeParent: Boolean,
+    canInterrupt: Boolean,
+    controller: SkidbladnirController,
+    dismiss: () -> Unit,
+) {
+    val session = target.session
+    if (session.parent != null) key(session.parent, session.parentRevision) {
+        ActionRow("make top-level", dismiss, canChangeParent) { controller.clearParent(target) }
+    }
+    key(session.activePaneId) {
+        ActionRow(TERMINAL_STOP_ACTION, dismiss, canInterrupt) { controller.stopTerminal(target) }
+        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Bone.copy(alpha = 0.12f))
+        val canClose = canInterrupt && !controller.closeActions.pending
+        ActionRow(TERMINAL_ONLY_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestTerminalClose(target) }
+        ActionRow(TERMINAL_CLOSE_ACTION, dismiss, canClose, destructive = true) { controller.requestClose(target) }
+    }
+}
+
+@Composable
+internal fun ActionRow(
+    label: String,
+    dismiss: () -> Unit,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    perform: () -> Unit,
+) {
+    // M3's DropdownMenuItem hardcodes a circular ripple, so the row is built here with the angular flash.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = null,
+                indication = AngularIndication(NidavellirShapes.Chip),
+                enabled = enabled,
+                onClick = {
+                    dismiss()
+                    perform()
                 },
-                style = MaterialTheme.typography.labelLarge,
             )
-        }
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> Bone.copy(alpha = NidavellirMotion.DisabledAlpha.Content)
+                destructive -> noticeToneColor(NoticeTone.Failure)
+                else -> Bone
+            },
+            style = MaterialTheme.typography.labelLarge,
+        )
     }
 }

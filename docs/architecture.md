@@ -2918,11 +2918,11 @@ The terminal's session sheet shows the sign, label, detail and evidence. Signs
 stay still. Inventory freshness has a clock.
 
 One body tap opens the terminal directly, without an inventory read; the
-gateway checks the lifetime at attach. Every other verb sits in the card's overflow,
-in this order: `change group`, `send interrupt`, `close terminal only`,
-`interrupt and close terminal`. The last three are the terminal-lifetime list
-the terminal's session sheet renders too. The overflow is enabled while any
-row is; its description is `session actions for <tmux name> on <machine>`.
+gateway checks the lifetime at attach. the card's overflow always offers `Read` and
+`session details`, followed by `change group`. the card and terminal sheet share
+`make top-level` when a parent is known, then `send interrupt`, `close terminal
+only` and `interrupt and close terminal`. a held press keeps its verb and target
+or cancels. the overflow description is `session actions for <tmux name> on <machine>`.
 
 **Machines disclosure.** `machines` lists every machine's pressure rail and
 notice, `reconnect fleet` (which closes the sheet first) and `dismiss`. A rail
