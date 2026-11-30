@@ -2675,8 +2675,9 @@ android_push:              # public client options; setup: docs/phone.md
    the configuration everywhere (`hostconfig/config.go`). The private
    service-account export (`0600`, at most 64 KiB, matching `project_id`, Google
    token URI) never leaves the hub (`internal/fcmpush/client.go`); serve
-   reloads it when the accepted options or the file's bytes change, at start and
-   on `skid apply`.
+   checks the opened file at startup and on `skid apply`. unreadable or
+   inadmissible credentials disable the sender. unchanged accepted options and
+   bytes keep the current sender and its cached token.
 2. One APK serves every project: no compiled Firebase identity; the phone
    initialises Firebase at process start from its fleet's options. Options are
    immutable within an Android process, so a change fences push and reports

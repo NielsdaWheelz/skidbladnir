@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +23,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/gateway"
-	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
 	"github.com/NielsdaWheelz/skidbladnir/internal/logging"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
@@ -99,10 +96,8 @@ func serveStandalone(stdout io.Writer) (result error) {
 	credentials := filepath.Join(config, "android-push-credentials.json")
 	var observer *notifier.Observer
 	var sender *fcmpush.Client
-	configuredPush := ""
 	if local.Hub == local.Machine {
-		configuredPush = pushKey(credentials, local.Push)
-		sender = pushSender(credentials, local.Push)
+		sender = fcmpush.Load(credentials, local.Push, nil)
 		observer = notifier.New(notifier.Config{FleetID: local.FleetID, Client: client, StatePath: observerPath, Push: local.Push, Sender: sender, Members: local.Members, Logger: logger})
 	}
 	monitor := pressure.NewMonitor()
@@ -155,11 +150,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 			}
 			client.Adopt(next)
 			if observer != nil {
-				// Reuse the sender until accepted options or credential bytes change.
-				if key := pushKey(credentials, next.Push); key != configuredPush {
-					configuredPush = key
-					sender = pushSender(credentials, next.Push)
-				}
+				sender = fcmpush.Load(credentials, next.Push, sender)
 				observer.Configure(next.Members, next.Push, sender)
 			}
 			previous = next
@@ -171,30 +162,6 @@ func serveStandalone(stdout io.Writer) (result error) {
 		result = errors.Join(result, <-workers)
 	}
 	return errors.Join(result, control.Err())
-}
-
-// pushSender loads the hub's firebase credential; nil when push is off or the
-// credential is missing, which affects android delivery only.
-func pushSender(path string, push *hostconfig.AndroidPush) *fcmpush.Client {
-	if push == nil {
-		return nil
-	}
-	sender, err := fcmpush.Load(path, push.ProjectID)
-	if err != nil {
-		return nil
-	}
-	return sender
-}
-
-// pushKey identifies the push transport: the accepted options and the credential
-// file's bytes. skid apply after replacing the credential changes it.
-func pushKey(path string, push *hostconfig.AndroidPush) string {
-	if push == nil {
-		return ""
-	}
-	data, _ := os.ReadFile(path) // a missing credential is a transport without a sender
-	sum := sha256.Sum256(data)
-	return push.ID() + hex.EncodeToString(sum[:])
 }
 
 // loginShell is the account's shell, or "" when unavailable: config.yaml `shell`

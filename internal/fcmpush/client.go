@@ -4,13 +4,16 @@ package fcmpush
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -39,6 +42,8 @@ func (e *Error) Error() string { return e.Code }
 
 // Client owns one explicit project credential. Load performs no network requests.
 type Client struct {
+	options     hostconfig.AndroidPush
+	digest      [sha256.Size]byte
 	httpClient  *http.Client
 	endpoint    string
 	credentials *jwt.Config
@@ -46,32 +51,46 @@ type Client struct {
 	token       *oauth2.Token
 }
 
-// Load reads the credential for project, a hostconfig.AndroidPush.Validate
-// project id; the send url is built from it.
-func Load(path, project string) (*Client, error) {
-	unavailable := errors.New("android_push_credentials_unavailable")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 64<<10 {
-		return nil, unavailable
+// Load admits the hub's credential for its accepted options. Identical input
+// keeps the active sender and its token. Any unavailable credential disables it.
+func Load(path string, options *hostconfig.AndroidPush, active *Client) *Client {
+	if options == nil {
+		return nil
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 64<<10 {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, (64<<10)+1))
+	if err != nil || len(data) > 64<<10 {
+		return nil
+	}
+	digest := sha256.Sum256(data)
+	if active != nil && active.options == *options && active.digest == digest {
+		return active
+	}
 	var account struct {
 		ProjectID   string `json:"project_id"`
 		PrivateKey  string `json:"private_key"`
 		ClientEmail string `json:"client_email"`
 		TokenURI    string `json:"token_uri"`
 	}
-	if err != nil || json.Unmarshal(data, &account) != nil || account.ProjectID != project || account.PrivateKey == "" || account.ClientEmail == "" || account.TokenURI != "https://oauth2.googleapis.com/token" {
-		return nil, unavailable
+	if json.Unmarshal(data, &account) != nil || account.ProjectID != options.ProjectID || account.PrivateKey == "" || account.ClientEmail == "" || account.TokenURI != "https://oauth2.googleapis.com/token" {
+		return nil
 	}
 	// the library refuses any type but service_account; oauth2/jwt parses the key
 	// (pem pkcs8 or pkcs1, rsa) at each token fetch.
 	credentials, err := google.JWTConfigFromJSON(data, "https://www.googleapis.com/auth/firebase.messaging")
 	if err != nil {
-		return nil, unavailable
+		return nil
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{httpClient: client, endpoint: "https://fcm.googleapis.com/v1/projects/" + project + "/messages:send", credentials: credentials}, nil
+	return &Client{options: *options, digest: digest, httpClient: client, endpoint: "https://fcm.googleapis.com/v1/projects/" + options.ProjectID + "/messages:send", credentials: credentials}
 }
 
 type tokenTransport struct {
