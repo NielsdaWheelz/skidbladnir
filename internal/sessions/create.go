@@ -24,78 +24,70 @@ import (
 var ErrCreateDispatchUnknown = errors.New("session creation completion is unknown")
 
 func (manager *Manager) Create(ctx context.Context, input CreateInput) (ObservedSession, error) {
-	if err := manager.acquire(ctx); err != nil {
-		return ObservedSession{}, err
-	}
-	observed, server, err := manager.create(ctx, input, "", tmuxclient.ServerIdentity{})
-	manager.release()
-	if err == nil {
-		manager.checkpointAfterMutation(ctx, server)
-	}
-	return observed, err
+	return manager.create(ctx, input, nil)
 }
 
-// CreateShell starts a terminal at the source's selected-pane directory and in
-// its group. One read of the source supplies lifetime, pane, cwd and group; the
-// create queue re-checks the source lifetime before dispatch.
-func (manager *Manager) CreateShell(ctx context.Context, input ShellInput) (ObservedSession, error) {
-	if err := manager.acquire(ctx); err != nil {
-		return ObservedSession{}, err
-	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
+// CreateShell starts a terminal at the selected-pane directory and in its group.
+// The same create queue rechecks the source lifetime before dispatch.
+func (manager *Manager) CreateShell(ctx context.Context, source ShellInput) (ObservedSession, error) {
+	return manager.create(ctx, CreateInput{Kind: LaunchTerminal}, &source)
+}
 
-	server, row, err := manager.resolve(ctx, input.TmuxID, input.IdentityToken)
-	if err != nil {
-		return ObservedSession{}, err
-	}
+func requireLocalShellSource(row tmuxclient.InventoryRow) error {
 	unavailable := newSessionError(ErrorWorkingDirectoryUnavailable, "The source directory is unavailable.")
 	if row.PanePID <= 0 {
-		return ObservedSession{}, unavailable
+		return unavailable
 	}
 	foreground, err := processinfo.ObserveForeground(processinfo.PID(row.PanePID))
 	if err != nil {
-		return ObservedSession{}, unavailable
+		return unavailable
 	}
 	if connectionTransport(foreground) != "" {
-		return ObservedSession{}, newSessionError(ErrorWorkingDirectoryUnavailable, "The source is a remote connection.")
+		return newSessionError(ErrorWorkingDirectoryUnavailable, "The source is a remote connection.")
 	}
 	if row.CWD == "" {
-		return ObservedSession{}, unavailable
+		return unavailable
 	}
-	observed, createdServer, err := manager.create(ctx, CreateInput{Kind: LaunchTerminal, CWD: row.CWD, Group: group.DecodeMetadata(row.LocalSession.Group)}, input.TmuxID, server)
-	manager.release()
-	locked = false
-	if err == nil {
-		manager.checkpointAfterMutation(ctx, createdServer)
-	}
-	return observed, err
+	return nil
 }
 
-func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID string, sourceServer tmuxclient.ServerIdentity) (_ ObservedSession, _ tmuxclient.ServerIdentity, resultErr error) {
+func (manager *Manager) create(ctx context.Context, input CreateInput, shell *ShellInput) (_ ObservedSession, resultErr error) {
+	if err := manager.acquire(ctx); err != nil {
+		return ObservedSession{}, err
+	}
+	var confirmed, sourceServer tmuxclient.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
+	var sourceID string
+	if shell != nil {
+		server, row, err := manager.resolve(ctx, shell.TmuxID, shell.IdentityToken)
+		if err != nil {
+			return ObservedSession{}, err
+		}
+		if err := requireLocalShellSource(row); err != nil {
+			return ObservedSession{}, err
+		}
+		sourceID, sourceServer = shell.TmuxID, server
+		input.CWD, input.Group = row.CWD, group.DecodeMetadata(row.LocalSession.Group)
+	}
 	branches, err := manager.readBranches()
 	if err != nil && input.Parent != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	cwd, profile, err := manager.validateCreate(input)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	command, err := launchCommand(profile, input.Model, input.Effort)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	serverObservation, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	server, err := manager.admitServer(ctx, serverObservation, present)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	if input.Parent != nil && input.Parent.Machine == manager.recovery.machine.String() {
 		// A local parent can be guarded in the very queue that creates the child.
@@ -104,29 +96,29 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 		reservation := claims.Reservations[input.Admission]
 		if claims.Unresolved || claims.Fence != nil || reservation.Disposition != api.BranchReserved || reservation.BirthRevision != "" ||
 			reservation.Grant != nil || reservation.Machine != input.Parent.Machine || reservation.Parent != *input.Parent {
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, branchChanged()
+			return ObservedSession{}, branchChanged()
 		}
 		sourceID = input.Parent.TmuxID
 		sourceServer, err = parseLifetime(sourceID, input.Parent.IdentityToken)
 		if err != nil {
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+			return ObservedSession{}, err
 		}
 	}
 	if sourceID != "" && server != sourceServer {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, sessionIdentityMismatch()
+		return ObservedSession{}, sessionIdentityMismatch()
 	}
 	current, err := manager.tmux.ReadInventory(ctx, server)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	if input.Parent != nil {
 		for _, row := range current.Rows {
 			f, err := decodeFamily(row.LocalSession.Family)
 			if err != nil {
-				return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+				return ObservedSession{}, err
 			}
 			if f.Admission == input.Admission {
-				return ObservedSession{}, tmuxclient.ServerIdentity{}, branchChanged()
+				return ObservedSession{}, branchChanged()
 			}
 		}
 	}
@@ -139,7 +131,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 		}
 		name = generatedTmuxName(scan.names, prefix)
 	} else if _, occupied := scan.names[name]; occupied {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, newSessionError(ErrorSessionNameConflict, "A tmux session already uses that name.")
+		return ObservedSession{}, newSessionError(ErrorSessionNameConflict, "A tmux session already uses that name.")
 	}
 	character := selectCharacter(scan.characterUse, server.Epoch+"\x00"+name)
 	commandArgs := []string{"-d", "-P", "-F", "#{session_id}", "-s", name}
@@ -150,7 +142,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	if input.Worker != nil {
 		command, err = input.Worker.command(filepath.Dir(manager.recovery.path), command)
 		if err != nil {
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+			return ObservedSession{}, err
 		}
 	}
 	if input.Kind == LaunchAgent {
@@ -158,7 +150,7 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	}
 	terminal, err := manager.tmux.WithShell(manager.settings.Load().shellPath).TerminalCommand(cwd, launch)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	commandArgs = append(commandArgs, terminal...)
 	exactName := "=" + name + ":"
@@ -190,11 +182,11 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 		if err != nil {
 			var pathError *os.PathError
 			if errors.As(err, &pathError) && pathError.Op == "chdir" {
-				return ObservedSession{}, tmuxclient.ServerIdentity{}, newSessionError(ErrorWorkingDirectoryUnavailable, "That directory is unavailable.")
+				return ObservedSession{}, newSessionError(ErrorWorkingDirectoryUnavailable, "That directory is unavailable.")
 			}
-			return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+			return ObservedSession{}, err
 		}
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, sessionIdentityMismatch()
+		return ObservedSession{}, sessionIdentityMismatch()
 	}
 	defer func() {
 		if resultErr != nil {
@@ -202,33 +194,33 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 		}
 	}()
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	firstLine, identityLine, separated := strings.Cut(output, "\n")
 	if !separated || strings.ContainsRune(identityLine, '\n') {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("tmux create returned an invalid identity transcript")
+		return ObservedSession{}, errors.New("tmux create returned an invalid identity transcript")
 	}
 	id := firstLine
 	if !tmuxclient.ValidID(id, '$') {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("tmux create returned an invalid session id")
+		return ObservedSession{}, errors.New("tmux create returned an invalid session id")
 	}
 	identityFields := strings.Split(identityLine, "|")
 	if len(identityFields) != 4 || identityFields[3] != id {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("tmux create returned an invalid server identity")
+		return ObservedSession{}, errors.New("tmux create returned an invalid server identity")
 	}
 	createdServer, err := tmuxclient.ParseServerIdentity(identityFields[0], identityFields[1], identityFields[2])
 	if err != nil || createdServer != server {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("tmux create returned an invalid server identity")
+		return ObservedSession{}, errors.New("tmux create returned an invalid server identity")
 	}
 	created, err := manager.tmux.ReadSession(ctx, id)
 	if err != nil {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, err
+		return ObservedSession{}, err
 	}
 	if len(created.Rows) == 0 {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, errors.New("created tmux session is absent from inventory")
+		return ObservedSession{}, errors.New("created tmux session is absent from inventory")
 	}
 	if created.Server != server {
-		return ObservedSession{}, tmuxclient.ServerIdentity{}, tmuxclient.WorkspaceSourceChanged
+		return ObservedSession{}, tmuxclient.WorkspaceSourceChanged
 	}
 	// Under the mutation lock, this is the snapshot validateCreate admitted
 	// the profile from.
@@ -237,9 +229,10 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, sourceID 
 	observed := ObservedSession{ObservedAt: time.Now().UTC(), Session: session}
 	// The target is captured; a later failure retains it for the caller.
 	if err := manager.RequireServer(ctx, server); err != nil {
-		return observed, server, err
+		return observed, err
 	}
-	return observed, server, nil
+	confirmed = server
+	return observed, nil
 }
 
 func mapWorkingDirectoryError(err error) error {
