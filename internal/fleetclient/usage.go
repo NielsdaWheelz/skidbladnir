@@ -10,22 +10,13 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-type ProfileUsage struct {
-	api.Profile
-	ReadState     string           `json:"readState"`
-	Report        *api.QuotaReport `json:"report,omitempty"`
-	ClaudeAccount string           `json:"claudeAccount,omitempty"`
-	Claude        *api.ClaudeUsage `json:"-"` // Resolved desktop reading.
-}
-
 type ProfileUsagePeer struct {
-	Label          string
 	Machine        string
 	OK             bool
 	Error          *Failure
 	ObservedAt     time.Time
 	ReceivedAt     time.Time
-	Profiles       []ProfileUsage
+	Profiles       []api.ProfileUsage
 	ClaudeAccounts []api.ClaudeUsage
 }
 
@@ -58,7 +49,7 @@ func (client *Client) readUsage(parent context.Context, operation string) []Prof
 	for index, selected := range peers {
 		pending.Go(func() {
 			result := client.call(ctx, selected, operation, "", nil)
-			row := ProfileUsagePeer{Label: selected.Label, Machine: selected.Machine, OK: result.OK, Error: result.Error}
+			row := ProfileUsagePeer{Machine: selected.Machine, OK: result.OK, Error: result.Error}
 			if result.OK {
 				row = result.Value.(ProfileUsagePeer)
 			}

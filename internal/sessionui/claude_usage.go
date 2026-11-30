@@ -13,14 +13,14 @@ func (m *model) claudeUsageRow(profile api.Profile) usageRow {
 		if known.Key != profile.Key {
 			continue
 		}
-		if known.Claude == nil {
+		if known.Reading == nil {
 			return usageRow{profile: profile, state: "unavailable"}
 		}
 		return usageRow{
 			profile: profile,
-			week:    claudeWindow(known.Claude.SevenDay, m.now),
-			fable:   claudeWindow(known.Claude.FableSevenDay, m.now),
-			five:    claudeWindow(known.Claude.FiveHour, m.now),
+			week:    claudeWindow(known.Reading.SevenDay, m.now),
+			fable:   claudeWindow(known.Reading.FableSevenDay, m.now),
+			five:    claudeWindow(known.Reading.FiveHour, m.now),
 		}
 	}
 	state := "checking"

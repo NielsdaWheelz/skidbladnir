@@ -213,7 +213,7 @@ func (m *model) reconcileQuotaDetail() tea.Cmd {
 	return nil
 }
 
-func quotaBindingChanged(details api.ProfileUsage, newer fleetclient.ProfileUsage) bool {
+func quotaBindingChanged(details, newer api.ProfileUsage) bool {
 	if newer.ReadState == "no_login" {
 		return details.ClaudeAccount != ""
 	}

@@ -197,15 +197,16 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.Profiles == nil || value.ClaudeAccounts == nil {
 			return nil, false
 		}
-		observed := ProfileUsagePeer{Label: target.Label, Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: make([]ProfileUsage, len(value.Profiles)), ClaudeAccounts: value.ClaudeAccounts}
-		for index, wire := range value.Profiles {
-			signedOut := wire.Provider == "Claude" && wire.ReadState == "no_login"
-			if !knownProfileProvider(wire.Provider) || wire.ReadState != "ok" && wire.ReadState != "unavailable" && !signedOut {
+		for i := range value.Profiles {
+			profile := &value.Profiles[i]
+			signedOut := profile.Provider == "Claude" && profile.ReadState == "no_login"
+			if !knownProfileProvider(profile.Provider) || profile.ReadState != "ok" && profile.ReadState != "unavailable" && !signedOut {
 				return nil, false
 			}
-			observed.Profiles[index] = ProfileUsage{Profile: wire.Profile, ReadState: wire.ReadState, Report: wire.Report, ClaudeAccount: wire.ClaudeAccount}
+			// Only a detail read can supply hydrated account identity.
+			profile.AccountLabel, profile.WorkspaceLabel, profile.Plan = "", "", ""
 		}
-		return observed, true
+		return ProfileUsagePeer{Machine: target.Machine, OK: true, ObservedAt: value.ObservedAt, Profiles: value.Profiles, ClaudeAccounts: value.ClaudeAccounts}, true
 	case "usage_detail":
 		var value api.UsageDetail
 		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.ObservedAt.IsZero() {
