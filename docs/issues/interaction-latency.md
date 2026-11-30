@@ -51,6 +51,13 @@ exit status and the set of gateway requests. json, pipelines and redirected
 streams keep their original bytes. peer response and scheduling still determine
 completion time. native phone, attachment and provider journeys remain open.
 
+mac notification setup uses the same 75 ms terminal indication while waiting for
+the app’s reply. freezing the private helper previously left the command silent
+for 3.01 s. a newly signed cli showed the indication at 212 ms. the final run
+under concurrent host checks showed it at 89–311 ms. in one run the window was
+already ordered at 12 ms while the helper held its confirmation, so the line
+describes the outstanding reply. the macbook used a private, zero-alpha appkit window and a real pty.
+
 ## desktop group navigation
 
 on 2026-11-29 the macbook ran a private gateway with 1,024 sessions, each in

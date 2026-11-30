@@ -607,6 +607,24 @@ func terminalFile(stream any) *os.File {
 	return nil
 }
 
+// waitStatus returns a stop function that joins a started terminal write.
+func waitStatus(stdout, stderr io.Writer, message string) func() {
+	if terminalFile(stdout) == nil || terminalFile(stderr) == nil {
+		return func() {}
+	}
+	printed := make(chan struct{})
+	status := time.AfterFunc(75*time.Millisecond, func() {
+		fmt.Fprintln(stderr, message)
+		close(printed)
+	})
+	return func() {
+		if status.Stop() {
+			close(printed)
+		}
+		<-printed
+	}
+}
+
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -661,19 +679,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}
-	var status *time.Timer
-	var printed chan struct{}
-	if op := parsed.request.Operation; (op == "list" || op == "info") && !parsed.json && terminalFile(stdout) != nil && terminalFile(stderr) != nil {
-		printed = make(chan struct{})
-		status = time.AfterFunc(75*time.Millisecond, func() {
-			fmt.Fprintln(stderr, "waiting for session data...")
-			close(printed)
-		})
+	stopStatus := func() {}
+	if op := parsed.request.Operation; (op == "list" || op == "info") && !parsed.json {
+		stopStatus = waitStatus(stdout, stderr, "waiting for session data...")
 	}
 	report := func(result fleetclient.Result) int {
-		if status != nil && !status.Stop() {
-			<-printed
-		}
+		stopStatus()
 		return render(parsed, result, stdout, stderr)
 	}
 	config, client, err := openFleet(parsed.config)
