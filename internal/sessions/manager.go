@@ -182,12 +182,8 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if err := manager.acquire(ctx); err != nil {
 		return err
 	}
-	locked := true
-	defer func() {
-		if locked {
-			manager.release()
-		}
-	}()
+	var confirmed tmuxclient.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
 
 	server, err := parseLifetime(input.TmuxID, input.IdentityToken)
 	if err != nil {
@@ -214,9 +210,7 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 	if !killed {
 		return manager.refused(ctx, input.TmuxID)
 	}
-	manager.release()
-	locked = false
-	manager.checkpointAfterMutation(ctx, server)
+	confirmed = server
 	return nil
 }
 

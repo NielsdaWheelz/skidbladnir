@@ -215,15 +215,20 @@ func (manager *Manager) failRecovery(failure *recoveryFailure, state api.Recover
 	manager.publishRecovery(api.Recovery{State: state, SavedAt: manager.recovery.fact.SavedAt, Failure: &api.RecoveryFailure{At: time.Now().UTC(), Phase: failure.phase, Cause: failure.cause}}, failure)
 }
 
-// The mutation is already confirmed; checkpoint failure never changes its outcome.
-func (manager *Manager) checkpointAfterMutation(mutation context.Context, expected tmuxclient.ServerIdentity) {
+// Release the mutation gate on every return. Only a confirmed effect supplies
+// its server for a checkpoint, whose outcome is independent of the mutation.
+func (manager *Manager) finishMutation(mutation context.Context, confirmed *tmuxclient.ServerIdentity) {
+	manager.release()
+	if confirmed.Epoch == "" {
+		return
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	if original, ok := mutation.Deadline(); ok && original.Before(deadline) {
 		deadline = original
 	}
 	ctx, cancel := context.WithDeadline(manager.recovery.owner, deadline)
 	defer cancel()
-	manager.reconcileRecovery(ctx, &expected)
+	manager.reconcileRecovery(ctx, confirmed)
 }
 
 // Periodic reconciliation may restore a lost workspace. A confirmed mutation
