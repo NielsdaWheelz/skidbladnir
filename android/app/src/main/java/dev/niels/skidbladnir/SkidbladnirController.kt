@@ -166,8 +166,7 @@ internal class SkidbladnirController(
     private val store = MachineStore(applicationContext)
     private val fleetClient = FleetClient(store)
     private val notifications = applicationContext.notificationOwner()
-    var notificationView by mutableStateOf(notifications.view.value)
-        private set
+    val notificationView = notifications.view
     val closeActions = (applicationContext as SkidNotificationApplication).closeActions
     private val machines: Machines = Machines(app, object : Machines.Listener {
         override fun changed() = publish()
@@ -252,12 +251,6 @@ internal class SkidbladnirController(
                     else -> Unit
                 }
                 machines.refresh(outcome.plan.members.mapTo(mutableSetOf()) { it.lifetime.machine })
-            }
-        }
-        app.launch {
-            notifications.view.collect { view ->
-                notificationView = view
-                publish()
             }
         }
         textSize.read()

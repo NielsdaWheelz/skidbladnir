@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -340,7 +341,7 @@ private fun TerminalSessionSheet(
 ) {
     val owner = state.machine.machine.label.text
     val session = state.target.session
-    val notifications = controller.notificationView
+    val notifications by controller.notificationView.collectAsState()
     val status = sessionStatusContent(state.machine, state.target, notifications, observedPane)
     val actionAdmissible = terminalActionAdmissible(state.machine.canMutate, state.attempt.status)
     // A checking rename keeps `rename` set after its sheet hides; rows the controller would then refuse are disabled.
