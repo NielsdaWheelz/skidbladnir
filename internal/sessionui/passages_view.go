@@ -104,6 +104,7 @@ type passageView struct {
 	answerManaged     bool
 	answerText        string
 	answerChoice      int
+	answerTop         int
 	answerBusy        string
 	answerFeedback    string
 	bindings          map[api.ReviewBindingItem]api.ReviewBinding
@@ -161,7 +162,7 @@ type passageView struct {
 	copy              string
 	reading           bool
 	latestReading     bool
-	latestReadFailed  bool
+	latestFailure     string
 	reveal            *passageReturn
 	seekCancel        context.CancelFunc
 	seekRequest       *api.ReviewPageRequest
@@ -278,7 +279,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		r.err = &fleetclient.Failure{Code: "ReviewWorkScopeUnavailable", Message: "work output identity changed"}
 	}
 	if r.kind == passageLatest {
-		p.latestReadFailed = r.err != nil
+		p.latestFailure = ""
+		if r.err != nil {
+			p.latestFailure = "offline"
+		}
 	}
 	if r.err != nil {
 		if r.kind == passageLatest {
@@ -295,6 +299,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			case "ReviewPositionUnavailable":
 				p.notice = "original position unavailable"
 			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired", "ReviewWorkScopeUnavailable":
+				if r.kind == passageLatest {
+					p.latestFailure = "unavailable"
+				}
 				p.notice = failure.Message
 			default:
 				p.notice = "source offline"

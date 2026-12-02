@@ -65,6 +65,7 @@ func (p *passageView) answerPanels() []api.ReviewInteraction {
 
 func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 	p.answer = &prompt
+	p.answerTop = 0
 	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
 	p.answerManaged = p.candidatePage()
 	p.answerText, p.answerChoice, p.answerFeedback = "", -1, ""
@@ -179,6 +180,10 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			i := slices.IndexFunc(prompts, func(prompt api.ReviewInteraction) bool { return prompt.ID == p.answer.ID })
 			p.selectAnswer(prompts[(i+1)%n])
 		}
+	case "pgup":
+		p.answerTop = max(0, p.answerTop-max(1, (p.height-8)/2))
+	case "pgdown":
+		p.answerTop += max(1, (p.height-8)/2)
 	case "up":
 		if len(choices) != 0 {
 			next := max(0, p.answerChoice-1)

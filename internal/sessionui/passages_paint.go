@@ -98,7 +98,9 @@ func (p *passageView) paint() string {
 		title += " · " + inspection.Kind + " inspection"
 	} else if p.window.WorkID != "" {
 		title += " · work output " + p.window.WorkID
-	} else if p.latestReadFailed || p.latest.Activity == "offline" {
+	} else if p.latestFailure != "" {
+		title += " · " + p.latestFailure
+	} else if p.latest.Activity == "offline" {
 		title += " · offline"
 	} else if p.workCurrent && len(p.pageInteractions()) != 0 {
 		title += " · needs an answer"
@@ -123,7 +125,8 @@ func (p *passageView) paint() string {
 			stage(2, displaytext.SingleLine("work "+p.answer.WorkID))
 		}
 		heading, details, _ := strings.Cut(p.answer.Message, "\n")
-		stage(3, bold.Styled(displaytext.SingleLine(heading)))
+		titleLines := wrapped(heading, p.textW)
+		stage(3, bold.Styled(titleLines[0]))
 		content := strings.TrimSpace(details + "\n" + p.answer.Instructions)
 		answerRow := p.height - 3
 		if p.editingChoiceNote() {
@@ -133,16 +136,15 @@ func (p *passageView) paint() string {
 		room := max(0, answerRow-4)
 		// Keep the selectable options in view even when a request has lengthy instructions.
 		row := 4
+		detailLines := titleLines[1:]
 		if content != "" {
-			detailRoom := room
-			if len(choices) > 0 {
-				detailRoom -= min(len(choices), (room+1)/2)
-			}
-			details := wrapped(content, p.textW)
-			for _, line := range details[:min(detailRoom, len(details))] {
-				stage(row, line)
-				row++
-			}
+			detailLines = append(detailLines, wrapped(content, p.textW)...)
+		}
+		detailRoom := room - min(len(choices), (room+1)/2)
+		p.answerTop = min(p.answerTop, max(0, len(detailLines)-detailRoom))
+		for _, line := range detailLines[p.answerTop:min(len(detailLines), p.answerTop+detailRoom)] {
+			stage(row, line)
+			row++
 		}
 		visible := min(len(choices), max(0, answerRow-row))
 		first := min(max(0, p.answerChoice-visible+1), len(choices)-visible)
@@ -156,6 +158,9 @@ func (p *passageView) paint() string {
 			row++
 		}
 		hints := "esc returns"
+		if len(detailLines) > detailRoom {
+			hints = "pgup/pgdn details · " + hints
+		}
 		if len(p.answerPanels()) > 1 {
 			hints += " · ctrl+n next request"
 		}
@@ -384,8 +389,8 @@ func (p *passageView) paint() string {
 		stage(p.height-2, dim.Styled("pgup/pgdn read · r latest work output · esc back"))
 	} else if p.focus == passageEditor && p.child == nil {
 		hint := p.deliveryHints()
-		if p.latestReadFailed || p.latest.Activity == "offline" {
-			hint = "reconnecting · sending unavailable"
+		if p.latestFailure != "" || p.latest.Activity == "offline" {
+			hint = "retrying · sending unavailable"
 		}
 		stage(p.height-2, dim.Styled(displaytext.SingleLine(hint)))
 	}
