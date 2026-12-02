@@ -253,7 +253,7 @@ func (m *model) sideLines() []line {
 		base := rule
 		if pushFact != "" {
 			if height == 3 || height == 4 && receipt != "" {
-				base = sideRule("", pushFact)
+				base = sideRule(pushFact, quietRole)
 			} else {
 				notes = append(notes, sideWords(pushFact, quietRole))
 			}
@@ -269,7 +269,7 @@ func (m *model) sideLines() []line {
 			case pushFact != "":
 				head[0] = note
 			default:
-				base = sideRule("", receipt)
+				base = sideRule(receipt, quietRole)
 			}
 		}
 		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
