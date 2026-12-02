@@ -38,7 +38,7 @@ func (m *model) sideLines() []line {
 		report = nil
 	}
 
-	title, rule := line{{text: " "}, {text: "—", role: quietRole}}, sideRule("", "—")
+	title, rule := line{{text: " "}, {text: "—", role: quietRole}}, sideRule("—", quietRole)
 	var folder, worktree, shared, remote, button line
 	var sharers []line
 	var sections [3]sideSection
@@ -49,7 +49,7 @@ func (m *model) sideLines() []line {
 			reason = s.reason
 		}
 		if reason != "" {
-			rule = sideRule("", reason)
+			rule = sideRule(reason, quietRole)
 		}
 		if row != nil && reason != sideUnavailable && m.sideUnasked(row) == "" && row.Session.CWD != "" {
 			home := ""
@@ -67,7 +67,7 @@ func (m *model) sideLines() []line {
 				title[1].under = ansi.UnderlineSingle
 				title = sideControl(title, pointerTarget{kind: pointerEditor, ref: report.ref, folder: report.Folder, editor: m.client.Editor()})
 			}
-			rule = sideRule("", "not in git")
+			rule = sideRule("not in git", quietRole)
 		} else {
 			name, status := repository.Branch, ""
 			if name == "" {
@@ -169,13 +169,10 @@ func (m *model) sideLines() []line {
 				}
 			}
 
-			rule = sideRule("", "default branch unknown")
 			if repository.Default != nil {
-				fetch := "never fetched"
-				if at := repository.FetchedAt; at != nil {
-					fetch = "fetched " + sideTime(*at, report.ObservedAt)
-				}
-				rule = sideRule(displaytext.SingleLine(repository.Default.Name), fetch)
+				rule = sideRule(repository.Default.Name, inkRole)
+			} else {
+				rule = sideRule("default branch unknown", quietRole)
 			}
 		}
 	}
@@ -310,14 +307,10 @@ func sideFolder(folder, home, machine string, remote bool) string {
 	return prefix + "…" + tail(folder, room-1)
 }
 
-func sideRule(branch, fact string) line {
+func sideRule(label string, ink role) line {
 	const edge = compositor.SideColumns - 1
 	row := line{{text: " "}, {text: "─", role: quietRole}, {text: " "}}
-	if branch != "" {
-		width := sideText - ansi.StringWidth(fact) - 5
-		row = append(row, span{text: ansi.Truncate(branch, width, "…")}, span{text: "   "})
-	}
-	row = append(row, span{text: ansi.Truncate(displaytext.SingleLine(fact), edge-row.width()-2, "…"), role: quietRole})
+	row = append(row, span{text: ansi.Truncate(displaytext.SingleLine(label), edge-row.width()-2, "…"), role: ink})
 	return append(row, span{text: " " + strings.Repeat("─", edge-row.width()-1), role: quietRole})
 }
 
