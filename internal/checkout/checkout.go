@@ -56,8 +56,6 @@ type Repository struct {
 	Head       string           `json:"head,omitempty"`   // seven hex; absent: no commit
 	Changed    int              `json:"changed"`
 	Files      []SizedFile      `json:"files,omitempty"`
-	Added      *int             `json:"added,omitempty"`
-	Removed    *int             `json:"removed,omitempty"`
 	Upstream   *Upstream        `json:"upstream,omitempty"` // absent: no configured upstream
 	RemoteGone bool             `json:"remoteGone,omitempty"`
 	Conflicts  int              `json:"conflicts,omitempty"`
@@ -68,14 +66,19 @@ type Repository struct {
 	OldCopies  int              `json:"oldCopies,omitempty"`
 	Default    *Default         `json:"default,omitempty"` // absent: origin names none
 	FetchedAt  *time.Time       `json:"fetchedAt,omitempty"`
+
+	Added             *int   `json:"added,omitempty"`
+	Removed           *int   `json:"removed,omitempty"`
+	LineCountCoverage string `json:"lineCountCoverage,omitempty"`
 }
 
 type File = api.ReviewFile
 
 type SizedFile struct {
 	File
-	Added   *int `json:"added,omitempty"`
-	Removed *int `json:"removed,omitempty"`
+	Added           *int   `json:"added,omitempty"`
+	Removed         *int   `json:"removed,omitempty"`
+	LineCountReason string `json:"lineCountReason,omitempty"`
 }
 
 type Upstream struct {
@@ -193,7 +196,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 			}
 		}
 	}
-	if repository.baseOID != "" && len(files) > 0 {
+	if len(files) > 0 {
 		service.readSizes(ctx, top, repository, files)
 	}
 	return report, nil

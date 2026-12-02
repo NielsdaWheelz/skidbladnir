@@ -15,7 +15,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
-	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -141,7 +140,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 	}
 	browserContext, cancel := context.WithCancel(ctx)
 	m := &model{
-		ground: ground{pigments: plainPigments},
+		ground: terminalGround(output),
 		ctx:    browserContext, client: client,
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
@@ -152,25 +151,13 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		m.inventoryLanes = append(m.inventoryLanes, &inventoryLane{})
 		m.usagePeers = append(m.usagePeers, usagePeer{machine: machine})
 	}
-	m.ground.noColor = os.Getenv("NO_COLOR") != ""
-	if m.ground.noColor {
-		m.ground.profile = colorprofile.ASCII
-		m.ground.note = "colours: plain; NO_COLOR requested."
-	} else {
-		// The device reply can arrive before Bubble Tea's initial profile message.
-		m.ground.profile = colorprofile.Detect(output, os.Environ())
-	}
 	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
 	cancel()
 	m.rail.mutations.Wait()
 	return errors.Join(err, m.rail.err)
 }
 func (m *model) Init() tea.Cmd {
-	var query tea.Cmd
-	if !m.ground.noColor {
-		query = tea.Raw(groundQuery)
-	}
-	return tea.Batch(query, m.refresh(false), m.refreshUsage(false), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(false), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -219,6 +206,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.managed = updated.(*passageView)
 			return m, command
 		case passageLeave:
+			managed.retireCheckout()
 			m.managed = nil
 			m.selectVisit(managed.ref)
 			return m, m.refresh(false)
@@ -232,35 +220,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	var command tea.Cmd
 	m.now = time.Now()
 	switch message := message.(type) {
-	case tea.RawMsg:
-		if m.ground.note == "" && message.Msg == groundQuery {
-			ctx := m.ctx
-			command = func() tea.Msg {
-				timer := time.NewTimer(time.Second)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-					return groundExpired{}
-				case <-ctx.Done():
-					return nil
-				}
-			}
-		}
-	case tea.ForegroundColorMsg:
-		if m.ground.note == "" {
-			m.ground.ink = message.Color
-		}
-	case tea.BackgroundColorMsg:
-		if m.ground.note == "" {
-			m.ground.base = message.Color
-		}
-	case uv.PrimaryDeviceAttributesEvent:
-		if m.ground.note == "" {
-			command = m.settleGround(true)
-		}
-	case groundExpired:
-		if m.ground.note == "" {
-			command = m.settleGround(false)
+	case tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
+		var settled bool
+		settled, command = m.ground.observe(m.ctx, message)
+		if settled {
+			command = m.paintGround()
 		}
 	case tea.WindowSizeMsg:
 		if message.Width != m.width || message.Height != m.height {

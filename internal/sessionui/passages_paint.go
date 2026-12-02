@@ -21,13 +21,31 @@ func (p *passageView) View() tea.View {
 	view := tea.NewView(p.paint())
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
+	if p.gitShelfWidth > 0 {
+		// The terminal can still show this frame while a newer layout is pending.
+		// paint allocates a new row map each time, so these operands stay frozen.
+		x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
+		folder, generation := p.checkout.Folder, p.gitReview
+		view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+			p.gitHit = nil
+			click, ok := msg.(tea.MouseClickMsg)
+			if !ok || click.Button != tea.MouseLeft || click.X < x || click.X >= x+width {
+				return nil
+			}
+			file, listed := files[click.Y]
+			if listed || click.Y == heading {
+				p.gitHit = &passageCheckoutHit{folder: folder, generation: generation, file: file}
+			}
+			return nil
+		}
+	}
 	return view
 }
 
 func (p *passageView) paint() string {
 	p.shelfX, p.copyY, p.composerY, p.parentY = -1, -1, -1, -1
 	p.rows, p.chips, p.shelfRows = nil, nil, 0
-	p.gitFiles = nil
+	p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, -1, 0
 	p.startX, p.startY = 1, 2
 	rail := 0
 	switch {
@@ -169,25 +187,46 @@ func (p *passageView) paint() string {
 		header := 1
 		if rail == compositor.SideColumns {
 			folder, title := p.cwd, p.profile
-			var files []checkout.SizedFile
+			var repo *checkout.Repository
 			if report := p.checkout; report != nil {
 				folder = sideFolder(report.Folder, report.Home, "", false)
-				if git := report.Repository; git != nil {
-					title = defaultLabel(git.Branch, git.Head)
-					files = git.Files
+				repo = report.Repository
+				if repo != nil {
+					title = defaultLabel(repo.Branch, repo.Head)
 				}
 			}
-			shelfLine(0, bold.Styled(displaytext.SingleLine(title)))
-			shelfLine(1, dim.Styled(displaytext.SingleLine(folder)))
-			header = 3
-			if count := min(len(files), max(0, min(3, labelY-8))); count > 0 {
-				p.gitFiles = make(map[int]api.ReviewFile)
-				for index, file := range files[:count] {
-					y := header + index
-					shelfLine(y, file.Code+"  "+displaytext.SingleLine(file.Path))
-					p.gitFiles[y] = file.File
+			// Keep the selections heading and, when present, one citation in reach.
+			available := max(0, labelY-1)
+			if len(p.shelf) != 0 {
+				available = max(0, labelY-3)
+			}
+			dirty := repo != nil && repo.Changed > 0
+			header = min(3, available)
+			if dirty || p.gitError != "" {
+				header = min(header, max(0, available-1))
+			}
+			if header > 0 {
+				shelfLine(0, bold.Styled(displaytext.SingleLine(title)))
+			}
+			if header > 1 {
+				shelfLine(1, dim.Styled(displaytext.SingleLine(folder)))
+			}
+			if dirty && header < available {
+				files := checkoutFiles(repo)
+				count := min(len(files), 3, max(0, available-header-2))
+				rows := uncommittedRows(repo, files[:count], width, false)
+				p.gitHeadingY, p.gitShelfWidth = header, width
+				p.gitFiles = make(map[int]api.ReviewFile, count)
+				for i, row := range rows {
+					shelfLine(header+i, p.ground.renderLine(row))
+					if i > 0 {
+						p.gitFiles[header+i] = files[i-1].File
+					}
 				}
-				header += count + 1
+				header = min(available, header+len(rows)+1)
+			} else if p.gitError != "" && header < available {
+				shelfLine(header, dim.Styled(displaytext.SingleLine(p.gitError)))
+				header = min(available, header+2)
 			}
 		}
 		shelfLine(header, bold.Styled("selections"))

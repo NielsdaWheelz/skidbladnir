@@ -96,14 +96,16 @@ func (l line) mark(target pointerTarget) {
 	}
 }
 
-func (m *model) renderLine(l line) string {
+func (m *model) renderLine(l line) string { return m.ground.renderLine(l) }
+
+func (g *ground) renderLine(l line) string {
 	var rendered strings.Builder
 	for _, part := range l {
 		var style ansi.Style
-		if pigment := m.ground.pigments[part.role]; pigment != nil {
+		if pigment := g.pigments[part.role]; !g.noColor && pigment != nil {
 			style = style.ForegroundColor(pigment)
 		}
-		if m.ground.raise == nil {
+		if g.raise == nil {
 			switch part.role {
 			case quietRole:
 				style = style.Faint()
@@ -128,7 +130,7 @@ func (m *model) renderLine(l line) string {
 		}
 		if part.under != ansi.UnderlineNone {
 			style = style.UnderlineStyle(part.under)
-			if pigment := m.ground.pigments[part.underRole]; pigment != nil {
+			if pigment := g.pigments[part.underRole]; !g.noColor && pigment != nil {
 				style = style.UnderlineColor(pigment)
 			}
 		}
