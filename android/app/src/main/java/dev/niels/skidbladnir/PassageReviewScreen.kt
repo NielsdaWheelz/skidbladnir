@@ -23,7 +23,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
@@ -122,7 +125,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
     if (reader.latest == null && reader.window == null && !drafts.hasSavedDraft) {
         Column(modifier.fillMaxSize().background(Ink).padding(12.dp)) {
-            Text(reader.notice ?: "Opening conversation…", color = Muted)
+            Text(reader.notice?.let { "$it · retrying…" } ?: "Opening conversation…", color = Muted)
             DraftRecoveryEntry(controller.draftRecovery)
         }
         return
@@ -163,7 +166,16 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val measured = layout?.takeIf { it.layoutInput.text.text == reading.text } ?: return@LaunchedEffect
         scroll.animateScrollTo(measured.getLineTop(measured.getLineForOffset(first.first)).toInt())
     }
-    LaunchedEffect(reader) { snapshotFlow { scroll.value >= scroll.maxValue - 4 }.collect(reader::keepFollowing) }
+    // A keyboard resize changes the range without choosing a different passage.
+    LaunchedEffect(reader) {
+        var previous = scroll.value to scroll.maxValue
+        snapshotFlow { scroll.value to scroll.maxValue }.collect { point ->
+            if (point.second == previous.second && point.first != previous.first) {
+                reader.keepFollowing(point.first >= point.second - 4)
+            }
+            previous = point
+        }
+    }
 
     fun jump(citation: ReviewCitation) = act {
         if (citation.route == target.lifetime) reader.jump(citation, Caller(scroll.value, composer))
@@ -582,7 +594,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text("Answer") }
             }
         },
-        dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } })
+        dismissButton = { TextButton(onClick = { open = false }) { Text("Back") } })
 }
 
 @Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
@@ -608,9 +620,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         else -> "Steer"
     }
     val recoveries = drafts.attachmentRecoveries(note)
-    var outcome by rememberSaveable { mutableStateOf<String?>(null) }
+    var outcome by rememberSaveable(name, composer) { mutableStateOf<String?>(null) }
+    var queuedPreview by remember(drafts, composer) { mutableStateOf<String?>(null) }
     var sendingFiles by remember { mutableStateOf(false) }
-    var sideChatCommands by remember { mutableStateOf(false) }
     val send: (String) -> Unit = { mode -> act {
         if (sideCommand) {
             if (mode == "direct" && onSideChat != null) onSideChat(drafts.sideChatCommand(note))
@@ -618,8 +630,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
         sendingFiles = files.isNotEmpty() && !unsettled
         try {
+            val preview = if (mode == "queue" && !unsettled) field.segments.firstOrNull()?.text?.lineSequence()
+                ?.firstOrNull { it.isNotBlank() } else null
             val receipt = if (note) drafts.sendNote(mode) else drafts.sendMain(mode)
             outcome = receiptLabel(receipt, name)
+            queuedPreview = preview.takeIf { receipt.state == "queued" }
         } finally {
             sendingFiles = false
         }
@@ -629,9 +644,15 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val direct = { send("direct") }.takeIf { canSend &&
         if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
     val queue = { send("queue") }.takeIf { canSend && !sideCommand && supports("queue") }
+    val density = LocalDensity.current
+    val imeHeight = WindowInsets.ime.getBottom(density)
+    val compact = imeHeight > 0 && LocalWindowInfo.current.containerSize.height - imeHeight < with(density) { 600.dp.roundToPx() }
+    val hasMore = onHistory != null || onWorkspacePick != null || onThreadPick != null || onSideChat != null
+    var showMore by remember(compact) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(RaisedSurface).padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = !note, onClick = { onComposer(Composer.Main) }, label = { Text("message to $name") })
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = !note, onClick = { onComposer(Composer.Main) },
+                modifier = Modifier.semantics { contentDescription = "message to $name" }, label = { Text("message") })
             val pendingNotes = if (note) emptyList() else drafts.attachmentRecoveries(true)
             val status = when {
                 pendingNotes.any { it.refused } -> " · refused"
@@ -639,9 +660,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 else -> ""
             }
             FilterChip(selected = note, onClick = { onComposer(Composer.Note) },
-                label = { Text("note to $name$status") })
+                modifier = Modifier.semantics { contentDescription = "note to $name$status" }, label = { Text("note$status") })
+            if (compact && hasMore) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showMore = !showMore }) { Text(if (showMore) "Fewer actions" else "More") }
+            }
         }
-        cwd?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+        if (!compact) cwd?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             overflow = TextOverflow.StartEllipsis) }
         if (!note && drafts.base?.pending != null) Text("sending · words you type now stay on this phone", color = Muted,
             style = MaterialTheme.typography.labelSmall)
@@ -650,7 +675,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 try { if (note) drafts.editNote(it) else drafts.editMain(it) }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
-            threadReferences = threadReferences)
+            threadReferences = threadReferences, compact = compact)
+        (if (sendingFiles) "sending attachments…" else outcome)?.let {
+            Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
+            queuedPreview?.let { line -> Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Bone) }
+        }
         drafts.lost.forEachIndexed { index, lost ->
             Column(Modifier.fillMaxWidth().background(DeepSurface).padding(8.dp)) {
                 Text("not saved · written at revision ${lost.baseRevision}", color = Gold, style = MaterialTheme.typography.labelSmall)
@@ -727,35 +756,19 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Text("message controls unavailable", Modifier.padding(12.dp), color = Muted)
             }
         }
-        if (onHistory != null || onWorkspacePick != null || onThreadPick != null || onSideChat != null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        if (hasMore && (!compact || showMore)) Row(Modifier.horizontalScroll(rememberScrollState())) {
             if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("History") }
             if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Reference workspace file") }
             if (onThreadPick != null) TextButton(enabled = !busy, onClick = onThreadPick) {
                 Text("Reference thread")
             }
-            if (onSideChat != null) {
-                if (drafts.sideChatPending) TextButton(enabled = !busy, onClick = {
-                    act { onSideChat(null) }
-                }) { Text("Check side chat") }
-                else Box {
-                    TextButton(enabled = !busy, onClick = { sideChatCommands = true }) { Text("Side chat") }
-                    DropdownMenu(expanded = sideChatCommands, onDismissRequest = { sideChatCommands = false }) {
-                        for (alias in listOf("/side", "/btw")) {
-                            DropdownMenuItem(text = { Text(alias) }, onClick = {
-                                sideChatCommands = false
-                                act { onSideChat(null) }
-                            })
-                        }
-                    }
-                }
+            if (onSideChat != null) TextButton(enabled = !busy, onClick = { act { onSideChat(null) } }) {
+                Text(if (drafts.sideChatPending) "Check side chat" else "Side chat")
             }
         }
         for ((mode, label) in listOf("direct" to directLabel, "queue" to "Queue")) {
             val reason = unavailable[mode]?.takeIf { it.isNotBlank() && mode !in modes } ?: continue
             Text("$label · ${reason.modeUnavailableLabel()}", color = Muted, style = MaterialTheme.typography.labelSmall)
-        }
-        (if (sendingFiles) "sending attachments…" else outcome)?.let {
-            Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

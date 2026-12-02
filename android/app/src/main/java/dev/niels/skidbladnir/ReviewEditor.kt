@@ -85,12 +85,13 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
 /** A full-width segment editor. Tapping a chip jumps to its original; the caret stays where it was. */
 @Composable internal fun SegmentField(field: DraftField, label: String, onChange: (TextFieldValue) -> Unit,
     onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    threadReferences: List<ReviewThreadReference> = emptyList()) {
+    threadReferences: List<ReviewThreadReference> = emptyList(), compact: Boolean = false) {
     val display = remember(field.segments, threadReferences) { ChipDisplay(field.segments, threadReferences) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Column {
         Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
-        BasicTextField(field.value, onChange, modifier.fillMaxWidth().heightIn(min = 72.dp, max = 240.dp)
+        BasicTextField(field.value, onChange, modifier.fillMaxWidth().heightIn(
+            min = if (compact) 48.dp else 72.dp, max = if (compact) 88.dp else 240.dp)
             .background(DeepSurface).padding(8.dp)
             .pointerInput(display) {
                 awaitEachGesture {

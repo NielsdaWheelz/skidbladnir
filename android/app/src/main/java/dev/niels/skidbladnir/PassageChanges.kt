@@ -158,11 +158,12 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         if (chunks.isEmpty()) {
                             Text(if (read.checkout) "No checkout changes" else "No provider edits in this window", color = Muted)
                         } else key(shown) {
-                            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)) {
+                            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)
+                                .horizontalScroll(rememberScrollState())) {
                                 items(chunks) { chunk ->
                                     SelectionContainer {
-                                        Text(chunk, color = Bone, fontFamily = NidavellirType.Data,
-                                            style = MaterialTheme.typography.bodySmall)
+                                        Text(chunk, color = Bone, fontFamily = NidavellirType.Data, softWrap = false,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "'liga' 0, 'calt' 0"))
                                     }
                                 }
                             }
