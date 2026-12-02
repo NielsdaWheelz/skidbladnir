@@ -26,7 +26,7 @@ type rail struct {
 	mutations sync.WaitGroup
 	err       error
 	// tabs[n] is the session of tab n+1, zero while that number is free.
-	// recent is the session a visit or a view last showed, earlier the one before.
+	// recent is the session a visit or a reader last showed, earlier the one before.
 	tabs            [9]api.SessionRef
 	recent, earlier api.SessionRef
 }
@@ -34,6 +34,7 @@ type rail struct {
 type visit struct {
 	ref            fleetclient.Reference
 	id, name, host string
+	returnTo       *passageView
 }
 
 // One terminal visit can end on either side of its close receipt.
@@ -144,39 +145,23 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
-	// A tab key closes the view on screen as ctrl-] pressed back to the table
-	// would: back through the views it was opened from, cancelling all but the
-	// first, which enter keeps to reuse.
-	for p := m.managed; p != nil; p = p.previous {
-		p.sendAfterEdit = nil
-		if p.previous != nil {
-			p.cancel()
-		}
+	if m.rail.visit != nil {
+		m.rail.visit.returnTo = nil // An onward visit supersedes the reader that opened this stage.
 	}
-	m.managed = nil
-	if row.Session.Agent != nil && row.Session.Agent.Interface == api.InterfaceManaged {
-		if m.managedViews == nil {
-			m.managedViews = make(map[fleetclient.Reference]*passageView)
-		}
-		p := m.managedViews[ref]
-		if p == nil {
-			p = openPassageView(m.ctx, m.client, ref, row.Session.Name)
-			m.managedViews[ref] = p
-		}
-		p.width, p.height = m.rail.state.Columns, m.rail.state.Rows
-		p.leave = func() tea.Msg { return passageLeave{} }
-		p.cwd, p.profile, p.parent = row.Session.CWD, row.Session.Agent.Profile, row.Session.Parent
-		m.managed = p
-		m.remember(ref.SessionRef())
-		if current := m.rail.visit; current != nil && m.rail.state.Live {
-			return tea.Batch(p.Init(), m.moveKeys(func() movementResult {
-				return movementResult{err: m.rail.client.Table(current.id)}
-			}))
-		}
-		return p.Init()
+	if managedSession(row.Session) {
+		return m.openManaged(row)
+	}
+	if m.rail.client == nil {
+		return m.directTerminal(ref)
 	}
 	candidate := visit{
 		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
+	}
+	if m.managed != nil {
+		candidate.returnTo = m.managed
+		m.managed.retireCheckout()
+		m.managed.sendAfterEdit = nil
+		m.managed = nil
 	}
 	client := m.rail.client
 	return m.moveKeys(func() movementResult {
@@ -225,7 +210,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		return tea.Quit
 	}
 	// A fold with a write in flight stays open for its result.
-	if returned && current != nil && !m.busy && !m.quotaDetails.pending {
+	if returned && current != nil && !m.busy && m.quotaDetails.pending == nil {
 		m.closeFold()
 		m.inform("")
 		m.endSearch()
@@ -234,6 +219,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {
 			m.fail("attach failed for " + attempt.subject() + ".")
+			if p := attempt.returnTo; p != nil {
+				p.notice = m.notice
+				return m.resumeReader(p)
+			}
 		}
 		return nil
 	}
@@ -264,11 +253,22 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if attempt != nil && state.Visit != attempt.id {
 		m.fail(m.notice + " attach failed for " + attempt.subject() + ".")
 	}
-	return m.refresh(true)
+	refresh := m.refresh(true)
+	p := current.returnTo
+	if attempt != nil && state.Visit != attempt.id && attempt.returnTo != nil {
+		p = attempt.returnTo
+	}
+	if p != nil {
+		if m.noticeFailure {
+			p.notice = m.notice
+		}
+		return tea.Batch(refresh, m.resumeReader(p))
+	}
+	return refresh
 }
 
-// remember makes ref the session shown last when a visit or a view brings it
-// on screen. Showing the last one again changes neither.
+// remember makes ref the session shown last when a visit or a reader brings
+// it on screen. Showing the last one again changes neither.
 func (m *model) remember(ref api.SessionRef) {
 	if ref != m.rail.recent {
 		m.rail.recent, m.rail.earlier = ref, m.rail.recent
@@ -276,7 +276,7 @@ func (m *model) remember(ref api.SessionRef) {
 }
 
 // optionKey is whether message is one of the table's option keys, which the
-// browser takes from inside a session or a view.
+// browser takes from inside a session or a reader.
 func (m *model) optionKey(message tea.Msg) bool {
 	stroke, pressed := message.(tea.KeyPressMsg)
 	return pressed && strings.HasPrefix(stroke.String(), "alt+") &&
@@ -293,7 +293,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		// The compositor sends the browser the table's option keys whoever has
 		// the keys. Other input it hears while the session has them was typed
 		// before a handoff or pressed over the list.
-		if m.rail.err != nil || m.rail.visit != nil && m.rail.state.StageKeys && !m.optionKey(message) {
+		if m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys && !m.optionKey(message) {
 			return ended
 		}
 	}
@@ -315,8 +315,7 @@ func (m *model) returnStageKeys(visitID string) tea.Cmd {
 	})
 }
 
-func (m *model) settleGround(answered bool) tea.Cmd {
-	m.ground.settle(answered)
+func (m *model) paintGround() tea.Cmd {
 	gold, quiet, dim := "brightyellow", "", m.ground.raise != nil
 	if dim {
 		hex := func(c color.Color) string {
@@ -331,4 +330,21 @@ func (m *model) settleGround(answered bool) tea.Cmd {
 		return tea.Quit
 	}
 	return nil
+}
+
+// Revealing the count gives the rail the keys without opening another session.
+func (m *model) revealFamily(ref fleetclient.Reference) tea.Cmd {
+	current := m.rail.visit
+	if current == nil || !current.ref.SessionEqual(ref) || !m.showFamily(ref) {
+		m.answerSide(listingChanged)
+		return nil
+	}
+	m.scrollToFirstChild()
+	if !m.rail.state.StageKeys {
+		return nil
+	}
+	client := m.rail.client
+	return m.moveKeys(func() movementResult {
+		return movementResult{err: client.Keys(current.id, false)}
+	})
 }

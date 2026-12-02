@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
@@ -35,7 +34,6 @@ func TestFrames(t *testing.T) {
 			Expect   struct {
 				Activity, Interaction, Notice, Composer, Reason string
 				Rules                                           []string
-				Usage                                           *api.TerminalUsage
 				Footer                                          json.RawMessage
 			} `json:"expect"`
 		}
@@ -55,9 +53,6 @@ func TestFrames(t *testing.T) {
 		want := []string{frame.Expect.Activity, frame.Expect.Interaction, frame.Expect.Notice, frame.Expect.Composer, frame.Expect.Reason}
 		if strings.Join(status, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: status %v, want %v", frame.ID, status, want)
-		}
-		if !reflect.DeepEqual(got.usage, frame.Expect.Usage) {
-			t.Errorf("%s: terminal usage does not match authored expectation", frame.ID)
 		}
 		if len(frame.Expect.Footer) != 0 {
 			var want *string

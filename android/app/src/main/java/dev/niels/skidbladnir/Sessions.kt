@@ -83,7 +83,6 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val activeCommand: String? = null,
     val agent: AgentRuntime? = null,
     val terminalStatus: TerminalStatus,
-    val terminalUsage: TerminalQuota? = null,
     val status: StatusPresentation,
     val connection: RemoteConnection? = null,
 ) {

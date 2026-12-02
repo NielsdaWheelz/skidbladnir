@@ -12,7 +12,6 @@ import (
 type detection struct {
 	status   api.TerminalStatus
 	composer composer
-	usage    *api.TerminalUsage
 	footer   *api.TerminalFooter
 	rules    []string
 }
@@ -41,7 +40,6 @@ type reading struct {
 	composer             composer
 	inputFirst, inputEnd int        // physical rows of an ordinary text editor, excluding chrome
 	notice               api.Notice // the latest turn's abnormal end; zero is none
-	usage                *api.TerminalUsage
 	footer               *api.TerminalFooter
 	rules                []string
 }
@@ -99,7 +97,7 @@ func (read reading) detection() detection {
 	if !status.Valid() {
 		panic("terminal detection produced an invalid status") // recognition yields only the two providers, whose grammars set closed dimension values
 	}
-	return detection{status: status, composer: read.composer, usage: read.usage, footer: read.footer, rules: read.rules}
+	return detection{status: status, composer: read.composer, footer: read.footer, rules: read.rules}
 }
 
 func readProvider(provider agentruntime.Provider, parsed screen) reading {

@@ -15,145 +15,88 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type usageProfile struct {
-	profile                api.ProfileUsage
-	observedAt, receivedAt time.Time
-}
-type usagePeer struct {
-	machine  fleetclient.Machine
-	failure  *fleetclient.Failure
-	profiles []usageProfile
-}
 type usageMsg struct {
 	generation uint64
-	peers      []fleetclient.ProfileUsagePeer
-	claude     []fleetclient.ClaudeProfile
+	profiles   []api.QuotaProfileView
+	failure    *fleetclient.Failure
 }
 
-// Explicit reads coalesce to one successor while a read holds the lane.
-func (m *model) refreshUsage(manual bool) tea.Cmd {
-	now := time.Now()
-	if !m.observing() || !manual && !m.usageLane.trailing && now.Before(m.usageNext) {
+type quotaDemand struct {
+	key       string
+	expiredAt time.Time
+}
+
+func (m *model) refreshUsage(demand []quotaDemand) tea.Cmd {
+	for _, wanted := range demand {
+		if !slices.Contains(m.usageDemand, wanted) {
+			m.usageLane.trailing = true
+			break
+		}
+	}
+	m.usageDemand = demand
+	if !m.observing() || !m.usageLane.trailing && m.now.Before(m.usageNext) {
 		return nil
 	}
-	client := m.client
-	command := m.usageLane.read(m.ctx, manual, func(ctx context.Context, generation uint64) tea.Msg {
-		peers := client.ProfileUsage(ctx)
-		return usageMsg{generation: generation, peers: peers, claude: client.KnownClaudeUsage(peers...)}
+	keys := make([]string, 0, len(demand))
+	for _, wanted := range demand {
+		keys = append(keys, wanted.key)
+	}
+	client, cold := m.client, m.usage == nil
+	command := m.usageLane.read(m.ctx, m.usageLane.trailing, func(ctx context.Context, generation uint64) tea.Msg {
+		profiles, failure := client.ReadProfileUsage(ctx, keys)
+		if failure != nil && cold {
+			profiles = client.RetainedProfileUsage()
+		}
+		return usageMsg{generation, profiles, failure}
 	})
 	if command != nil {
-		// The existing browser tick reads the full native quota scope every
-		// minute from attempt start while the browser owns the screen.
-		m.usageNext = now.Add(time.Minute)
+		m.usageNext = m.now.Add(time.Minute)
 	}
 	return command
 }
-func (m *model) acceptUsage(message usageMsg) tea.Cmd {
-	landed, current := m.usageLane.land(message.generation)
-	if !landed {
-		return nil
-	}
-	if !current || !m.observing() {
-		if m.usageLane.trailing { // a fence retired this read and asked for its successor
-			return m.refreshUsage(false)
-		}
-		return nil
-	}
-	m.claudeUsage = message.claude
-	for _, received := range message.peers {
-		index := m.peerIndex(received.Machine)
-		if index < 0 {
-			continue
-		}
-		peer := &m.usagePeers[index]
-		peer.failure = received.Error
-		m.invalidateAccess(received.Machine, received.Error)
-		if received.Error != nil {
-			continue
-		}
-		profiles := make([]usageProfile, len(received.Profiles))
-		for profileIndex, profile := range received.Profiles {
-			value := usageProfile{profile: profile, observedAt: received.ObservedAt, receivedAt: received.ReceivedAt}
-			if profile.Provider == "Codex" && profile.ReadState == "unavailable" {
-				for _, previous := range peer.profiles {
-					if previous.profile.Profile == profile.Profile && previous.profile.Report != nil {
-						value.profile.Report = previous.profile.Report
-						value.observedAt, value.receivedAt = previous.observedAt, previous.receivedAt
-						break
-					}
-				}
-			}
-			profiles[profileIndex] = value
-		}
-		peer.profiles = profiles
-	}
-	if m.usageLane.trailing {
-		return m.refreshUsage(false)
-	}
-	return nil
-}
 
-// Full inventories own current descriptors. A change clears only that host's
-// changed native reports and retires any whole-fleet read of the preceding table.
-func (m *model) reconcileUsageProfiles(index int, received fleetclient.Peer) bool {
-	peer := &m.usagePeers[index]
-	known := peer.profiles != nil
-	changed := false
-	profiles := make([]usageProfile, 0, len(received.Profiles))
-	for _, profile := range received.Profiles {
-		if profile.Provider != "Codex" && profile.Provider != "Claude" {
-			continue
+func (m *model) acceptUsage(message usageMsg) {
+	if _, current := m.usageLane.land(message.generation); !current || !m.observing() {
+		return
+	}
+	if message.failure != nil && message.profiles == nil {
+		m.usageFailed = true
+		return
+	}
+	m.usage, m.usageFailed = message.profiles, false
+	d := &m.quotaDetails
+	if route := d.preparation.Route; route != nil {
+		view := m.quotaProfile(d.key)
+		if view == nil || view.State != api.QuotaReady ||
+			view.CountAt.After(route.Order.At) && (view.BankedCount == nil || *view.BankedCount != route.Count) ||
+			!sameQuotaAccountLabels(*view, d.preparation.View) {
+			d.preparation, d.grant, d.confirmation = api.QuotaPreparation{}, nil, nil
+			d.next = time.Time{}
 		}
-		found := slices.IndexFunc(peer.profiles, func(old usageProfile) bool { return old.profile.Profile == profile })
-		if found >= 0 {
-			profiles = append(profiles, peer.profiles[found])
-		} else {
-			profiles = append(profiles, usageProfile{profile: api.ProfileUsage{Profile: profile, ReadState: "ok"}})
-			changed = true
-		}
 	}
-	changed = changed || len(peer.profiles) != len(profiles)
-	peer.profiles = profiles
-	if known && !changed {
-		return false
-	}
-	if known || m.usageLane.flight != 0 {
-		m.usageLane.fence()
-		m.usageLane.trailing = true
-		m.usageNext = time.Time{}
-		return true
-	}
-	return false
 }
 
 const usageStaleAfter = time.Hour
 
-// usageRow is one profile at m.now: the one contract between provider
-// selection and drawing.
 type usageRow struct {
-	profile           api.Profile
-	state             string       // "", "checking", "unavailable"; set only when no window is
-	week, fable, five *quotaWindow // nil: no such window
+	profile           api.QuotaProfileView
+	name, shortName   string
+	state             string
+	week, fable, five *quotaWindow
 }
 
-// quotaWindow is a window as the band draws it.
 type quotaWindow struct {
-	left                int            // printed percent left; -1 unknown
-	estimate            bool           // read from a terminal: printed with ~
-	until               *time.Duration // to its reset; ≤ 0 passed; nil: none
+	left                int // printed percent left; -1 unknown
+	until               *time.Duration
 	faded               bool
-	amountAge, resetAge time.Duration // Claude measures the two fields independently.
+	amountAge, resetAge time.Duration
 }
 
 func (w quotaWindow) percent() string {
-	switch {
-	case w.left < 0:
+	if w.left < 0 {
 		return "—"
-	case w.estimate:
-		return "~" + strconv.Itoa(w.left) + "%"
-	default:
-		return strconv.Itoa(w.left) + "%"
 	}
+	return strconv.Itoa(w.left) + "%"
 }
 
 func (row usageRow) windows() (some, unfaded bool) {
@@ -165,214 +108,105 @@ func (row usageRow) windows() (some, unfaded bool) {
 	return some, unfaded
 }
 
-// A used percent can exceed 100; left saturates at 0.
 func percentLeft(used float64) int {
 	return 100 - int(min(100, used))
 }
-func usageWindowAvailable(window *api.QuotaWindow, observedAt time.Time, elapsed time.Duration) bool {
-	return window != nil && (window.ResetsAt == nil || window.ResetsAt.Sub(observedAt) > elapsed)
-}
-func usageLater(receivedAt time.Time, machine string, previous time.Time, previousMachine string) bool {
-	return receivedAt.After(previous) || receivedAt.Equal(previous) && machine < previousMachine
-}
 
-// The compact gauge considers its two displayed windows. A seat balance also considers named meters.
-type quotaRank struct {
-	ahead, stale bool
-	receivedAt   time.Time
-	machine      string
-}
-
-func (rank quotaRank) preferredTo(other quotaRank) bool {
-	switch {
-	case rank.ahead != other.ahead:
-		return rank.ahead
-	case rank.ahead && rank.stale != other.stale:
-		return !rank.stale
-	default:
-		return usageLater(rank.receivedAt, rank.machine, other.receivedAt, other.machine)
-	}
-}
-
-// nativeUsage projects one native report across hosts: one with a window still
-// ahead, fresh before stale, then the later receipt; else the latest whose
-// windows have all passed. A host whose access was rejected offers none.
-func (m *model) nativeUsage(profile api.Profile) usageRow {
-	var chosen *usageProfile
-	var rank quotaRank
-	unavailable, absent := false, false
-	for index, peer := range m.usagePeers {
-		rejected, failed := accessRejected(m.peers[index].Error), peer.failure != nil
-		if peer.profiles == nil && (rejected || failed) {
-			unavailable = true
+func (m *model) usageRows() []usageRow {
+	rows := make([]usageRow, 0, len(m.usage))
+	shortNames := make(map[string]bool)
+	for _, view := range m.usage {
+		name := m.quotaName(view)
+		short := ansi.Truncate(name, usageName, "…")
+		base := short
+		for n := 2; shortNames[short]; n++ {
+			suffix := "#" + strconv.Itoa(n)
+			short = ansi.Truncate(base, usageName-len(suffix), "…") + suffix
 		}
-		for index := range peer.profiles {
-			value := &peer.profiles[index]
-			if value.profile.Key != profile.Key || value.profile.Provider != profile.Provider {
-				continue
+		shortNames[short] = true
+		row := usageRow{profile: view, name: name, shortName: short, state: quotaState(view.State)}
+		if reading := view.ClaudeUsage; reading != nil {
+			row.week = claudeWindow(reading.SevenDay, m.now)
+			row.fable = claudeWindow(reading.FableSevenDay, m.now)
+			row.five = claudeWindow(reading.FiveHour, m.now)
+		}
+		if view.Provider == "Codex" {
+			window := func(quota *api.QuotaWindow) *quotaWindow {
+				if quota == nil {
+					return nil
+				}
+				age := m.now.Sub(view.WindowsAt)
+				projected := &quotaWindow{left: percentLeft(quota.UsedPercent), faded: age >= usageStaleAfter, amountAge: age}
+				if quota.ResetsAt != nil {
+					until := quota.ResetsAt.Sub(m.now)
+					projected.until, projected.faded = &until, projected.faded || until <= 0
+				}
+				return projected
 			}
-			if rejected {
-				unavailable = true
-				break
-			}
-			unavailable = unavailable || failed || value.profile.ReadState == "unavailable"
-			report := value.profile.Report
-			if report == nil || report.FiveHour == nil && report.SevenDay == nil {
-				absent = absent || report != nil || !value.receivedAt.IsZero()
-				continue
-			}
-			elapsed := max(0, m.now.Sub(value.receivedAt))
-			ahead := usageWindowAvailable(report.FiveHour, value.observedAt, elapsed) || usageWindowAvailable(report.SevenDay, value.observedAt, elapsed)
-			stale := ahead && (failed || value.profile.ReadState == "unavailable" || value.observedAt.Sub(report.ReportedAt)+elapsed >= usageStaleAfter)
-			candidate := quotaRank{ahead, stale, value.receivedAt, peer.machine.Handle}
-			if chosen == nil || candidate.preferredTo(rank) {
-				chosen, rank = value, candidate
-			}
+			row.five, row.week = window(view.FiveHour), window(view.SevenDay)
 		}
-	}
-	switch {
-	case chosen != nil:
-		elapsed := max(0, m.now.Sub(chosen.receivedAt))
-		window := func(quota *api.QuotaWindow) *quotaWindow {
-			if quota == nil {
-				return nil
-			}
-			projected := &quotaWindow{left: percentLeft(quota.UsedPercent), faded: rank.stale}
-			if quota.ResetsAt != nil {
-				until := quota.ResetsAt.Sub(chosen.observedAt.Add(elapsed))
-				projected.until, projected.faded = &until, rank.stale || until <= 0
-			}
-			return projected
-		}
-		return usageRow{profile: profile, week: window(chosen.profile.Report.SevenDay), five: window(chosen.profile.Report.FiveHour)}
-	case unavailable:
-		return usageRow{profile: profile, state: "unavailable"}
-	case absent:
-		return usageRow{profile: profile}
-	default:
-		return usageRow{profile: profile, state: "checking"}
-	}
-}
-func (m *model) codexUsage(profile api.Profile) usageRow {
-	native := m.nativeUsage(profile)
-	nativeSome, nativeFresh := native.windows()
-	if nativeFresh {
-		return native
-	}
-
-	var terminal *api.TerminalUsage
-	var receivedAt time.Time
-	var machine string
-	for _, peer := range m.peers {
-		if peer.Error != nil || terminal != nil && !usageLater(peer.ReceivedAt, peer.Machine, receivedAt, machine) {
-			continue
-		}
-		if !slices.ContainsFunc(peer.Profiles, func(local api.Profile) bool {
-			return local.Key == profile.Key && local.Provider == profile.Provider
-		}) {
-			continue
-		}
-		if candidate := codexTerminalSample(peer, profile.Key, profile.Provider); candidate != nil {
-			terminal, receivedAt, machine = candidate, peer.ReceivedAt, peer.Machine
-		}
-	}
-	faded := m.now.Sub(receivedAt) >= usageStaleAfter
-	if terminal == nil || terminal.FiveHour == nil && terminal.SevenDay == nil || faded && nativeSome {
-		return native
-	}
-	window := func(quota *api.QuotaWindow) *quotaWindow {
-		if quota == nil {
-			return nil
-		}
-		return &quotaWindow{left: percentLeft(quota.UsedPercent), estimate: true, faded: faded}
-	}
-	return usageRow{profile: profile, week: window(terminal.SevenDay), five: window(terminal.FiveHour)}
-}
-
-// Sessions arrive in numeric id order. The first sample with both windows wins.
-func codexTerminalSample(peer fleetclient.Peer, key, provider string) *api.TerminalUsage {
-	var candidate *api.TerminalUsage
-	for i := range peer.Sessions {
-		session := &peer.Sessions[i]
-		usage := session.TerminalUsage
-		if usage == nil || session.Connection != nil || session.Agent == nil ||
-			session.Agent.Provider != provider || session.Agent.Profile != key {
-			continue
-		}
-		if usage.FiveHour != nil && usage.SevenDay != nil {
-			return usage
-		}
-		if candidate == nil || candidate.FiveHour == nil && candidate.SevenDay == nil {
-			candidate = usage
-		}
-	}
-	return candidate
-}
-
-func (m *model) usageProfiles() []api.Profile {
-	profiles := []api.Profile{}
-	add := func(profile api.Profile) {
-		for _, present := range profiles {
-			if present.Key == profile.Key {
-				return
-			}
-		}
-		profiles = append(profiles, profile)
-	}
-	for _, peer := range m.peers {
-		for _, profile := range peer.Profiles {
-			add(profile)
-		}
-	}
-	for _, peer := range m.usagePeers {
-		for _, profile := range peer.profiles {
-			add(profile.profile.Profile)
-		}
-	}
-	for _, known := range m.claudeUsage {
-		add(known.Profile)
-	}
-	return profiles
-}
-
-func (m *model) usageRows(profiles []api.Profile) []usageRow {
-	rows := make([]usageRow, len(profiles))
-	for index, profile := range profiles {
-		switch profile.Provider {
-		case "Codex":
-			rows[index] = m.codexUsage(profile)
-		case "Claude":
-			rows[index] = m.claudeUsageRow(profile)
-		default:
-			rows[index] = usageRow{profile: profile}
-		}
+		rows = append(rows, row)
 	}
 	return rows
 }
+
+func (m *model) quotaName(view api.QuotaProfileView) string {
+	label := displaytext.SingleLine(view.Label)
+	if label == "" || slices.ContainsFunc(m.usage, func(other api.QuotaProfileView) bool {
+		return other.Key != view.Key && (other.Key == label || displaytext.SingleLine(other.Label) == label)
+	}) {
+		return displaytext.SingleLine(view.Key)
+	}
+	return label
+}
+
+func quotaState(state string) string {
+	switch state {
+	case api.QuotaReady:
+		return ""
+	case api.QuotaAccountConflict:
+		return "account conflict"
+	default:
+		return "unavailable"
+	}
+}
+
+func usageRowFor(rows []usageRow, key string) *usageRow {
+	for i := range rows {
+		if rows[i].profile.Key == key {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
 func (m *model) usageDeclarationState() string {
-	full, completed, failed, pending := true, false, false, false
-	for index, peer := range m.peers {
-		lane := m.inventoryLanes[index]
-		pending = pending || lane.flight != 0 || lane.writing || lane.trailing
-		full = full && peer.Profiles != nil
-		completed = completed || peer.Profiles != nil || peer.Error != nil
-		failed = failed || peer.Error != nil
-	}
-	if full {
-		return "no agent profiles"
-	}
-	for _, peer := range m.usagePeers {
-		completed = completed || peer.profiles != nil || peer.failure != nil
-	}
-	if !completed || pending && !failed {
+	switch {
+	case m.usage != nil:
+		return "no quota profiles"
+	case m.usageFailed:
+		return "usage unavailable"
+	default:
 		return "checking usage"
 	}
-	return "profile declarations unavailable"
 }
-func (m *model) selectedProfile() string {
-	if row := m.selectedRow(); row != nil {
-		if agent := row.Current().Agent; agent != nil {
-			return agent.Profile
+
+func (m *model) selectedUsageKey() string {
+	row := m.selectedRow()
+	if row == nil {
+		return ""
+	}
+	current := row.Current()
+	agent := current.Agent
+	if agent == nil {
+		return ""
+	}
+	if agent.Profile != "" {
+		return agent.Profile
+	}
+	if current.Kind == "local" {
+		if launched := m.quotaProfile(row.Session.LaunchProfile); launched != nil && launched.Provider == agent.Provider {
+			return launched.Key
 		}
 	}
 	return ""
@@ -411,18 +245,19 @@ func (m *model) weeklyQuota(room int) line {
 	if room <= 0 {
 		return nil
 	}
-	rows := m.usageRows(m.usageProfiles())
+	rows := m.usageRows()
 	if len(rows) == 0 {
 		if state := m.usageDeclarationState(); ansi.StringWidth(state) <= room {
 			return line{{text: state}}
 		}
 		return nil
 	}
-	selectedProfile := m.selectedProfile()
+	focused := usageRowFor(rows, m.selectedUsageKey())
 	all := line{{text: "7d quota left"}}
 	var selected line
-	for _, row := range rows {
-		name, amount := span{text: displaytext.SingleLine(row.profile.Key)}, span{text: "—", role: quietRole}
+	for i := range rows {
+		row := &rows[i]
+		name, amount := span{text: row.name}, span{text: "—", role: quietRole}
 		if row.week != nil {
 			amount = percentCell(row.week, 0)
 			if row.week.faded {
@@ -447,7 +282,10 @@ func (m *model) weeklyQuota(room int) line {
 			}
 		}
 		all = append(append(all, span{text: "  "}), item...)
-		if row.profile.Key == selectedProfile {
+		if row == focused {
+			if one.width() > room && one[0].text == row.name {
+				one[0].text = row.shortName
+			}
 			selected = one
 		}
 	}
@@ -475,57 +313,65 @@ const (
 )
 
 // usageGrid includes the Fable column and its gap when a Claude profile is known.
-func usageGrid(profiles []api.Profile) int {
-	for _, profile := range profiles {
-		if profile.Provider == "Claude" {
+func usageGrid(rows []usageRow) int {
+	for _, row := range rows {
+		if row.profile.Provider == "Claude" {
 			return usageWidth + usageFable + 2
 		}
 	}
 	return usageWidth
 }
 
-func (m *model) usageBand(limit, width int) ([]line, []quotaChoice) {
+func (m *model) usageBand(limit, width int) ([]line, []quotaDemand) {
 	if limit < usageMinLines || width < usageWidth {
 		return nil, nil
 	}
-	profiles := m.usageProfiles()
-	grid := usageGrid(profiles)
+	rows := m.usageRows()
+	grid := usageGrid(rows)
 	if width < grid {
 		return nil, nil
 	}
 	fableColumn := grid > usageWidth
 	head := line{{text: cell("usage", usageName) + "  ", role: quietRole, bold: true}}
-	if len(profiles) == 0 {
+	if len(rows) == 0 {
 		return []line{append(head, span{text: m.usageDeclarationState(), role: mutedRole, italic: true})}, nil
 	}
+	focused := usageRowFor(rows, m.selectedUsageKey())
 	cut := 0
-	if len(profiles)+1 > limit {
-		cut = len(profiles) - (limit - 2)
-		profiles = profiles[:limit-2]
+	if len(rows)+1 > limit {
+		cut = len(rows) - (limit - 2)
+		rows = rows[:limit-2]
 	}
-	var banked map[string]bankedUsage
-	var wanted []quotaChoice
-	bankedWidth, gauge := 0, usageGauge
-	expiryColumn := false
-	visibleCodex := make(map[string]bool)
-	for _, profile := range profiles {
-		if profile.Provider == "Codex" {
-			visibleCodex[profile.Key] = true
+	var wanted []quotaDemand
+	bankedWidth, expiryWidth, gauge := 0, usageExpiry, usageGauge
+	for _, row := range rows {
+		if row.profile.Provider != "Codex" {
+			continue
 		}
+		count, expiry, _ := compactBankedText(row.profile, m.now)
+		bankedWidth = max(usageBanked, bankedWidth, len(count))
+		expiryWidth = max(expiryWidth, len(expiry))
 	}
-	if len(visibleCodex) > 0 {
-		choices := slices.DeleteFunc(m.quotaChoices(), func(choice quotaChoice) bool { return !visibleCodex[choice.key] })
-		banked = compactBanked(choices, m.bankReads, m.now)
-		bankedWidth = usageBanked
-		for key := range visibleCodex {
-			if count := banked[key].count; count != nil {
-				bankedWidth = max(bankedWidth, len(strconv.Itoa(*count)))
-			}
+	// The date needs both its ordinary opening width and enough space for
+	// the actual values after a retained count or date acquired an age.
+	minDate := grid - usageGauge + 1 + bankedWidth + 1 + expiryWidth + 2
+	expiryColumn := bankedWidth > 0 && width >= max(grid+usageBanked+1+usageExpiry+2, minDate)
+	resetWidth := usageCountdown
+	if bankedWidth > 0 {
+		room := width - grid + usageGauge - bankedWidth - 1
+		if expiryColumn {
+			room -= expiryWidth + 2
 		}
-		gauge = min(usageGauge, width-grid+usageGauge-bankedWidth-1)
-		expiryColumn = width >= grid+bankedWidth+1+usageExpiry+2
+		if room < 1 {
+			// Very large counts retain every digit. Shorten the two refill
+			// cells equally when even a single gauge cell would not fit.
+			reduction := (2 - room) / 2
+			resetWidth -= reduction
+			room += 2 * reduction
+		}
+		gauge = min(usageGauge, room)
 	}
-	baseWidth := grid - usageGauge + gauge
+	baseWidth := grid - usageGauge + gauge - 2*(usageCountdown-resetWidth)
 	heavy := "━"
 	if m.ground.raise == nil {
 		heavy = "═"
@@ -537,22 +383,22 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaChoice) {
 		head = append(head, span{text: " ", under: ansi.UnderlineSingle, underRole: goldRole},
 			span{text: " fable", role: quietRole}, span{text: "  "})
 	}
-	head = append(head, span{text: "┴"}, span{text: cell(" reset", usageCountdown-1), role: quietRole}, span{text: "   "},
-		span{text: fmt.Sprintf("%*s", usagePercent, "5h"), role: quietRole}, span{text: "  "}, span{text: cell("reset", usageCountdown), role: quietRole})
+	head = append(head, span{text: "┴"}, span{text: cell(" reset", resetWidth-1), role: quietRole}, span{text: "   "},
+		span{text: fmt.Sprintf("%*s", usagePercent, "5h"), role: quietRole}, span{text: "  "}, span{text: cell("reset", resetWidth), role: quietRole})
 	if bankedWidth > 0 {
 		head = append(head, span{text: fmt.Sprintf(" %*s", bankedWidth, "banked"), role: quietRole})
 		if expiryColumn {
-			head = append(head, span{text: "  " + cell("next expiry", usageExpiry), role: quietRole})
+			head = append(head, span{text: "  " + cell("next expiry", expiryWidth), role: quietRole})
 		}
 	}
 	lines := []line{head}
-	selected := m.selectedProfile()
 	frame := -1
 	if !m.reveal.IsZero() {
 		frame = int(m.now.Sub(m.reveal) / revealFrame)
 	}
-	for _, row := range m.usageRows(profiles) {
-		name := span{text: cell(row.profile.Key, usageName) + "  ", bold: row.profile.Key == selected}
+	for i := range rows {
+		row := &rows[i]
+		name := span{text: cell(row.shortName, usageName) + "  ", bold: row == focused}
 		var entry line
 		switch some, unfaded := row.windows(); {
 		case row.state != "":
@@ -563,59 +409,62 @@ func (m *model) usageBand(limit, width int) ([]line, []quotaChoice) {
 			if !unfaded {
 				name.role = quietRole
 			}
-			entry = append(line{name}, m.weekGauge(row, frame, gauge)...)
+			entry = append(line{name}, m.weekGauge(*row, frame, gauge)...)
 			entry = append(entry, span{text: " "}, percentCell(row.week, usagePercent), span{text: "  "})
 			if fableColumn {
 				entry = append(entry, percentCell(row.fable, usageFable), span{text: "  "})
 			}
-			entry = append(entry, m.countdownCell(row.week), span{text: "   "},
-				percentCell(row.five, usagePercent), span{text: "  "}, m.countdownCell(row.five))
+			entry = append(entry, m.countdownCell(row.week, resetWidth), span{text: "   "},
+				percentCell(row.five, usagePercent), span{text: "  "}, m.countdownCell(row.five, resetWidth))
 		}
 		if bankedWidth > 0 {
 			entry = append(entry, span{text: cell("", baseWidth-entry.width())})
 			count, expiry, ink := "", "", quietRole
 			if row.profile.Provider == "Codex" {
-				sample := banked[row.profile.Key]
-				count, expiry, ink = compactBankedText(sample)
-				source := sample.source
-				if expiryColumn && sample.count != nil && *sample.count > 0 && !sample.varies && !sample.stale &&
-					source.scope != "" && source.sample.profile.Report != nil && source.sample.profile.Report.Seat != "" {
-					wanted = append(wanted, source)
+				count, expiry, ink = compactBankedText(row.profile, m.now)
+				if expiryColumn && row.profile.State != api.QuotaAccountConflict {
+					demand := quotaDemand{key: row.profile.Key}
+					if expires := row.profile.NextExpiry; expires != nil && !expires.After(m.now) {
+						demand.expiredAt = *expires
+					}
+					wanted = append(wanted, demand)
 				}
 			}
 			entry = append(entry, span{text: fmt.Sprintf(" %*s", bankedWidth, count), role: ink})
 			if expiryColumn {
-				entry = append(entry, span{text: "  " + cell(expiry, usageExpiry), role: quietRole})
+				entry = append(entry, span{text: "  " + cell(expiry, expiryWidth), role: quietRole})
 			}
 		}
 		lines = append(lines, entry)
 	}
 	if cut > 0 {
-		lines = append(lines, line{{text: fmt.Sprintf("… %d more profiles in a taller window", cut), role: quietRole}})
+		lines = append(lines, line{{text: fmt.Sprintf("… %d more usage rows in a taller window", cut), role: quietRole}})
 	}
 	return lines, wanted
 }
 
-func compactBankedText(sample bankedUsage) (count, expiry string, ink role) {
+func compactBankedText(view api.QuotaProfileView, now time.Time) (count, expiry string, ink role) {
 	ink = quietRole
-	switch {
-	case sample.varies:
-		return "varies", "", ink
-	case sample.count == nil:
+	if view.BankedCount == nil {
 		return "?", "?", ink
 	}
-	count = strconv.Itoa(*sample.count)
-	if !sample.stale {
+	count = strconv.Itoa(*view.BankedCount)
+	if age := claudeusage.StaleAge(now.Sub(view.CountAt)); age != "" {
+		count += " (" + age + " old)"
+	} else {
 		ink = inkRole
 	}
 	switch {
-	case *sample.count == 0:
-	case !sample.expiryKnown:
+	case *view.BankedCount == 0:
+	case !view.ExpiryKnown || view.NextExpiry != nil && !view.NextExpiry.After(now):
 		expiry = "?"
-	case sample.nextExpiry == nil:
+	case view.NextExpiry == nil:
 		expiry = "no expiry"
 	default:
-		expiry = sample.nextExpiry.Local().Format("2006-01-02")
+		expiry = view.NextExpiry.Local().Format("2006-01-02")
+	}
+	if age := claudeusage.StaleAge(now.Sub(view.ExpiryAt)); age != "" && expiry != "" && expiry != "?" {
+		expiry += " (" + age + " old)"
 	}
 	return count, expiry, ink
 }
@@ -631,7 +480,7 @@ func percentCell(window *quotaWindow, width int) span {
 	return span{text: fmt.Sprintf("%*s", width, window.percent()), role: role}
 }
 
-func (m *model) countdownCell(window *quotaWindow) span {
+func (m *model) countdownCell(window *quotaWindow, width int) span {
 	text, role := "", quietRole
 	if window != nil && window.until != nil {
 		text = countdown(*window.until, m.now)
@@ -639,7 +488,7 @@ func (m *model) countdownCell(window *quotaWindow) span {
 			role = inkRole
 		}
 	}
-	return span{text: cell(text, usageCountdown), role: role}
+	return span{text: cell(text, width), role: role}
 }
 
 // Empty and full are reserved for exactly 0 and 100 percent.

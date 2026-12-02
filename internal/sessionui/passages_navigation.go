@@ -141,59 +141,6 @@ func (p *passageView) resolveCitation(citation api.ReviewCitation) tea.Cmd {
 	}
 }
 
-func (p *passageView) acceptResolved(result passageSourceResolved) (tea.Model, tea.Cmd) {
-	if result.from != p || !p.searching || result.generation != p.seekGeneration {
-		return p, nil
-	}
-	p.searching = false
-	p.seekCancel()
-	p.seekCancel = nil
-	if result.err != nil {
-		p.notice = reviewError(result.err)
-		return p, nil
-	}
-	p.sendAfterEdit = nil
-	next := openPassageView(p.ctx, p.client, result.ref, result.session.Name)
-	next.width, next.height, next.leave, next.previous = p.width, p.height, p.leave, p
-	next.cwd, next.profile, next.parent = result.session.CWD, result.session.Agent.Profile, result.session.Parent
-	next.latest = result.page
-	next.showPage(result.page, false)
-	if !next.highlight(result.citation.Parts) {
-		next.cancel()
-		p.notice = "original position unavailable"
-		return p, nil
-	}
-	next.follow, next.focus, next.jumpBack = false, passageConversation, true
-	p.notice = ""
-	return next, tea.Batch(next.tick(), next.readBindings())
-}
-
-func (p *passageView) returnParent() tea.Cmd {
-	if p.previous != nil {
-		return func() tea.Msg { return passageBack{} }
-	}
-	if p.parent == nil {
-		return nil
-	}
-	parent := *p.parent
-	return func() tea.Msg {
-		inventory := p.client.InventoryMachine(p.ctx, parent.Machine)
-		if inventory.OK {
-			for _, session := range inventory.Value.(fleetclient.Peer).Sessions {
-				if session.Ref.SessionRef() != parent {
-					continue
-				}
-				if session.Agent != nil && session.Agent.Interface == api.InterfaceManaged {
-					return passageOpened{from: p, ref: session.Ref.Reference, name: session.Name, cwd: session.CWD,
-						profile: session.Agent.Profile, parent: session.Parent}
-				}
-				return passageControlAnswer{p, errors.New("parent uses a native terminal · open it from the session list")}
-			}
-		}
-		return passageControlAnswer{p, errors.New("parent session unavailable")}
-	}
-}
-
 func (p *passageView) cancelSeek() tea.Cmd {
 	if p.seekCancel == nil {
 		return nil

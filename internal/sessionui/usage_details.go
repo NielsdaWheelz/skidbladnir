@@ -1,9 +1,6 @@
 package sessionui
 
 import (
-	"context"
-	"os/exec"
-	"runtime"
 	"slices"
 	"time"
 
@@ -14,48 +11,33 @@ import (
 
 const claudeUsageSettings = "https://claude.ai/settings/usage"
 
-type quotaTarget struct {
-	machine, key, provider string
-}
-
-type quotaChoice struct {
-	quotaTarget
-	label, host, scope string
-	sample             usageProfile
-	stale, denied      bool
-}
-
 type quotaDetails struct {
-	target       quotaTarget
-	read         context.CancelFunc
-	reading      bool
-	available    bool
+	key          string
 	generation   uint64
-	detail       *api.UsageDetail
-	receivedAt   time.Time
-	stale        bool
-	scope        string
-	handoff      string
-	grant        string
-	offset       int
+	next         time.Time
+	checking     bool
+	unavailable  bool
+	preparation  api.QuotaPreparation
+	grant        *api.QuotaGrant
 	confirmation *quotaConfirmation
-	pending      bool
+	pending      *quotaConfirmation
+	offset       int
+	handoff      string
 }
 
 type quotaConfirmation struct {
-	target           quotaTarget
-	machine, profile string
-	account          string
-	input            api.QuotaRedeem
-	useFocused       bool
+	id                        quotaReceiptKey
+	profile, machine, account string
+	input                     api.QuotaRedeem
+	useFocused                bool
 }
 
+type quotaReceiptKey struct{ fleet, profile string }
 type quotaReceipt struct{ account, message string }
 
-type quotaReadMsg struct {
-	target     quotaTarget
+type quotaPrepareMsg struct {
 	generation uint64
-	detail     api.UsageDetail
+	value      api.QuotaPreparation
 	failure    *fleetclient.Failure
 }
 
@@ -66,221 +48,125 @@ type quotaRedeemMsg struct {
 }
 
 type quotaHandoffMsg struct {
-	target     quotaTarget
 	generation uint64
 	err        error
 }
 
-func quotaTargetIndex(choices []quotaChoice, target quotaTarget) int {
-	return slices.IndexFunc(choices, func(choice quotaChoice) bool { return choice.quotaTarget == target })
-}
-
-func (m *model) quotaChoices() []quotaChoice {
-	var choices []quotaChoice
-	for index, peer := range m.peers {
-		usage := m.usagePeers[index]
-		profiles := peer.Profiles
-		if profiles == nil {
-			for _, sample := range usage.profiles {
-				profiles = append(profiles, sample.profile.Profile)
-			}
+func (m *model) quotaProfile(key string) *api.QuotaProfileView {
+	for i := range m.usage {
+		if m.usage[i].Key == key {
+			return &m.usage[i]
 		}
-		for _, profile := range profiles {
-			if profile.Provider != "Codex" && profile.Provider != "Claude" {
-				continue
-			}
-			choice := quotaChoice{
-				quotaTarget: quotaTarget{peer.Machine, profile.Key, profile.Provider},
-				label:       profile.Label, host: peer.Label, scope: profile.AccountScope,
-				denied: accessRejected(peer.Error) || accessRejected(usage.failure),
-			}
-			for _, reading := range usage.profiles {
-				report := reading.profile.Report
-				if reading.profile.Profile != profile || choice.denied {
-					continue
-				}
-				choice.sample = reading
-				if report != nil {
-					age := reading.observedAt.Sub(report.ReportedAt) + max(0, m.now.Sub(reading.receivedAt))
-					choice.stale = usage.failure != nil || reading.profile.ReadState != "ok" || age >= usageStaleAfter
-				}
-				break
-			}
-			choices = append(choices, choice)
-		}
-	}
-	return choices
-}
-
-func (m *model) openQuotaDetails() tea.Cmd {
-	m.fold = fold{kind: foldQuota}
-	m.quotaDetails = quotaDetails{generation: m.quotaDetails.generation + 1}
-	choices := m.quotaChoices()
-	if row := m.selectedRow(); row != nil {
-		current := row.Current()
-		if current.Agent != nil {
-			target := quotaTarget{current.Machine, current.Agent.Profile, current.Agent.Provider}
-			if quotaTargetIndex(choices, target) >= 0 {
-				m.quotaDetails.target = target
-			}
-		}
-	}
-	return m.refreshQuotaDetail()
-}
-
-func (m *model) leaveQuotaDetails() {
-	d := &m.quotaDetails
-	if d.read != nil {
-		d.read()
-	}
-	m.quotaDetails = quotaDetails{generation: d.generation + 1}
-	m.fold = fold{}
-}
-
-func (m *model) moveQuotaTarget(delta int) tea.Cmd {
-	d := &m.quotaDetails
-	choices := m.quotaChoices()
-	at := quotaTargetIndex(choices, d.target)
-	if len(choices) == 0 {
-		return nil
-	}
-	next := choices[max(0, min(len(choices)-1, at+delta))].quotaTarget
-	if next == d.target {
-		return nil
-	}
-	d.target, d.detail, d.stale = next, nil, false
-	d.offset, d.handoff = 0, ""
-	return m.refreshQuotaDetail()
-}
-
-func (m *model) refreshQuotaDetail() tea.Cmd {
-	d := &m.quotaDetails
-	if d.read != nil {
-		d.read()
-	}
-	d.generation++
-	d.reading = false
-	d.read = nil
-	d.confirmation = nil
-	d.grant = ""
-	d.stale = d.detail != nil
-	choices := m.quotaChoices()
-	if d.target == (quotaTarget{}) && len(choices) != 0 {
-		d.target = choices[0].quotaTarget
-	}
-	target, generation := d.target, d.generation
-	index := quotaTargetIndex(choices, target)
-	if index < 0 {
-		d.detail = nil
-		return nil
-	}
-	d.available, d.scope = !choices[index].denied, choices[index].scope
-	ctx, cancel := context.WithCancel(m.ctx)
-	d.read, d.reading = cancel, true
-	client := m.client
-	return func() tea.Msg {
-		defer cancel()
-		value, failure := client.UsageDetail(ctx, target.machine, target.key)
-		return quotaReadMsg{target, generation, value, failure}
-	}
-}
-
-func (m *model) reconcileQuotaDetail() tea.Cmd {
-	d := &m.quotaDetails
-	if m.fold.kind != foldQuota || d.pending {
-		return nil
-	}
-	choices := m.quotaChoices()
-	index := quotaTargetIndex(choices, d.target)
-	if d.target == (quotaTarget{}) && len(choices) != 0 {
-		return m.refreshQuotaDetail()
-	}
-	if index < 0 || choices[index].denied {
-		if d.read != nil {
-			d.read()
-		}
-		d.generation++
-		d.available, d.reading, d.read, d.detail, d.confirmation = false, false, nil, nil, nil
-		return nil
-	}
-	choice := choices[index]
-	changedBinding := d.detail != nil && choice.sample.observedAt.After(d.detail.ObservedAt) &&
-		quotaBindingChanged(d.detail.Profile, choice.sample.profile)
-	if !d.available || d.scope != choice.scope || changedBinding {
-		d.detail = nil
-		return m.refreshQuotaDetail()
 	}
 	return nil
 }
 
-func quotaBindingChanged(details, newer api.ProfileUsage) bool {
-	if newer.ReadState == "no_login" {
-		return details.ClaudeAccount != ""
-	}
-	if newer.ReadState != "ok" {
-		return false
-	}
-	if details.ClaudeAccount != "" && newer.ClaudeAccount != "" {
-		return details.ClaudeAccount != newer.ClaudeAccount
-	}
-	return details.Report != nil && details.Report.Seat != "" && newer.Report != nil &&
-		newer.Report.Seat != "" && details.Report.Seat != newer.Report.Seat
+func (m *model) openQuotaDetails() tea.Cmd {
+	m.fold = fold{kind: foldQuota}
+	m.quotaDetails = quotaDetails{key: m.selectedUsageKey(), generation: m.quotaDetails.generation + 1}
+	m.usageLane.trailing = true
+	m.reconcileQuotaProfile()
+	return nil
 }
 
-func (m *model) acceptQuotaDetail(message quotaReadMsg) {
+func (m *model) leaveQuotaDetails() {
+	m.quotaDetails = quotaDetails{generation: m.quotaDetails.generation + 1}
+	m.fold = fold{}
+}
+
+func (m *model) reconcileQuotaProfile() {
 	d := &m.quotaDetails
-	if m.fold.kind != foldQuota || d.target != message.target || d.generation != message.generation {
+	if m.usage == nil || m.fold.kind != foldQuota || d.pending != nil || m.quotaProfile(d.key) != nil {
 		return
 	}
-	d.read, d.reading = nil, false
-	if message.failure != nil {
-		if accessRejected(message.failure) {
-			d.detail, d.stale, d.available = nil, false, false
-			m.invalidateAccess(message.target.machine, message.failure)
+	key := ""
+	if len(m.usage) != 0 {
+		key = m.usage[0].Key
+	}
+	if key != d.key {
+		*d = quotaDetails{key: key, generation: d.generation + 1}
+	}
+}
+
+func (m *model) moveQuotaProfile(delta int) tea.Cmd {
+	d := &m.quotaDetails
+	if len(m.usage) == 0 {
+		return nil
+	}
+	at := slices.IndexFunc(m.usage, func(profile api.QuotaProfileView) bool { return profile.Key == d.key })
+	next := m.usage[max(0, min(len(m.usage)-1, at+delta))].Key
+	if next != d.key {
+		*d = quotaDetails{key: next, generation: d.generation + 1}
+	}
+	return nil
+}
+
+func (m *model) prepareQuotaDetails() tea.Cmd {
+	d := &m.quotaDetails
+	if m.fold.kind != foldQuota || !m.observing() || d.pending != nil || d.confirmation != nil || d.checking || m.now.Before(d.next) {
+		return nil
+	}
+	profile := m.quotaProfile(d.key)
+	if profile == nil || profile.Provider != "Codex" || profile.State == api.QuotaAccountConflict {
+		return nil
+	}
+	d.checking, d.next = true, m.now.Add(time.Minute)
+	ctx, client, key, generation := m.ctx, m.client, d.key, d.generation
+	return func() tea.Msg {
+		value, failure := client.PrepareQuotaReset(ctx, key)
+		return quotaPrepareMsg{generation, value, failure}
+	}
+}
+
+func (m *model) acceptQuotaPreparation(message quotaPrepareMsg) {
+	d := &m.quotaDetails
+	if m.fold.kind != foldQuota || d.generation != message.generation {
+		return
+	}
+	d.checking = false
+	d.preparation = message.value
+	d.unavailable = message.failure != nil
+	if route := message.value.Route; route != nil && len(route.Grants) != 0 {
+		if d.grant == nil || !slices.ContainsFunc(route.Grants, func(grant api.QuotaGrant) bool { return grant.Equal(*d.grant) }) {
+			d.grant = &route.Grants[0]
 		}
-		return
-	}
-	profile := message.detail.Profile
-	if profile.Provider != d.target.provider {
-		return
-	}
-	if previous := d.detail; previous != nil {
-		sameScope := profile.AccountScope != "" && profile.AccountScope == previous.Profile.AccountScope
-		if sameScope && profile.ReadState == "unavailable" {
-			return // Keep the previous observation and its stale marker.
-		}
-		if sameScope && previous.ClaudeUsage != nil && profile.ClaudeAccount == previous.ClaudeUsage.Account {
-			record := *previous.ClaudeUsage
-			if message.detail.ClaudeUsage != nil {
-				record.Merge(*message.detail.ClaudeUsage)
+		for _, grant := range route.Grants {
+			if expires := grant.ExpiresAt; expires != nil && expires.After(m.now) && expires.Before(d.next) {
+				d.next = *expires
 			}
-			message.detail.ClaudeUsage = &record
 		}
+	} else {
+		d.grant = nil
 	}
-	d.detail, d.receivedAt, d.stale = &message.detail, m.now, false
-	if grants := m.selectableQuotaGrants(); len(grants) != 0 {
-		d.grant = grants[0].ID
+	if message.failure == nil {
+		m.usageLane.trailing = true
 	}
+}
+
+func sameQuotaAccountLabels(a, b api.QuotaProfileView) bool {
+	return a.AccountLabel == b.AccountLabel && a.WorkspaceLabel == b.WorkspaceLabel && a.Plan == b.Plan
 }
 
 func (m *model) selectableQuotaGrants() []api.QuotaGrant {
 	d := &m.quotaDetails
-	if d.detail == nil || d.reading || d.stale || d.detail.Profile.AccountScope == "" {
+	route, review := d.preparation.Route, d.preparation.View
+	view := m.quotaProfile(d.key)
+	if route == nil || d.checking || d.unavailable || view == nil || view.State != api.QuotaReady ||
+		view.BankedCount == nil || *view.BankedCount != route.Count || m.now.Sub(route.Order.At) >= usageStaleAfter ||
+		!sameQuotaAccountLabels(*view, review) {
 		return nil
 	}
-	report := d.detail.Profile.Report
-	elapsed := max(0, m.now.Sub(d.receivedAt))
-	if report == nil || report.Seat == "" || report.BankedCount == nil || *report.BankedCount <= 0 {
+	fleetID, revision := m.client.QuotaConfigRevision()
+	if fleetID != m.usageFleet || revision != m.usageRevision {
+		return nil
+	}
+	at := m.peerIndex(route.Machine)
+	if at < 0 || accessRejected(m.peers[at].Error) {
 		return nil
 	}
 	var grants []api.QuotaGrant
-	counts := make(map[string]int)
-	for _, grant := range report.Grants {
-		counts[grant.ID]++
-	}
-	for _, grant := range report.Grants {
-		if grant.ID != "" && counts[grant.ID] == 1 && grant.Type == "codexRateLimits" &&
-			(grant.ExpiresAt == nil || grant.ExpiresAt.After(d.detail.ObservedAt.Add(elapsed))) {
+	for _, grant := range route.Grants {
+		if grant.ExpiresAt == nil || grant.ExpiresAt.After(m.now) {
 			grants = append(grants, grant)
 		}
 	}
@@ -289,36 +175,22 @@ func (m *model) selectableQuotaGrants() []api.QuotaGrant {
 
 func (m *model) activateQuotaDetail() tea.Cmd {
 	d := &m.quotaDetails
-	if d.target.provider == "Claude" && d.available {
-		target, generation := d.target, d.generation
+	if profile := m.quotaProfile(d.key); profile != nil && profile.Provider == "Claude" {
+		generation, ctx := d.generation, m.ctx
 		d.handoff = "opening claude usage settings…"
 		return func() tea.Msg {
-			opener := "xdg-open"
-			if runtime.GOOS == "darwin" {
-				opener = "open"
-			}
-			err := exec.CommandContext(m.ctx, opener, claudeUsageSettings).Run()
-			return quotaHandoffMsg{target, generation, err}
+			return quotaHandoffMsg{generation, openDesktopURL(ctx, claudeUsageSettings)}
 		}
 	}
-	grants := m.selectableQuotaGrants()
-	selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return grant.ID == d.grant })
-	if selected < 0 {
+	if d.grant == nil || !slices.ContainsFunc(m.selectableQuotaGrants(), d.grant.Equal) {
 		return nil
 	}
-	report := d.detail.Profile.Report
-	choices := m.quotaChoices()
-	index := quotaTargetIndex(choices, d.target)
-	if index < 0 {
-		return nil
-	}
-	choice := choices[index]
+	route, view := d.preparation.Route, d.preparation.View
+	count := route.Count
 	d.confirmation = &quotaConfirmation{
-		target: d.target, machine: choice.host, profile: choice.label, account: codexQuotaAccount(report),
-		input: api.QuotaRedeem{
-			AccountScope: d.detail.Profile.AccountScope, Seat: report.Seat, Grant: grants[selected],
-			RequestID: newUUID(),
-		},
+		id: quotaReceiptKey{m.usageFleet, d.key}, profile: m.quotaName(view), machine: route.Machine,
+		account: quotaAccount(view.AccountLabel, view.WorkspaceLabel, view.Plan),
+		input:   api.QuotaRedeem{AccountScope: route.AccountScope, Seat: route.Seat, Count: &count, Order: route.Order, Grant: *d.grant, RequestID: newUUID()},
 	}
 	d.offset = 0
 	return nil
@@ -332,56 +204,56 @@ func (m *model) submitQuotaConfirmation() tea.Cmd {
 		return nil
 	}
 	confirmation := *d.confirmation
-	d.confirmation = nil
-	d.offset = 0
+	d.confirmation, d.offset = nil, 0
 	if !confirmation.useFocused {
 		return nil
 	}
-	if !slices.ContainsFunc(m.selectableQuotaGrants(), func(grant api.QuotaGrant) bool { return grant.ID == confirmation.input.Grant.ID }) {
-		return m.refreshQuotaDetail()
+	route := d.preparation.Route
+	if confirmation.id != (quotaReceiptKey{m.usageFleet, d.key}) || route == nil || route.Order.Compare(confirmation.input.Order) != 0 ||
+		!slices.ContainsFunc(m.selectableQuotaGrants(), confirmation.input.Grant.Equal) {
+		d.next = time.Time{}
+		d.preparation, d.grant = api.QuotaPreparation{}, nil
+		return nil
 	}
-	d.pending = true
+	d.pending = &confirmation
+	d.preparation, d.grant = api.QuotaPreparation{}, nil
 	ctx, client := m.ctx, m.client
 	return func() tea.Msg {
-		result, failure := client.RedeemQuota(ctx, confirmation.target.machine, confirmation.target.key, confirmation.input)
+		result, failure := client.RedeemQuota(ctx, confirmation.machine, confirmation.id.profile, confirmation.input)
 		return quotaRedeemMsg{confirmation, result, failure}
 	}
 }
 
-func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) tea.Cmd {
+func (m *model) acceptQuotaRedemption(message quotaRedeemMsg) {
 	confirmation := message.confirm
 	if m.quotaReceipts == nil {
-		m.quotaReceipts = make(map[quotaTarget]quotaReceipt)
+		m.quotaReceipts = make(map[quotaReceiptKey]quotaReceipt)
 	}
-	receipt := quotaReceipt{account: confirmation.profile + " · " + confirmation.machine + " · " + confirmation.account, message: message.result.Message}
-	unknown := message.failure != nil && message.failure.Dispatch != "not_sent"
-	switch {
-	case unknown:
-		receipt.message = "outcome unknown · refresh to inspect the latest readings"
-	case message.failure != nil:
-		receipt.message = "nothing was sent · review fresh details"
-		if message.failure.Message != "" {
-			receipt.message = "nothing was sent · " + message.failure.Message + " · review fresh details"
+	text := "reset outcome unknown"
+	if failure := message.failure; failure != nil {
+		if failure.Dispatch == "not_sent" {
+			text = "nothing was sent · review fresh details"
 		}
-
+	} else {
+		switch message.result.Outcome {
+		case "reset", "alreadyRedeemed":
+			text = "reset confirmed"
+		case "noCredit":
+			text = "no banked reset available"
+		case "nothingToReset":
+			text = "no allowance eligible for reset"
+		}
 	}
-	m.quotaReceipts[confirmation.target] = receipt
-	d := &m.quotaDetails
-	d.pending = false
-	d.stale = d.detail != nil
-	if message.failure != nil && accessRejected(message.failure) {
-		d.detail, d.stale = nil, false
-		m.invalidateAccess(confirmation.target.machine, message.failure)
-	}
-	if m.fold.kind == foldQuota && d.target == confirmation.target && !unknown {
-		return m.refreshQuotaDetail()
-	}
-	return nil
+	m.quotaReceipts[confirmation.id] = quotaReceipt{account: confirmation.account, message: text}
+	m.quotaDetails.pending = nil
+	m.quotaDetails.next = time.Time{}
+	m.usageLane.trailing = true
+	m.invalidateAccess(confirmation.machine, message.failure)
 }
 
 func (m *model) quotaDetailKeys() []key {
 	d := &m.quotaDetails
-	if d.pending {
+	if d.pending != nil {
 		return nil
 	}
 	if d.confirmation != nil {
@@ -397,26 +269,26 @@ func (m *model) quotaDetailKeys() []key {
 	}
 	keys := []key{
 		{keys: []string{"esc", "U"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { m.leaveQuotaDetails(); return nil }},
-		{keys: []string{"left"}, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaTarget(-1) }},
-		{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.moveQuotaTarget(1) }},
+		{keys: []string{"left"}, show: "←→", label: "profile", keep: true, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(-1) }},
+		{keys: []string{"right"}, act: func(m *model) tea.Cmd { return m.moveQuotaProfile(1) }},
 		{keys: []string{"up"}, show: "↑↓", label: "scroll", rank: 2, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(-1); return nil }},
 		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
 	grants := m.selectableQuotaGrants()
 	if len(grants) > 0 {
-		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return grant.ID == d.grant })
+		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return d.grant != nil && grant.Equal(*d.grant) })
 		if selected >= 0 {
 			keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "review reset", keep: true, act: (*model).activateQuotaDetail})
 		}
 		if len(grants) > 1 || selected < 0 {
 			keys = append(keys, key{keys: []string{"tab"}, show: "tab", label: "next reset", rank: 4, act: func(m *model) tea.Cmd {
-				d.grant = grants[(selected+1)%len(grants)].ID
+				d.grant = &grants[(selected+1)%len(grants)]
 				d.offset = 0
 				return nil
 			}})
 		}
-	} else if d.target.provider == "Claude" && d.available {
+	} else if profile := m.quotaProfile(d.key); profile != nil && profile.Provider == "Claude" {
 		keys = append(keys, key{keys: []string{"enter"}, show: "enter", label: "open claude usage settings", keep: true, act: (*model).activateQuotaDetail})
 	}
 	return keys

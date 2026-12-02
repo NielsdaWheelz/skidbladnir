@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -23,13 +24,17 @@ const (
 )
 
 type sideAction struct {
-	ref      fleetclient.Reference
-	folder   string
-	previous time.Time // the last checkout receipt before the start
-	pending  bool      // a request to start has not answered yet
-	provider string    // a resolve uses terminal send
-	asked    time.Time
-	working  bool
+	ref          fleetclient.Reference
+	folder       string
+	branch       string
+	verb         string
+	reviewTarget string    // host identity observed when this create was offered
+	previous     time.Time // the last checkout receipt before the start
+	pending      bool      // a request to start has not answered yet
+	refused      bool      // the reply refused the request, a fresh checkout read is due
+	provider     string    // a resolve uses terminal send
+	asked        time.Time
+	working      bool
 }
 
 type sideActionMsg struct {
@@ -101,97 +106,170 @@ func (m *model) runSideKey(key sideKey, report *sideReport) tea.Cmd {
 	return nil
 }
 
-func (m *model) sideButton(report *sideReport) line {
-	s := &m.side
-	if s.answer.text != "" && m.now.Before(s.answer.expires) {
-		return sideWords(s.answer.text, quietRole)
-	}
-	if a := s.action; a != nil {
-		switch {
-		case a.pending:
-			return sideWords("starting…", quietRole)
-		case !a.asked.IsZero():
-			return sideWords("asked "+a.provider+" "+sideTime(a.asked, m.now), quietRole)
-		case report == nil || report.Running == nil:
-			return sideWords("checking…", quietRole)
-		}
-	}
-	if report == nil {
-		return nil
-	}
-	if running := report.Running; running != nil {
-		text := "working…"
-		switch running.Step {
-		case "message":
-			text = "writing the message…"
-		case "commit":
-			text = "committing…"
-		case "push":
-			text = "pushing…"
-		case "pull":
-			text = "pulling…"
-		case "pr":
-			text = "opening the pull request…"
-		}
-		return sideWords(text, quietRole)
-	}
-	label, conflicts := "", 0
-	switch {
-	case slices.Equal(report.Next, []string{"resolve"}):
-		if report.Repository != nil {
-			conflicts = report.Repository.Conflicts
-		}
-	case slices.Equal(report.Next, []string{"commit", "push"}):
-		label = "commit, push"
-	case len(report.Next) == 1:
-		switch word := report.Next[0]; word {
-		case "commit", "push", "pull":
-			label = word
-		case "pr":
-			label = "open pr"
-		}
-	}
-	if last := report.Last; last != nil && (label == "" && conflicts == 0 || m.now.Before(s.resultUntil)) {
-		if last.Failed != nil {
-			return sideWords(last.Failed.Step+" failed: "+last.Failed.Line, quietRole)
-		}
-		var past []string
-		for _, step := range last.Steps {
-			switch step {
-			case "commit":
-				past = append(past, "committed")
-			case "push":
-				past = append(past, "pushed")
-			case "pull":
-				past = append(past, "pulled")
-			case "pr":
-				past = append(past, "pr opened")
+func (m *model) sideFooter(report *sideReport) line {
+	const leftWidth = 21
+	const rightEdge = compositor.SideColumns - 1
+	var verb, left, right string
+	var conflicts int
+	var canPush bool
+	var running *checkout.Running
+	if report != nil {
+		running = report.Running
+		if len(report.Next) == 1 {
+			verb = report.Next[0]
+			switch verb {
+			case "commit", "pull":
+				left = verb
+			case "resolve":
+				if report.Repository != nil {
+					conflicts = report.Repository.Conflicts
+				}
 			}
 		}
-		if len(past) > 0 {
-			return sideWords(strings.Join(past, ", ")+" "+sideTime(last.At, report.ObservedAt), quietRole)
+		if report.Push != nil {
+			right, canPush = "push", report.Push.Ready
 		}
 	}
-	if label == "" && conflicts == 0 {
-		return nil
+
+	action := m.side.action
+	busy := action != nil || running != nil || report.needsRefresh()
+	switch {
+	case action != nil && action.pending:
+		if action.verb == "push" {
+			right = "push…"
+		} else if action.verb != "pr" {
+			left, conflicts = "starting…", 0
+		}
+	case running != nil:
+		switch running.Step {
+		case "push":
+			right = "pushing…"
+		case "message":
+			left, conflicts = "writing the message…", 0
+		case "commit":
+			left, conflicts = "committing…", 0
+		case "pull":
+			left, conflicts = "pulling…", 0
+		}
+	case action != nil && action.verb != "pr":
+		switch {
+		case action.verb == "push":
+			right = "push…"
+		case !action.asked.IsZero():
+			left, conflicts = "asked "+action.provider+" "+sideTime(action.asked, m.now), 0
+		default:
+			left, conflicts = "checking…", 0
+		}
 	}
-	row := line{{text: " "}, {text: "→", role: quietRole}, {text: " "}}
-	if conflicts > 0 {
+
+	row := line{{text: " "}}
+	var slot line
+	switch {
+	case conflicts > 0:
 		noun := "conflicts"
 		if conflicts == 1 {
 			noun = "conflict"
 		}
-		number := strconv.Itoa(conflicts)
-		row = append(row, span{text: "resolve ", under: ansi.UnderlineSingle},
-			span{text: number, role: emberRole, bold: true, under: ansi.UnderlineSingle},
-			span{text: " " + ansi.Truncate(noun, sideText-len("resolve  ")-len(number), "…"), under: ansi.UnderlineSingle})
-	} else {
-		row = append(row, span{text: label, under: ansi.UnderlineSingle})
+		number := ansi.Truncate(strconv.Itoa(conflicts), leftWidth-11, "…")
+		slot = line{{text: "→ ", role: quietRole}, {text: "resolve "},
+			{text: number, role: emberRole, bold: true},
+			{text: " " + ansi.Truncate(noun, leftWidth-11-ansi.StringWidth(number), "…")}}
+	case left != "" && !busy:
+		slot = line{{text: "→ ", role: quietRole}, {text: left}}
+	case left != "":
+		slot = line{{text: "  "}, {text: ansi.Truncate(left, leftWidth-1, "…"), role: quietRole}}
 	}
-	return sideControl(row, pointerTarget{
-		kind: pointerCheckoutSteps, ref: report.ref, folder: report.Folder,
-		branch: sideBranch(report.Repository), value: strings.Join(report.Next, ","),
-	})
+	if len(slot) > 0 && !busy {
+		label := slot[1:]
+		for i := range label {
+			label[i].under = ansi.UnderlineSingle
+		}
+		slot = append(slot, span{text: strings.Repeat(" ", leftWidth-slot.width())})
+		slot.mark(report.control(pointerCheckoutSteps, verb))
+	}
+	row = append(row, slot...)
+	if !canPush || busy {
+		return sideRight(row, right, quietRole, false, rightEdge)
+	}
+	const rightWidth = 7
+	row = append(row, span{text: strings.Repeat(" ", rightEdge-rightWidth-row.width())})
+	slot = line{{text: strings.Repeat(" ", rightWidth-len(right))}, {text: right, under: ansi.UnderlineSingle}}
+	slot.mark(report.control(pointerCheckoutSteps, "push"))
+	return append(row, slot...)
+}
+
+// A successful commit needs its own receipt only when the subject cannot fit.
+func (m *model) sideReceipt(report *sideReport) (string, bool) {
+	s := &m.side
+	if s.answer.text != "" && m.now.Before(s.answer.expires) {
+		return s.answer.text, false
+	}
+	if report == nil || report.Last == nil || report.needsRefresh() || !m.now.Before(s.resultUntil) {
+		return "", false
+	}
+	last := report.Last
+	if failed := last.Failed; failed != nil {
+		if failed.Step == "pr" && (report.PullRequest != nil || report.PullRequestOutcomeUnknown) {
+			return "", false
+		}
+		return failed.Step + ": " + failed.Line, false
+	}
+	if len(last.Steps) == 1 {
+		switch last.Steps[0] {
+		case "commit":
+			return "", true
+		case "pull":
+			return "pulled", false
+		}
+	}
+	return "", false
+}
+
+// Review belongs to the published branch. A known link remains usable during a Git write.
+func (m *model) sideReview(report *sideReport) line {
+	if report == nil || report.Repository == nil {
+		return nil
+	}
+	a := m.side.action
+	creating := a != nil && a.verb == "pr" && !a.refused
+	if creating && a.pending || report.Running != nil && report.Running.Step == "pr" {
+		return sideWords("creating pull request…", quietRole)
+	}
+
+	pr := report.PullRequest
+	var target pointerTarget
+	var sign, label, status string
+	switch {
+	case pr != nil:
+		if pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
+			return nil
+		}
+		sign, label, status = "↗", "pr #"+strconv.Itoa(pr.Number), pr.Checks
+		if pr.State == "MERGED" || pr.State == "CLOSED" {
+			status = strings.ToLower(pr.State)
+		}
+		target = report.control(pointerVisitReview, pr.URL)
+		if m.side.copyReview == target {
+			sign, label, status = "→", "copy "+label+" url", "open failed"
+			target.kind = pointerCopyReview
+		}
+	case creating || report.needsRefresh() && slices.Equal(report.Last.Steps, []string{"pr"}):
+		return sideWords("checking pull request…", quietRole)
+	case report.PullRequestOutcomeUnknown || m.side.unknownReview != nil:
+		return sideWords("pr outcome unknown", quietRole)
+	case report.CanCreatePullRequest && report.PullRequestTarget != "" && report.Running == nil && a == nil && !report.needsRefresh():
+		sign, label = "→", "create pull request"
+		target = report.control(pointerCheckoutSteps, "pr")
+		target.reviewTarget = report.PullRequestTarget
+	default:
+		return nil
+	}
+	row := line{{text: " "}, {text: sign, role: quietRole}, {text: " "}, {text: label, under: ansi.UnderlineSingle}}
+	return sideControl(sideRight(row, status, quietRole, false, compositor.SideColumns-1), target)
+}
+
+func (r *sideReport) control(kind pointerKind, value string) pointerTarget {
+	return pointerTarget{kind: kind, ref: r.ref, folder: r.Folder, branch: sideBranch(r.Repository), value: value}
 }
 
 func sideBranch(repository *checkout.Repository) string {
@@ -206,14 +284,17 @@ func sideBranch(repository *checkout.Repository) string {
 
 func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	s := &m.side
-	if s.action != nil || s.report == nil {
+	if s.action != nil || s.report == nil || s.report.Running != nil || s.report.needsRefresh() {
 		return nil
 	}
-	action := &sideAction{ref: target.ref, folder: target.folder, pending: true}
+	action := &sideAction{
+		ref: target.ref, folder: target.folder, branch: target.branch, verb: target.value, pending: true,
+		reviewTarget: target.reviewTarget,
+	}
 	if last := s.report.Last; last != nil {
 		action.previous = last.At
 	}
-	s.action = action
+	s.action, s.answer = action, actionCaption{}
 	client, ctx := m.client, m.ctx
 	if target.value == "resolve" {
 		action.provider = "agent"
@@ -226,8 +307,9 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 			if !read.OK {
 				return sideActionMsg{action, read}
 			}
-			report := read.Value.(checkout.Report)
-			if report.Folder != target.folder || sideBranch(report.Repository) != target.branch || !slices.Equal(report.Next, []string{"resolve"}) {
+			report := sideReport{Report: read.Value.(checkout.Report)}
+			if report.Folder != target.folder || sideBranch(report.Repository) != target.branch ||
+				report.Running != nil || report.needsRefresh() || !slices.Equal(report.Next, []string{"resolve"}) {
 				return sideActionMsg{action, fleetclient.Result{Error: &fleetclient.Failure{
 					Code: "CheckoutChanged", Dispatch: "not_sent", Message: "checkout changed. click again.",
 				}}}
@@ -238,9 +320,8 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 			return sideActionMsg{action, result}
 		}
 	}
-	steps := strings.Split(target.value, ",")
 	return func() tea.Msg {
-		return sideActionMsg{action, client.CheckoutSteps(ctx, target.ref, target.folder, target.branch, steps)}
+		return sideActionMsg{action, client.CheckoutSteps(ctx, target.ref, target.folder, target.branch, []string{target.value}, target.reviewTarget)}
 	}
 }
 
@@ -252,7 +333,7 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	action.pending = false
 	result := message.result
 	if !result.OK && (result.Error.Dispatch != "unknown" || action.provider != "") {
-		s.action = nil
+		action.refused = true
 		text := result.Error.TerminalInputMessage
 		if text == "" {
 			text = result.Error.Message
@@ -277,24 +358,48 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	return nil
 }
 
+func (a *sideAction) matches(report *sideReport) bool {
+	return a.ref == report.ref && a.folder == report.Folder && a.branch == sideBranch(report.Repository) &&
+		(a.verb != "pr" || a.reviewTarget == report.PullRequestTarget)
+}
+
 func (m *model) reconcileSideAction(report *sideReport) {
 	s, a := &m.side, m.side.action
-	finished := report.Last != nil && (s.report == nil || s.report.Last == nil || !s.report.Last.At.Equal(report.Last.At))
-	if finished {
-		s.resultUntil = m.now.Add(sideAnswerTime)
+	if u := s.unknownReview; u != nil && (!u.matches(report) || report.CanCreatePullRequest || report.PullRequest != nil) {
+		s.unknownReview = nil
 	}
-	if a != nil && (a.ref != report.ref || a.folder != report.Folder) {
+	if a != nil && !a.matches(report) {
 		s.action, a = nil, nil
+	}
+	if report.needsRefresh() {
+		s.lane.trailing = true
+		return
+	}
+	if last := report.Last; last != nil {
+		old := s.report
+		if old == nil && report.ObservedAt.Sub(last.At) < sideAnswerTime ||
+			old != nil && (old.needsRefresh() || old.Last == nil || !old.Last.At.Equal(last.At)) {
+			s.resultUntil = m.now.Add(sideAnswerTime)
+		}
 	}
 	switch {
 	case a != nil && a.pending:
+	case a != nil && a.refused:
+		s.action = nil
 	case a != nil && a.provider != "":
 		if report.Repository == nil || report.Repository.Conflicts == 0 {
 			s.action = nil
 		}
 	case report.Running != nil:
 		if a == nil {
-			a = &sideAction{ref: report.ref, folder: report.Folder}
+			verb := report.Running.Step
+			if verb == "message" {
+				verb = "commit"
+			}
+			a = &sideAction{ref: report.ref, folder: report.Folder, branch: sideBranch(report.Repository), verb: verb}
+			if verb == "pr" {
+				a.reviewTarget = report.PullRequestTarget
+			}
 			if report.Last != nil {
 				a.previous = report.Last.At
 			}
@@ -302,8 +407,13 @@ func (m *model) reconcileSideAction(report *sideReport) {
 		}
 	case a != nil:
 		s.action = nil
-		if report.Last == nil || report.Last.At.Equal(a.previous) {
-			m.answerSide("unknown")
+		if report.Last != nil && report.Last.At.After(a.previous) && slices.Equal(report.Last.Steps, []string{a.verb}) {
+			return
+		}
+		if a.verb != "pr" {
+			m.answerSide(a.verb + ": outcome unknown")
+		} else if a.reviewTarget != "" && report.PullRequest == nil && !report.CanCreatePullRequest {
+			s.unknownReview = a
 		}
 	}
 }

@@ -112,6 +112,23 @@ func (m *model) selectVisit(ref fleetclient.Reference) {
 	}
 }
 
+// selectLinkedRow follows an admitted exact target through the ordinary browser
+// views. A matching folded row becomes visible; a filtered row remains a guest.
+func (m *model) selectLinkedRow(row *fleetclient.Row) {
+	if m.fold.lost != nil {
+		m.parkLostDraft()
+	}
+	m.endSearch()
+	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
+		m.chooseView(selectedView{})
+	}
+	ref := row.Session.Ref.Reference
+	m.selectVisit(ref)
+	if m.guest {
+		m.rebuild()
+	}
+}
+
 func (m *model) selectGuest(index int, row *fleetclient.Row) bool {
 	if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
 		return false
@@ -199,65 +216,26 @@ func (m *model) selectRow(index int) {
 
 // A row keeps its own group. Its heading in all is the visible root's group.
 type treeNode struct {
-	row             fleetclient.Row
-	children        []*treeNode // all settled direct children, in inventory order
-	unresolved      bool
-	relatedParent   *treeNode // observed ancestry, independent of the visible view
-	walk            int       // starting index + 1 of the walk that checked this node
-	queueRank       int
-	visibleChildren int
-	parent          *treeNode
-	depth           int
-	heading         group.Label
-	context         string
-}
-
-// relatedNode resolves inventory ancestry and historical labels. A current
-// row owns its reference. Only its own machine can supply a former owner.
-func (m *model) relatedNode(ref api.SessionRef) *treeNode {
-	if node := m.tree[ref]; node != nil {
-		return node
-	}
-	return m.former[ref]
+	row                fleetclient.Row
+	children           []*treeNode // all settled direct children, in inventory order
+	unresolved         bool
+	childrenUnresolved bool
+	relatedParent      *treeNode // observed ancestry, independent of the visible view
+	walk               int       // starting index + 1 of the walk that checked this node
+	queueRank          int
+	visibleChildren    int
+	parent             *treeNode
+	depth              int
+	heading            group.Label
+	context            string
 }
 
 func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Reference) {
-	m.tree = make(map[api.SessionRef]*treeNode)
-	m.former = nil
+	m.sessionLineage = projectLineage(m.peers)
 	m.firstQueued = ""
 	firstRank := math.MaxInt
 	if m.expanded == nil {
 		m.expanded = make(map[api.SessionRef]bool)
-	}
-	var nodes []*treeNode
-	for _, peer := range m.peers {
-		for _, s := range peer.Sessions {
-			node := &treeNode{row: peer.Row(s), heading: s.Group, queueRank: -1}
-			if s.Parent == nil && !s.ParentUnresolved {
-				sign := m.statusView(node.row).Sign
-				node.queueRank = fleetview.QueueRank(sign)
-				if node.queueRank >= 0 && node.queueRank < firstRank {
-					m.firstQueued, firstRank = sign, node.queueRank
-				}
-			}
-			m.tree[s.Ref.SessionRef()] = node
-			nodes = append(nodes, node)
-		}
-	}
-	for _, node := range nodes {
-		for _, ref := range node.row.Session.Previous {
-			if ref.Machine != node.row.Machine || m.tree[ref] != nil {
-				continue
-			}
-			if m.former == nil {
-				m.former = make(map[api.SessionRef]*treeNode)
-			}
-			if owner, seen := m.former[ref]; seen && owner != node {
-				m.former[ref] = nil
-			} else {
-				m.former[ref] = node
-			}
-		}
 	}
 	for id := range m.expanded {
 		if m.tree[id] == nil {
@@ -277,42 +255,19 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 	if m.tree[m.rail.earlier] == nil {
 		m.rail.earlier = api.SessionRef{}
 	}
-	// Each peer publishes separately. Temporarily contradictory ancestry is
-	// possible even though every committed fleet state is a forest.
-	for _, node := range nodes {
+	for _, node := range m.nodes {
 		session := node.row.Session
-		if session.ParentUnresolved {
-			node.unresolved, node.context = true, "parent unresolved"
-		} else if session.Parent != nil {
-			node.parent = m.relatedNode(*session.Parent)
-			if node.parent == nil {
-				if _, contested := m.former[*session.Parent]; contested {
-					node.unresolved, node.context = true, "parent unresolved"
-				} else if m.view.kind != viewSearch {
-					node.context = "parent unavailable"
-				}
-			}
-		}
-	}
-	for index, node := range nodes {
-		walk := index + 1
-		for node != nil && node.walk == 0 {
-			node.walk = walk
-			node = node.parent
-		}
-		if node != nil && node.walk == walk {
-			// Only the repeated segment has ambiguous edges. Its children
-			// and ordinary roots keep their original relationships.
-			for node.parent != nil {
-				next := node.parent
-				node.parent, node.unresolved, node.context = nil, true, "parent unresolved"
-				node = next
+		if session.Parent == nil && !session.ParentUnresolved {
+			sign := m.statusView(node.row).Sign
+			node.queueRank = fleetview.QueueRank(sign)
+			if node.queueRank >= 0 && node.queueRank < firstRank {
+				m.firstQueued, firstRank = sign, node.queueRank
 			}
 		}
 	}
 	// A newly created session remembers its ancestors even across view filters.
-	for node := m.tree[created.SessionRef()]; node != nil && node.parent != nil; node = node.parent {
-		m.expanded[node.parent.row.Session.Ref.SessionRef()] = true
+	for node := m.tree[created.SessionRef()]; node != nil && node.relatedParent != nil; node = node.relatedParent {
+		m.expanded[node.relatedParent.row.Session.Ref.SessionRef()] = true
 	}
 	inView := func(node *treeNode) bool { return m.view.kind != viewGroup || m.view.label == node.row.Session.Group }
 	if m.view.kind == viewSearch {
@@ -330,11 +285,14 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		}
 	}
 	var roots []*treeNode
-	for _, node := range nodes {
-		parent := node.parent
-		node.relatedParent, node.parent = parent, nil
+	for _, node := range m.nodes {
+		parent := node.relatedParent
+		if node.unresolved {
+			node.context = "parent unresolved"
+		} else if parent == nil && node.row.Session.Parent != nil && m.view.kind != viewSearch {
+			node.context = "parent unavailable"
+		}
 		if parent != nil {
-			parent.children = append(parent.children, node)
 			switch {
 			case m.view.kind == viewSearch: // flat: every match is a root without a parent's context
 			case !m.rowAttachable(parent.row):
@@ -376,7 +334,7 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 		appendBranch(root, 0, root.heading)
 	}
 	if m.view.kind == viewNeedsInput {
-		queued := slices.DeleteFunc(nodes, func(n *treeNode) bool { return n.queueRank < 0 })
+		queued := slices.DeleteFunc(slices.Clone(m.nodes), func(n *treeNode) bool { return n.queueRank < 0 })
 		slices.SortStableFunc(queued, func(a, b *treeNode) int { return cmp.Compare(a.queueRank, b.queueRank) })
 		for _, node := range queued {
 			m.rows = append(m.rows, &node.row)
@@ -397,17 +355,7 @@ func (m *model) toggleDisclosure() tea.Cmd {
 	opening := !m.expanded[id]
 	m.setExpanded(id, opening)
 	if opening {
-		// Keep the selected parent visible while revealing the first child.
-		f := m.frame()
-		if f.body-len(f.fold) > 1 {
-			for top := f.top; top <= m.cursor; top++ {
-				placements := m.tableViewport(top, f.body-len(f.fold))
-				if len(placements) > 0 && placements[len(placements)-1].index >= m.cursor+1 {
-					m.top = top
-					break
-				}
-			}
-		}
+		m.scrollToFirstChild()
 	}
 	return nil
 }
@@ -419,4 +367,39 @@ func (m *model) setExpanded(id api.SessionRef, expand bool) {
 		delete(m.expanded, id)
 	}
 	m.rebuild()
+}
+
+// Keep the selected parent visible while revealing the first child.
+func (m *model) scrollToFirstChild() {
+	f := m.frame()
+	if f.body-len(f.fold) < 2 {
+		return
+	}
+	for top := f.top; top <= m.cursor; top++ {
+		placements := m.tableViewport(top, f.body-len(f.fold))
+		if len(placements) > 0 && placements[len(placements)-1].index >= m.cursor+1 {
+			m.top = top
+			return
+		}
+	}
+}
+
+// showFamily reveals the shown session in a tree view that contains its children.
+func (m *model) showFamily(ref fleetclient.Reference) bool {
+	node := m.tree[ref.SessionRef()]
+	if node == nil || !node.row.Available || len(node.children) == 0 {
+		return false
+	}
+	keepGroup := m.view.kind == viewGroup
+	for ancestor := node; keepGroup && ancestor != nil; ancestor = ancestor.relatedParent {
+		keepGroup = ancestor.row.Session.Group == m.view.label
+	}
+	if !keepGroup || slices.ContainsFunc(node.children, func(n *treeNode) bool { return n.row.Session.Group != m.view.label }) {
+		m.endSearch()
+		m.chooseView(selectedView{})
+	}
+	m.expanded[ref.SessionRef()] = true
+	m.rebuildRevealing(ref)
+	m.selectVisit(ref)
+	return true
 }

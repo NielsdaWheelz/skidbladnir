@@ -53,7 +53,7 @@ internal data class MachineCredential(
     val bearer: GatewayBearer,
 )
 
-internal data class MachineStoreRead(val credentials: List<MachineCredential>, val unreadable: Boolean, val view: PublicFleet?)
+internal data class MachineStoreRead(val credentials: List<MachineCredential>, val unreadable: Boolean, val view: PublicFleet?, val fleetId: String? = null)
 /** The phone's one membership: its bearer, the invitation it joined with, and the hub's last view. */
 @Serializable internal data class PhoneFleet(
     val fleetId: String, val deviceId: String, val bearer: String, val invitation: FleetInvite,
@@ -82,7 +82,7 @@ internal class MachineStore(private val context: Context) {
     fun <T> withAssociation(block: (PhoneFleet?) -> T): T = synchronized(lock) { block(association()) }
     fun read(): MachineStoreRead = try {
         val value = association()
-        MachineStoreRead(value?.credentials().orEmpty(), false, value?.view)
+        MachineStoreRead(value?.credentials().orEmpty(), false, value?.view, value?.fleetId)
     } catch (_: IOException) { MachineStoreRead(emptyList(), true, null) }
       catch (_: GeneralSecurityException) { MachineStoreRead(emptyList(), true, null) }
       catch (_: IllegalArgumentException) { MachineStoreRead(emptyList(), true, null) } // includes SerializationException

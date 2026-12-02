@@ -94,7 +94,6 @@ internal data class ForgeState(
         val machineChanged = proposed.machineHandle != form.machineHandle
         val next = if (machineChanged) proposed.copy(
             cwd = "",
-            launch = proposed.launch.takeIf { it == LaunchChoice.Terminal },
         ) else proposed
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)

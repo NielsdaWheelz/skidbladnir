@@ -55,7 +55,7 @@ func success(value any) Result {
 }
 
 type Client struct {
-	claudeHistory  claudeHistory
+	quotaLocal     fleet.Local
 	peers          []peer
 	firstByMachine map[string]int
 	defaultMachine Machine
@@ -176,9 +176,10 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 }
 
 // CheckoutSteps submits one report's steps against its exact pane.
-func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string) Result {
+func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string, pullRequestTarget string) Result {
 	body, _ := json.Marshal(api.CheckoutStepsRequest{
 		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
+		PullRequestTarget: pullRequestTarget,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -352,7 +353,6 @@ func (client *Client) info(ctx context.Context, resolved resolved, explain bool)
 		value := inspected.Value.(api.Inspect)
 		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
-		observed.Session.TerminalUsage = nil
 		observed.Session.TerminalFooter = nil
 	}
 	return success(observed)
@@ -424,8 +424,7 @@ type wireRoute struct {
 
 var routes = map[string]wireRoute{
 	"list":                 {http.MethodGet, "/v1/sessions", false, http.StatusOK},
-	"usage_detail":         {http.MethodGet, api.ProfileUsagePath + "/{id}", false, http.StatusOK},
-	"quota_redeem":         {http.MethodPost, api.ProfileUsagePath + "/{id}/redeem", true, http.StatusOK},
+	"quota_redeem":         {http.MethodPost, api.QuotaProfilesPath + "/{id}/redeem", true, http.StatusOK},
 	"terminal_context":     {http.MethodGet, "/v1/terminal-contexts/{id}", false, http.StatusOK},
 	"directory_search":     {http.MethodPost, "/v1/directory-searches", false, http.StatusOK},
 	"terminal_inspect":     {http.MethodPost, "/v1/sessions/{id}/terminal/inspect", false, http.StatusOK},
@@ -467,7 +466,7 @@ func (client *Client) call(ctx context.Context, target peer, operation, id strin
 	}
 	route.path = strings.Replace(route.path, "{id}", id, 1)
 	limit := MaximumControlBytes
-	if operation == "list" || operation == "branch_capability" || operation == "usage_detail" {
+	if operation == "list" || operation == "branch_capability" {
 		limit = MaximumInventoryBytes
 	}
 	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)

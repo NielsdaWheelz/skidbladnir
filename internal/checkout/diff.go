@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,7 +21,15 @@ var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@
 
 var patchFlags = []string{"--no-ext-diff", "--no-textconv", "--no-color", "--no-indent-heuristic", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"}
 
-func (service *Service) readPatch(ctx context.Context, folder string, out *diffOutput, command string, noIndex bool, args ...string) error {
+// A bare dash means stdin to Git's no-index comparison, even after --.
+func noIndexPath(path string) string {
+	if path == "-" {
+		return "./-"
+	}
+	return path
+}
+
+func (service *Service) runDiff(ctx context.Context, folder string, out io.Writer, command string, noIndex bool, args ...string) error {
 	prefix := []string{"--literal-pathspecs", "-c", "diff.autoRefreshIndex=false", "-c", "color.ui=false", command}
 	exit, err := service.git(ctx, folder, out, nil, slices.Concat(prefix, patchFlags, args)...)
 	if err == nil && exit != 0 && !(noIndex && exit == 1) {
@@ -66,7 +75,7 @@ func (service *Service) Diff(ctx context.Context, folder, worktree string, file 
 		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 			return []api.ReviewBlock{{Source: source, VisibleText: info.Mode().Type().String() + " " + file.Path}}, false, nil
 		}
-		args = append(args, "--no-index", "--", "/dev/null", file.Path)
+		args = append(args, "--no-index", "--", "/dev/null", noIndexPath(file.Path))
 	} else {
 		base, err = service.diffBase(ctx, worktree, base)
 		if err != nil {
@@ -85,7 +94,7 @@ func (service *Service) Diff(ctx context.Context, folder, worktree string, file 
 		args = append(args, file.Path)
 	}
 	var out diffOutput
-	if err := service.readPatch(ctx, worktree, &out, "diff", noIndex, args...); err != nil {
+	if err := service.runDiff(ctx, worktree, &out, "diff", noIndex, args...); err != nil {
 		return nil, false, err
 	}
 	bytes := out.text
@@ -163,7 +172,7 @@ func patchPath(path, prefix, original string) string {
 		path = decoded
 	}
 	if relative, found := strings.CutPrefix(path, prefix); found {
-		return relative
+		return strings.TrimPrefix(relative, "./")
 	}
 	return original
 }

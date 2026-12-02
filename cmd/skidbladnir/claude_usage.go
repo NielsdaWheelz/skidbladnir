@@ -5,19 +5,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
 )
 
 // The managed Claude formatter calls this locally, including outside tmux.
 func writeClaudeUsage(out, diagnostics io.Writer) error {
-	report := quota.ReadClaudeCache(os.Getenv("CLAUDE_CONFIG_DIR"))
+	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	report := quota.ReadClaudeCache(configDir)
 	if report.Account == "" {
 		return nil
 	}
@@ -27,6 +31,25 @@ func writeClaudeUsage(out, diagnostics io.Writer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		defer cancel()
 		report, historyErr = claudeusage.Remember(ctx, state, report)
+		if local, err := fleet.ReadLocal(state); err == nil {
+			home, _ := os.UserHomeDir()
+			if configDir == "" && home != "" {
+				configDir = filepath.Join(home, ".claude")
+			}
+			key := agentruntime.MatchProfile(agentruntime.ResolveProfiles(local.Settings, home), agentruntime.ProviderClaude,
+				map[string]string{"CLAUDE_CONFIG_DIR": configDir})
+			if key != "" {
+				bindings, err := quota.LoadBindings(state)
+				if err != nil {
+					fmt.Fprintln(diagnostics, "claude usage binding unavailable")
+				}
+				_, conflict := quota.BoundAccount(quota.CurrentBindings(local, bindings), api.QuotaProfile{Key: string(key), Provider: "Claude"})
+				if conflict {
+					_, err := fmt.Fprintln(out, "account conflict")
+					return err
+				}
+			}
+		}
 	}
 	if historyErr != nil {
 		fmt.Fprintln(diagnostics, "claude usage history unavailable")

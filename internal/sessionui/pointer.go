@@ -1,6 +1,26 @@
 package sessionui
 
-import tea "charm.land/bubbletea/v2"
+import (
+	"context"
+	"os/exec"
+	"runtime"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+func openDesktopURL(ctx context.Context, url string) error {
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+	return exec.CommandContext(ctx, opener, url).Run()
+}
+
+type reviewHandoffMsg struct {
+	visit  *visit
+	target pointerTarget
+	err    error
+}
 
 // listingChanged answers a click on a control that a newer frame moved or dropped.
 const listingChanged = "listing changed. click again."
@@ -102,6 +122,24 @@ func (m *model) click(target pointerTarget) tea.Cmd {
 	case pointerCopyBranch:
 		m.answerSide("copied branch")
 		return tea.SetClipboard(target.value)
+	case pointerVisitReview:
+		visit, ctx := m.side.visit, m.ctx
+		return func() tea.Msg { return reviewHandoffMsg{visit, target, openDesktopURL(ctx, target.value)} }
+	case pointerCopyReview:
+		copyURL := viewerCopy(m.ctx, target.value)
+		if copyURL == nil {
+			m.answerSide("clipboard unavailable")
+			return nil
+		}
+		m.side.copyReview = pointerTarget{}
+		visit := m.side.visit
+		return func() tea.Msg {
+			result := copyURL()
+			if copied, ok := result.(passageClipboardError); ok {
+				return reviewHandoffMsg{visit, target, copied.err}
+			}
+			return result
+		}
 	case pointerCheckoutDiff:
 		return m.openCheckoutReader(target.ref, target.folder, target.section, target.value)
 	case pointerCheckoutSteps:

@@ -42,12 +42,6 @@ def expectation(header):
     rules = [] if fields['rules'] == 'none' else fields['rules'].split(',')
     expected = {'activity': activity, 'interaction': interaction, 'notice': notice, 'composer': composer,
                 'reason': fields['reason'], 'rules': rules}
-    usage = {}
-    for label, window in (('5h', 'fiveHour'), ('7d', 'sevenDay')):
-        if 'usage' + label in fields:
-            usage[window] = {'usedPercent': int(fields['usage' + label])}
-    if usage:
-        expected['usage'] = usage
     footer = re.search(r'\bfooter=(.+)$', header)
     if footer:
         expected['footer'] = json.loads(footer.group(1))

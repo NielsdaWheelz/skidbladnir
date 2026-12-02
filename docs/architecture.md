@@ -639,7 +639,7 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, activeCommand, terminalUsage,
+connection{transport,id?}, objective, group, cwd, activeCommand,
 terminalFooter`. `status` is the host-rendered presentation
 ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane, so one session is one card;
@@ -979,12 +979,10 @@ The [wait predicates](../internal/fleetclient/wait.go) match the resulting statu
    ([status presentation](../internal/api/status.go)):
    the gateway sends it as each row's `status` and Go clients call it.
 6. a successful local sample can supply `terminalFooter` (1–1,024 bytes, no
-   `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a codex sample can also
-   supply `terminalUsage {fiveHour?, sevenDay?}`, with at least one window
-   carrying its displayed integer `usedPercent` (0–100, including zero).
-   each sample replaces these displayed facts. a failed or changed capture
-   withdraws them. display extraction is independent of status, composer,
-   rules and clipping. claude account usage travels on the profile-usage route.
+   `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a failed or changed
+   capture withdraws it. display extraction is independent of status,
+   composer and classification rules. account usage travels on the
+   profile-usage route.
    the [statusline parser](../internal/agentcontrol/statusline.go) specifies the
    admitted text. examples appear in the archived grammars
    ([Codex §8](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md#8-displayed-statusline-items),
@@ -1202,25 +1200,22 @@ the restore algorithm and the failure vocabulary. The contract:
 
 ### Account quota and usage
 
-1. `GET /v1/quota/profiles` observes the configured provider profiles in order.
-   codex reads run concurrently over each profile’s existing app-server unix
-   socket. the host initializes the connection and brackets
-   `account/rateLimits/read` with native login observations. background
-   reads request the banked count and skip grant details. the five-second
-   observation budget covers the exchange. a settings change invalidates it.
-   frames are bounded at 4 mib. the gateway skips native server messages,
-   leaves login tokens alone and never starts a codex daemon. claude refresh
-   runs independently of returning the current cache.
-2. the reply contains the machine, observation time, profiles and bound claude
-   accounts. codex reports its native meters by id and duration. the compact
-   band uses the 300- and 10080-minute windows from the default snapshot.
-   the provider reports integer usage. duplicate compact windows or a malformed
-   compact amount or deadline invalidate the compact projection. an independent
-   named meter or banked count can still be displayed.
-   a verified seat identifies one provider user in one workspace across machines.
-   the opaque seat key and the profile’s home scope represent different facts.
-   incomplete identity leaves a profile-specific observation. the banked count,
-   when supplied, is authoritative even if the detailed list is partial.
+1. the hub's accepted configuration owns the ordered list of codex and
+   claude profile names. the one quota projection returns a row for each
+   name, even without a reading. two aliases retain two rows. distinct
+   verified accounts for one name yield one `account conflict` row with no
+   amounts or actions. machine names, home scopes, seat ids and transport
+   messages stay out of quota presentation.
+2. `GET /v1/quota/v2/profiles` reads the projection through any enrolled
+   gateway. foreground refresh can request detail for visible keys. the
+   answering gateway groups requests by verified seat. internal GET
+   `/v1/quota/v2/host/observe` reads locally, with an optional profile key for
+   detail. codex reads use the existing app-server unix socket, bracket the
+   native quota request with login observations, and cap the exchange at
+   five seconds and native frames at 4 mib. summaries skip grant detail.
+   the gateway leaves tokens alone and starts no codex daemon. cloud quota
+   belongs to the verified provider account. a codex seat is one provider
+   user and workspace. claude uses its verified native account id.
 3. for claude, the gateway reads `~/.claude.json` for the default profile and
    `<profile home>/.claude.json` for a named one. claude's nonempty
    `<profile home>/.config.json` takes precedence. if redirecting claude to
@@ -1237,32 +1232,36 @@ the restore algorithm and the failure vocabulary. The contract:
    leaves its last observation intact.
    [profile file location](https://code.claude.com/docs/en/claude-directory) ·
    [model-scoped usage rows](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
-4. `accountScope` is lowercase hex `sha256(provider NUL canonical home)`: local
-   configuration scope, not a verified account; omitted when the home cannot be
-   resolved.
-5. each running gateway reads the enrolled machines at startup and once a
-   minute using authenticated `GET /v1/quota/claude-accounts`. this route reads the
-   answering machine's configured claude caches and includes saved accounts
-   without a current profile. the plain profile route includes its bound accounts.
-   the passive route and `skid claude-usage` start no native process. the
-   helper reads the current login and the local saved record for the footer.
-6. a claude profile carries `readState=ok` and `claudeAccount` for a verified
-   login, `no_login` for a readable absent/null login, or `unavailable` for a
-   failed read. an account id is lowercase hex SHA-256 of `claude-account`,
-   a NUL byte and the native id. both routes carry its readings once in
-   `claudeAccounts` and keep each fact's original fetch time. an observed
-   reset carries `fetchedAt` and a required `resetsAt`, either an instant
-   or null. a window with no reset observation omits `reset`. each machine
-   retains account records and machine bindings under private `state/quota/claude/`.
-   sign-out clears that home's binding. unreadable data preserves a binding
-   only for the same profile key and home. the desktop chooses a verified
-   local login, then agreeing verified peers, then an unambiguous remembered
-   login. distinct accounts never merge.
+4. a home scope is `sha256(provider NUL canonical home)`. current
+   computer enrollments author bindings for their own profiles. the fleet
+   id and applied config revision must match the viewer's accepted fleet
+   and revision. verified switches replace bindings. sign-out and proven
+   incompatible identity clear them. incomplete reads leave their last
+   established identity intact within the same scope. a configuration
+   edit can leave a profile temporarily unknown while bindings resume.
+5. gateways exchange dated account facts and their own binding snapshots
+   at startup and once per minute through authenticated
+   `GET /v1/quota/v2/host/evidence`. passive exchange reads saved facts,
+   including facts previously observed on other computers. it starts no
+   provider process and calls no peer. a gateway can project a reading
+   after the original observer disconnects when it retained both binding
+   and facts. the claude formatter uses only local files and suppresses
+   amounts for a known configured profile in conflict.
+6. quota evidence retains each measurement's original time through reads,
+   saves and exchanges. claude amount and deadline fields merge by native
+   fetch time. codex retains coherent window pairs, per-meter values,
+   measured count and detail independently. codex orders measurements by
+   gateway utc time, with detail, then stable origin, then canonical
+   sample content breaking ties. ordinary host clock synchronization is
+   required. a newer count and the newest different count invalidate
+   older terms even after a delayed count change back. zero clears expiry.
+   positive balances need one complete matching detail for a known next
+   expiry. earlier incomplete or expired terms never establish it.
 7. a matching native cache under 60 s old with at least one admitted fact
    satisfies demand. otherwise a full usage read may start one attempt per account
    and host in configured home order. starts are at least one minute apart.
    failure or an unchanged measurement holds that account for five minutes
-   from completion. all retries require new desktop demand. one attempt has a
+   from completion. retries require new usage demand. one attempt has a
    separate 30 s process budget. its gateway owns cancellation, group cleanup
    and join. each process has a 1 mib output limit.
 8. the gateway resolves the native install under `~/.local/share/claude/versions`.
@@ -1281,28 +1280,27 @@ the restore algorithm and the failure vocabulary. The contract:
    unsupported control or stale cache takes the ordinary failure backoff.
    diagnostics contain no account content.
 
-10. `GET /v1/quota/profiles/{key}` reads one profile on the selected machine.
-    codex details include individually available, recognized, unexpired grants
-    with their provider terms. an explicitly non-expiring grant has a null
-    expiry. a count without eligible detail permits only a read. claude details
-    carry the bound account’s retained amounts and deadlines.
-11. `POST /v1/quota/profiles/{key}/redeem` accepts the home scope, verified
-    seat, exact grant terms and confirmation uuid. the host spends up to five
-    seconds checking the live login, profile settings and grant again. the total
-    request budget is thirteen seconds, inside the clients’ fifteen-second
-    deadline. it sends the exact credit id to
-    the same app-server socket once. the provider accepts no expected seat
-    parameter. an external login change after preflight remains possible.
-    the enrolled-device bearer conveys the existing single-owner authority.
-    the clients own human confirmation. a process with the bearer has the
-    same authority. [native reset parameters](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-protocol/schema/typescript/v2/ConsumeAccountRateLimitResetCreditParams.ts)
-12. a rejected preflight sends nothing. the provider may confirm redemption,
-    report previous completion, report no credit, or report no eligible
-    allowance. a possibly dispatched write with a missing or unintelligible
-    reply is unknown. clients refresh grants and meters separately from
-    reporting the outcome. refreshing, reconnecting and reopening only read.
-    all redemption verification uses synthetic grants in an isolated provider
-    fixture. development, qualification and release checks never spend a real grant.
+10. `GET /v1/quota/v2/profiles/{key}/prepare` selects a reachable
+    matching installation privately and returns its fresh direct count and
+    individually valid grants. replicated terms inform the display. the
+    fresh direct observation authorizes review. the client presents the
+    account and exact terms, defaults to cancel, and retains the private
+    machine, home, seat, measured count and detail order.
+11. `POST /v1/quota/v2/profiles/{key}/redeem` goes directly from the
+    confirming client to that gateway with the private pin and request uuid.
+    the gateway checks currently known binding, conflict, count history and
+    terms, then checks the native seat, count and grant on the same socket
+    used for the provider write. preflight takes up to five seconds, inside
+    a thirteen-second gateway and fifteen-second client budget. a conflict
+    still in transit or an external switch after native preflight can arrive
+    too late. [native reset parameters](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-protocol/schema/typescript/v2/ConsumeAccountRateLimitResetCreditParams.ts)
+12. a definite refusal sends nothing. the client dispatches at most once.
+    a missing reply means `outcome unknown`. clients retire actionable
+    terms and keep the typed outcome under the reviewed profile and
+    account. reconnecting and refreshing only read. the entire quota
+    subtree cuts over together. previous-format peers contribute no
+    bindings or measurements, and previous clients cannot spend.
+    qualification uses only synthetic grants.
 
 ### Pressure
 
@@ -1369,10 +1367,14 @@ status can run the repository's clean filters.
 - `changed` counts status records and `conflicts` counts unmerged records
   across the whole stream. `files` retains up to 32 records and 8 KiB of paths
   in Git order. The row identity is `{code, path, from?}`. Line sizes are
-  optional `added` and `removed` values alongside it. Git supplies tracked
-  sizes against HEAD, and regular untracked files up to 1 MiB are counted
-  directly. The sizes read has the remainder of the checkout budget. Totals
-  describe the full status stream when available.
+  optional `added` and `removed` pairs alongside it. One tracked numstat
+  compares the status commit, or the empty tree, with the worktree. Bounded
+  Git reads measure untracked regular files up to 1 MiB and untracked symlinks.
+  `lineCountReason` records binary, submodule, special, conflict or unmeasured
+  rows. Repository `lineCountCoverage` is complete, partial or unavailable.
+  The repository pair appears only when every change is accounted for,
+  including records omitted from `files`. Measurements completed within the
+  checkout budget survive a later file read running out of time.
 - `upstream` carries `name`, `ahead` and `behind`. `remoteGone` marks a
   configured upstream whose ref disappeared. `committed` and `pushed` carry
   counts and up to 20 aligned subjects and object IDs. The first walk is HEAD
@@ -1381,28 +1383,56 @@ status can run the repository's clean filters.
   `oldCopies` identifies a remote divergence made entirely of patches already
   on the local branch. A verified merged GitHub pull request can also establish
   that the default branch already carries a squash-merged topic. `pullRequest`
-  carries the known PR and check state.
+  carries a verified GitHub number, URL, state and optional checks. The checkout
+  looks up the configured origin tracking branch by its remote name against
+  origin's default branch. An open review takes precedence. Historical matches
+  require the applicable head. A review can survive an empty pushed section.
+  `pullRequestTarget` identifies that origin, base and tracked head for
+  same-target reconciliation after a lost reply.
 - `sharedWith` names other sessions in the same checkout. One inventory
   read revalidates the caller's session. Up to eight candidate sessions are
   considered, with one root lookup per distinct descendant folder. The result
   excludes nested checkouts.
-- `next` names the host's next allowed steps. To start them, send
-  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps}`.
-  The host resolves the target and rereads Git before accepting the named
-  worktree, branch and exact step list.
+- `next` is absent or a singleton for the left footer action. The optional
+  `push` object governs the right action. It carries `ready` and, when
+  blocked, a `reason`. The host derives outgoing work from the branch's push
+  destination and local Git refs independently of the `committed` list.
+  `canCreatePullRequest` independently offers `pr` when the checkout can write
+  a message, the local tip equals its published origin tip, the pushed range is
+  nonempty and a forge read proves there is no applicable review. Staged and
+  unstaged edits can coexist with this offer.
+  To start an offered write, send
+  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps, pullRequestTarget?}`
+  with the selected verb as the sole member of `steps`. A `pr` request
+  includes the displayed `pullRequestTarget`. The host resolves the pane and
+  rereads Git before accepting the verb for the same worktree, branch and PR target.
   A concurrent run on the same worktree yields `CheckoutBusy`. A changed
-  worktree, branch or step list yields `CheckoutChanged`. Acceptance is 204,
+  worktree, branch or action offer yields `CheckoutChanged`. Acceptance is 204,
   before Git finishes. The report then shows `running{step,since}` or `last{at,steps,failed?{step,line}}`.
-  Results live in the host process. A lost answer calls for another read, and
-  the client never dispatches the steps again by itself.
-- Git pulls with `--ff-only`. A first push sets upstream on `origin`. A
-  model-backed commit prepares its message from a scratch index, the staged
-  change and the previous ten messages, then stages on the real index and
+  Results live in the host process. A receipt at or after the Git observation
+  requires a fresh read before the controls rearm. A lost answer also calls
+  for a read. Each write requires a user gesture. Upgrade the desktop and
+  checkout gateways together for this contract.
+- Git pulls with `--ff-only`. Push sends the current branch to one checked
+  destination without force. Edits in the index and worktree stay in place
+  while the branch publishes. Tracking refs use Git's remote configuration.
+  Distinct repositories use distinct remote names. A push with several
+  destinations or an ambiguous target is blocked. The first push of an
+  untracked branch sets its upstream on `origin`. A model-backed commit
+  prepares its message from a scratch index, the staged change and the
+  previous ten messages, then stages on the real index and
   commits with hooks enabled. A commit includes what is on disk at staging,
   including changes by sharers while the message was written. The steps have
   independent time limits and kill their process groups on timeout. Resolve
-  uses guarded terminal send for the exact pane. PR creation uses the checkout
-  host's authenticated `gh` and the push and base branches already observed.
+  uses guarded terminal send for the exact pane. PR creation generates its
+  text from the published range, then rechecks eligibility and the observed
+  Git objects and forge target before sending through the host's authenticated
+  `gh`. GitHub uses branch names, and the review follows later pushes. A
+  known review stays readable during a same-target checkout write, with
+  checks omitted until the forge is read again. A confirmed create URL bridges
+  list lag. An inconclusive create calls for another observation of the same
+  target, and `pullRequestOutcomeUnknown` reports that the host is idle
+  without a confirmed result. The host never resubmits on its own.
 - `CheckoutUnavailable` reports Git unavailable, a timed-out read, a folder
   that cannot be read, or Git failing in that folder.
 
@@ -1426,7 +1456,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
 | `POST /v1/sessions/{tmuxId}/checkout` | [Checkouts](#checkouts) |
 | `POST /v1/sessions/{tmuxId}/checkout/steps` | [Checkouts](#checkouts) |
-| `GET /v1/quota/profiles`, `GET /v1/quota/profiles/{key}`, `POST /v1/quota/profiles/{key}/redeem`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
+| `/v1/quota/v2/*` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
 | `/v1/notifications/*` | [Notifications](#notification-interfaces) |
@@ -1442,7 +1472,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
    dispatched mutation is `unknown`.
 2. Each JSON document is declared once in Go: `internal/api` holds the inventory,
    session, terminal-operation, profile-usage and error documents and the vocabulary
-   they carry (terminal status, usage, footer, name mode, recovery, account quota)
+   they carry (terminal status, footer, name mode, recovery, account quota)
    with the host's status and recovery copy; pressure,
    directory, checkout, notification (`internal/attention`) and WebSocket
    (`internal/terminal`) documents belong to their producers. Kotlin declares its
@@ -1685,10 +1715,34 @@ checkout. the browser presents facts from those observations.
 - The right sidebar publishes the revision of its controls with each frame.
   A press fills its row and a release acts on the same control if its cells and
   operand still match. Repainting the fill or other ink preserves the revision.
-  Dragging off the row cancels. The sidebar keeps the current key focus and
-  writes action feedback on its last row. A sharer click opens its session as
-  a tab key does ([tabs](#browser)): refused on the sidebar's last row, else
-  revealed in the rail before attaching when necessary.
+  Dragging off the row cancels. The sidebar writes action feedback on its last
+  row. Session links confirm the shown session, relation and exact destination
+  pane before selecting a rail row or guest and opening that destination.
+
+### Session family
+
+The tree settles parent edges from the child host's inventory before applying
+any view or disclosure. Current lifetimes take precedence over former aliases.
+A former lifetime resolves when one session on its machine claims it. The
+tree suppresses disputed edges and cycles. The shelf shows the direct family of
+the session on screen. Its checkout report supplies the independent sharer list.
+
+A partial inventory identifies the rows it observed and marks retained rows as
+last seen. A family without observed children spends no row when coverage is
+complete and shows a quiet inventory indication when coverage is incomplete.
+A branch reveal selects and unfolds that branch in the existing rail and
+gives it the keys. It preserves the stage and acknowledges no session. Group
+views keep the reveal when the branch fits. Search and needs input reveal
+through all.
+
+The managed reader keeps a visit back beside the conversation and structural
+up in the wide checkout shelf. The shelf's temporary tree uses the same rows
+and leaves the conversation width in place. Escape restores the shelf. The
+browser owns embedded visits. Direct managed entry runs the same inventory
+and lends the tty to the terminal client for a native visit. An exact native
+visit's end restores the originating reader. An onward browser visit supersedes
+that return. One reader owns drafts and pending replies for each open pane.
+History owns the saved reading position and focus for each return.
 
 ### Desktop interfaces
 
@@ -1904,11 +1958,22 @@ reach the active program when it asked for mouse input.
 second divider. the title is the branch or detached commit, or the folder
 outside git. the folder block names the checkout, linked worktree and sharers.
 nonempty `uncommitted`, `committed` and `pushed` sections rise from the
-bottom, with their files, subjects and counts together. the remote fact belongs
-under the committed section. the main line sits on the penultimate row and the
-single action or its outcome on the bottom row. a failed or inapplicable read
-uses the main line to name the reason. a short pane gives up detail before it
-gives up section headings and the last two rows.
+bottom, with their files, subjects and counts together. the uncommitted heading
+shows the whole checkout’s line counts or names the coverage gap. file rows use
+the same aligned count columns. the wide managed shelf shares that display.
+the remote fact belongs
+under the committed section. the main line sits on the penultimate row. the
+bottom row holds the checkout action on the left and push at the right edge.
+both can be offered at once. one pending write disables the write controls.
+a completed commit appears as a clickable subject in `committed` when
+that comparison is available. the conditional review row directly above
+the rule offers `create pull request`, shows progress or an unknown outcome,
+or links the confirmed number and shows available checks or closed status.
+the whole numbered row opens its exact URL in the viewer's browser, even
+when the checkout is remote or a write is running. creation keeps focus in
+skid. if the opener fails, the row offers to copy the URL. a short pane folds
+subjects and spacing first. receipts and push blockers can take the rule
+or review row if both need space.
 
 the browser reads the shown visit when the sidebar appears, the active pane
 changes, work ends, the user presses `ctrl-r` or the report turns a minute
@@ -1916,9 +1981,9 @@ old. while a checkout step is running the sidebar reads once a second. a read
 failure clears the active report. `e` opens a local folder in the configured
 editor and `d` opens the first visible kind of change. both can ask for a
 checkout in a narrow visit. the folder, sharers, file rows, branch, section
-headings, subjects, incoming range and button each act across the whole row
-where available. the branch copies its full name. git reads freeze into the
-existing passage reader. a section heading opens its patch and a subject its
+headings, subjects and incoming range act across their marked rows. the
+footer has disjoint targets for the two verbs. the branch copies its full
+name. git reads freeze into the existing passage reader. a section heading opens its patch and a subject its
 commit. the checkout host checks the worktree and the selected section or file
 again before capturing it. the popup preserves the stage's dimensions.
 
@@ -2184,65 +2249,29 @@ for the palette.
 
 ### Desktop usage
 
-`shift-u` opens account details from the browser, even without sessions or room
-for the compact band. the focused session’s observed profile gets the initial
-selection when available. switch machine/profile with the arrow keys, scroll
-for the full terms and escape back to the table. aliases of one verified seat
-share a balance. the reset action always belongs to the selected physical
-profile. cancel has initial focus when reviewing a grant. a later read never
-turns a missing receipt into confirmation. claude settings open on the viewing
-computer, with the fixed provider url also visible in the terminal.
+`shift-u` opens account details even without sessions or room for the usage
+band. it starts at the focused session's physical machine and profile when
+available. use the arrow keys to change profile or scroll, and escape to return.
+claude settings open on the viewing computer and the terminal shows the url.
 
-- Inventory supplies Codex terminal evidence every five seconds. The browser
-  reads each host's profile usage once a minute while it runs and on
-  `ctrl-r`, whether the band is open or closed. a visible codex row shows
-  the reported banked count independently of its allowance windows. `0` is
-  measured and `?` is unknown. profiles bound to the same verified seat share
-  its balance. a profile key spanning different verified seats reads `varies`.
-  an unresolved identity across multiple hosts reads `?`. a lone unverified
-  profile can still display its observed count. claude leaves both cells blank.
-- when the date column fits, the browser reads grant details once per visible
-  verified seat with a fresh positive count, on opening and after each new
-  summary. it cancels obsolete reads and discards their replies. a complete
-  matching list supplies the earliest finite expiry in local calendar time, or
-  `no expiry` if every grant is non-expiring. a missing or capped list, a
-  changed binding or count, and a passed expiry leave the date unknown. zero
-  leaves the date blank. the band only reads. `shift-u` owns grant selection.
-- Values show remaining capacity: 100 minus the whole part of the used
-  percentage, stopping at 0 when a provider reports more than 100% used. A `~` marks a value
-  read from a terminal.
-- Codex chooses one whole observation per profile: a native report with an
-  unfaded window, then terminal evidence with an unfaded window, then the
-  retained native report, then terminal evidence. Per host, the matching local
-  session with the most known windows supplies terminal evidence; ties go to the
-  smaller numeric tmux ID. Across hosts a native report with a window still
-  ahead beats one whose windows have all passed; among those ahead a fresh one
-  beats a stale one; then the latest client receipt wins; terminal evidence takes the latest
-  receipt. Ties go to the smaller machine handle. A host whose access was
-  rejected offers no native report; a host whose inventory failed offers no
-  terminal evidence. Native age is `observedAt − reportedAt` plus client
-  monotonic time since receipt, and resets count down from host timestamps plus
-  client monotonic time. A profile with no observation reads `unavailable`
-  after a failed read and `checking` before any read.
-- Claude remembers six independent facts per account. The amount and absolute
-  reset time for 5h, general 7d and Fable 7d each take their newest measured
-  value across machines, ordered by Claude's fetch timestamp. If fetch times
-  tie, a reset clear wins over a deadline. otherwise the larger percentage or
-  later deadline wins. a partial reading updates
-  only the supplied facts. An old cache, disconnect or restart keeps the last
-  reading. A newly measured zero is a value. Each reset counts down against the
-  desktop's wall clock, and only another measurement can change an amount or
-  supply a new reset. A Claude profile reads `unavailable` when its account is
-  unknown or conflicting, has no remembered reading, or, with no remembered
-  binding, its host's read failed, and `checking` before the first usage read lands.
-- A window fades when its reset has passed. A Codex window also fades when its
-  native report is stale (an hour old, or a failed host or profile read) or its
-  terminal evidence is an hour old. Claude windows never fade by age. A faded
-  window keeps its number, gauge cells and countdown, drawn quiet. A passed
-  reset draws no stem, and its countdown shows its age. A profile's name turns
-  quiet when its row has at least one window and all of them fade.
-- each visible profile occupies one row. the base grid is 78 cells with the
-  fable column and 69 without. positions below assume a full-width weekly gauge.
+- the collapsed weekly rule, expanded `u` band and `shift-u` details use
+  the same ordered profile projection. selecting a session selects its
+  configured profile. details arrows visit every name once, starting at the
+  first if no profile matches. the band clips rows after selection and
+  layout. colliding display labels use the configured keys.
+- opening either surface requests its facts. the footer requests detail
+  for visible codex rows when it can display expiry. one read per seat
+  serves shared demand. a passed deadline clears the date and requests a
+  refresh. prior measurements keep their original age.
+- details show grant terms and the reviewed account. cancel has initial
+  focus. a changed profile, conflict, count or expired review requires a
+  fresh review. a dispatched reset has a single receipt associated with
+  its original profile and account until the client exits.
+- a window fades when its reset passes. codex also fades by native
+  measurement age. claude's stale ages follow its original fetch times.
+  faded windows keep their values and draw them quietly. a passed reset
+  draws no stem. the profile name quiets when all its windows fade.
+- the base grid is 78 cells with the fable column and 69 without. positions below assume a full-width weekly gauge.
 
   | Column | x | Width | Align | Header |
   | --- | --- | --- | --- | --- |
@@ -2254,17 +2283,14 @@ computer, with the fixed provider url also visible in the terminal.
   | 5h | 64 | 5 | right | `5h` |
   | 5h countdown | 71 | 7 | left | `reset` |
   | banked count | after the base grid | at least 6 | right | `banked` |
-  | grant expiry | after banked count | 11 | left | `next expiry` |
+  | grant expiry | after banked count | at least 11 | left | `next expiry` |
 
   A right-aligned header ends at its column's last cell; a left-aligned one
-  starts at its x. The Fable column exists when the band's profiles include a
-  Claude profile; without it, later columns shift nine cells left. Rows are the
-  declared profiles (inventory, then profile-usage reports, then remembered
-  claude bindings). a visible codex row adds the banked column. the gauge
-  yields space for the count at the existing minimum terminal width. a wider
-  terminal restores the gauge first, then adds the expiry column when it fits.
-  with a six-cell count, dates appear at 91 terminal columns, or 100 with fable. A
-  missing window is blank; a window with an unknown amount prints a quiet `—`.
+  starts at its x. the fable column exists when a claude row is known. without
+  it, later columns shift nine cells left. a visible codex row adds the banked
+  column. the gauge yields space for the count. extra width adds the expiry
+  column. with a six-cell count, dates appear at 91 terminal columns, or 100
+  with fable. a missing window is blank and an unknown amount prints `—`.
 - The band fits in half the body left by notices and the fold. Profiles past
   its cap become one overflow line. When fewer than three lines fit or the
   grid and margin are too wide, the band keeps its state and stays hidden.
@@ -2300,8 +2326,8 @@ computer, with the fixed provider url also visible in the terminal.
   rest of the row blank. A profile with neither a state nor a window prints a
   quiet `—` there. The selected row's profile is bold. With no profile the band
   is `usage` and the declaration state at column 13.
-- The collapsed rule carries `7d quota left` and every profile's general weekly
-  percentage when it fits, else the selected profile as `name 7d 72% left`. A
+- the collapsed rule carries `7d quota left` and every row's general weekly
+  percentage when it fits, or the selected row as `name 7d 72% left`. A
   row without a 7d amount reads `name —`, or `name 7d —` alone, and a state
   keeps its word. Its roles are the band's: an unknown `—` is quiet, a state's
   word italic muted, and a faded week's item quiet.
@@ -2352,6 +2378,7 @@ computer, with the fixed provider url also visible in the terminal.
   by visiting it. Its counts against the remote are as old as the last fetch. A
   squash-merged branch leaves the pushed section when GitHub reports a merge
   into the default branch and the observed branch contains the merged head.
+  the merged review remains reachable while its head is the published tip.
   A repository without `origin/HEAD`, or whose remote is not named `origin`,
   reads `default branch unknown`. A repository at the home folder is unseen from
   its subfolders. The folder is the pane's foreground process's: an agent whose
@@ -2542,9 +2569,9 @@ computer, with the fixed provider url also visible in the terminal.
   its contents can remain old until claude fetches usage again. the footer
   floors used percentages and the desktop shows their complements. ordering
   uses the fetching machines' clocks. the reset countdown uses the reported
-  deadline and the desktop clock. codex
-  whole replacement can discard an older complete window. countdown and age
-  updates can lag by the browser's five-second tick.
+  deadline and the desktop clock. codex window pairs come from one
+  measurement. countdown and age updates can lag by the browser's five-second
+  tick.
 - the first frame uses the plain palette. a terminal that answers tmux's size
   queries out of order can type a reply into the pane with the keys. the browser
   samples the theme once, so theme changes need restart. on the full path the
@@ -3094,12 +3121,13 @@ keeps a terminal choice, the name, objective and group, closes browsing and
 drops a pending search. Creation from a remote pane's terminal opens the forge
 on that pane's own machine with a terminal launch and its group.
 
-**Usage and resets.** Selecting an agent profile in forge exposes the machine’s
-allowance and its details. the form keeps its launch draft while the owner
-reads meters, reviews an individual codex grant, or opens claude usage
-settings. a new machine/profile selection retires unsent confirmation and late
-reads. quota never gates create. a returned browser handoff requests a new
-observation and displays its source measurement time.
+**Usage and resets.** forge looks up allowance by profile key through a
+reachable enrolled gateway. the machine picker chooses the launch target.
+quota keeps its measurement time across launch-machine changes and cannot
+gate creation. the sheet keeps the draft while the owner reads allowance
+or reviews terms, and uses its own enrolled credential to confirm directly
+on the privately pinned route. an unconfirmed spend remains unknown when
+the view reopens.
 
 **Directory field.** Exact empty means home (`~`). A draft beginning `/` or
 `~` is a literal: the phone checks its grammar, the host its existence at
@@ -3927,6 +3955,5 @@ Beside the five constraints at the top, these hold across every section.
 3. Producers render copy. The host renders status, recovery notices and errors;
    clients add only what they alone know ([wire invariants](#gateway-wire-invariants)).
 4. Operational ages run on local monotonic time from receipt, and transmitted
-   instants are UTC. Claude quota facts
-   order by their original fetch instants. Clock skew can misorder close
+   instants are UTC. quota facts order by their original measurement instants. Clock skew can misorder close
    measurements ([quota](#account-quota-and-usage)).

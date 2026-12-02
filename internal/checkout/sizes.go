@@ -1,138 +1,199 @@
 package checkout
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-type lineCounts struct {
+type lineCount struct {
 	added, removed int
+	reason         string // empty for a measured pair, including zero
 }
 
 type paths struct {
 	path, from string
 }
 
-// readSizes publishes sizes only after the complete pass. A deadline, or
-// failure to read numstat, does not discard the rest of the checkout report.
-func (service *Service) readSizes(ctx context.Context, folder string, repository *Repository, files []statusFile) {
-	tracked := make(map[paths]int)
-	sizes := make([]*lineCounts, len(files))
-	for i, file := range files {
-		if file.Code != "N" && file.Code != "U" && !file.submodule {
-			tracked[paths{path: file.Path, from: file.From}] = i
-		}
-	}
-
-	// Status detects renames against the index. A later rewrite can make
-	// diff against HEAD report the same rename as a delete and an add.
-	fragments := make(map[string]*lineCounts)
-	var pending *lineCounts
-	var renameFields int
+// numstat consumes the complete NUL-delimited result. A rename's counts are
+// followed by separate source and destination fields, each of which may contain tabs.
+func (service *Service) numstat(ctx context.Context, folder string, noIndex bool, args ...string) (map[paths]lineCount, bool) {
+	records := make(map[paths]lineCount)
+	var count lineCount
 	var from string
+	var remaining int
 	fields := gitFields{take: func(field string) bool {
-		switch renameFields {
+		switch remaining {
 		case 2:
-			from = field
-			renameFields--
+			from, remaining = field, 1
+			return from != ""
 		case 1:
-			if i, ok := tracked[paths{path: field, from: from}]; ok {
-				sizes[i] = pending
-			}
-			renameFields--
+			remaining = 0
 		default:
 			added, rest, _ := strings.Cut(field, "\t")
-			removed, path, found := strings.Cut(rest, "\t")
-			if !found {
+			removed, path, ok := strings.Cut(rest, "\t")
+			if !ok {
 				return false
 			}
-			var counts *lineCounts
-			if added != "-" || removed != "-" {
+			if added == "-" && removed == "-" {
+				count = lineCount{reason: "binary"}
+			} else {
 				a, aErr := strconv.Atoi(added)
 				r, rErr := strconv.Atoi(removed)
 				if aErr != nil || rErr != nil || a < 0 || r < 0 {
 					return false
 				}
-				counts = &lineCounts{added: a, removed: r}
+				count = lineCount{added: a, removed: r}
 			}
-			if path == "" {
-				pending, renameFields = counts, 2
-			} else if i, ok := tracked[paths{path: path}]; ok {
-				sizes[i] = counts
-			} else if counts != nil {
-				fragments[path] = counts
+			from, field = "", path
+			if path == "" { // rename
+				remaining = 2
+				return true
 			}
 		}
+		key := paths{field, from}
+		if _, duplicate := records[key]; duplicate || field == "" {
+			return false
+		}
+		records[key] = count
 		return true
 	}}
-	exit, err := service.git(ctx, folder, &fields, nil, "-c", "diff.autoRefreshIndex=false", "diff", "--numstat", "-z",
-		"--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "-M", repository.baseOID, "--")
-	if err != nil || exit != 0 || len(fields.pending) != 0 || renameFields != 0 {
-		return
+	err := service.runDiff(ctx, folder, &fields, "diff", noIndex, append([]string{"--numstat", "-z"}, args...)...)
+	if err != nil || len(fields.pending) != 0 || remaining != 0 {
+		return nil, false
+	}
+	return records, true
+}
+
+func (service *Service) readSizes(ctx context.Context, folder string, repository *Repository, files []statusFile) {
+	base, err := service.diffBase(ctx, folder, repository.baseOID)
+	var records map[paths]lineCount
+	trackedOK := false
+	if err == nil {
+		records, trackedOK = service.numstat(ctx, folder, false, "--ignore-submodules=dirty", "-M", base, "--")
 	}
 
-	var total lineCounts
-	complete, any := true, false
-	for i, file := range files {
-		if ctx.Err() != nil {
-			return
+	sizes := make([]lineCount, len(files))
+	endpointUses := make(map[string]int)
+	var unmatchedRenames []int
+	// Consume exact identities first. A staged deletion and the untracked
+	// replacement may share a name; only the first owns the tracked diff.
+	for i, f := range files {
+		sizes[i].reason = "unmeasured"
+		if f.Code == "N" {
+			if ctx.Err() == nil {
+				sizes[i] = service.untrackedSize(ctx, folder, f.Path)
+			}
+			continue
 		}
-		if file.Code == "N" {
-			sizes[i] = untrackedSize(filepath.Join(folder, file.Path))
+		endpointUses[f.Path]++
+		if f.From != "" {
+			endpointUses[f.From]++
 		}
-		if file.Code == "R" && !file.submodule && sizes[i] == nil {
-			deleted, added := fragments[file.From], fragments[file.Path]
-			if deleted != nil && deleted.added == 0 && added != nil && added.removed == 0 {
-				sizes[i] = &lineCounts{added: added.added, removed: deleted.removed}
-				delete(fragments, file.From)
-				delete(fragments, file.Path)
+		key := paths{f.Path, f.From}
+		count, found := records[key]
+		if f.Code == "R" && !found {
+			unmatchedRenames = append(unmatchedRenames, i)
+		}
+		switch {
+		case f.lineCountReason != "":
+			sizes[i].reason = f.lineCountReason
+		case found:
+			sizes[i] = count
+		case trackedOK && f.Code != "R" && f.xy[0] != '.' && f.xy[1] != '.':
+			// Opposing staged and unstaged edits may cancel against the base.
+			sizes[i] = lineCount{}
+		}
+		delete(records, key)
+	}
+
+	for _, i := range unmatchedRenames {
+		f := files[i]
+		// A staged rename whose destination disappeared has just the old
+		// deletion. A rewrite below Git's similarity threshold has both halves.
+		if endpointUses[f.From] != 1 || endpointUses[f.Path] != 1 {
+			continue
+		}
+		old, new := paths{path: f.From}, paths{path: f.Path}
+		d, haveOld := records[old]
+		a, haveNew := records[new]
+		if f.xy == "RD" && haveOld && !haveNew && d.added == 0 {
+			if f.lineCountReason == "" {
+				sizes[i] = d
+			}
+			delete(records, old)
+			continue
+		}
+		if f.lineCountReason == "" && haveOld && haveNew &&
+			d.reason == "" && a.reason == "" && d.added == 0 && a.removed == 0 {
+			sizes[i] = lineCount{added: a.added, removed: d.removed}
+			delete(records, old)
+			delete(records, new)
+		}
+	}
+
+	// Any unclaimed diff marks a disagreement with status. Withhold a
+	// total even when its path was never listed, and invalidate affected rows.
+	unclaimed := make(map[string]bool)
+	for key := range records {
+		unclaimed[key.path] = true
+		if key.from != "" {
+			unclaimed[key.from] = true
+		}
+	}
+	var total lineCount
+	known, unknown := false, !trackedOK || len(unclaimed) != 0
+	for i, f := range files {
+		count := &sizes[i]
+		if (unclaimed[f.Path] || unclaimed[f.From]) && f.Code != "U" {
+			count.reason = "unmeasured"
+		}
+		switch count.reason {
+		case "conflict", "unmeasured":
+			unknown = true
+		default:
+			known = true
+			total.added += count.added
+			total.removed += count.removed
+		}
+		if f.listed >= 0 {
+			row := &repository.Files[f.listed]
+			row.LineCountReason = count.reason
+			if count.reason == "" {
+				row.Added, row.Removed = &count.added, &count.removed
 			}
 		}
-		if size := sizes[i]; size != nil {
-			any = true
-			total.added += size.added
-			total.removed += size.removed
-		} else if file.listed < 0 {
-			complete = false
-		}
 	}
-	if ctx.Err() != nil {
-		return
-	}
-	for i, file := range files {
-		if size := sizes[i]; file.listed >= 0 && size != nil {
-			row := &repository.Files[file.listed]
-			row.Added, row.Removed = &size.added, &size.removed
-		}
-	}
-	if complete && any {
+	switch {
+	case !unknown:
+		repository.LineCountCoverage = "complete"
 		repository.Added, repository.Removed = &total.added, &total.removed
+	case known:
+		repository.LineCountCoverage = "partial"
+	default:
+		repository.LineCountCoverage = "unavailable"
 	}
 }
 
-func untrackedSize(path string) *lineCounts {
+func (service *Service) untrackedSize(ctx context.Context, folder, path string) lineCount {
 	const maximumSize = 1 << 20
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maximumSize {
-		return nil
-	}
-	file, err := os.Open(path)
+	unknown := lineCount{reason: "unmeasured"}
+	info, err := os.Lstat(filepath.Join(folder, path))
 	if err != nil {
-		return nil
+		return unknown
 	}
-	defer file.Close()
-	content, err := io.ReadAll(io.LimitReader(file, maximumSize+1))
-	if err != nil || len(content) > maximumSize || bytes.IndexByte(content, 0) >= 0 {
-		return nil
+	if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+		return lineCount{reason: "special"}
 	}
-	count := bytes.Count(content, []byte{'\n'})
-	if len(content) > 0 && content[len(content)-1] != '\n' {
-		count++
+	if info.Mode().IsRegular() && info.Size() > maximumSize {
+		return unknown
 	}
-	return &lineCounts{added: count}
+	path = noIndexPath(path)
+	records, ok := service.numstat(ctx, folder, true, "--no-index", "--", "/dev/null", path)
+	if count, found := records[paths{path: path, from: "/dev/null"}]; ok && found && len(records) == 1 {
+		return count
+	}
+	return unknown
 }

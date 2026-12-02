@@ -54,7 +54,7 @@ func (gateway *Gateway) readCheckout(writer http.ResponseWriter, request *http.R
 	}
 	gateway.checkoutActions.Read(ctx, gateway.checkout, &report, gateway.checkoutProfile(session))
 	if session.Connection != nil || session.ForegroundFailed() {
-		report.Next = nil
+		report.BlockActions("session unavailable")
 	}
 	writeJSON(writer, http.StatusOK, report, &errorInternal)
 }
@@ -65,7 +65,12 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 		return
 	}
 	target := sessions.TerminalTarget{TmuxID: request.PathValue("tmuxId"), IdentityToken: body.IdentityToken, PaneID: body.PaneID}
-	if !validCheckoutTarget(target) || body.Worktree == "" || body.Branch == "" || len(body.Steps) == 0 || len(body.Steps) > 2 {
+	if !validCheckoutTarget(target) || body.Worktree == "" || body.Branch == "" || len(body.Steps) != 1 {
+		writeError(writer, errorInvalidRequest)
+		return
+	}
+	step := body.Steps[0]
+	if (step == "pr") != (body.PullRequestTarget != "") {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
@@ -91,13 +96,17 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 	}
 	profile := gateway.checkoutProfile(before)
 	gateway.checkoutActions.Read(ctx, gateway.checkout, &report, profile)
+	if step == "pr" && report.PullRequestTarget != body.PullRequestTarget {
+		writeError(writer, checkoutFailure(checkout.ErrChanged))
+		return
+	}
 	after, err := gateway.sessions.ResolveTerminal(ctx, target)
 	if err == nil && (after.CWD != before.CWD || after.Connection != nil ||
 		after.ForegroundFailed() || gateway.checkoutProfile(after) != profile) {
 		err = checkout.ErrChanged
 	}
 	if err == nil {
-		err = gateway.checkoutActions.Start(ctx, gateway.checkout, report, profile, body.Steps)
+		err = gateway.checkoutActions.Start(ctx, gateway.checkout, report, profile, step)
 	}
 	if err != nil {
 		writeError(writer, checkoutFailure(err))

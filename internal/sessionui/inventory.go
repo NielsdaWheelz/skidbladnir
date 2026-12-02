@@ -3,7 +3,6 @@ package sessionui
 import (
 	"context"
 	"slices"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -68,7 +67,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if !landed {
 		return nil
 	}
-	var usage tea.Cmd
+	var checkout tea.Cmd
 	if current && m.observing() {
 		machine := m.peers[index].Machine
 		owner.settled = true
@@ -76,13 +75,10 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 		if message.result.OK {
 			received := message.result.Value.(fleetclient.Peer)
 			received.Label = m.peers[index].Label
-			if m.reconcileUsageProfiles(index, received) {
-				usage = m.refreshUsage(false)
-			}
 			previous := m.peers[index]
 			for i := range received.Sessions {
 				session := &received.Sessions[i]
-				if session.Connection == nil {
+				if m.rail.client == nil || session.Connection == nil {
 					continue
 				}
 				owner.contextRead.trailing = true
@@ -100,6 +96,9 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
 			m.forgetContext(index)
 		}
+		if p := m.managed; p != nil && !m.terminalLent {
+			checkout = p.observeCheckoutTarget(m.peers[index])
+		}
 		owner.ready = nil
 		m.afterInventory(machine)
 	}
@@ -107,7 +106,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if owner.trailing {
 		trailing = m.refreshInventory(index, false)
 	}
-	return tea.Batch(usage, trailing, m.readContext(index))
+	return tea.Batch(checkout, trailing, m.readContext(index))
 }
 
 func (m *model) rebuildFromPeers() {
@@ -227,7 +226,6 @@ func (m *model) reconcileFleet() bool {
 	}
 	peers := make([]fleetclient.Peer, len(machines))
 	inventories := make([]*inventoryLane, len(machines))
-	usages := make([]usagePeer, len(machines))
 	// Repeated handles have a lane per occurrence. Labels can change.
 	remaining := slices.Clone(m.inventoryLanes)
 	for index, machine := range machines {
@@ -235,15 +233,12 @@ func (m *model) reconcileFleet() bool {
 			m.form.machine = machine
 		}
 		peers[index] = fleetclient.Peer{Label: machine.Label, Machine: machine.Handle}
-		usages[index] = usagePeer{machine: machine}
 		for old, owner := range remaining {
 			if owner == nil || m.peers[old].Machine != machine.Handle {
 				continue
 			}
 			peers[index], inventories[index], remaining[old] = m.peers[old], owner, nil
 			peers[index].Label = machine.Label
-			usages[index] = m.usagePeers[old]
-			usages[index].machine = machine
 			break
 		}
 		if inventories[index] == nil {
@@ -255,11 +250,7 @@ func (m *model) reconcileFleet() bool {
 			m.fenceInventory(index)
 		}
 	}
-	m.peers, m.inventoryLanes, m.usagePeers = peers, inventories, usages
-	m.claudeUsage = m.client.KnownClaudeUsage()
-	m.usageLane.fence()
-	m.usageLane.trailing = true
-	m.usageNext = time.Time{}
+	m.peers, m.inventoryLanes = peers, inventories
 	m.rebuildFromPeers()
 	return true
 }

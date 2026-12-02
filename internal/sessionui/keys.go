@@ -56,7 +56,7 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	pressed := message.String()
-	if m.quotaDetails.pending {
+	if m.quotaDetails.pending != nil {
 		return nil
 	}
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || pressed == "shift+enter" || !m.sessionSearch.typing && pressed == "y") {
@@ -79,7 +79,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		// A key typed at the list answers its notice and caption. An option key
-		// from inside a session or a view leaves them to what it opens.
+		// from inside a session or a reader leaves them to what it opens.
 		if !m.rail.state.StageKeys && m.managed == nil {
 			if m.notice != "" && len(m.chrome().notices) == 0 {
 				m.inform("")
@@ -256,7 +256,7 @@ func (m *model) tableKeys() []key {
 	// map shows one for all nine, admitted while any digit is. A refusal is
 	// enter's, before anything moves, so the map stays open as it does for enter.
 	// A tab key's option form also reaches the browser from inside a session or
-	// a view: optionKey admits there the table's alt keys, the ones the
+	// a reader: optionKey admits there the table's alt keys, the ones the
 	// compositor binds.
 	shown := false
 	for index := range m.rail.tabs {
@@ -269,7 +269,7 @@ func (m *model) tableKeys() []key {
 				}
 				return m.attachGuard(node.row)
 			},
-			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.tabs[index]].row, m.refuse) }}
+			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.tabs[index]].row) }}
 		if !shown && (entry.refusal(m) == "" || index == len(m.rail.tabs)-1) {
 			entry.show, shown = "1–9", true
 		}
@@ -286,12 +286,12 @@ func (m *model) tableKeys() []key {
 				}
 				return m.attachGuard(node.row)
 			},
-			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.earlier].row, m.refuse) }},
+			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.earlier].row) }},
 		// tab, then enter: a refusal leaves the cursor on the row reached.
 		{keys: []string{"0", "alt+0"}, show: "0", label: "open next needing input", group: "session",
 			can: queuedGuard(1), act: func(m *model) tea.Cmd {
 				queuedMove(1)(m)
-				return m.openSession(*m.selectedRow(), m.refuse)
+				return m.openSession(*m.selectedRow())
 			}},
 		{keys: []string{"/"}, show: "/", label: "search", group: "browser", rank: 2,
 			can: func(m *model) string {
@@ -417,10 +417,9 @@ func (m *model) visitKeys() []key {
 }
 
 func (m *model) refreshManually() tea.Cmd {
-	if m.fold.kind == foldQuota {
-		return tea.Batch(m.refresh(true), m.refreshUsage(true), m.refreshQuotaDetail())
-	}
-	return tea.Batch(m.refresh(true), m.refreshUsage(true))
+	m.usageLane.trailing = true
+	m.quotaDetails.next = time.Time{}
+	return m.refresh(true)
 }
 
 func (m *model) usageKey(rank int) key {
@@ -433,7 +432,7 @@ func (m *model) usageKey(rank int) key {
 				return "reading the terminal's colours; press u again."
 			}
 			f := m.chrome()
-			grid := usageGrid(m.usageProfiles())
+			grid := usageGrid(m.usageRows())
 			if f.bandLimit() < usageMinLines || f.width < grid {
 				return "window too small to show usage: the band needs " + strconv.Itoa(grid+2) + " columns and three free lines."
 			}
@@ -442,6 +441,9 @@ func (m *model) usageKey(rank int) key {
 		act: func(m *model) tea.Cmd {
 			m.band = !m.band
 			m.revealGeneration++
+			if m.band {
+				m.usageLane.trailing = true
+			}
 			if m.band && m.ground.raise != nil {
 				m.reveal = m.now
 				return m.revealTick()
@@ -468,7 +470,7 @@ func rowGuard(action string, attach bool) func(*model) string {
 }
 
 // attachGuard is why row cannot be attached to, or "". The session shown, in a
-// visit or a view, takes its keys back or keeps them whatever its row reads.
+// visit or a reader, takes its keys back or keeps them whatever its row reads.
 func (m *model) attachGuard(row fleetclient.Row) string {
 	if m.rail.visit != nil && row.Session.Ref.SessionEqual(m.rail.visit.ref) ||
 		m.managed != nil && row.Session.Ref.SessionEqual(m.managed.ref) {
@@ -496,7 +498,7 @@ const noTabAdded = "all nine tabs are in use; no tab was added."
 type tabsFull struct{}
 
 // tabAndAttach is enter that also gives the selected session a tab when it has
-// none. A view it opens is on screen at once, so its last row takes the
+// none. A reader it opens is on screen at once, so its last row takes the
 // refusal now.
 func (m *model) tabAndAttach() tea.Cmd {
 	if ref := m.selectedRow().Session.Ref.SessionRef(); !slices.Contains(m.rail.tabs[:], ref) && !m.giveTab(ref) {
@@ -520,38 +522,32 @@ func (m *model) giveTab(ref api.SessionRef) bool {
 	return free >= 0
 }
 
-// openSession is enter on row for a tab key or the right sidebar, which can
-// name a session the view does not list. The row's own check refuses before
-// anything moves, and answer says why. The session on screen with the keys
-// needs nothing: moving the cursor would show, a handoff would drop the next
-// stroke, and enter would replace its view. A view always has the keys. needs
-// input has no place for a child, so one moves the view to all; the row is
-// then unfolded to, or shown as a guest. A save in flight leaves it selected
-// and unattached.
-func (m *model) openSession(row fleetclient.Row, answer func(string)) tea.Cmd {
-	ref := row.Session.Ref.Reference
+// openSession is enter on row for a tab key, which can name a session the
+// view does not list. The row's own check refuses before anything moves. The
+// session on screen with the keys needs nothing: moving the cursor would show,
+// a handoff would drop the next stroke, and enter would open its reader again.
+// A reader always has the keys. A save in flight leaves the row selected and
+// unattached.
+func (m *model) openSession(row fleetclient.Row) tea.Cmd {
 	if refusal := m.attachGuard(row); refusal != "" && !m.busy {
-		answer(refusal)
+		m.refuse(refusal)
 		return nil
 	}
 	if current := m.rail.visit; current != nil && m.rail.state.StageKeys && row.Session.Ref.SessionEqual(current.ref) ||
 		m.managed != nil && row.Session.Ref.SessionEqual(m.managed.ref) {
 		return nil
 	}
-	if m.fold.lost != nil {
-		m.parkLostDraft()
-	}
 	m.feedback, m.activationDisarmed = actionCaption{}, false
-	if m.rowIndex(ref) < 0 {
-		if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
-			m.chooseView(selectedView{})
-		}
-		m.selectVisit(ref)
-		m.rebuild()
-	}
-	m.navigateRow(m.rowIndex(ref))
+	m.selectLinkedRow(&row)
 	if m.busy {
 		return nil
+	}
+	// A tab key leaves the reader on screen as ctrl-] to the table would:
+	// what it opens neither returns to that reader nor goes back to it.
+	if p := m.managed; p != nil {
+		p.sendAfterEdit, p.drag = nil, false
+		p.retireCheckout()
+		m.managed = nil
 	}
 	return m.attach()
 }

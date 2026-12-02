@@ -33,16 +33,23 @@ func pageRequest(ref fleetclient.Reference, kind string, file *api.ReviewFile, c
 	return api.ReviewPageRequest{Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}, Kind: kind, File: file, Cursor: cursor}
 }
 
-func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
+func checkoutRequest(ref fleetclient.Reference, folder string, file *api.ReviewFile, section, oid string) api.ReviewPageRequest {
+	if file != nil {
+		req := pageRequest(ref, "diff", file, "")
+		req.Worktree = folder
+		return req
+	}
 	req := pageRequest(ref, "checkout", nil, "")
 	req.Worktree, req.Checkout = folder, &api.ReviewCheckout{Section: section, OID: oid}
-	return m.openDiff(ref, req)
+	return req
+}
+
+func (m *model) openCheckoutReader(ref fleetclient.Reference, folder, section, oid string) tea.Cmd {
+	return m.openDiff(ref, checkoutRequest(ref, folder, nil, section, oid))
 }
 
 func (m *model) openFileDiff(ref fleetclient.Reference, folder string, file api.ReviewFile) tea.Cmd {
-	req := pageRequest(ref, "diff", &file, "")
-	req.Worktree = folder
-	return m.openDiff(ref, req)
+	return m.openDiff(ref, checkoutRequest(ref, folder, &file, "", ""))
 }
 
 func (m *model) openDiff(ref fleetclient.Reference, req api.ReviewPageRequest) tea.Cmd {

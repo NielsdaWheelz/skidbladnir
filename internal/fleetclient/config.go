@@ -58,6 +58,7 @@ func (client *Client) Adopt(local fleet.Local) {
 	}
 	client.mu.Lock()
 	client.peers, client.firstByMachine = peers, first
+	client.quotaLocal = local
 	client.defaultMachine, client.editor, client.hub, client.self = defaultMachine, local.Settings.Editor, hub, local.Target(local.Machine)
 	client.mu.Unlock()
 }

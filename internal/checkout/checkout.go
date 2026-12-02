@@ -25,14 +25,21 @@ var (
 
 // Report is the checkout document. Optional members are omitted, never null.
 type Report struct {
-	ObservedAt  time.Time    `json:"observedAt"`
-	Home        string       `json:"home"`                 // the host's home, so a client can draw ~
-	Folder      string       `json:"folder"`               // absolute
-	Repository  *Repository  `json:"repository,omitempty"` // absent: not in git
-	Next        []string     `json:"next,omitempty"`
-	Running     *Running     `json:"running,omitempty"`
-	Last        *Last        `json:"last,omitempty"`
-	PullRequest *PullRequest `json:"pullRequest,omitempty"`
+	ObservedAt                time.Time    `json:"observedAt"`
+	Home                      string       `json:"home"`                 // the host's home, so a client can draw ~
+	Folder                    string       `json:"folder"`               // absolute
+	Repository                *Repository  `json:"repository,omitempty"` // absent: not in git
+	Next                      []string     `json:"next,omitempty"`
+	Push                      *PushOffer   `json:"push,omitempty"`
+	Running                   *Running     `json:"running,omitempty"`
+	Last                      *Last        `json:"last,omitempty"`
+	PullRequest               *PullRequest `json:"pullRequest,omitempty"`
+	PullRequestTarget         string       `json:"pullRequestTarget,omitempty"` // opaque identity for same-target reconciliation
+	CanCreatePullRequest      bool         `json:"canCreatePullRequest,omitempty"`
+	PullRequestOutcomeUnknown bool         `json:"pullRequestOutcomeUnknown,omitempty"`
+
+	reviewTarget reviewTarget
+	reviewHead   string
 }
 
 type Repository struct {
@@ -49,8 +56,6 @@ type Repository struct {
 	Head       string           `json:"head,omitempty"`   // seven hex; absent: no commit
 	Changed    int              `json:"changed"`
 	Files      []SizedFile      `json:"files,omitempty"`
-	Added      *int             `json:"added,omitempty"`
-	Removed    *int             `json:"removed,omitempty"`
 	Upstream   *Upstream        `json:"upstream,omitempty"` // absent: no configured upstream
 	RemoteGone bool             `json:"remoteGone,omitempty"`
 	Conflicts  int              `json:"conflicts,omitempty"`
@@ -61,14 +66,19 @@ type Repository struct {
 	OldCopies  int              `json:"oldCopies,omitempty"`
 	Default    *Default         `json:"default,omitempty"` // absent: origin names none
 	FetchedAt  *time.Time       `json:"fetchedAt,omitempty"`
+
+	Added             *int   `json:"added,omitempty"`
+	Removed           *int   `json:"removed,omitempty"`
+	LineCountCoverage string `json:"lineCountCoverage,omitempty"`
 }
 
 type File = api.ReviewFile
 
 type SizedFile struct {
 	File
-	Added   *int `json:"added,omitempty"`
-	Removed *int `json:"removed,omitempty"`
+	Added           *int   `json:"added,omitempty"`
+	Removed         *int   `json:"removed,omitempty"`
+	LineCountReason string `json:"lineCountReason,omitempty"`
 }
 
 type Upstream struct {
@@ -122,6 +132,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 	if err := service.readHistory(ctx, top, repository); err != nil {
 		return Report{}, err
 	}
+	report.Push = service.readPush(ctx, top, repository)
 
 	fetchHeads := []string{filepath.Join(common, "FETCH_HEAD")}
 	worktrees, err := os.ReadDir(filepath.Join(common, "worktrees"))
@@ -185,7 +196,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 			}
 		}
 	}
-	if repository.baseOID != "" && len(files) > 0 {
+	if len(files) > 0 {
 		service.readSizes(ctx, top, repository, files)
 	}
 	return report, nil

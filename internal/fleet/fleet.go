@@ -155,13 +155,26 @@ func (s state) view(kind string) (state, int) {
 // Local is this installation's fleet as one value. ReadLocal returns it out of
 // process; Service.Watch returns it in process. Same bytes, same projection.
 type Local struct {
-	Machine, Name, LocalBearer string
-	FleetID, Hub, Bearer       string
-	Machines                   []Machine // hub first, then join order
-	Members                    []Member
-	Settings                   hostconfig.Settings     // applied on this host
-	Push                       *hostconfig.AndroidPush // accepted android push options
+	Machine, Name, LocalBearer      string
+	FleetID, Hub, Bearer, DeviceID  string
+	Machines                        []Machine // hub first, then join order
+	Members                         []Member
+	Settings                        hostconfig.Settings // applied on this host
+	QuotaProfiles                   []api.QuotaProfile
+	ConfigRevision, AppliedRevision uint64
+	Push                            *hostconfig.AndroidPush // accepted android push options
 }
+
+// Computer identifies the current enrollment, independent of the machine handle.
+func (l Local) Computer(handle string) string {
+	for _, member := range l.Members {
+		if member.Kind == "computer" && member.Machine == handle {
+			return member.DeviceID
+		}
+	}
+	return ""
+}
+
 type Target struct{ Origin, Machine, Bearer string }
 
 // Target resolves the first matching roster entry. An unknown remote has no origin.
@@ -208,9 +221,21 @@ func (d document) defaultMachineName(name string) string {
 }
 
 func (d document) local() Local {
-	l := Local{Machine: d.Machine, Name: d.Name, LocalBearer: d.LocalBearer, FleetID: d.Fleet.State.FleetID, Hub: d.Fleet.State.Hub, Bearer: d.Fleet.Bearer, Machines: d.Fleet.State.Machines, Members: d.Fleet.State.Members, Settings: d.Applied.Settings}
+	l := Local{Machine: d.Machine, Name: d.Name, LocalBearer: d.LocalBearer, FleetID: d.Fleet.State.FleetID, Hub: d.Fleet.State.Hub, Bearer: d.Fleet.Bearer, DeviceID: d.Fleet.DeviceID, Machines: d.Fleet.State.Machines, Members: d.Fleet.State.Members, Settings: d.Applied.Settings}
 	l.Settings.DefaultMachine = d.defaultMachineName(l.Settings.DefaultMachine)
+	l.ConfigRevision = d.Fleet.State.ConfigRevision
+	l.AppliedRevision = d.Applied.ApplyStatus.AppliedConfigRevision
 	if d.Fleet.State.Settings != nil {
+		for _, profile := range d.Fleet.State.Settings.Profiles {
+			switch profile.Provider {
+			case "codex", "claude":
+				provider := "Codex"
+				if profile.Provider == "claude" {
+					provider = "Claude"
+				}
+				l.QuotaProfiles = append(l.QuotaProfiles, api.QuotaProfile{Key: profile.Name, Label: profile.Label, Provider: provider})
+			}
+		}
 		l.Push = d.Fleet.State.Settings.AndroidPush
 	}
 	return l

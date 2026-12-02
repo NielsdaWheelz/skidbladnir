@@ -1,7 +1,14 @@
-# right sidebar: redraw it, and give it one button
+# right sidebar
 
 status: implemented in `feat/right-sidebar`. release and the owner's terminal
 review are open.
+
+the mockup and rollout below record the original one-button design. the
+checkout footer now offers `commit` on the left and `push` on the right.
+push publishes existing commits while the worktree has edits. the current
+checkout contract and sidebar layout live in [architecture](../architecture.md#checkouts).
+The [session family plan](session-family-sidebar.md) records direct navigation
+from the shown session.
 
 ## problem
 
@@ -58,7 +65,7 @@ branch, standing on a line that names that branch. a normal day, 32 by 44:
  pushed 2                           commits on the remote branch, not in main
    move the quota rule to docs
    sketch the quota refresh
- ─ main   fetched 09:41 ───────     the main line
+ ─ main ───────────────────────     the main line
  → commit, push                     the one button
 ```
 
@@ -103,9 +110,8 @@ details:
 - **a fact about the remote** stands on its own row under the last `committed`
   row, quiet, right-aligned: `2 to pull`, `no remote branch`,
   `remote branch gone`, `3 old copies on origin`.
-- **the main line** is drawn in every state. read: the default branch's name in
-  ink, then `fetched 09:41` or a date, or `never fetched`, quiet. no default
-  known: `default branch unknown`. outside git: `not in git`. not read: `—`.
+- **the main line** shows the default branch's name in ink. when the default is
+  unknown it reads `default branch unknown`. outside git: `not in git`. not read: `—`.
   a failed read: the host's sentence. a row the browser does not ask:
   `ssh or mosh connection`, `machine unavailable`.
 - **a short pane** gives up, in order: the empty space; sharers' names; the
@@ -195,7 +201,7 @@ how:
   number. the compositor wakes the rail on a press and publishes the pressed
   cell.
 
-## the button
+## the original button
 
 ruled 2026-11-30: skid runs git itself, and the commit message comes from a
 model call, as t3 does. only `resolve` goes to the agent.

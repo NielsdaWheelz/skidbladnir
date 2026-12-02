@@ -29,7 +29,6 @@ type ExecutionContext struct {
 }
 type Session struct {
 	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage    *api.TerminalUsage  `json:"terminalUsage,omitempty"`
 	TerminalFooter   *api.TerminalFooter `json:"terminalFooter,omitempty"`
 	ActivePaneID     string              `json:"activePaneId"`
 	Name             string              `json:"name"`
@@ -129,7 +128,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{TerminalStatus: wire.TerminalStatus, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if agent := wire.Agent; agent != nil {
 		if agent.Provider != "Codex" && agent.Provider != "Claude" {
 			return Session{}, false
@@ -182,34 +181,9 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return ObservedSession{Label: target.Label, Machine: target.Machine, ObservedAt: value.ObservedAt.Format(time.RFC3339Nano), Session: row}, true
-	case "usage_detail":
-		var value api.UsageDetail
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.ObservedAt.IsZero() {
-			return nil, false
-		}
-		profile := value.Profile
-		switch profile.Provider {
-		case "Codex":
-			if value.ClaudeUsage != nil || profile.ClaudeAccount != "" ||
-				profile.ReadState != "ok" && profile.ReadState != "unavailable" ||
-				(profile.Report != nil) != (profile.ReadState == "ok") ||
-				profile.Report != nil && (profile.Report.ReportedAt.IsZero() || profile.Report.ReportedAt.After(value.ObservedAt)) {
-				return nil, false
-			}
-		case "Claude":
-			if profile.Report != nil ||
-				profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" ||
-				(profile.ClaudeAccount != "") != (profile.ReadState == "ok") ||
-				value.ClaudeUsage != nil && (profile.ClaudeAccount == "" || value.ClaudeUsage.Account != profile.ClaudeAccount) {
-				return nil, false
-			}
-		default:
-			return nil, false
-		}
-		return value, true
 	case "quota_redeem":
 		var value api.QuotaRedeemResult
-		if json.Unmarshal(encoded, &value) != nil || value.Message == "" {
+		if json.Unmarshal(encoded, &value) != nil || value.Version != api.QuotaProtocol {
 			return nil, false
 		}
 		switch value.Outcome {
@@ -231,6 +205,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 					return nil, false
 				}
 			}
+			normalizeLineCounts(value.Repository)
 		}
 		return value, true
 	case "directory_search":
@@ -307,4 +282,53 @@ func decodeValue[T any](encoded []byte) (any, bool) {
 		return nil, false
 	}
 	return value, true
+}
+
+// normalizeLineCounts admits the explicit host measurement independently of
+// file identity. A malformed measurement never prevents opening its file.
+func normalizeLineCounts(repo *checkout.Repository) {
+	coverage := repo.LineCountCoverage
+	explicit := coverage == "complete" || coverage == "partial" || coverage == "unavailable"
+	omitted := repo.Changed > len(repo.Files)
+	complete := coverage == "complete" && repo.Conflicts == 0 && repo.Changed >= len(repo.Files) &&
+		repo.Added != nil && repo.Removed != nil && *repo.Added >= 0 && *repo.Removed >= 0
+	addedLeft, removedLeft := 0, 0
+	if complete {
+		addedLeft, removedLeft = *repo.Added, *repo.Removed
+	}
+	known := coverage == "partial" && omitted
+	for i := range repo.Files {
+		f := &repo.Files[i]
+		if explicit && f.Code != "U" {
+			if f.LineCountReason == "" && f.Added != nil && f.Removed != nil && *f.Added >= 0 && *f.Removed >= 0 {
+				known = true
+				if complete {
+					if *f.Added > addedLeft || *f.Removed > removedLeft {
+						complete = false
+					} else {
+						addedLeft -= *f.Added
+						removedLeft -= *f.Removed
+					}
+				}
+				continue
+			}
+			if f.Added == nil && f.Removed == nil &&
+				(f.LineCountReason == "binary" || f.LineCountReason == "submodule" || f.LineCountReason == "special") {
+				known = true
+				continue
+			}
+		}
+		complete = false
+		f.Added, f.Removed, f.LineCountReason = nil, nil, "unmeasured"
+		if f.Code == "U" {
+			f.LineCountReason = "conflict"
+		}
+	}
+	if complete && (omitted || addedLeft == 0 && removedLeft == 0) {
+		return
+	}
+	repo.Added, repo.Removed, repo.LineCountCoverage = nil, nil, "unavailable"
+	if known {
+		repo.LineCountCoverage = "partial"
+	}
 }

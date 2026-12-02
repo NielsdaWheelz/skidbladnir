@@ -60,7 +60,6 @@ type Profile struct {
 
 type Session struct {
 	TerminalStatus   TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage    *TerminalUsage  `json:"terminalUsage,omitempty"`
 	TerminalFooter   *TerminalFooter `json:"terminalFooter,omitempty"`
 	TmuxID           string          `json:"tmuxId"`
 	ActivePaneID     string          `json:"activePaneId"`
@@ -197,29 +196,6 @@ type ContextAgent struct {
 	Provider string `json:"provider"`
 	Profile  string `json:"profile,omitempty"`
 	Label    string `json:"label,omitempty"` // Profile's configured label
-}
-
-const (
-	ProfileUsagePath = "/v1/quota/profiles"
-	ClaudeUsagePath  = "/v1/quota/claude-accounts"
-)
-
-// ProfileUsageReport answers both usage routes. Both arrays are required, including when empty.
-type ProfileUsageReport struct {
-	Machine        Machine        `json:"machine"`
-	ObservedAt     time.Time      `json:"observedAt"`
-	Profiles       []ProfileUsage `json:"profiles"`
-	ClaudeAccounts []ClaudeUsage  `json:"claudeAccounts"`
-}
-
-type ProfileUsage struct {
-	Profile
-	ReadState      string       `json:"readState"`
-	Report         *QuotaReport `json:"report,omitempty"`
-	ClaudeAccount  string       `json:"claudeAccount,omitempty"`
-	AccountLabel   string       `json:"accountLabel,omitempty"`
-	WorkspaceLabel string       `json:"workspaceLabel,omitempty"`
-	Plan           string       `json:"plan,omitempty"`
 }
 
 // QuotaWindow is one displayed or native account quota window.

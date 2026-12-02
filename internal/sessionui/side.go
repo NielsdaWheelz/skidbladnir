@@ -35,16 +35,23 @@ type side struct {
 	editing bool             // the editor command is running
 	popup   bool             // a reader is open or capturing
 
-	key         sideKey
-	action      *sideAction
-	answer      actionCaption
-	polling     bool
-	resultUntil time.Time
+	unknownReview *sideAction   // a lost create reply with no scoped host result
+	copyReview    pointerTarget // the exact link whose browser handoff failed
+	key           sideKey
+	action        *sideAction
+	answer        actionCaption
+	polling       bool
+	resultUntil   time.Time
 }
 
 type sideReport struct {
 	checkout.Report
 	ref fleetclient.Reference // the pane whose folder was read
+}
+
+// A receipt can arrive after the Git observation that preceded it.
+func (r *sideReport) needsRefresh() bool {
+	return r != nil && r.Last != nil && !r.Last.At.Before(r.ObservedAt)
 }
 
 type checkoutMsg struct {
@@ -86,6 +93,7 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	if before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
 		s.lane.fence()
 		s.report, s.reason, s.action, s.lane.trailing = nil, "", nil, true
+		s.unknownReview, s.copyReview = nil, pointerTarget{}
 		s.answer, s.resultUntil = actionCaption{}, time.Time{}
 		return
 	}
@@ -125,6 +133,7 @@ func (m *model) paintSide() tea.Cmd {
 	if s.visit != m.rail.visit {
 		s.lane.fence()
 		s.visit, s.report, s.reason, s.lane.trailing = m.rail.visit, nil, "", true
+		s.unknownReview, s.copyReview = nil, pointerTarget{}
 		s.key, s.action, s.answer, s.polling, s.resultUntil = 0, nil, actionCaption{}, false, time.Time{}
 	}
 	if state.Side && !seen.Side {
@@ -135,11 +144,15 @@ func (m *model) paintSide() tea.Cmd {
 	}
 
 	var read tea.Cmd
-	if row := m.rowForReference(s.visit.ref); m.sideUnasked(row) != "" {
-		s.report, s.reason, s.lane.trailing = nil, "", true
+	row := m.rowForReference(s.visit.ref)
+	if reason := m.sideUnasked(row); reason != "" {
+		if s.reason != reason {
+			s.lane.fence()
+		}
+		s.report, s.reason, s.lane.trailing = nil, reason, true
 		if s.key != 0 {
 			s.key = 0
-			m.answerSide(m.sideUnasked(row))
+			m.answerSide(reason)
 		}
 	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client, ref := m.client, s.visit.ref
@@ -167,15 +180,16 @@ func (m *model) paintSide() tea.Cmd {
 	var frame strings.Builder
 	frame.WriteString("\x1b[H\x1b[2J\x1b[?25l")
 	for y, l := range lines {
-		if down[2] == s.paint && y == down[1] && !controlsChanged && next.at(down[0], y).target.kind != 0 {
-			l = slices.Clone(l)
-			if m.ground.raise != nil {
-				l = l.filled(m.ground.raise, compositor.SideColumns)
-			} else {
-				for i := range l {
-					l[i].inverse = true
+		if down[2] == s.paint && y == down[1] && !controlsChanged {
+			hit := next.at(down[0], y)
+			if hit.target.kind != 0 {
+				l = slices.Clone(l)
+				cells := l[hit.first].pointer.cells
+				for i := hit.first; cells > 0; i++ {
+					l[i].background = m.ground.raise
+					l[i].inverse = m.ground.raise == nil
+					cells -= ansi.StringWidth(l[i].text)
 				}
-				l = append(l, span{text: strings.Repeat(" ", compositor.SideColumns-l.width()), inverse: true})
 			}
 		}
 		text := m.renderLine(l)
@@ -266,15 +280,57 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 		m.answerSide(listingChanged)
 		return nil
 	}
-	if target.kind == pointerAttach {
-		row := m.rowForReference(target.ref)
-		if row == nil || row.Session.Ref.Reference != target.ref {
-			m.answerSide(listingChanged)
+	// The rail may not draw the session named. Unfold to it, or show it as a
+	// guest where the view leaves it out; needs input has no place for a child.
+	// One that cannot be attached to is refused with the rail as it was.
+	switch target.kind {
+	case pointerFamilyReveal:
+		if m.busy || m.fold.lost != nil {
 			return nil
 		}
-		return m.openSession(*row, m.answerSide)
+		return m.revealFamily(target.source)
+	case pointerAttach, pointerFamilyParent, pointerFamilyChild:
+		if m.busy {
+			return nil
+		}
+		row, reason := m.sessionLinkRow(target)
+		if reason == "" {
+			reason = m.attachGuard(*row)
+		}
+		if reason != "" {
+			m.answerSide(reason)
+			return nil
+		}
+		m.selectLinkedRow(row)
+		target.kind = pointerAttach
 	}
 	return m.click(target)
+}
+
+// A session link can outlive a fleet update or a reader's keyboard selection.
+// Revalidate its exact pane and the structural edge before changing focus.
+// A sharer's membership comes from the freshly painted checkout report.
+func (m *model) sessionLinkRow(target pointerTarget) (*fleetclient.Row, string) {
+	row := m.rowForReference(target.ref)
+	if row == nil || row.Session.Ref.Reference != target.ref {
+		return nil, listingChanged
+	}
+	switch target.kind {
+	case pointerFamilyParent:
+		parent := m.family(target.source).parent
+		if parent == nil || parent.Session.Ref.Reference != target.ref {
+			return nil, listingChanged
+		}
+	case pointerFamilyChild:
+		children := m.family(target.source).children
+		if !slices.ContainsFunc(children, func(child fleetclient.Row) bool { return child.Session.Ref.Reference == target.ref }) {
+			return nil, listingChanged
+		}
+	}
+	if !m.rowAttachable(*row) || target.kind == pointerFamilyChild && !row.Available {
+		return nil, m.rowRefusal(*row, "attach")
+	}
+	return row, ""
 }
 
 // openEditor starts the editor command once and waits for it. The folder is

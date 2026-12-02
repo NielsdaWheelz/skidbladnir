@@ -43,7 +43,7 @@ type frame struct {
 	foldAt                          int
 	fold                            []line
 	notices, band                   []line
-	bankedReads                     []quotaChoice
+	bankedReads                     []quotaDemand
 	rule, hints                     line
 }
 
