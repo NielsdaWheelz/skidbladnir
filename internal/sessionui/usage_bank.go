@@ -1,111 +1,141 @@
 package sessionui
 
-import "time"
+import (
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+)
 
 type bankedUsage struct {
-	count         *int
-	varies, stale bool
-	expiryKnown   bool // true with nil nextExpiry when all grants explicitly have no expiry
-	nextExpiry    *time.Time
-	source        quotaChoice
+	count                           *int
+	source                          quotaChoice
+	age, expiryAge                  time.Duration
+	stale, expiryStale, expiryKnown bool
+	nextExpiry                      *time.Time
 }
 
-// Compact rows are keyed by configured profile name. Only a native seat can
-// establish that two physical profiles share the same balance.
-func compactBanked(choices []quotaChoice, reads map[quotaTarget]*bankRead, now time.Time) map[string]bankedUsage {
-	type bindings struct {
-		first              quotaChoice
-		seat               string
-		physical           int
-		unresolved, varies bool
+type bankObservation struct {
+	target   quotaTarget
+	sample   usageProfile
+	detailed bool
+}
+
+// Native measurements may predate the read that observed the current login.
+func (a bankObservation) newerThan(b bankObservation) bool {
+	ar, br := a.sample.profile.Report, b.sample.profile.Report
+	if a.target == b.target && ar != nil && br != nil && !ar.ReportedAt.Equal(br.ReportedAt) {
+		return ar.ReportedAt.After(br.ReportedAt)
 	}
-	groups := make(map[string]bindings)
-	var verified []quotaChoice
+	return a.newerEnvelope(b)
+}
+
+func (a bankObservation) newerEnvelope(b bankObservation) bool {
+	// Host clocks need only agree with themselves. Poll order spans machines.
+	if a.target == b.target && !a.sample.observedAt.Equal(b.sample.observedAt) {
+		return a.sample.observedAt.After(b.sample.observedAt)
+	}
+	if a.sample.poll != b.sample.poll {
+		return a.sample.poll > b.sample.poll
+	}
+	if a.detailed != b.detailed {
+		return a.detailed
+	}
+	if !a.sample.receivedAt.Equal(b.sample.receivedAt) {
+		return a.sample.receivedAt.After(b.sample.receivedAt)
+	}
+	if a.target.machine != b.target.machine {
+		return a.target.machine < b.target.machine
+	}
+	return a.target.key < b.target.key
+}
+
+func (sample usageProfile) age(now time.Time) time.Duration {
+	return max(0, sample.observedAt.Sub(sample.profile.Report.ReportedAt)+max(0, now.Sub(sample.receivedAt)))
+}
+
+// A different measured count retires earlier lists, even if the seat later
+// returns to its old count. Other targets' retained native windows survive.
+func (m *model) invalidateQuotaGrants(choice quotaChoice, sample usageProfile, detailed bool) {
+	report := sample.profile.Report
+	if report == nil || report.Seat == "" || report.BankedCount == nil || *report.BankedCount < 0 {
+		return
+	}
+	incoming := bankObservation{choice.quotaTarget, sample, detailed}
+	for target, read := range m.bankReads {
+		if read.detail == nil {
+			continue
+		}
+		old := read.detail.Profile.Report
+		if old != nil && old.Seat == report.Seat && old.BankedCount != nil && *old.BankedCount != *report.BankedCount &&
+			incoming.newerThan(bankObservation{target, read.sample(), true}) {
+			read.grantsInvalid = true
+		}
+	}
+}
+
+// Compare balance observations independently of the source of grant terms.
+func (a bankObservation) preferredBalance(b bankObservation, now time.Time) bool {
+	if !measuredBalance(a.sample) {
+		return false
+	}
+	if !measuredBalance(b.sample) {
+		return true
+	}
+	aStale := a.sample.failed || a.sample.age(now) >= usageStaleAfter
+	bStale := b.sample.failed || b.sample.age(now) >= usageStaleAfter
+	if aStale != bStale {
+		return !aStale
+	}
+	return a.newerThan(b)
+}
+
+func (m *model) accountBank(choices []quotaChoice) bankedUsage {
+	var row bankedUsage
+	var winner, terms bankObservation
+	var termsRead *bankRead
 	for _, choice := range choices {
-		group := groups[choice.key]
-		if group.physical == 0 {
-			group.first = choice
-		}
-		group.physical++
-		report := choice.sample.profile.Report
-		switch {
-		case choice.provider != "Codex" || choice.denied || report == nil || report.Seat == "":
-			group.unresolved = true
-		default:
-			if group.seat != "" && group.seat != report.Seat {
-				group.varies = true
+		count := bankObservation{choice.quotaTarget, choice.balance, false}
+		count.sample.failed = count.sample.failed || choice.balanceFailed
+		if read := choice.detail; read != nil {
+			detail := bankObservation{choice.quotaTarget, read.detailBalance, true}
+			if detail.preferredBalance(count, m.now) {
+				count = detail
 			}
-			group.seat = report.Seat
-			verified = append(verified, choice)
+			if read.detail != nil && read.detail.Profile.Report != nil {
+				candidate := bankObservation{choice.quotaTarget, read.sample(), true}
+				if termsRead == nil || candidate.newerThan(terms) {
+					terms, termsRead = candidate, read
+				}
+			}
 		}
-		groups[choice.key] = group
-	}
-	balances := quotaSeatWinners(verified, now)
-	// A source can report a known seat even though its compact row combines
-	// several seats. Enrich only a row whose visible balance and seat agree.
-	var eligible []quotaChoice
-	for _, choice := range verified {
-		group := groups[choice.key]
-		if group.varies || group.unresolved || choice.stale || choice.scope == "" {
-			continue
-		}
-		report := choice.sample.profile.Report
-		balance := balances[report.Seat].sample.profile.Report.BankedCount
-		if balance != nil && *balance > 0 && report.BankedCount != nil && *report.BankedCount == *balance {
-			eligible = append(eligible, choice)
+		if count.preferredBalance(winner, m.now) {
+			winner = count
+			row.count, row.source = count.sample.profile.Report.BankedCount, choice
+			row.age = count.sample.age(m.now)
+			row.stale = count.sample.failed || row.age >= usageStaleAfter
 		}
 	}
-	sources := quotaSeatWinners(eligible, now)
-	rows := make(map[string]bankedUsage, len(groups))
-	for key, group := range groups {
-		if group.varies {
-			rows[key] = bankedUsage{varies: true}
-			continue
-		}
-		if group.unresolved && group.physical > 1 {
-			continue
-		}
-		choice := group.first
-		if group.seat != "" {
-			choice = balances[group.seat]
-		}
-		report := choice.sample.profile.Report
-		if choice.denied || choice.provider != "Codex" || report == nil || report.BankedCount == nil {
-			continue
-		}
-		row := bankedUsage{count: report.BankedCount, stale: choice.stale}
-		if source, ok := sources[group.seat]; ok && !row.stale {
-			row.source = source
-			row.nextExpiry, row.expiryKnown = bankedExpiry(source, choice.sample.receivedAt, reads[source.quotaTarget], now)
-		}
-		rows[key] = row
+	if row.count == nil || *row.count == 0 || termsRead == nil || termsRead.grantsInvalid {
+		return row
 	}
-	return rows
+	sample := terms.sample
+	report := sample.profile.Report
+	if report.Seat == "" || report.BankedCount == nil || *report.BankedCount != *row.count {
+		return row
+	}
+	hostNow := sample.observedAt.Add(max(0, m.now.Sub(sample.receivedAt)))
+	row.nextExpiry, row.expiryKnown = bankedExpiry(report, hostNow)
+	row.expiryAge = sample.age(m.now)
+	row.expiryStale = termsRead.failed || row.expiryAge >= usageStaleAfter
+	return row
 }
 
-// The detail must belong to this summary generation on the addressed host.
-// Across hosts only local receipt instants are comparable.
-func bankedExpiry(source quotaChoice, balanceReceipt time.Time, read *bankRead, now time.Time) (*time.Time, bool) {
-	if read == nil || read.summary != source.sample || read.receivedAt.Before(balanceReceipt) {
+// The client admits distinct, recognized grants with valid terms. An expiry
+// may pass after receipt, while only the provider can change the count.
+func bankedExpiry(report *api.QuotaReport, hostNow time.Time) (*time.Time, bool) {
+	if report.BankedCount == nil || *report.BankedCount != len(report.Grants) || report.Grants == nil {
 		return nil, false
 	}
-	detail := read.detail
-	profile := detail.Profile
-	report, summary := profile.Report, source.sample.profile.Report
-	if profile.AccountScope != source.scope || report == nil || report.Seat != summary.Seat {
-		return nil, false
-	}
-	if report.BankedCount == nil || *report.BankedCount != *summary.BankedCount || len(report.Grants) != *report.BankedCount {
-		return nil, false
-	}
-	if detail.ObservedAt.Before(source.sample.observedAt) || report.ReportedAt.Before(summary.ReportedAt) {
-		return nil, false
-	}
-	hostNow := detail.ObservedAt.Add(max(0, now.Sub(read.receivedAt)))
-	if hostNow.Sub(report.ReportedAt) >= usageStaleAfter {
-		return nil, false
-	}
-	// The gateway already filters out unrecognized, duplicate and ineligible grants.
 	var next *time.Time
 	for _, grant := range report.Grants {
 		if expiry := grant.ExpiresAt; expiry != nil {

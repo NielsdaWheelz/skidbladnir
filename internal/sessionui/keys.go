@@ -345,9 +345,6 @@ func (m *model) visitKeys() []key {
 }
 
 func (m *model) refreshManually() tea.Cmd {
-	if m.fold.kind == foldQuota {
-		return tea.Batch(m.refresh(true), m.refreshUsage(true), m.refreshQuotaDetail())
-	}
 	return tea.Batch(m.refresh(true), m.refreshUsage(true))
 }
 
@@ -361,7 +358,7 @@ func (m *model) usageKey(rank int) key {
 				return "reading the terminal's colours; press u again."
 			}
 			f := m.chrome()
-			grid := usageGrid(m.usageProfiles())
+			grid := usageGrid(m.usageRows())
 			if f.bandLimit() < usageMinLines || f.width < grid {
 				return "window too small to show usage: the band needs " + strconv.Itoa(grid+2) + " columns and three free lines."
 			}
