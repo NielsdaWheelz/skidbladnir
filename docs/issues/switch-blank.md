@@ -7,10 +7,13 @@ from the kill until the new session's first output.
 impact: every switch flashes. [tabs](tabs.md) and its `` ` `` key make switching
 more frequent. to another machine the blank lasts most of the wait.
 
-this record is about visits: sessions shown in the session's pane. since #479
-(`c438f907`) a managed session opens as a view the browser draws, with no
-pane and no attach; a switch to or from one is the browser's own repaint and
-is outside this record.
+this record is about a switch from one visit to another: sessions shown in
+the session's pane. a managed session opens as a reader the browser draws,
+with no pane and no attach (main, #479 to #488); a switch to or from one is
+the browser's own repaint and is outside this record, as is the visit a
+reader run alone by `skid enter` starts on its own terminal
+(`sessionui/reader_terminal.go`). both must keep working: `terminalclient.Run`
+stays one call that owns the terminal for one session and returns.
 
 ## evidence
 
@@ -53,9 +56,13 @@ outside this repository.
   `sessionui/rail.go:186-190`). a visit that is starting must be told apart
   from the one on screen: which the list marks, whose death ends what, what
   a second switch during the wait does, and when an attach that never draws
-  is given up.
+  is given up. the browser hangs more on the one visit now: the reader a
+  visit returns to (`visit.returnTo`), the right sidebar's poll and its pull
+  request handoff, and [tabs](tabs.md)' two remembered sessions, which change
+  when a visit is adopted. each must follow the visit on screen, not the one
+  starting.
 - a failed attach leaves him in the session he was in. today it has already
-  destroyed it.
+  destroyed it, except from a reader, which main brings back.
 
 ## two ways
 

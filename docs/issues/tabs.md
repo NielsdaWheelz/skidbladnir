@@ -1,20 +1,24 @@
 # tabs: a number for the few sessions he steers, and a bar to show them
 
 status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
-ordered the build on 2026-12-01. steps 1 and 2 are built in branch `feat/tabs`,
-each its own commit, rebased onto main at `c438f907` (#479). #479 landed during
-the build: a managed session now opens as a view the browser draws over the
-whole window, not as a visit in the session's pane. this record was written
-before it. "a managed session's view" below is the builder's reading of the
-approved design on that ground, not his ruling: his to overturn. its items 1
-to 6 are built on the branch over steps 1 and 2; item 7 waits for step 3. step
-2 was built before his check and reverts alone if the check fails, taking the
-option keys inside a view with it. his check is not done: his one logged run,
-in ghostty (`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows,
-esc, ctrl-c and ctrl-z, and no option key or shift+enter; apple terminal has
-no log. still open: his check, his look in real ghostty and apple terminal,
-steps 3 and 4. line numbers below are as of `964aac47` and have moved; the
-quoted words still find their lines.
+ordered the build on 2026-12-01. steps 1 and 2 are built in branch `feat/tabs`.
+main moved twice under the build. #479 (`c438f907`) made a managed session
+open as a view the browser draws over the whole window, not as a visit in the
+session's pane. #480 to #488 (`c82a359c`, merged into the branch) turned that
+view into the managed reader: one reader kept per session for the browser's
+life, a way back to the reader it was opened from, a way back from a visit it
+opened, links to its parent and children, and a reader run alone by
+`skid enter` with no table. this record was written before both. "a managed
+session's reader" below is the builder's reading of the approved design on
+that ground, not his ruling: his to overturn. its items 1 to 6 are built on
+the branch; item 7 waits for step 3. step 2 was built before his check; if the
+check fails the eleven bindings and the option forms go, inside a reader too.
+his check is not done: his one logged run, in ghostty
+(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc, ctrl-c
+and ctrl-z, and no option key or shift+enter; apple terminal has no log. still
+open: his check, his look in real ghostty and apple terminal, steps 3 and 4.
+line numbers below are as of `964aac47` and have moved; the quoted words still
+find their lines.
 
 step 3 needs [floating-session](floating-session.md). the blank pane on every
 switch is [switch-blank](switch-blank.md), separate work.
@@ -59,25 +63,32 @@ a tab is a number, 1 to 9, given to one session. the rules:
 3. tabs change only by `t`, by shift+enter, and when the session is gone from
    every machine. `enter`, a click on a name, a digit, `` ` ``, `0`, a creation
    and `ctrl-d` never add, remove or renumber one.
-4. a tab that is not on screen holds no connection. a tab key opens its
-   session exactly as `enter` does, so a session in a visit still counts as
-   seen only once it draws on his screen
-   (`terminalclient/terminal.go:114-143`).
+4. a tab that is not on screen holds no terminal and reads no pages. a tab
+   key opens its session exactly as `enter` does, so a session in a visit
+   still counts as seen only once it draws on his screen
+   (`terminalclient/terminal.go:114-143`). a managed session's reader, once
+   opened, is kept by the browser with its draft and its place, tab or no tab
+   (main's).
 5. every tab key is a key in the table and in the 28-column list alike. from
-   inside a session, in a visit or in a managed session's view, a digit,
-   `` ` `` or `0` is that key with option held, and any tab key is `ctrl-]` and
-   then the key. in a view opened inside another (a child, its parent, a
-   jump) `ctrl-]` first returns to the view before it, one press each, and
-   with the view's question (option+i) or diff open it does nothing: there
-   the option form is the one stroke that reaches the table.
+   inside a session, in a visit or in a managed session's reader, a digit,
+   `` ` `` or `0` is that key with option held. from a visit, any tab key is
+   also `ctrl-]` and then the key, unless a reader opened that visit: under
+   110 columns `ctrl-]` then lands in that reader. from a reader `ctrl-]`
+   reaches the table only once nothing is left to step back through: it goes
+   back one reader a press while the reader shows a way back, closes the
+   session tree in its shelf first, and does nothing with the reader's
+   question (option+i) or diff open. there the option form is the one stroke
+   that works.
 6. tabs live in the browser's memory. nothing is written to a host or to
    disk.
 
 the browser also remembers two sessions: the one it showed most recently and
 the one it showed before that. they change when the compositor starts a visit
-(`rail.go:180-185`), also one whose session then fails to connect, and when a
-managed session's view comes on screen, by `enter`, by a tab key or from
-inside another view (a child, its parent, a jump). showing the most recent
+(`rail.go:180-185`), also one whose session then fails to connect, and
+whenever a managed session's reader comes on screen: by `enter`, by a tab
+key, by a link inside another reader (a child, a parent, a sharer, a jump to
+a saved passage's source), by going back to the reader before, and when a
+visit a reader opened ends and the reader returns. showing the most recent
 session again changes neither. a start tmux refuses changes neither.
 
 ## the keys
@@ -91,19 +102,20 @@ session again changes neither. a start tmux refuses changes neither.
 | `0` | `open next needing input` | moves the cursor as `tab` does, then `enter`. |
 | shift+enter | | `enter`, and the session gets a tab if it has none. it never removes one. |
 
-"opens as `enter` would" is one function, given a session and where to put a
-refusal. the right sidebar's click on a session already has its steps
-(`side.go:269-294`); the tab keys share them:
+"opens as `enter` would" is one function (`openSession`, `keys.go`), given a
+session. the right sidebar's and the reader's session links have their own
+entry (main's `sessionLinkRow`, which also checks the link); all three share
+the two steps in the middle:
 
-- refuse first, with the row's own check (`attachGuard`, `keys.go:403-411`),
-  before anything moves. so a digit for an unreachable machine is refused in
-  `enter`'s words and the list stays as it was.
-- if the view does not list the row: for a child while the view is
-  `needs input`, change the view to `all`; then `selectVisit` and `rebuild`.
-- then `attach` (`keys.go:415`). so a digit for the session on screen hands it
-  the keys. a managed session opens as its view, as `enter` opens it.
-- the sidebar passes its own last row for the refusal; the tab keys pass the
-  list's notice.
+- refuse first, with the row's own check (`attachGuard`), before anything
+  moves. so a digit for an unreachable machine is refused in `enter`'s words
+  and the list stays as it was. the refusal goes where he looks: the list's
+  notice, or the last row of a reader on screen.
+- bring the row under the cursor (main's `selectLinkedRow`): a lost draft is
+  parked and a search ended; a row the view does not list is unfolded to or
+  shown as a guest, `needs input` giving way to `all` for a child.
+- then `attach`. so a digit for the session on screen hands it the keys. a
+  managed session opens as its reader, as `enter` opens it.
 
 the rest:
 
@@ -134,40 +146,49 @@ machine lists its lifetime any more (the tree `buildTree` makes,
 rebuilt on every view change. an unreachable machine keeps its sessions and
 so its tabs. a machine removed from the roster takes them.
 
-## a managed session's view
+## a managed session's reader
 
-since #479 `enter` on a managed session opens a view the browser draws over
-the whole window (`sessionui/passages_*.go`). no visit starts, a live one
-ends, and no list is drawn beside it. the view owns every key and every
-click but item 3's option keys; `ctrl-]` leaves it for the table, or for the
-view it was opened from (rule 5). for tabs it is a session on screen like any
-other:
+`enter` on a managed session opens its reader, which the browser draws over
+the whole window (`sessionui/reader.go`, `passages_*.go`). no visit starts, a
+live one ends, and no list is drawn beside it. the reader owns every key and
+every click but item 3's option keys. the browser keeps one reader per
+session until it quits, with its draft, its place and its way back. `ctrl-]`
+leaves it for the table, or for the reader before it (rule 5). for tabs it is
+a session on screen like any other:
 
 1. `t`, the number column and the lifetime rule do not care how a session is
    shown.
-2. a digit, `` ` ``, `0` and shift+enter open a managed session's view where
+2. a digit, `` ` ``, `0` and shift+enter open a managed session's reader where
    `enter` would, with `enter`'s refusals.
-3. inside the view, option with a digit, `` ` `` or `0` reaches the browser's
-   key table and nothing else changes for the view's keys: the view closes, as
-   `ctrl-]` pressed back to the table would close it and the views it was
-   opened from, and the tab's session opens, in a visit or in its own view.
-   the view's plain digits and letters stay its own.
-4. option+digit for the session whose view is on screen changes nothing.
-5. a refusal from inside the view (`tab 7 is empty; nothing was opened.`, an
-   unreachable machine) leaves the view on screen and is written on the
-   view's notice line, its last row. shift+enter's `no tab was added.` is
-   written there too.
-6. the session on screen is the view's own: a child's or a parent's once he
-   moved there inside the view.
-7. step 3's bar is the window's first line over a view, at every width, in
-   windows of 9 rows or more (a view needs 8). the view starts on line 2 and
-   is one row shorter. its tab wears `▐` in gold: a view always has the keys.
+3. inside a reader, option with a digit, `` ` `` or `0` reaches the browser's
+   key table and nothing else changes for the reader's keys: its plain digits
+   and letters stay its own. the key leaves the reader as it is (draft,
+   place, way back, an open question) and opens the tab's session, in a visit
+   or in its own reader. what it opens does not lead back to the reader he
+   left: a tab key is not a link. so two readers flipped with option+`` ` ``
+   never stack up ways back, and a reader he returns to by a tab key is as he
+   left it. main's own links differ on purpose: a child, a parent or a jump
+   shows a way back, and a visit opened from a reader returns to it.
+4. option+digit for the session whose reader is on screen changes nothing.
+5. a refusal from inside a reader (`tab 7 is empty; nothing was opened.`, an
+   unreachable machine) leaves it on screen and is written on its notice
+   line, its last row. shift+enter's `no tab was added.` is written there
+   too.
+6. the session on screen is the reader's own: another's once he moved there
+   by a link or by going back.
+7. step 3's bar is the window's first line over a reader, at every width, in
+   windows of 9 rows or more (a reader needs 8). the reader starts on line 2
+   and is one row shorter. its tab wears `▐` in gold: a reader always has the
+   keys. a reader run alone by `skid enter` has no bar.
 
-not changed here, and main's own: a view never marks its session seen; a
+not this record's, and main's own: a reader never marks its session seen; a
 managed row is refused by the session pane's size rule though it uses no
-pane; what the view does with its other keys; each view opened leaves its
-local draft's lock file (`passage-viewer/<handle>/<uuid>.json.lock` in the
-state folder) after quit, so then the home is not unchanged.
+pane; what the reader does with its other keys; a reader run alone by
+`skid enter` has no table, so no tab key does anything there; each reader
+opened leaves its local draft's lock file
+(`passage-viewer/<handle>/<uuid>.json.lock` in the state folder) after quit,
+so then the home is not unchanged. what was found wrong in the reader while
+fitting tabs to it is in [managed-reader-findings](managed-reader-findings.md).
 
 ## what he sees
 
@@ -196,7 +217,8 @@ where it fits, which is the table. the 28-column list keeps today's hints. the
 - beside a session it is line 1, right of the divider, level with the groups.
   the session's pane starts on line 2.
 - under 110 columns, with a session on screen, it is the window's first line.
-  over a managed session's view it is the window's first line at every width.
+  over a managed session's reader it is the window's first line at every
+  width.
 - it is drawn over a session only in windows of 6 rows or more; a session's
   pane needs 5.
 - in the table with nothing on screen it is line 2, under the groups, with the
@@ -258,10 +280,11 @@ signs and screens are invented; this record's rules are the authority.
 - `ctrl-]` then `t` acts on the cursor's row. that is the session on screen,
   except when a creation returned while he typed in the session, when the
   session took the keys while a write was pending, or for a child entered
-  from a search begun in `needs input`. in a view opened inside another,
-  `ctrl-]` returns to the view before and `t` is typed there (rule 5).
+  from a search begun in `needs input`. in a reader that shows a way back,
+  `ctrl-]` goes back to the reader before and `t` is typed there (rule 5).
 - under 110 columns `ctrl-]` ends the visit first, as today. to give the
-  session he is in a tab he comes back with `enter`.
+  session he is in a tab he comes back with `enter`. if a reader opened that
+  visit, `ctrl-]` lands in the reader and `t` is typed into its draft.
 - the first tab moves every later lane two cells right, and the last one's
   removal moves them back. in the 28-column list a name of 12 or 13 cells
   then loses the `work` lane.
@@ -274,36 +297,43 @@ signs and screens are invented; this record's rules are the authority.
   list's view from its cursor, both unseen from there.
 - a notification's click opens its own window (`skid enter`); the tabs of a
   running browser do not learn of it.
-- no list is drawn beside a managed session's view (main's choice in #479), so
-  there the tab numbers are seen only on the bar.
-- a managed session's view under the bar is one row shorter.
-- a refusal on a view's last row stands until the view writes a notice of its
-  own: it outlives leaving and reopening the view, and while it stands the
-  view draws neither `agent needs an answer · option+i` nor its pending
+- no list is drawn beside a managed session's reader (main's choice), so
+  there the tab numbers are seen only on the bar. the session tree a reader
+  can open in its shelf (162 columns and up) draws the list's rows without
+  the numbers.
+- a managed session's reader under the bar is one row shorter.
+- a refusal on a reader's last row stands until the reader writes a notice of
+  its own: it outlives leaving and reopening the reader, and while it stands
+  the reader draws neither `agent needs an answer · option+i` nor its pending
   draft's line. shift+enter's `no tab was added.` stands the same way. the
-  view's own notices (`sent`, `source offline`) hold the line alike; that
-  lifetime is #479's.
-- the view's question (option+i), its diff and a window under 8 rows or 12
+  reader's own notices (`sent`, `source offline`) hold the line alike; that
+  lifetime is main's.
+- the reader's question (option+i), its diff and a window under 8 rows or 12
   columns draw no last row: a refused option key there shows nothing until
-  the view's last row is drawn again.
-- a tab key pressed in the view's question or its diff closes the view with
-  it open. the view reopened by any key shows it again, and there `ctrl-]`
-  does nothing until `esc` (rule 5). before, no key left a view from either.
-  closing them on leaving is the view's own work (#479), not this record's.
-- inside a view the browser reads the keys itself, and its reader (escape
-  timeout 50 ms) joins an escape and a digit, `` ` `` or `0` that follow
-  within it into the option key: a tab key, and neither stroke reaches the
-  view. tmux's 1 ms join above is the session's; this is the view's.
-- a view reopened within a second of its last page read keeps that read's
-  poll and starts another (#479's: `ctrl-]` and `enter` do the same).
-  option+`` ` `` between two views makes each return one stroke, so quick
-  round trips multiply the page reads until the view is left for a second.
-- from inside a view, a tab key that starts a visit can show the table over
+  the reader's last row is drawn again.
+- a tab key pressed with the reader's question, its diff or its session tree
+  open leaves it open. the reader shows it again when he comes back, and
+  there `ctrl-]` does nothing until `esc` (rule 5). item 3: a tab key leaves
+  a reader as it is.
+- a reader can keep a way back from an earlier opening: it shows `← name`
+  when reopened from the table or by a tab key, and `ctrl-]` there goes back
+  to that reader, not to the table. after he tabbed away from a reader that
+  showed one, that is item 3. after he went back from it, it is main's
+  ([managed-reader-findings](managed-reader-findings.md)).
+- inside a reader the browser reads the keys itself, and its key reader
+  (escape timeout 50 ms) joins an escape and a digit, `` ` `` or `0` that
+  follow within it into the option key: a tab key, and neither stroke reaches
+  the reader. tmux's 1 ms join above is the session's; this is the reader's.
+- a reader reopened within a second of its last page read can keep that
+  read's poll and start another (main's; `ctrl-]` and `enter` do the same).
+  option+`` ` `` between two readers makes each return one stroke, so quick
+  round trips can add page reads until the reader is left for a second.
+- from inside a reader, a tab key that starts a visit can show the table over
   the whole window for a frame. then, as on every switch, the session's pane
   is blank until the session draws ([switch-blank](switch-blank.md)), from
   110 columns beside the list. the other way the list can show for a frame
-  beside the emptied pane, and the view draws its frame before its page, as
-  after `enter` (#479's).
+  beside the emptied pane, and the reader draws its frame before its page, as
+  after `enter` (main's).
 - the four entries make the `?` map four lines longer. it now also takes the
   lines below the list's last row, so beside a short list it shows more than
   before. beside a list that fills the body, three columns show every key
@@ -330,7 +360,7 @@ each step is one pull request and ships alone.
      (`rail.go:180-185`).
    - `tableKeys` (`keys.go:218`) gains `t`, nine digit entries, `` ` ``, `0` and
      shift+enter; the search box gains shift+enter.
-   - the open-as-`enter` function above, shared with the sidebar's click.
+   - the open-as-`enter` function above.
    - tabs and the two sessions are dropped by lifetime where the tree is
      built.
    - `frame` and `fitColumns` (`layout.go:105`, `:220`) reserve the number
@@ -363,10 +393,11 @@ each step is one pull request and ships alone.
      and the plain wheel" (architecture 1719–1720) gains these. #479 removed
      F6 and the reader's popup and bound option with the primary button; the
      sentence says what the conf binds now.
-   - inside a managed session's view the browser's `Update` hands the table's
-     option keys to the key table and every other key to the view; `enter`
-     closes the view as `ctrl-]` would before it opens another session; a
-     refusal goes to the view's notice line.
+   - inside a managed session's reader the browser's `Update` hands the
+     table's option keys to the key table and every other key to the reader;
+     the open-as-`enter` function takes the reader off screen, recording no
+     way back to it, before it opens another session; a refusal goes to the
+     reader's notice line. a reader run alone by `skid enter` keeps every key.
    - never bound: shift, ctrl or alt with enter. claude code and codex use
      them.
 3. **the tab bar.** after [floating-session](floating-session.md).
@@ -381,9 +412,15 @@ each step is one pull request and ships alone.
    - `chrome` (`layout.go:50`) gives the table its bar line: no visit live,
      the groups drawn, 13 rows.
    - each tab is a pointer target that acts as its digit.
-   - over a managed session's view the browser draws the bar as line 1 and
-     the view below it: the view is given the window's height less one, and
-     pointer events their row less one; a press on the bar is the browser's.
+   - over a managed session's reader the browser draws the bar as line 1 and
+     the reader below it: the reader is given the window's height less one
+     wherever it is given a size (`resumeReader`, a resize), and pointer
+     events their row less one; a press on the bar is the browser's. the
+     reader's own layout, hit areas, diff and session tree then need no
+     change: they are all in the reader's own rows. the reader asks the
+     terminal for pointer motion only while a button is held, so step 3
+     decides whether a tab's name is underlined over a reader. a reader run
+     alone by `skid enter` has no bar.
    - the contract. architecture: a **bar** paragraph beside **strip**
      (1916–1922) with its place, order, squeeze, cut and pointer; "the view
      strip sits above it" (1857); the arrival heights (1864–1865); "under 110
@@ -426,13 +463,18 @@ proof:
   option held, at 130 and at 90; the bytes a program in the session receives
   for shift+enter, ctrl+enter, alt+enter and option+digit, before and after:
   the first three unchanged, the last now nothing.
-- **a managed session's view,** with a stand-in worker in the rig: `t` on a
-  managed row; a digit, `` ` `` and shift+enter open its view; option+digit
-  from inside the view to a session in a visit, to another managed session,
-  to itself and to an empty number; `` ` `` across a view and a visit, both
+- **a managed session's reader,** with a stand-in worker in the rig: `t` on a
+  managed row; a digit, `` ` `` and shift+enter open its reader; option+digit
+  from inside a reader to a session in a visit, to another managed session,
+  to itself and to an empty number; `` ` `` across a reader and a visit, both
   ways; from inside a visit, option+digit to a managed tab ends the visit and
-  opens the view; the view's own keys, typed text and option+letter keys
-  unchanged.
+  opens the reader; the reader's own keys, typed text and option+letter keys
+  unchanged. what a tab key opens leads back to nothing: after option+digit
+  from a reader to another reader, `ctrl-]` there shows the table; after ten
+  option+`` ` `` flips between two readers, one `ctrl-]` shows the table;
+  after option+digit from a reader to a visit under 110 columns, `ctrl-]`
+  shows the table, not the reader. a reader left by a tab key with text in
+  its draft has the text when he returns.
 - **step 3.** the bar by its rules at 170, 130 and 90 columns with three and
   with nine tabs; a session on screen with no tab marks none; the bar in the
   table from 13 rows; no bar over a session in a 5-row window; a click on a
@@ -525,8 +567,17 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
   without its page for 10 to 45 ms in 3 of 6.
 - the same day, the rig at `c438f907`: `enter` on the stand-in's row,
   `ctrl-]` and quit added the view's
-  `passage-viewer/<handle>/<uuid>.json.lock` to the home and changed the
-  claude usage history's contents (the configured managed profile recorded).
+  `passage-viewer/<handle>/<uuid>.json.lock` to the home.
+- the evidence above that names a view was run before main's reader
+  (`c82a359c`). 2026-12-02, read from the merged code, not run: a reader's
+  replies now reach it off screen and a late leave is ignored, so the
+  in-flight state that stuck and the leave that closed a newly opened view
+  are gone; one page read is in flight per reader, so the poll counts above
+  are an upper bound; a click on conversation rows at 110 to 161 columns no
+  longer selects a shelf row.
+- 2026-12-02, the rig on the merged tree: 212 of 214 temporary tests passed
+  unchanged; the two that failed check the home after quit, where main now
+  also writes `quota/profile-bindings-v2.json`.
 
 ## not known
 

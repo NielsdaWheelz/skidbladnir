@@ -3,11 +3,16 @@
 status: the owner approved this on 2026-11-30 as the way to draw the
 [tab bar](tabs.md) ("lgtm on all four") and ordered the build on 2026-12-01.
 nothing of it is built yet. written against main at `964aac47`; the branch now
-sits on `c438f907` (#479), which removed F6, its mailbox and the reader's
-popup, bound option with the primary button, and opens a managed session as a
-view the browser draws over the whole window with no visit. the sentences
-below that #479 touched are brought up to it; line numbers are as of
-`964aac47` and have moved, the quoted words still find their lines.
+carries main at `c82a359c`. since the record was written main removed F6, its
+mailbox and the old reader's popup, bound option with the primary button, and
+made a managed session open as a reader the browser draws over the whole
+window with no visit (#479, then #480 to #488). it also gave the right
+sidebar more to click: links to the session's parent, children and sharers, a
+children count that shows the branch in the list, a pull request row, commit,
+push and pull steps, and diffs in a popup. the compositor's own files did not
+change. the sentences below that main touched are brought up to it; line
+numbers are as of `964aac47` and have moved, the quoted words still find their
+lines.
 
 ## problem
 
@@ -76,10 +81,16 @@ rules:
    pane's size.
 6. the browser may paint any cell. tmux clips what the session's pane covers.
 7. a visit is unchanged: one at a time, its id, its three ends (`rail`,
-   `narrow`, `exit`), its outcome file, the keys and the returns counter.
-8. a managed session's view is not a visit and uses no pane. it is on screen
-   only with no visit live, so the browser's pane is zoomed under it as under
-   the table (rule 5) and the session's pane is hidden.
+   `narrow`, `exit`), its outcome file, the keys and the returns counter. so
+   is what the browser hangs on it: a visit opened from a managed session's
+   reader returns to that reader on each end and on a failed start
+   (`visit.returnTo`, `sessionui/rail.go`).
+8. a managed session's reader is not a visit and uses no pane. it is on
+   screen with no visit live, so the browser's pane is zoomed under it as
+   under the table (rule 5) and the session's pane is hidden. the one
+   exception lasts a single compositor call: a reader opened over a live
+   visit is drawn before tmux has ended the visit. a reader run alone by
+   `skid enter` has no compositor and is outside this record.
 
 `skid-place` as it ran, with the four numbers written out. in the conf they
 come from `launch.go`'s substitutions (`SPLIT_COLUMNS`, `WIDE_COLUMNS`,
@@ -114,7 +125,8 @@ pane for everything the browser draws, the rule is:
 - a press moves the keys in two cases only: on the list's 28 columns, to the
   list (110 columns and up, as `skid-press` does today, `compositor.conf:72-74`);
   on the session, to the session. a press on a divider, the bar's line or the
-  sidebar moves nothing.
+  sidebar moves nothing. what the click then does may move them, as its own
+  act: the table under the sidebar's behaviours says which.
 - so under 110 a press on the bar cannot give a hidden list the keys.
 - `MouseDown1Pane`, `SecondClick1Pane` and `TripleClick1Pane` bind
   `skid-press`. the border bindings go; no tiled border is left.
@@ -125,23 +137,36 @@ pane for everything the browser draws, the rule is:
 - option with the primary button (press, drag, release) never moves the keys.
   it reaches the pane under the pointer if that pane has the keys and asked
   for the mouse, as #479 bound it: the browser's pane with no visit live (a
-  managed session's view saves a selection so), the session's program in a
+  managed session's reader saves a selection so), the session's program in a
   visit. those four bindings stay as they are.
 
-the sidebar's five behaviours (architecture 1684–1689) move into the
-browser's pointer code and stay:
+the sidebar's behaviours (architecture, "The right sidebar publishes the
+revision of its controls") move into the browser's pointer code and stay:
 
 1. a press fills its row. drawn from the browser's own record of the press
    (`touch.pressed`), in place of `State.SideDown`.
 2. a release acts on the same control if the fresh frame still holds it with
    the same operand; else `listing changed. click again.` this is the list's
-   own rule (`sessionui/pointer.go`); the revision numbers go.
+   own rule (`sessionui/pointer.go`); the revision numbers go. a session
+   link keeps its own second check, of the exact pane and of the family edge
+   against the inventory (`sessionLinkRow`), and the children count its check
+   that the session shown is still the link's (`revealFamily`).
 3. dragging off the row cancels.
-4. the keys stay where they were, and the answer is written on the sidebar's
-   last row (`answerSide`), not in the list's caption.
-5. a click on a session that shares the checkout reveals it in the list
-   first: unfold, or show it where the view leaves it out, or change to `all`
-   for a child in `needs input`; then attach (`side.go:269-293`).
+4. the press moves no keys. the answer to a click is written on the
+   sidebar's last row (`answerSide`), not in the list's caption.
+5. a click on a session (a sharer, the parent, a child) brings its row under
+   the list's cursor first (`selectLinkedRow`): unfold, or show it where the
+   view leaves it out, or change to `all` for a child in `needs input`; then
+   it opens it.
+
+what a click on each control does to the keys, unchanged by this work:
+
+| control | the keys after the click |
+| --- | --- |
+| the folder or title (opens the editor), the branch (copies it), the pull request row (opens or copies its address), `commit`, `push`, `pull`, `resolve`, `create pull request` | where they were |
+| a sharer, `↑ parent`, a child | with the session it opens: a visit's session, or the reader |
+| the children count (`see all 7 children`) | with the list; the visit stays |
+| a diff heading, a commit subject, `n to pull`, a changed file | with the popup while it is open, then where they were |
 
 and the repeat press: a press on the sidebar within 300 ms of the last one
 there does nothing. today tmux's double-click timer does this through the
@@ -182,9 +207,10 @@ goes:
   `Client.Side` (`:253-264`); the parking window in `Visit` (`:152`); the
   border half of `Paint` (`:238-244`).
 - in `side.go`: the piping of frames, the revision counter and
-  `sameSideControls`, the matching of a recorded click to a sent frame
-  (`:157-196`, `:200-210`, `:246-266`). what the sidebar says does not change;
-  `sideLines` stays.
+  `sameSideControls`, the matching of a recorded click to a sent frame (the
+  first half of `sideClick`). what the sidebar says does not change;
+  `sideLines` stays. the second half of `sideClick`, which opens a session
+  link and shows a branch, moves to the pointer code's click and stays.
 
 comes:
 
@@ -227,8 +253,11 @@ one pull request.
    excepted" (1891: still true, now by the pointer rule); the cost sentences
    (2282–2287, 2314–2321, 2338–2339); "tmux composes the rail, stage and
    right sidebar … since unzooming a live stage changes its size"
-   (2472–2476). the design language: who colours the dividers and who quiets
-   the list (581–586); the press fill (593–595).
+   (2472–2476); the session family section main added ("A branch reveal
+   selects and unfolds that branch in the existing rail and gives it the
+   keys") where it speaks of the sidebar's pane. the design language: who
+   colours the dividers and who quiets the list (581–586); the press fill
+   (593–595); main's family rows in the sidebar.
 
 it must land before [tabs](tabs.md) step 3.
 
@@ -254,22 +283,27 @@ proof:
   session's keys does not; `ctrl-d`; `x` on the session on screen; the
   session's own exit and its notice; a failed attach from the table and from
   another session; the checkout's diff (`d`, and a click on a changed file)
-  over the whole window; a managed session's view opened from the table and
-  from the list beside a visit (the visit ends, the view has the whole
+  over the whole window; a managed session's reader opened from the table
+  and from the list beside a visit (the visit ends, the reader has the whole
   window, the session's pane hidden) and left again with `ctrl-]`; an option
-  drag in that view still saves a selection; a click on the
+  drag in that reader still saves a selection; a visit opened from a reader
+  by a link returns to the reader on each of its ends; a click on the
   session and on the list each move the keys; a click on a divider moves
   none; the wheel moves none; a drag that leaves the session; Home and End;
   losing the terminal's focus ends the underline; a resize with nothing on
   screen keeps the table whole; quit.
 - **the sidebar,** with the list's keys and with the session's: each control
-  clicked, and the keys end where they were; the press fill; drag off the
-  row; two presses inside 300 ms; a click after the listing changed; a sharer
-  outside the view; `e` and `d`.
+  in the table above clicked, and the keys end where its row says; the press
+  fill; drag off the row; two presses inside 300 ms; a click after the
+  listing changed; a sharer outside the view; a parent and a child link, to a
+  session in a visit and to a managed one; the children count; `e` and `d`.
 - **resize.** 180x50 → 130x40 → 100x30 → 180x50 with a program in the session
   that logs each size change: one change on a grow, two on a shrink (today:
   two or three), the last one right, the list and the bar never covered for
-  more than a frame.
+  more than a frame. and main's own sequence
+  ([rail-resize-repaint](rail-resize-repaint.md)): 162x32 → 162x10 → 161x10
+  → 162x32 beside a visit, then the keys to the list; say whether old rows
+  still survive.
 - **the bar's row.** `top` to 1 and back with a session on screen: one size
   change each way.
 - the owner's look in ghostty and apple terminal, and over mosh.
