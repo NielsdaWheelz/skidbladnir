@@ -155,7 +155,12 @@ def connection(host, requested_port, **options):
     return HTTPConnection(host, port, **options)
 
 worker.HTTPConnection = connection
-if %q == "capacity":
+scope = %q
+if scope == "start-stdin":
+    import time
+
+    time.sleep(0.75)
+if scope == "capacity":
     from provider_runtime.agent_runtime._worker_claude import ClaudeWorker
 
     native_send = ClaudeWorker._send
@@ -467,6 +472,75 @@ func liveReady(page api.ReviewPage) bool {
 
 func liveAssistant(block api.ReviewBlock) bool {
 	return block.Sealed && (block.Source.ItemKind == "agentMessage" || block.Source.ItemKind == "assistant")
+}
+
+func TestPassagesStartStdinLive(t *testing.T) {
+	if os.Getenv("SKID_PASSAGE_GATEWAY_SCOPE") != "start-stdin" {
+		t.Skip("set SKID_PASSAGE_GATEWAY_SCOPE=start-stdin")
+	}
+	j := newPassageJourney(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	binary, directory := j.viewerBinary(ctx)
+	name := "pass-stdin-" + fleetclient.NewBranchID()[:12]
+	j.cleanSession(name)
+	const answer = "SKID-INITIAL-PROMPT-OBSERVED"
+	prompt := "Reply with exactly " + answer + ". Do not use tools except any required memory startup."
+	cmd := exec.CommandContext(ctx, binary, "--config", directory, "start", name, "--machine-id", j.machine,
+		"--profile", string(j.profiles["codex"].Key), "--model", "gpt-6.2-sol", "--cwd", j.state, "--stdin", "--json")
+	cmd.Stdin = strings.NewReader(prompt)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, runErr := cmd.Output()
+	var receipt struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Creation string               `json:"creation"`
+			Prompt   string               `json:"prompt"`
+			Target   string               `json:"target"`
+			Failure  *fleetclient.Failure `json:"failure"`
+		} `json:"result"`
+		Error *fleetclient.Failure `json:"error"`
+	}
+	if err := json.Unmarshal(stdout, &receipt); err != nil || !receipt.OK || receipt.Result.Creation != "created" {
+		t.Fatalf("start did not report an exact created target: %.1500s %.300s (%v, %v)", stdout, stderr.Bytes(), runErr, err)
+	}
+	ref, err := fleetclient.DecodeReference(receipt.Result.Target)
+	if err != nil || ref.Machine != j.machine {
+		t.Fatalf("start did not identify this fixture's session: %+v (%v)", ref, err)
+	}
+	target := api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}
+	var users, replies []api.ReviewBlock
+	ready := j.awaitPage(ctx, target, func(page api.ReviewPage) bool {
+		users, replies = nil, nil
+		for _, block := range page.Blocks {
+			if block.Source.ItemKind == "userMessage" || block.Source.ItemKind == "user" {
+				users = append(users, block)
+			}
+			if liveAssistant(block) && strings.TrimSuffix(strings.TrimSpace(block.VisibleText), ".") == answer {
+				replies = append(replies, block)
+			}
+		}
+		return liveReady(page) && (receipt.Result.Prompt != "written" || len(replies) != 0)
+	})
+	if runErr != nil || receipt.Result.Prompt != "written" || receipt.Result.Failure != nil {
+		failure := receipt.Result.Failure
+		if failure == nil {
+			failure = receipt.Error
+		}
+		code, dispatch := "", ""
+		if failure != nil {
+			code, dispatch = failure.Code, failure.Dispatch
+		}
+		t.Fatalf("created=%s prompt=%s code=%s dispatch=%s worker=%s native_user_items=%d (%v)",
+			receipt.Result.Creation, receipt.Result.Prompt, code, dispatch, ready.Activity, len(users), runErr)
+	}
+	if len(users) != 1 || len(replies) != 1 || users[0].VisibleText != prompt || users[0].Source.Item == "" ||
+		users[0].Source.Turn == "" || users[0].Source.Turn != replies[0].Source.Turn {
+		t.Fatalf("expected one exact stdin user item and its finished reply, got %d user items and %d matching replies", len(users), len(replies))
+	}
+	t.Logf("actual start --stdin wrote exactly one native %s item after delayed worker readiness: child=%s/%s thread=%s root=%s item=%s reply=%s prompt sha256=%x",
+		ready.Model, ref.TmuxID, ref.PaneID, ready.Conversation.Thread, users[0].Source.Turn, users[0].Source.Item, replies[0].Source.Item, sha256.Sum256([]byte(prompt)))
 }
 
 func TestPassagesGatewayLive(t *testing.T) {
@@ -968,14 +1042,10 @@ func (j *passageJourney) crossProvider(ctx context.Context, source api.ReviewPag
 	return page
 }
 
-// Exercise the shipped enter command and raw SGR mouse events in a separate
-// viewer tmux. This qualifies the software path, not a physical trackpad.
-func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phrase, sourceItem string) api.ReviewPage {
+func (j *passageJourney) viewerBinary(ctx context.Context) (binary, directory string) {
 	j.t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	desktopState := filepath.Join(j.state, "viewer")
-	if err := os.Mkdir(desktopState, 0700); err != nil {
+	directory = filepath.Join(j.state, "viewer")
+	if err := os.Mkdir(directory, 0700); err != nil {
 		j.t.Fatal(err)
 	}
 	encoded, err := json.Marshal(map[string]any{
@@ -989,13 +1059,23 @@ func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phras
 	if err != nil {
 		j.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(desktopState, "fleet.json"), encoded, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "fleet.json"), encoded, 0600); err != nil {
 		j.t.Fatal(err)
 	}
-	binary := filepath.Join(desktopState, "skid")
+	binary = filepath.Join(directory, "skid")
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		j.t.Fatalf("desktop build: %s (%v)", out, err)
+		j.t.Fatalf("fixture skid build: %s (%v)", out, err)
 	}
+	return binary, directory
+}
+
+// Exercise the shipped enter command and raw SGR mouse events in a separate
+// viewer tmux. This qualifies the software path, not a physical trackpad.
+func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phrase, sourceItem string) api.ReviewPage {
+	j.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	binary, desktopState := j.viewerBinary(ctx)
 	socket := filepath.Join(desktopState, "viewer.sock")
 	j.t.Cleanup(func() {
 		if err := exec.Command("tmux", "-S", socket, "list-sessions").Run(); err == nil {
