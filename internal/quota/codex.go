@@ -57,8 +57,8 @@ func reply(ctx context.Context, c *websocket.Conn, id string) json.RawMessage {
 }
 
 type codexLogin struct {
-	chatgpt                      bool
-	user, email, workspace, plan string
+	signedOut                          bool
+	kind, user, email, workspace, plan string
 }
 
 func readLogin(ctx context.Context, c *websocket.Conn, id string) codexLogin {
@@ -70,32 +70,46 @@ func readLogin(ctx context.Context, c *websocket.Conn, id string) codexLogin {
 	if json.Unmarshal(reply(ctx, c, id), &result) != nil {
 		return codexLogin{}
 	}
+	if string(result["account"]) == "null" {
+		return codexLogin{signedOut: true}
+	}
 	var account map[string]json.RawMessage
 	if json.Unmarshal(result["account"], &account) != nil {
 		return codexLogin{}
 	}
 	kind, _ := displayText(account["type"])
 	if kind != "chatgpt" {
-		return codexLogin{}
+		return codexLogin{kind: kind}
 	}
 	user, _ := displayText(result["userId"])
 	email, _ := displayText(account["email"])
 	workspace, _ := displayText(account["workspaceName"])
 	plan, _ := displayText(account["planType"])
-	return codexLogin{true, user, email, workspace, plan}
+	return codexLogin{kind: kind, user: user, email: email, workspace: workspace, plan: plan}
 }
 
-func readCodex(ctx context.Context, c *websocket.Conn, details bool) *api.QuotaReport {
+func readCodex(ctx context.Context, c *websocket.Conn, details bool) (*api.QuotaReport, bool) {
 	before := readLogin(ctx, c, "2")
-	request := []byte(`{"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":` + strconv.FormatBool(!details) + `}}`)
-	if c.Write(ctx, websocket.MessageText, request) != nil {
-		return nil
+	if before.signedOut {
+		return nil, true
 	}
-	raw := reply(ctx, c, "3")
+	request := []byte(`{"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":` + strconv.FormatBool(!details) + `}}`)
+	var raw json.RawMessage
+	if c.Write(ctx, websocket.MessageText, request) == nil {
+		raw = reply(ctx, c, "3")
+	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
+	after := readLogin(ctx, c, "4")
+	if after.signedOut {
+		return nil, true
+	}
+	// A different login can be established even if quota lookup failed.
+	unverified := before.kind != "" && before.kind != "chatgpt" ||
+		after.kind != "" && after.kind != "chatgpt" ||
+		before.user != "" && after.user != "" && before.user != after.user
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
-		return nil
+		fields = nil
 	}
 	report := &api.QuotaReport{ReportedAt: at}
 	availableMeters := readMeters(fields, report)
@@ -106,28 +120,25 @@ func readCodex(ctx context.Context, c *websocket.Conn, details bool) *api.QuotaR
 			report.BankedCount = &count
 		}
 	}
-	if !availableMeters && report.BankedCount == nil {
-		return nil
+	// A login can change while usage is in flight. Keep measured facts, but
+	// verify a seat only when the surrounding login reads agree.
+	if before.kind == "chatgpt" && before == after {
+		report.AccountLabel, report.WorkspaceLabel = before.email, before.workspace
+		if before.plan != "" {
+			report.Plan = before.plan
+		}
+		workspace, _ := displayText(fields["accountId"])
+		if strings.TrimSpace(before.user) != "" && strings.TrimSpace(workspace) != "" {
+			report.Seat = fmt.Sprintf("%x", sha256.Sum256([]byte("codex-seat\x00"+before.user+"\x00"+workspace)))
+			if details && report.BankedCount != nil {
+				report.Grants = selectableGrants(summary["credits"], *report.BankedCount, at)
+			}
+		}
 	}
-	workspace, _ := displayText(fields["accountId"])
-	// A login can change while the native usage lookup is in flight. Keep the
-	// meters even if the identity reads disagree or an older server lacks IDs.
-	if !before.chatgpt || readLogin(ctx, c, "4") != before {
-		return report
+	if !availableMeters && report.BankedCount == nil && report.Seat == "" && !unverified {
+		return nil, false
 	}
-	// Labels describe this profile. A stable pair of labels never proves a seat.
-	report.AccountLabel, report.WorkspaceLabel = before.email, before.workspace
-	if before.plan != "" {
-		report.Plan = before.plan
-	}
-	if strings.TrimSpace(before.user) == "" || strings.TrimSpace(workspace) == "" {
-		return report
-	}
-	report.Seat = fmt.Sprintf("%x", sha256.Sum256([]byte("codex-seat\x00"+before.user+"\x00"+workspace)))
-	if details && report.BankedCount != nil {
-		report.Grants = selectableGrants(summary["credits"], *report.BankedCount, time.Now())
-	}
-	return report
+	return report, false
 }
 
 // The default bucket owns the compact 5h/7d projection. Each named bucket
@@ -263,18 +274,23 @@ func displayText(raw json.RawMessage) (string, bool) {
 }
 
 func selectableGrants(raw json.RawMessage, count int, now time.Time) []api.QuotaGrant {
-	var rows []map[string]json.RawMessage
-	if json.Unmarshal(raw, &rows) != nil || rows == nil {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
 		return nil
 	}
 	grants := []api.QuotaGrant{}
 	if count == 0 {
 		return grants
 	}
-	ids := make(map[string]int, len(rows))
-	for _, row := range rows {
-		id, _ := displayText(row["id"])
-		ids[id]++
+	rows := make([]map[string]json.RawMessage, 0, len(entries))
+	ids := make(map[string]int, len(entries))
+	for _, entry := range entries {
+		var row map[string]json.RawMessage
+		if json.Unmarshal(entry, &row) == nil && row != nil {
+			rows = append(rows, row)
+			id, _ := displayText(row["id"])
+			ids[id]++
+		}
 	}
 	for _, row := range rows {
 		id, _ := displayText(row["id"])
@@ -322,12 +338,12 @@ func (o *Observer) Redeem(parent context.Context, key agentruntime.ProfileKey, r
 		return empty, ErrResetTarget
 	}
 	defer c.CloseNow()
-	report := readCodex(preflight, c, true)
+	report, _ := readCodex(preflight, c, true)
 	cancel()
 	if report == nil || report.Seat == "" || report.Seat != req.Seat {
 		return empty, ErrResetTarget
 	}
-	if !slices.ContainsFunc(report.Grants, func(g api.QuotaGrant) bool { return sameGrant(g, req.Grant) }) {
+	if !slices.ContainsFunc(report.Grants, func(g api.QuotaGrant) bool { return g.Equal(req.Grant) }) {
 		return empty, ErrResetTarget
 	}
 	payload, err := json.Marshal(struct {
@@ -368,14 +384,4 @@ func (o *Observer) Redeem(parent context.Context, key agentruntime.ProfileKey, r
 		return empty, ErrResetUnknown
 	}
 	return api.QuotaRedeemResult{Outcome: outcome, Message: message}, nil
-}
-
-func sameGrant(a, b api.QuotaGrant) bool {
-	if a.ID != b.ID || a.Type != b.Type || a.Title != b.Title || a.Description != b.Description {
-		return false
-	}
-	if a.ExpiresAt == nil || b.ExpiresAt == nil {
-		return a.ExpiresAt == b.ExpiresAt
-	}
-	return a.ExpiresAt.Equal(*b.ExpiresAt)
 }

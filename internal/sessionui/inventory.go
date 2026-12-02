@@ -98,6 +98,9 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index] = received
 		} else {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
+			if accessRejected(message.result.Error) {
+				m.forgetQuotaMachine(machine)
+			}
 			m.forgetContext(index)
 		}
 		owner.ready = nil

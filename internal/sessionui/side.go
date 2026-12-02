@@ -47,6 +47,11 @@ type sideReport struct {
 	ref fleetclient.Reference // the pane whose folder was read
 }
 
+// A receipt can arrive after the Git observation that preceded it.
+func (r *sideReport) needsRefresh() bool {
+	return r != nil && r.Last != nil && !r.Last.At.Before(r.ObservedAt)
+}
+
 type checkoutMsg struct {
 	ref        fleetclient.Reference
 	generation uint64
@@ -167,15 +172,16 @@ func (m *model) paintSide() tea.Cmd {
 	var frame strings.Builder
 	frame.WriteString("\x1b[H\x1b[2J\x1b[?25l")
 	for y, l := range lines {
-		if down[2] == s.paint && y == down[1] && !controlsChanged && next.at(down[0], y).target.kind != 0 {
-			l = slices.Clone(l)
-			if m.ground.raise != nil {
-				l = l.filled(m.ground.raise, compositor.SideColumns)
-			} else {
-				for i := range l {
-					l[i].inverse = true
+		if down[2] == s.paint && y == down[1] && !controlsChanged {
+			hit := next.at(down[0], y)
+			if hit.target.kind != 0 {
+				l = slices.Clone(l)
+				cells := l[hit.first].pointer.cells
+				for i := hit.first; cells > 0; i++ {
+					l[i].background = m.ground.raise
+					l[i].inverse = m.ground.raise == nil
+					cells -= ansi.StringWidth(l[i].text)
 				}
-				l = append(l, span{text: strings.Repeat(" ", compositor.SideColumns-l.width()), inverse: true})
 			}
 		}
 		text := m.renderLine(l)

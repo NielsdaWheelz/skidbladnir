@@ -223,7 +223,7 @@ func (service *Service) createPullRequest(report Report, profile agentruntime.Pr
 		return ErrChanged
 	}
 	_, offer := service.readPullRequest(ctx, &fresh, true)
-	if !offer || !slices.Equal(nextSteps(current, profile, offer), []string{"pr"}) {
+	if nextStep(current, profile, offer) != "pr" {
 		return ErrChanged
 	}
 	command := service.forgeCommand(ctx, fresh.Folder, "pr", "create", "--repo", origin, "--base", current.Default.Name, "--head", branch, "--title", text.Subject, "--body", text.Body)

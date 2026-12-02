@@ -31,9 +31,12 @@ func (gateway *Gateway) readProfileUsage(writer http.ResponseWriter, request *ht
 
 func profileUsage(usage quota.Usage) api.ProfileUsage {
 	readState := usage.Claude.ReadState
-	if usage.Report != nil {
+	switch {
+	case usage.Report != nil:
 		readState = "ok"
-	} else if readState == "" {
+	case usage.CodexSignedOut:
+		readState = "no_login"
+	case readState == "":
 		readState = "unavailable"
 	}
 	return api.ProfileUsage{Profile: apiProfile(usage.Profile), ReadState: readState, Report: usage.Report, ClaudeAccount: usage.Claude.Reading.Account}

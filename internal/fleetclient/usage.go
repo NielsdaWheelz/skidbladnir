@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
 type ProfileUsagePeer struct {
@@ -67,13 +70,21 @@ func (client *Client) readUsage(parent context.Context, path string) []ProfileUs
 // accept publishes the receipt time and summary fields only for a report from this machine.
 func (row *ProfileUsagePeer) accept(encoded []byte, receivedAt time.Time) bool {
 	var value api.ProfileUsageReport
-	if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != row.Machine || value.Profiles == nil || value.ClaudeAccounts == nil {
+	if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != row.Machine || value.ObservedAt.IsZero() || value.Profiles == nil || value.ClaudeAccounts == nil {
 		return false
 	}
 	for i := range value.Profiles {
 		profile := &value.Profiles[i]
-		signedOut := profile.Provider == "Claude" && profile.ReadState == "no_login"
-		if !knownProfileProvider(profile.Provider) || profile.ReadState != "ok" && profile.ReadState != "unavailable" && !signedOut {
+		switch profile.Provider {
+		case "Codex":
+			if !validCodexUsage(*profile, value.ObservedAt) {
+				return false
+			}
+		case "Claude":
+			if profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" {
+				return false
+			}
+		default:
 			return false
 		}
 		// Only a detail read can supply hydrated account identity.
@@ -101,6 +112,82 @@ func (client *Client) UsageDetail(parent context.Context, machine, key string) (
 		return api.UsageDetail{}, Failed("protocol_error", "not_sent").Error
 	}
 	return detail, nil
+}
+
+// Decode grant entries independently. A partial response can measure a count
+// and describe individual grants without establishing the account's next expiry.
+func decodeUsageDetail(encoded []byte, machine string) (api.UsageDetail, bool) {
+	var wire struct {
+		api.UsageDetail
+		Profile struct {
+			api.ProfileUsage
+			Report *struct {
+				api.QuotaReport
+				Grants json.RawMessage `json:"grants"`
+			} `json:"report"`
+		} `json:"profile"`
+	}
+	if json.Unmarshal(encoded, &wire) != nil || wire.Machine.Handle != machine || wire.ObservedAt.IsZero() {
+		return api.UsageDetail{}, false
+	}
+	profile := wire.Profile.ProfileUsage
+	if report := wire.Profile.Report; report != nil {
+		profile.Report = &report.QuotaReport
+		var entries []json.RawMessage
+		if json.Unmarshal(report.Grants, &entries) == nil && entries != nil {
+			ids := make(map[string]int, len(entries))
+			terms := make([]api.QuotaGrant, 0, len(entries))
+			for _, entry := range entries {
+				var identity struct{ ID string }
+				if json.Unmarshal(entry, &identity) == nil {
+					ids[identity.ID]++
+				}
+				var grant api.QuotaGrant
+				if strictjson.Decode(entry, &grant) == nil && strings.TrimSpace(grant.ID) != "" &&
+					grant.Type == "codexRateLimits" && !strings.ContainsFunc(grant.ID, displaytext.IsControl) &&
+					!strings.ContainsFunc(grant.Title, displaytext.IsControl) && !strings.ContainsFunc(grant.Description, displaytext.IsControl) {
+					terms = append(terms, grant)
+				}
+			}
+			for _, grant := range terms {
+				if ids[grant.ID] == 1 {
+					profile.Report.Grants = append(profile.Report.Grants, grant)
+				}
+			}
+		}
+	}
+	value := wire.UsageDetail
+	value.Profile = profile
+	switch profile.Provider {
+	case "Codex":
+		if value.ClaudeUsage != nil || !validCodexUsage(profile, value.ObservedAt) {
+			return api.UsageDetail{}, false
+		}
+	case "Claude":
+		if profile.Report != nil ||
+			profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" ||
+			(profile.ClaudeAccount != "") != (profile.ReadState == "ok") ||
+			value.ClaudeUsage != nil && (profile.ClaudeAccount == "" || value.ClaudeUsage.Account != profile.ClaudeAccount) {
+			return api.UsageDetail{}, false
+		}
+	default:
+		return api.UsageDetail{}, false
+	}
+	return value, true
+}
+
+func validCodexUsage(profile api.ProfileUsage, observedAt time.Time) bool {
+	if profile.ClaudeAccount != "" {
+		return false
+	}
+	switch profile.ReadState {
+	case "ok":
+		return profile.Report != nil && !profile.Report.ReportedAt.IsZero() && !profile.Report.ReportedAt.After(observedAt)
+	case "unavailable", "no_login":
+		return profile.Report == nil
+	default:
+		return false
+	}
 }
 
 // RedeemQuota sends one confirmed request to its pinned machine and profile.

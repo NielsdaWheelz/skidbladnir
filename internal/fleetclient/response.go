@@ -183,30 +183,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		}
 		return ObservedSession{Label: target.Label, Machine: target.Machine, ObservedAt: value.ObservedAt.Format(time.RFC3339Nano), Session: row}, true
 	case "usage_detail":
-		var value api.UsageDetail
-		if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != target.Machine || value.ObservedAt.IsZero() {
-			return nil, false
-		}
-		profile := value.Profile
-		switch profile.Provider {
-		case "Codex":
-			if value.ClaudeUsage != nil || profile.ClaudeAccount != "" ||
-				profile.ReadState != "ok" && profile.ReadState != "unavailable" ||
-				(profile.Report != nil) != (profile.ReadState == "ok") ||
-				profile.Report != nil && (profile.Report.ReportedAt.IsZero() || profile.Report.ReportedAt.After(value.ObservedAt)) {
-				return nil, false
-			}
-		case "Claude":
-			if profile.Report != nil ||
-				profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" ||
-				(profile.ClaudeAccount != "") != (profile.ReadState == "ok") ||
-				value.ClaudeUsage != nil && (profile.ClaudeAccount == "" || value.ClaudeUsage.Account != profile.ClaudeAccount) {
-				return nil, false
-			}
-		default:
-			return nil, false
-		}
-		return value, true
+		return decodeUsageDetail(encoded, target.Machine)
 	case "quota_redeem":
 		var value api.QuotaRedeemResult
 		if json.Unmarshal(encoded, &value) != nil || value.Message == "" {

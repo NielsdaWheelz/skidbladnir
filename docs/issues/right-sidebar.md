@@ -1,7 +1,12 @@
-# right sidebar: redraw it, and give it one button
+# right sidebar
 
 status: implemented in `feat/right-sidebar`. release and the owner's terminal
 review are open.
+
+the mockup and rollout below record the original one-button design. the
+checkout footer now offers `commit` on the left and `push` on the right.
+push publishes existing commits while the worktree has edits. the current
+checkout contract and sidebar layout live in [architecture](../architecture.md#checkouts).
 
 ## problem
 
@@ -194,7 +199,7 @@ how:
   number. the compositor wakes the rail on a press and publishes the pressed
   cell.
 
-## the button
+## the original button
 
 ruled 2026-11-30: skid runs git itself, and the commit message comes from a
 model call, as t3 does. only `resolve` goes to the agent.

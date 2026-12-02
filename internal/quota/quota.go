@@ -21,9 +21,10 @@ const (
 
 // Usage carries the observation for one configured provider profile.
 type Usage struct {
-	Profile agentruntime.Profile
-	Report  *api.QuotaReport
-	Claude  ClaudeSample
+	Profile        agentruntime.Profile
+	Report         *api.QuotaReport
+	CodexSignedOut bool
+	Claude         ClaudeSample
 }
 
 type Observation struct {
@@ -89,7 +90,7 @@ func (observer *Observer) observe(parent context.Context, passive bool, key agen
 				connection := openCodex(ctx, usage.Profile)
 				if connection != nil {
 					defer connection.CloseNow()
-					usage.Report = readCodex(ctx, connection, key != "")
+					usage.Report, usage.CodexSignedOut = readCodex(ctx, connection, key != "")
 				}
 			})
 		}
