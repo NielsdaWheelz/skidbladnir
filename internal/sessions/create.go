@@ -149,7 +149,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	// consumes it).
 	launch := ""
 	if input.Worker != nil {
-		command, err := input.Worker.command(filepath.Dir(manager.recovery.path), profile.Key, input.Worker.ProfileCommand)
+		command, err := input.Worker.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile.Key, input.Worker.ProfileCommand)
 		if err != nil {
 			return ObservedSession{}, err
 		}
@@ -279,7 +279,7 @@ func generatedTmuxName(names map[string]struct{}, profile string) string {
 	panic("unreachable generated session namespace exhaustion")
 }
 
-func (launch *workerLaunch) command(stateDir string, profile agentruntime.ProfileKey, profileCommand string) (string, error) {
+func (launch *workerLaunch) command(stateDir, environment string, profile agentruntime.ProfileKey, profileCommand string) (string, error) {
 	if !api.ValidUUID(launch.LaunchID) || len(launch.Key) != 16 || profile == "" {
 		return "", errors.New("invalid managed worker birth")
 	}
@@ -312,11 +312,19 @@ func (launch *workerLaunch) command(stateDir string, profile agentruntime.Profil
 	if launch.RestoreArchive {
 		assignments[len(assignments)-1] = "SKID_RESTORE_ARCHIVE=1"
 	}
-	var environment, parent string
+	var parent, mode string
 	if from := launch.SideChatFrom; from != nil {
-		environment, parent = from.EnvironmentID, from.Target.Thread
+		parent, mode = from.Target.Thread, "side"
+		if from.ThroughTurn != "" {
+			mode = "fork"
+		}
 	}
-	assignments = append(assignments, "SKID_T3_SIDE_ENVIRONMENT="+quoteLaunchArgument(environment), "SKID_T3_SIDE_PARENT="+quoteLaunchArgument(parent))
+	assignments = append(assignments,
+		"SKID_MANAGED_ENVIRONMENT="+quoteLaunchArgument(environment),
+		"SKID_FORK_PARENT="+quoteLaunchArgument(parent),
+		"SKID_FORK_MODE="+quoteLaunchArgument(mode),
+		"SKID_FORK_TURN="+quoteLaunchArgument(launch.ForkTurn),
+		"SKID_FORK_NATIVE="+quoteLaunchArgument(launch.ForkNative))
 	deadline := ""
 	if !launch.CheckpointDeadline.IsZero() {
 		deadline = strconv.FormatInt(launch.CheckpointDeadline.UnixMilli(), 10)

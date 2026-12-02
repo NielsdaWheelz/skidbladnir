@@ -51,14 +51,15 @@ sessions
   read             a terminal's rendered text
   input-history    find previous inputs in the managed composer
   conversations    find threads to reference in the selected managed session
-  worktrees        list this repository's Codex worktrees and their saved owners
-  worktree-remove  remove a selected clean Codex worktree or read its receipt
+  worktrees        list this repository's skid worktrees and their saved owners
+  worktree-remove  remove a selected clean skid worktree or read its receipt
   workspace-reference  list or resolve paths in the managed workspace
   draft-edit       edit the shared draft at an exact revision
   export           write a managed transcript to stdout
   diff             read checkout changes or native edits
   feedback         save the native codex feedback archive locally
   side-chat        fork the selected managed conversation
+  reference-read   read an attached conversation
   send             deliver a message to a managed agent
   text             paste text into a terminal and press enter
   action           apply a typed control to a managed session
@@ -174,7 +175,7 @@ skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
   environmentId, threadId and title to send --thread-reference.
 `},
 	{"worktrees", `skid worktrees HANDLE [--machine HOST] [--json]
-  lists the selected Codex session's native repository worktrees, including
+  lists the selected session's skid-managed repository worktrees, including
   those without a saved owner. a resumable owner has its exact account,
   conversation and working directory for skid start --conversation.
 `},
@@ -224,7 +225,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   the JSON provider, account and thread of an existing conversation.
   --resume-from uses the recorded settings of that exact earlier launch.
   reopening Claude requires current trust for every saved additional directory.
-  --worktree creates an isolated checkout. add --fork-from JSON to copy a saved codex conversation in the selected folder.
+  --worktree creates an isolated checkout. add --fork-from JSON to fork a saved conversation in the selected folder.
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
@@ -284,7 +285,10 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--observe] [--json]
+	{"reference-read", `skid reference-read --machine-id HOST --id ACTION --context-id CONTEXT [--cursor CURSOR] --json
+  read the conversation attached to that message. pass the returned next cursor to continue.
+`},
+	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
   use --ref in place of the handle and machine to pin the exact pane.
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
@@ -469,7 +473,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -646,6 +650,11 @@ func parse(args []string) (command, error) {
 		if len(operands) == 1 {
 			result.request.Name = operands[0]
 		}
+	case "reference-read":
+		if len(operands) != 0 || !api.ValidUUID(values["--context-id"]) || !api.ValidUUID(values["--id"]) || result.request.MachineID.String() == "" || len(values["--cursor"]) > 4096 || !result.json {
+			return result, errors.New("reference-read requires its original machine, message id, context id and --json")
+		}
+		result.request.ContextID, result.request.ReferenceAfter = values["--context-id"], values["--cursor"]
 	case "result", "ack":
 		if len(operands) != 1 || values.has("--id") ||
 			(result.request.Machine == "") == (result.request.MachineID.String() == "") || !api.ValidUUID(operands[0]) {
@@ -686,7 +695,20 @@ func parse(args []string) (command, error) {
 	operation := request.Operation
 	invalid := errors.New("invalid command arguments")
 	result.diffEdits = values.has("--edits")
-	result.diffTurn, result.diffCursor = values["--turn"], values["--cursor"]
+	if operation != "reference-read" && values.has("--context-id") {
+		return result, invalid
+	}
+	if operation == "side-chat" {
+		request.ThroughTurn = values["--turn"]
+		if request.ThroughTurn != "" && !api.ValidReviewWorkID(request.ThroughTurn) {
+			return result, invalid
+		}
+	} else {
+		result.diffTurn = values["--turn"]
+	}
+	if operation != "reference-read" {
+		result.diffCursor = values["--cursor"]
+	}
 	if operation != "diff" && (result.diffEdits || result.diffTurn != "" || result.diffCursor != "") ||
 		result.diffTurn != "" && (!result.diffEdits || !api.ValidReviewWorkID(result.diffTurn)) ||
 		result.diffCursor != "" && (!values.has("--epoch") || !values.has("--conversation") || len(result.diffCursor) > 512) {
@@ -718,7 +740,7 @@ func parse(args []string) (command, error) {
 		request.Parent = &exact
 	}
 	if values.has("--id") && (!api.ValidUUID(request.ID) ||
-		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat") {
+		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "reference-read") {
 		return result, invalid
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {
@@ -803,7 +825,7 @@ func parse(args []string) (command, error) {
 	if values.has("--terminal") && operation != "start" {
 		return result, errors.New("terminal option is start-only")
 	}
-	if request.MachineID.String() != "" && operation != "start" && operation != "result" && operation != "ack" {
+	if request.MachineID.String() != "" && operation != "start" && operation != "result" && operation != "ack" && operation != "reference-read" {
 		return result, invalid
 	}
 	if request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
@@ -882,7 +904,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		request.Ref = ref
-	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" {
+	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" && operation != "reference-read" {
 		// t- plus 16 lowercase hex; an empty operand is no handle.
 		if !api.ValidSessionHandle(request.Handle) {
 			return result, invalid
@@ -902,7 +924,7 @@ func parse(args []string) (command, error) {
 		request.ReviewTarget = &target
 	}
 	if environmentID := values["--environment-id"]; environmentID != "" {
-		if operation != "side-chat" || !api.ValidT3ID(environmentID) {
+		if operation != "side-chat" || !api.ValidConversationID(environmentID) {
 			return result, invalid
 		}
 		request.EnvironmentID = environmentID

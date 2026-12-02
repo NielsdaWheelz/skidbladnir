@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -151,7 +152,15 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 			}, true)
 		}
 	}
-	receipt, err := g.sessions.LaunchAside(ctx, child.AsideID, l.Setup, l.SideChatFrom)
+	native := ""
+	if from := l.SideChatFrom; from != nil && !l.Setup.EmptyFork {
+		state, branch, reason := g.forkAside(ctx, child, *from, l.Setup.ForkTurn)
+		if state != "applied" {
+			return g.reviews.SettleAsideBirth(api.AgentLaunchReceipt{LaunchID: child.AsideID, State: state, Reason: reason}, true)
+		}
+		native = branch
+	}
+	receipt, err := g.sessions.LaunchAside(ctx, child.AsideID, l.Setup, l.SideChatFrom, native)
 	switch {
 	case errors.Is(err, sessions.ErrAgentLaunchConflict), errors.Is(err, sessions.ErrAgentLaunchProtocol):
 		receipt = api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "refused", Reason: err.Error()}
@@ -159,6 +168,53 @@ func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideCh
 		return child, err
 	}
 	return g.reviews.SettleAsideBirth(receipt, true)
+}
+
+// Fork the pinned prefix once on the only live source writer. A lost reply
+// permits receipt observation only; the newly allocated native id is essential.
+func (g *Gateway) forkAside(ctx context.Context, child api.ReviewAsideChild, from api.ReviewSideChatFrom, through string) (state, native, reason string) {
+	target := from.Target
+	socket, err := g.managedActor(ctx, target)
+	if err != nil || g.sessions.CheckConversationWriter(ctx, target) != nil {
+		return "refused", "", "the source writer changed"
+	}
+	controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+	if err != nil || !threadReferenceScope(controls, target.Thread, from.Epoch) || controls.EnvironmentID != from.EnvironmentID {
+		return "refused", "", "the source conversation changed"
+	}
+	op := "thread.fork"
+	if target.Foreground.Provider == "Claude" {
+		op = "fork_conversation"
+	}
+	var nativeTarget string
+	for _, offer := range controls.AvailableActions {
+		if offer.Operation == op && offer.Target != "" && offer.Reason == "" {
+			nativeTarget = offer.Target
+			break
+		}
+	}
+	if nativeTarget == "" {
+		return "refused", "", "the provider cannot fork the selected turn now"
+	}
+	argument, _ := json.Marshal(through)
+	request := managedworker.Request{Op: "review-action", SessionProtocol: api.ManagedSessionProtocol, ActionID: child.AsideID, Digest: child.Digest, Thread: target.Thread, Epoch: from.Epoch, Operation: op, TargetID: nativeTarget, Arguments: map[string]json.RawMessage{"lastTurnId": argument}}
+	answer, err := managedworker.Call(ctx, socket, request)
+	if err != nil {
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		answer, err = managedworker.Call(read, socket, managedworker.Request{Op: "review-receipt", ActionID: child.AsideID, Thread: target.Thread})
+	}
+	if err == nil && answer.ActionID == child.AsideID && answer.Epoch == from.Epoch && answer.Thread == target.Thread && answer.Digest == child.Digest {
+		switch answer.State {
+		case "applied":
+			if api.ValidUUID(answer.NativeID) && answer.NativeID != nativeTarget {
+				return "applied", answer.NativeID, ""
+			}
+		case "refused", "invalid", "conflict":
+			return "refused", "", answer.Reason
+		}
+	}
+	return "unknown", "", "the provider may have created a fork. this request will not create another."
 }
 
 func (g *Gateway) completeSideChatAdmission(ctx context.Context, child api.ReviewAsideChild) error {

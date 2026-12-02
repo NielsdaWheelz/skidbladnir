@@ -23,6 +23,10 @@ script on Ubuntu, or through pacman on Arch. It never installs Codex, Claude Cod
 or any other provider, nor zoxide, SSH or mosh. Providers are optional; ordinary
 shells work without them.
 
+the signed host archive includes the session worker, its private python runtime
+and its libraries. a managed session uses the provider cli and account you
+selected on that computer.
+
 Using skid on one computer needs no account and no network. Reaching a computer
 from your phone or from another computer needs a Tailscale account, with every
 device signed in to the same tailnet. The installer and `skid connect` check the

@@ -60,6 +60,11 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.logger)
 	var maintenance sync.WaitGroup
 	maintenance.Go(func() { gateway.RunQuota(ctx) })
+	pendingSchedules, err := gateway.schedules.Running()
+	if err != nil {
+		gateway.logger.Warn("Schedule.RecoveryFailed", "error", err)
+	}
+	maintenance.Go(func() { gateway.runSchedules(ctx, pendingSchedules) })
 	maintenance.Go(func() {
 		ticks := time.NewTicker(time.Minute)
 		defer ticks.Stop()

@@ -1,0 +1,94 @@
+package gateway
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+)
+
+func scheduleForms(create bool) []api.ReviewActionForm {
+	base := []api.ReviewActionField{
+		{Key: "title", Label: "Name", Kind: "text", Required: create},
+		{Key: "prompt", Label: "Prompt to send", Kind: "text", Required: create},
+		{Key: "threadMode", Label: "Destination", Kind: "choice", Choices: []string{"continue", "new_thread"}},
+	}
+	var forms []api.ReviewActionForm
+	if !create {
+		forms = append(forms, api.ReviewActionForm{Label: "Change prompt or destination", RequireAny: true, Fields: base})
+	}
+	options := []api.ReviewActionForm{
+		{Label: "Repeat at an interval", Fields: []api.ReviewActionField{{Key: "everyMinutes", Label: "Every how many minutes?", Kind: "integer", Required: true, Min: new(int64(1))}}},
+		{Label: "Repeat at a local time", Fields: []api.ReviewActionField{{Key: "timeOfDay", Label: "Local time (HH:MM)", Kind: "text", Required: true}, {Key: "weekdays", Label: "Days (0 = Sunday through 6 = Saturday), e.g. [1,2,3,4,5]. Leave blank for every day.", Kind: "json"}}},
+		{Label: "Run once", Fields: []api.ReviewActionField{{Key: "runAt", Label: "Date and time with UTC offset (RFC 3339)", Kind: "text", Required: true}}},
+	}
+	for _, f := range options {
+		f.Fields = append(append([]api.ReviewActionField{}, base...), f.Fields...)
+		forms = append(forms, f)
+	}
+	return forms
+}
+
+func scheduleOffers(target api.ReviewTarget, tasks []automation.Task) ([]api.ReviewWork, []api.ReviewAvailableAction) {
+	actions := []api.ReviewAvailableAction{{Operation: "schedule.create", Target: target.Thread, Label: "Schedule a prompt", Scope: "thread", Forms: scheduleForms(true)}}
+	var work []api.ReviewWork
+	for _, t := range tasks {
+		summary := api.ReviewSchedule{Enabled: t.Enabled, ThreadMode: t.ThreadMode, Timing: t.Description(), Count: t.Count, LastState: t.LastState, LastError: t.LastError, InputID: t.InputID, Thread: t.LastThread}
+		if !t.NextAt.IsZero() {
+			summary.NextAt = t.NextAt.Format(time.RFC3339)
+		}
+		work = append(work, api.ReviewWork{ID: t.ID, Kind: "schedule", State: t.Status(), Label: t.Title, Schedule: &summary})
+		reason := ""
+		if t.LastState == "running" {
+			reason = "a scheduled run is being submitted"
+		}
+		toggle := "Enable"
+		if t.Enabled {
+			toggle = "Pause"
+		}
+		actions = append(actions,
+			api.ReviewAvailableAction{Operation: "schedule.run", Target: t.ID, Label: "Run now", Scope: "schedule", Reason: reason, Forms: []api.ReviewActionForm{{}}},
+			api.ReviewAvailableAction{Operation: "schedule.edit", Target: t.ID, Label: "Edit schedule", Scope: "schedule", Reason: reason, Current: t.Prompt, Forms: scheduleForms(false)},
+			api.ReviewAvailableAction{Operation: "schedule.enable", Target: t.ID, Label: toggle + " schedule", Scope: "schedule", Reason: reason, Current: fmt.Sprint(t.Enabled), Forms: []api.ReviewActionForm{{Fields: []api.ReviewActionField{{Key: "enabled", Label: "Enabled", Kind: "boolean", Required: true}}}}},
+			api.ReviewAvailableAction{Operation: "schedule.delete", Target: t.ID, Label: "Delete schedule", Scope: "schedule", Reason: reason, Forms: []api.ReviewActionForm{{}}})
+	}
+	return work, actions
+}
+
+// A delta includes both transcript and host task changes. Native source and
+// detail revisions still come directly from the source item.
+func (g *Gateway) managedViewWithSchedules(ctx context.Context, socket string, actor api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, error) {
+	native := in
+	since, hostRev := automation.SplitRevision(in.Since)
+	native.Since = since
+	v, err := managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+	if err != nil || !in.Latest || in.WorkID != "" || in.Detail != nil || in.Kind == "edits" || v.SessionProtocol != api.ManagedSessionProtocol {
+		return v, nil, err
+	}
+	actor.Thread = v.Thread
+	tasks, rev, err := g.schedules.Tasks(scheduleScope(actor))
+	if err != nil {
+		return v, nil, err
+	}
+	if in.Since != "" && rev != hostRev && (v.Unchanged || v.BaseRevision != "") {
+		native.Since, native.Delta = "", false
+		native.Conversation = &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: v.Thread}
+		v, err = managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
+		if err != nil {
+			return v, nil, err
+		}
+		v.Reset = true
+	}
+	if v.BaseRevision != "" {
+		v.BaseRevision = in.Since
+	}
+	if rev > 0 && v.Revision != "" {
+		v.Revision = fmt.Sprintf("%s~s%d", v.Revision, rev)
+	}
+	work, actions := scheduleOffers(actor, tasks)
+	v.AvailableActions = append(v.AvailableActions, actions...)
+	return v, work, nil
+}

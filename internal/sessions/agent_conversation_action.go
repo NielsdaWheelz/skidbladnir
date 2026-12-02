@@ -22,8 +22,9 @@ var (
 )
 
 type conversationActionRecord struct {
-	Request api.AgentConversationAction        `json:"request"`
-	Receipt api.AgentConversationActionReceipt `json:"receipt"`
+	NativeThread string                             `json:"nativeThread,omitempty"`
+	Request      api.AgentConversationAction        `json:"request"`
+	Receipt      api.AgentConversationActionReceipt `json:"receipt"`
 }
 
 // A lost reply can read the native state again. Only the first durable claim
@@ -87,14 +88,21 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 		}
 		return record.Receipt, nil
 	}
+	app, native, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, input.Conversation.Thread)
+	if err != nil || !first && record.NativeThread != native {
+		return record.Receipt, nil
+	}
+	record.NativeThread = native
+	selected := input.Conversation
+	selected.Thread = app
 	if first {
 		if deleteArchived {
 			// Reserve only a currently offered exact archive. A retry may
 			// subsequently observe its absence without issuing a second delete.
-			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", input.Conversation.Thread)
+			page, err := manager.readAgentConversations(ctx, profile, input.CWD, "", app)
 			if err != nil || page.Truncated || len(page.Conversations) != 1 ||
-				page.Conversations[0].Conversation != input.Conversation || !page.Conversations[0].DeleteArchived ||
-				!manager.dormantConversation(ctx, input.Conversation) {
+				page.Conversations[0].Conversation != selected || !page.Conversations[0].DeleteArchived ||
+				!manager.dormantConversation(ctx, selected) {
 				return result, store()
 			}
 		}
@@ -103,7 +111,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 			return result, err
 		}
 	}
-	args := []string{"--cwd", input.CWD, "--thread", input.Conversation.Thread, "--operation", input.Operation, "--revision", input.Revision}
+	args := []string{"--cwd", input.CWD, "--thread", native, "--operation", input.Operation, "--revision", input.Revision}
 	if deleteArchived {
 		args = append(args, "--confirm")
 	}
@@ -123,7 +131,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 	switch effect.State {
 	case "applied", "observed":
 		if effect.NativeID == "" || len(effect.NativeID) > 256 || strings.ContainsFunc(effect.NativeID, displaytext.IsControl) ||
-			!read && effect.NativeID != input.Conversation.Thread || !first && effect.State == "applied" {
+			!read && effect.NativeID != native || !first && effect.State == "applied" {
 			return record.Receipt, nil
 		}
 	case "refused", "conflict":

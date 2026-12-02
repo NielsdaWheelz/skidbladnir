@@ -43,6 +43,9 @@ type Request struct {
 	ReviewForeground *api.PeerForeground
 	ReviewTarget     *api.ReviewTarget
 	EnvironmentID    string
+	ThroughTurn      string
+	ContextID        string
+	ReferenceAfter   string
 	Attachments      []*ReviewAttachmentFile
 	ThreadReferences []api.ReviewThreadRef
 	ThreadRecords    []api.ReviewThreadReference

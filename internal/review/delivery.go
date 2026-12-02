@@ -329,7 +329,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		if discard {
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
-		claim := InputClaim{Home: input.Home, Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
+		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
 		if input.Action != nil {
 			claim.Mode = "action"
 		}

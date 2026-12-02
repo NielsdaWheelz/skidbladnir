@@ -149,7 +149,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		writeError(w, errorTerminalTargetChanged)
 		return
 	}
-	view, err := managedworker.ReadView(ctx, session.Agent.WorkerSocket, actor.Foreground.Provider, actor.Account, in)
+	view, scheduledWork, err := g.managedViewWithSchedules(ctx, session.Agent.WorkerSocket, actor, in)
 	switch {
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
@@ -227,7 +227,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.ReadRevision = view.ReadRevision
 		}
 		out.Capabilities = []string{"copy", "quote", "note", "jump"}
-		if view.ExecutionBackend == managedworker.ExecutionBackend && view.SessionProtocol == api.ManagedSessionProtocol && api.ValidT3ID(view.EnvironmentID) {
+		if view.ExecutionBackend == managedworker.ExecutionBackend && view.SessionProtocol == api.ManagedSessionProtocol && api.ValidConversationID(view.EnvironmentID) {
 			out.EnvironmentID = view.EnvironmentID
 			out.Capabilities = append(out.Capabilities, api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability)
 		}
@@ -261,7 +261,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
-		out.Work = view.PublicWork()
+		out.Work = append(view.PublicWork(), scheduledWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol {
 			socket := session.Agent.WorkerSocket
 			if in.Latest || out.Editor != nil && out.Editor.RecalledInput != nil {

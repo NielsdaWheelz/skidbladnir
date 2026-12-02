@@ -25,7 +25,7 @@ func (client *Client) threadReferences(ctx context.Context, ref Reference, query
 	if err != nil {
 		return reviewFailure(err)
 	}
-	if !api.ValidT3ID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) ||
+	if !api.ValidConversationID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) ||
 		!slices.Contains(view.Capabilities, api.ReviewThreadReferencesCapability) {
 		return Failed("ReviewThreadReferencesUnavailable", "not_sent")
 	}

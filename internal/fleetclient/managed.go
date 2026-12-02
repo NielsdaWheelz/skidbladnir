@@ -439,7 +439,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		return Failed("ReviewStale", "not_sent")
 	}
 	if len(threadReferences) != 0 {
-		if !api.ValidT3ID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ReviewThreadReferencesCapability) {
+		if !api.ValidConversationID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ReviewThreadReferencesCapability) {
 			return Failed("ReviewThreadReferencesUnavailable", "not_sent")
 		}
 		if !api.ValidReviewThreadReferences(request.Text, threadReferences) ||

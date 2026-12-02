@@ -14,44 +14,47 @@ import (
 )
 
 type Request struct {
-	ThreadCandidates []api.ReviewThreadRef       `json:"candidates,omitempty"`
-	Detail           *api.ReviewItemDetail       `json:"detail,omitempty"`
-	ThreadReferences []api.ReviewThreadReference `json:"thread_references,omitempty"`
-	WorkID           string                      `json:"work_id,omitempty"`
-	ID               string                      `json:"id,omitempty"`
-	Attachments      []api.ReviewAttachment      `json:"attachments,omitempty"`
-	SessionProtocol  string                      `json:"session_protocol,omitempty"`
-	Digest           string                      `json:"digest,omitempty"`
-	Query            *string                     `json:"query,omitempty"`
-	Operation        string                      `json:"operation,omitempty"`
-	TargetID         string                      `json:"target_id,omitempty"`
-	Arguments        map[string]json.RawMessage  `json:"arguments,omitempty"`
-	Home             string                      `json:"home,omitempty"`
-	Scope            string                      `json:"scope,omitempty"`
-	Epoch            string                      `json:"epoch,omitempty"`
-	EditID           string                      `json:"edit_id,omitempty"`
-	Edit             *EditorEdit                 `json:"edit,omitempty"`
-	InteractionID    string                      `json:"interaction_id,omitempty"`
-	Answer           *string                     `json:"answer,omitempty"`
-	Note             string                      `json:"note,omitempty"`
-	Latest           bool                        `json:"latest,omitempty"`
-	Delta            bool                        `json:"delta,omitempty"`
-	Account          string                      `json:"account,omitempty"`
-	Seek             *api.ReviewSeek             `json:"seek,omitempty"`
-	Since            string                      `json:"since,omitempty"`
-	SealedInput      *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
-	WantResult       bool                        `json:"want_result,omitempty"`
-	ActionID         string                      `json:"action_id,omitempty"`
-	Thread           string                      `json:"thread,omitempty"`
-	Mode             string                      `json:"mode,omitempty"`
-	ObservedRoot     string                      `json:"observed_root,omitempty"`
-	EditorRevision   int64                       `json:"editor_revision,omitempty"`
-	Cursor           string                      `json:"cursor,omitempty"`
-	Op               string                      `json:"op"`
-	Brief            string                      `json:"brief,omitempty"`
+	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
+	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`
+	ThreadReferences         []api.ReviewThreadReference `json:"thread_references,omitempty"`
+	VerifiedThreadReferences []api.ReviewThreadReference `json:"verified_thread_references,omitempty"`
+	WorkID                   string                      `json:"work_id,omitempty"`
+	ID                       string                      `json:"id,omitempty"`
+	Attachments              []api.ReviewAttachment      `json:"attachments,omitempty"`
+	SessionProtocol          string                      `json:"session_protocol,omitempty"`
+	Digest                   string                      `json:"digest,omitempty"`
+	Query                    *string                     `json:"query,omitempty"`
+	Operation                string                      `json:"operation,omitempty"`
+	TargetID                 string                      `json:"target_id,omitempty"`
+	Arguments                map[string]json.RawMessage  `json:"arguments,omitempty"`
+	Home                     string                      `json:"home,omitempty"`
+	Scope                    string                      `json:"scope,omitempty"`
+	Epoch                    string                      `json:"epoch,omitempty"`
+	EditID                   string                      `json:"edit_id,omitempty"`
+	Edit                     *EditorEdit                 `json:"edit,omitempty"`
+	InteractionID            string                      `json:"interaction_id,omitempty"`
+	Answer                   *string                     `json:"answer,omitempty"`
+	Note                     string                      `json:"note,omitempty"`
+	Latest                   bool                        `json:"latest,omitempty"`
+	Delta                    bool                        `json:"delta,omitempty"`
+	Account                  string                      `json:"account,omitempty"`
+	Seek                     *api.ReviewSeek             `json:"seek,omitempty"`
+	Since                    string                      `json:"since,omitempty"`
+	SealedInput              *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
+	WantResult               bool                        `json:"want_result,omitempty"`
+	ActionID                 string                      `json:"action_id,omitempty"`
+	Thread                   string                      `json:"thread,omitempty"`
+	Mode                     string                      `json:"mode,omitempty"`
+	ObservedRoot             string                      `json:"observed_root,omitempty"`
+	EditorRevision           int64                       `json:"editor_revision,omitempty"`
+	Cursor                   string                      `json:"cursor,omitempty"`
+	Op                       string                      `json:"op"`
+	Brief                    string                      `json:"brief,omitempty"`
 }
 
 type Response struct {
+	ForkPoint               string                `json:"fork_point"`
+	ForkEmpty               bool                  `json:"fork_empty"`
 	UnavailableEnvironments []string              `json:"unavailable_environments"`
 	LinkedEnvironments      []string              `json:"linked_environments"`
 	EnvironmentID           string                `json:"environment_id"`
@@ -144,7 +147,7 @@ func (v WorkView) PublicWork() []api.ReviewWork {
 	}
 	work := make([]api.ReviewWork, len(v.Work))
 	for i, row := range v.Work {
-		work[i] = api.ReviewWork(row)
+		work[i] = api.ReviewWork{ID: row.ID, Kind: row.Kind, ParentID: row.ParentID, State: row.State, Label: row.Label}
 	}
 	return work
 }

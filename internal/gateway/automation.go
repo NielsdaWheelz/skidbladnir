@@ -1,0 +1,196 @@
+// Host schedules outlive an attached pane. They use the same birth, home draft
+// and delivery receipts as any other caller and never type into a terminal.
+package gateway
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+)
+
+func scheduleOperation(op string) bool {
+	switch op {
+	case "schedule.create", "schedule.edit", "schedule.enable", "schedule.run", "schedule.delete":
+		return true
+	}
+	return false
+}
+
+func scheduleScope(target api.ReviewTarget) automation.Scope {
+	return automation.Scope{
+		Provider: target.Foreground.Provider, Profile: target.Profile, Account: target.Account, Thread: target.Thread,
+		Terminal: api.Target{TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID},
+	}
+}
+
+func (g *Gateway) applySchedule(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt) (api.ReviewReceipt, error) {
+	controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+	if err != nil || controls.SessionProtocol != api.ManagedSessionProtocol || controls.Epoch != input.Epoch || controls.Thread != input.Target.Thread || !filepath.IsAbs(controls.Workspace) {
+		receipt.State, receipt.Reason = "conflict", "the schedule destination changed. reopen this conversation."
+		return g.reviews.FinishInput(receipt)
+	}
+	scope := scheduleScope(input.Target)
+	scope.CWD, scope.Model, scope.Effort = controls.Workspace, controls.Model, controls.Effort
+	effect, run, err := g.schedules.Apply(scope, receipt.ActionID, receipt.Digest, *input.Action, time.Now())
+	switch {
+	case errors.Is(err, automation.ErrInvalid):
+		receipt.State, receipt.Reason = "invalid", "invalid schedule settings"
+	case errors.Is(err, automation.ErrChanged):
+		receipt.State, receipt.Reason = "conflict", "this schedule changed. refresh its controls."
+	case err != nil:
+		receipt.State, receipt.Reason = "unknown", "could not confirm the schedule change"
+	default:
+		if run != nil {
+			if err = g.dispatchScheduled(ctx, *run); err != nil {
+				return receipt, err
+			}
+			var found bool
+			if effect, found, err = g.schedules.Receipt(receipt.ActionID); err != nil || !found {
+				return receipt, errors.Join(err, review.ErrDeliveryUnknown)
+			}
+		}
+		receipt.State, receipt.NativeID, receipt.Reason = effect.State, effect.NativeID, effect.Reason
+	}
+	return g.reviews.FinishInput(receipt)
+}
+
+// An original pane is a fast route. The identity check is repeated at send;
+// a closed or repurposed pane can only lead to the bound saved conversation.
+func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	var empty managedworker.Response
+	session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(t))
+	if err != nil || session.Agent == nil || session.Agent.WorkerSocket == "" || target.Foreground.Provider != scope.Provider || target.Profile != scope.Profile || target.Account != scope.Account {
+		return api.ReviewTarget{}, empty, review.ErrStale
+	}
+	controls, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
+	if err != nil || controls.SessionProtocol != api.ManagedSessionProtocol || controls.Workspace != scope.CWD || controls.Thread != scope.Thread || !api.ValidUUID(controls.Epoch) {
+		return api.ReviewTarget{}, empty, review.ErrStale
+	}
+	target.Thread = controls.Thread
+	return target, controls, nil
+}
+
+func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task) (api.ReviewTarget, managedworker.Response, error) {
+	scope := task.Scope
+	if task.ThreadMode == "continue" {
+		current, err := g.sessions.CurrentConversation(ctx, scope.Thread)
+		if err != nil {
+			return api.ReviewTarget{}, managedworker.Response{}, err
+		}
+		scope.Provider, scope.Profile, scope.Account, scope.CWD = current.Provider, current.Profile, current.Account, current.CWD
+	}
+	request := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: scope.Profile, CWD: scope.CWD, ExpectedAccount: scope.Account}
+	if task.ThreadMode == "continue" {
+		target, c, err := g.scheduledTarget(ctx, scope.Terminal, scope)
+		if err == nil {
+			return target, c, nil
+		}
+		request.Conversation = &api.AgentConversation{Provider: scope.Provider, Account: scope.Account, Thread: scope.Thread}
+		request.SelectedRetained = true
+	} else {
+		if scope.Model != "" {
+			request.Model = &scope.Model
+		}
+		if scope.Effort != "" {
+			request.Effort = &scope.Effort
+		}
+		scope.Thread = task.LaunchID
+	}
+	birth, err := g.sessions.LaunchAgent(ctx, task.LaunchID, request, group.Label{})
+	for err == nil && birth.State == "unknown" && birth.Target != nil {
+		select {
+		case <-ctx.Done():
+			return api.ReviewTarget{}, managedworker.Response{}, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+		birth, err = g.sessions.AgentLaunch(ctx, task.LaunchID)
+	}
+	if err != nil {
+		return api.ReviewTarget{}, managedworker.Response{}, err
+	}
+	if birth.Target == nil || (birth.State != "created" && birth.State != "reattached") {
+		return api.ReviewTarget{}, managedworker.Response{}, errors.New("schedule destination could not be confirmed")
+	}
+	return g.scheduledTarget(ctx, *birth.Target, scope)
+}
+
+func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	target, controls, err := g.scheduleDestination(ctx, task)
+	if err != nil {
+		return g.schedules.Finish(task, "failed", "the requested conversation could not be opened", "", false, time.Now())
+	}
+	if !slices.Contains(controls.AvailableModes, "queue") {
+		return g.schedules.Finish(task, "failed", "this conversation cannot accept a queued message", target.Thread, false, time.Now())
+	}
+	receipt, err := g.submitManagedDelivery(ctx, target.Session.Handle(), task.InputID, "host schedule", api.ReviewDeliveryRequest{
+		SessionProtocol: api.ManagedSessionProtocol, WantResult: true, Session: &target.Session, Target: target, Epoch: controls.Epoch,
+		Mode: "queue", Scope: "note", ObservedRoot: controls.CurrentRoot, Segments: []api.ReviewSegment{{Text: &task.Prompt}},
+	})
+	return g.finishSchedule(task, receipt, err, target.Thread)
+}
+
+func (g *Gateway) finishSchedule(task automation.Task, r api.ReviewReceipt, err error, thread string) error {
+	state, reason := "unknown", "delivery could not be confirmed"
+	switch r.State {
+	case "queued", "accepted":
+		state, reason = "succeeded", ""
+	case "refused", "failed", "interrupted", "invalid", "conflict":
+		state, reason = "failed", r.Reason
+	default:
+		if errors.Is(err, review.ErrMissing) {
+			state, reason = "failed", "the host stopped before submitting the scheduled message"
+		}
+	}
+	return g.schedules.Finish(task, state, reason, thread, r.State == "queued" || state == "unknown", time.Now())
+}
+
+func (g *Gateway) runSchedules(ctx context.Context, old []automation.Task) {
+	// Read the previous host's in-flight delivery. Sending after an uncertain
+	// claim could create the very second prompt that the receipt prevents.
+	for _, task := range old {
+		r, e := g.currentReviewInput(ctx, task.InputID, false)
+		if err := g.finishSchedule(task, r, e, r.Target.Thread); err != nil {
+			g.logger.Warn("Schedule.RecoveryFailed", "error", err)
+		}
+	}
+	for ctx.Err() == nil {
+		task, delay, wake, err := g.schedules.Next(time.Now())
+		if err == nil && task != nil {
+			var pending []string
+			for _, id := range task.PendingInputs {
+				r, e := g.currentReviewInput(ctx, id, false)
+				if e != nil || r.State == "queued" || r.State == "unknown" || r.State == "claimed" {
+					pending = append(pending, id)
+				}
+			}
+			task, err = g.schedules.BeginDue(*task, time.Now(), pending)
+			if err == nil && task != nil {
+				err = g.dispatchScheduled(ctx, *task)
+			}
+			if err == nil {
+				continue
+			}
+			delay = 5 * time.Second
+		}
+		if err != nil {
+			g.logger.Warn("Schedule.RunFailed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		case <-wake:
+		}
+	}
+}

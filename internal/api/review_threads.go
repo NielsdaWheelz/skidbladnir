@@ -8,7 +8,7 @@ import (
 const ReviewSideChatCapability = "review-side-chat/1"
 const ReviewThreadReferencesCapability = "review-thread-references/1"
 
-// A thread id has meaning only within its T3 environment.
+// A thread id has meaning only on its owning Skid host.
 type ReviewThreadRef struct {
 	EnvironmentID string `json:"environmentId"`
 	ThreadID      string `json:"threadId"`
@@ -27,8 +27,8 @@ func (r ReviewThreadRef) WithContext(id string) ReviewThreadReference {
 	return ReviewThreadReference{EnvironmentID: r.EnvironmentID, ThreadID: r.ThreadID, Title: r.Title, ContextID: id}
 }
 
-// T3 environment and app thread ids are opaque. They include compact hexadecimal ids.
-func ValidT3ID(id string) bool {
+// Skid host and conversation ids are opaque. They include compact hexadecimal ids.
+func ValidConversationID(id string) bool {
 	return len(id) > 0 && len(id) <= 256 && strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
 }
 
@@ -36,6 +36,7 @@ type ReviewSideChatFrom struct {
 	Target        ReviewTarget `json:"target"`
 	Epoch         string       `json:"epoch"`
 	EnvironmentID string       `json:"environmentId"`
+	ThroughTurn   string       `json:"throughTurn,omitempty"`
 }
 
 func ValidReviewThreadReferences(text string, refs []ReviewThreadReference) bool {
@@ -44,9 +45,9 @@ func ValidReviewThreadReferences(text string, refs []ReviewThreadReference) bool
 	}
 	seen := make(map[string]bool, len(refs))
 	for _, ref := range refs {
-		if !ValidUUID(ref.ContextID) || seen[ref.ContextID] || !ValidT3ID(ref.EnvironmentID) || !ValidT3ID(ref.ThreadID) ||
+		if !ValidUUID(ref.ContextID) || seen[ref.ContextID] || !ValidConversationID(ref.EnvironmentID) || !ValidConversationID(ref.ThreadID) ||
 			strings.TrimSpace(ref.Title) == "" || len([]rune(ref.Title)) > 512 || strings.ContainsFunc(ref.Title, unicode.IsControl) ||
-			!strings.Contains(text, "](t3-context://v1/thread/"+ref.ContextID+")") {
+			!strings.Contains(text, "](skid-context://v1/thread/"+ref.ContextID+")") {
 			return false
 		}
 		seen[ref.ContextID] = true
@@ -54,16 +55,49 @@ func ValidReviewThreadReferences(text string, refs []ReviewThreadReference) bool
 	return true
 }
 
-// A computer asks a paired fleet member for the shell on that member's own T3 server.
+// A computer asks a paired fleet member for the conversation catalog on that member.
 const HostThreadReferencesPath = "/v1/host/review-thread-references"
 
 type HostThreadReferenceQuery struct {
-	EnvironmentIDs []string `json:"environmentIds"`
-	Query          string   `json:"query"`
+	SourceEnvironment string   `json:"sourceEnvironment"`
+	SourceThread      string   `json:"sourceThread"`
+	Environment       string   `json:"environment"`
+	Query             string   `json:"query,omitempty"`
+	ThreadIDs         []string `json:"threadIds,omitempty"`
+	Read              bool     `json:"read,omitempty"`
+	After             string   `json:"after,omitempty"`
+	Now               int64    `json:"now,omitempty"`
 }
 
+// Both passes travel together so a strong hit on any paired host suppresses
+// typo-only hits fleet-wide. Ranking fields never become part of a draft.
+type ThreadMatch struct {
+	Ref   ReviewThreadRef `json:"ref"`
+	Exact *ThreadScore    `json:"exact,omitempty"`
+	Loose *ThreadScore    `json:"loose,omitempty"`
+}
+type ThreadScore struct {
+	Class  int     `json:"class"`
+	Whole  bool    `json:"whole"`
+	Strong bool    `json:"strong"`
+	Score  float64 `json:"score"`
+}
+type ThreadReferencePage struct {
+	Thread   ReviewThreadRef          `json:"thread"`
+	Messages []ThreadReferenceMessage `json:"messages"`
+	Next     string                   `json:"next,omitempty"`
+	CaughtUp bool                     `json:"caughtUp"`
+}
+type ThreadReferenceMessage struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
 type HostThreadReferences struct {
-	Machine       string            `json:"machine"`
-	EnvironmentID string            `json:"environmentId,omitempty"`
-	Threads       []ReviewThreadRef `json:"threads"`
+	Machine       string               `json:"machine"`
+	EnvironmentID string               `json:"environmentId,omitempty"`
+	Threads       []ReviewThreadRef    `json:"threads"`
+	HasStrong     bool                 `json:"hasStrong,omitempty"`
+	Matches       []ThreadMatch        `json:"matches,omitempty"`
+	Page          *ThreadReferencePage `json:"page,omitempty"`
 }

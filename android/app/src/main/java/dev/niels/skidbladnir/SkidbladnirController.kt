@@ -843,7 +843,7 @@ internal class SkidbladnirController(
             forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) return
         val scope = forge.form.conversationScope(forge.form.machineHandle?.let { machines[it] }) ?: return
         val directory = forge.form.conversationDirectoryFilter()
-        if (worktrees && (scope.provider != AgentProvider.Codex || directory == null)) return
+        if (worktrees && directory == null) return
         requestForgeConversations(ForgeConversationRequest(scope, directory, "", worktrees = worktrees))
     }
 

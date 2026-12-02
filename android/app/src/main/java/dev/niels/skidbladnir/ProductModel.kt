@@ -82,7 +82,7 @@ internal data class ForgeForm(
 
     fun submission(): ForgeDraft? {
         if (machineHandle == null || launch == null || parentQuery.isNotEmpty()) return null
-        if (newWorktree && retained != null && (retained.archived || retained.conversation.provider != "Codex")) return null
+        if (newWorktree && retained != null && retained.archived) return null
         val directory = retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
             is WorkingDirectoryInput.Literal -> input.path.encoded

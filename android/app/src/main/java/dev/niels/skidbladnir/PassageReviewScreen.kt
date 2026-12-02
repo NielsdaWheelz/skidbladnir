@@ -231,6 +231,17 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             if (workAvailable) TextButton(onClick = { workShown = true }) { Text("Work") }
             if (readerChanges != null) TextButton(onClick = { changes = readerChanges }) { Text("Changes") }
             if (page != null && positioned) {
+                val source = drafts.sideChatSource()
+                val row = reading.windows.singleOrNull { selection.min >= it.start && selection.min < it.end && selection.max <= it.end }?.block?.source
+                val turn = row?.word("turn")
+                if (source != null && row != null && page.workId == null && reader.workCurrent &&
+                    page.epoch == source.epoch && page.conversation == reader.latest?.conversation &&
+                    row.word("kind") == "item" && row.word("thread") == source.target.word("thread") &&
+                    row.word("account") == source.target.word("account") && !turn.isNullOrBlank() && turn != reader.latest?.currentRoot) {
+                    TextButton(enabled = !busy && !drafts.sideChatPending, onClick = { act {
+                        controller.openSideChat(target, drafts.sideChat(source.copy(throughTurn = turn), null))
+                    } }) { Text("Fork through this turn") }
+                }
                 reading.detail(selection.min, selection.max)?.let { detail ->
                     TextButton(enabled = !busy && reader.workCurrent, onClick = { act { reader.openItemDetail(detail, page) } }) {
                         Text("Item details")

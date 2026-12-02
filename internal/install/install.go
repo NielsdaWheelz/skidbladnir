@@ -18,6 +18,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -481,6 +482,16 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	output, err := exec.CommandContext(ctx, filepath.Join(payload, "skidbladnir"), "version").Output()
 	if err != nil || string(output) != manifest.Version+" "+manifest.SourceSHA+"\n" {
 		return manifest, errors.New("release executable identity check failed")
+	}
+	router, err := os.Stat(filepath.Join(payload, "providers", "skid-agent-launch"))
+	if err != nil || !router.Mode().IsRegular() || router.Mode().Perm() != 0755 {
+		return manifest, errors.New("release provider launcher is missing or not executable")
+	}
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err = exec.CommandContext(check, filepath.Join(payload, "managed", "bin", "skid-managed-worker"), "--managed-execution").Output()
+	if err != nil || string(output) != managedworker.ExecutionBackend+"\n" {
+		return manifest, errors.New("release managed worker identity check failed")
 	}
 	return manifest, nil
 }

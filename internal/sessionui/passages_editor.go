@@ -189,7 +189,7 @@ func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadR
 		for _, part := range after {
 			if part.Text != nil {
 				for _, ref := range threads {
-					token := "](t3-context://v1/thread/" + ref.ContextID + ")"
+					token := "](skid-context://v1/thread/" + ref.ContextID + ")"
 					at := strings.Index(*part.Text, token)
 					if at < 0 {
 						continue

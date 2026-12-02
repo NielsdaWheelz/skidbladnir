@@ -89,9 +89,15 @@ func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsi
 }
 
 func validateLaunch(l api.ReviewAsideLaunch) error {
+	if l.SideChatFrom == nil && (l.Setup.ForkTurn != "" || l.Setup.EmptyFork) {
+		return ErrInvalid
+	}
+	if l.SideChatFrom != nil && (l.Setup.EmptyFork == (l.Setup.ForkTurn != "") || l.Setup.ForkTurn != "" && !api.ValidReviewWorkID(l.Setup.ForkTurn)) {
+		return ErrInvalid
+	}
 	if from := l.SideChatFrom; from != nil {
-		if l.Context != nil || !api.ValidUUID(from.Epoch) || !api.ValidT3ID(from.EnvironmentID) ||
-			!api.ValidT3ID(from.Target.Thread) || from.Target.Session != l.Setup.Supervisor ||
+		if l.Context != nil || !api.ValidUUID(from.Epoch) || !api.ValidConversationID(from.EnvironmentID) ||
+			!api.ValidUUID(from.Target.Thread) || from.ThroughTurn != "" && !api.ValidReviewWorkID(from.ThroughTurn) || from.Target.Session != l.Setup.Supervisor ||
 			from.Target.Account != l.Setup.Account || from.Target.Profile != l.Setup.Profile ||
 			from.Target.Foreground.Provider != l.Setup.Provider || l.Setup.CWD == "" {
 			return ErrInvalid

@@ -1,6 +1,8 @@
 package api
 
 type ReviewAsideSetup struct {
+	ForkTurn   string     `json:"forkTurn,omitempty"`
+	EmptyFork  bool       `json:"emptyFork,omitempty"`
 	Machine    string     `json:"machine"`
 	Provider   string     `json:"provider,omitempty"`
 	Account    string     `json:"account,omitempty"`

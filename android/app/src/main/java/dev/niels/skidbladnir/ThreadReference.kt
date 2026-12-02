@@ -19,7 +19,7 @@ internal const val THREAD_REFERENCE_CAPABILITY = "review-thread-references/1"
 internal const val THREAD_REFERENCE_LIMIT = 64
 private val contextUuid = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 private val threadLabelSpacing = Regex("""[\[\]\\\s]+""")
-private val threadLink = Regex("""\[[^\[\]\r\n]{0,512}]\(t3-context://v1/thread/([a-zA-Z0-9_-]{1,128})\)""")
+private val threadLink = Regex("""\[[^\[\]\r\n]{0,512}]\(skid-context://v1/thread/([a-zA-Z0-9_-]{1,128})\)""")
 private fun String.validThreadTitle() = isNotBlank() && codePointCount(0, length) <= 512 && !hasDisplayUnsafeCodePoint()
 
 internal fun threadReferenceLinks(text: String) = threadLink.findAll(text).toList()
@@ -42,7 +42,7 @@ internal fun validThreadReferences(refs: List<ReviewThreadReference>, text: Stri
 ) {
     val label get() = title.replace(threadLabelSpacing, " ").trim()
         .take(200).trimEnd { it.isHighSurrogate() }.ifEmpty { "thread" }
-    val token get() = "[$label](t3-context://v1/thread/$contextId)"
+    val token get() = "[$label](skid-context://v1/thread/$contextId)"
     val scope get() = environmentId to threadId
     val valid get() = contextUuid.matches(contextId) && environmentId.isNotBlank() && threadId.isNotBlank() &&
         title.validThreadTitle()

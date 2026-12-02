@@ -102,7 +102,7 @@ func (manager *Manager) WorktreeRemoval(ctx context.Context, id string, selectio
 	}
 	in := record.Request
 	profile, found := manager.Profile(agentruntime.ProfileKey(in.Profile))
-	if !found || profile.Provider != agentruntime.ProviderCodex {
+	if !found || profile.Provider == "" {
 		if first {
 			return store("refused", "profile_unavailable", nil)
 		}
@@ -124,7 +124,7 @@ func (manager *Manager) WorktreeRemoval(ctx context.Context, id string, selectio
 		}
 	}
 	checkHolders := func() (bool, error) {
-		current, err := manager.worktreeHolders(ctx, in)
+		current, err := manager.worktreeHolders(ctx, profile.Provider, in)
 		if err != nil {
 			_, err = store("refused", "writer_unconfirmed", nil)
 			return false, err
@@ -176,7 +176,7 @@ func (manager *Manager) WorktreeRemoval(ctx context.Context, id string, selectio
 	var result struct{ State, Reason string }
 	if first {
 		args = append(args, "--confirm", "--worktree-lock", lockPath, "--check-holders")
-		// The account subprocess has completed its read-only native preflight
+		// The account subprocess has completed its read-only checkout checks
 		// before it asks for permission to invoke the checkout manager.
 		var storageErr error
 		err = manager.confirmWorktreeRemoval(ctx, profile, in.Account, args, &result, lease, func() bool {
@@ -220,8 +220,7 @@ func (manager *Manager) WorktreeRemoval(ctx context.Context, id string, selectio
 	return record.Receipt, nil
 }
 
-// Only this account command needs a last host observation after the provider
-// reads its owner roster. EOF, including a host crash, grants no permission.
+// Confirm the same holders immediately before removing the checkout. EOF, including a host crash, grants no permission.
 func (manager *Manager) confirmWorktreeRemoval(ctx context.Context, profile agentruntime.Profile, account string, args []string, result any, lease *os.File, authorize func() bool) error {
 	// A concurrent fork must not keep the host end open after host exit.
 	syscall.ForkLock.RLock()
@@ -274,7 +273,7 @@ func (manager *Manager) selectedWorktree(ctx context.Context, in api.AgentWorktr
 	}
 }
 
-func (manager *Manager) worktreeHolders(ctx context.Context, in api.AgentWorktreeRemoval) ([]checkoutHolder, error) {
+func (manager *Manager) worktreeHolders(ctx context.Context, provider agentruntime.Provider, in api.AgentWorktreeRemoval) ([]checkoutHolder, error) {
 	unconfirmed := errors.New("checkout holder could not be verified")
 	if manager.checkoutLaunchUnsettled(in.Root) {
 		return nil, unconfirmed
@@ -330,7 +329,7 @@ func (manager *Manager) worktreeHolders(ctx context.Context, in api.AgentWorktre
 		}
 	}
 	if in.OwnerThread != "" {
-		c := api.AgentConversation{Provider: "Codex", Account: in.Account, Thread: in.OwnerThread}
+		c := api.AgentConversation{Provider: provider.String(), Account: in.Account, Thread: in.OwnerThread}
 		if !manager.dormantConversation(ctx, c) {
 			live, err := manager.liveConversation(ctx, c, nil, "")
 			if err != nil || live == nil || live.Target == nil {
@@ -373,7 +372,7 @@ func (manager *Manager) worktreeHolders(ctx context.Context, in api.AgentWorktre
 // owner marker or tmux cwd yet. Before allocation returns, the helper itself
 // keeps the shared checkout lock and no thread can have seen the path.
 func (manager *Manager) checkoutLaunchUnsettled(root string) bool {
-	dir := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
+	dir := filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "checkouts")
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return false
@@ -382,30 +381,24 @@ func (manager *Manager) checkoutLaunchUnsettled(root string) bool {
 		return true
 	}
 	for _, file := range files {
-		_, rest, found := strings.Cut(file.Name(), ".worktree-")
-		if !found || !strings.HasPrefix(file.Name(), "managed-") {
-			continue
-		}
-		id := strings.TrimSuffix(rest, ".json")
-		if !api.ValidUUID(id) {
+		id, ok := strings.CutSuffix(file.Name(), ".json")
+		if !ok || !api.ValidUUID(id) {
 			continue
 		}
 		socket := manager.AgentLaunchSocket(id)
-		path := manager.checkoutProgressPath(socket, id)
-		if filepath.Base(path) != file.Name() {
+		p, err := readCheckoutProgress(manager.checkoutProgressPath(id), id)
+		if err != nil || p.Socket != filepath.Base(socket) {
 			return true
 		}
-		p, err := readCheckoutProgress(path, id)
-		if err != nil {
-			return true
-		}
-		if p.Root != root {
+		if p.State == "removed" || p.Root != root {
 			continue
 		}
-		if p.State == "bound" {
-			if birth, err := manager.readBirth(id); err == nil && birth.Receipt.State == "created" {
-				continue
-			}
+		if p.State != "bound" {
+			// The provider might have opened a conversation before it reported its id.
+			return true
+		}
+		if birth, err := manager.readBirth(id); err == nil && birth.Receipt.State == "created" {
+			continue
 		}
 		if _, err := manager.releasedWorkerGeneration(socket); err == nil {
 			continue

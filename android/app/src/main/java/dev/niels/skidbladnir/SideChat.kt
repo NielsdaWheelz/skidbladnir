@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonObject
 
 internal const val SIDE_CHAT_CAPABILITY = "review-side-chat/1"
 
-@Serializable internal data class SideChatSource(val target: JsonObject, val epoch: String, val environmentId: String)
+@Serializable internal data class SideChatSource(val target: JsonObject, val epoch: String, val environmentId: String, val throughTurn: String? = null)
 
 @Serializable internal data class SideChatCommand(val note: Boolean, val original: List<ReviewSegment>, val text: String,
     val references: List<ReviewThreadReference>)

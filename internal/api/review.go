@@ -64,11 +64,25 @@ type ReviewCommand struct {
 }
 
 type ReviewWork struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	ParentID string `json:"parentId,omitempty"`
-	State    string `json:"state"`
-	Label    string `json:"label,omitempty"`
+	ID       string          `json:"id"`
+	Kind     string          `json:"kind"`
+	ParentID string          `json:"parentId,omitempty"`
+	State    string          `json:"state"`
+	Label    string          `json:"label,omitempty"`
+	Schedule *ReviewSchedule `json:"schedule,omitempty"`
+}
+
+// ReviewSchedule exposes the host's clock and the ordinary delivery/result id.
+type ReviewSchedule struct {
+	Enabled    bool   `json:"enabled"`
+	ThreadMode string `json:"threadMode"`
+	Timing     string `json:"timing"`
+	NextAt     string `json:"nextAt,omitempty"`
+	Count      int    `json:"count"`
+	LastState  string `json:"lastState,omitempty"`
+	LastError  string `json:"lastError,omitempty"`
+	InputID    string `json:"inputId,omitempty"`
+	Thread     string `json:"thread,omitempty"`
 }
 
 func ValidReviewWorkID(id string) bool {

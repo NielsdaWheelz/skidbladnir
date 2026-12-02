@@ -39,7 +39,7 @@ func (p *passageView) editorPending() bool {
 }
 
 func (p *passageView) canReferenceThreads() bool {
-	return p.workCurrent && p.latest.Target != nil && api.ValidUUID(p.latest.Epoch) && api.ValidT3ID(p.latest.EnvironmentID) &&
+	return p.workCurrent && p.latest.Target != nil && api.ValidUUID(p.latest.Epoch) && api.ValidConversationID(p.latest.EnvironmentID) &&
 		slices.Contains(p.latest.Capabilities, api.ManagedSessionProtocol) &&
 		slices.Contains(p.latest.Capabilities, api.ReviewThreadReferencesCapability)
 }
@@ -50,7 +50,7 @@ func matchingThreadReferences(segments []api.ReviewSegment, refs []api.ReviewThr
 		if slices.ContainsFunc(matched, func(record api.ReviewThreadReference) bool { return record.ContextID == ref.ContextID }) {
 			continue
 		}
-		token := "](t3-context://v1/thread/" + ref.ContextID + ")"
+		token := "](skid-context://v1/thread/" + ref.ContextID + ")"
 		if slices.ContainsFunc(segments, func(segment api.ReviewSegment) bool {
 			return segment.Text != nil && strings.Contains(*segment.Text, token)
 		}) {

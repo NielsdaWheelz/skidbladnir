@@ -52,7 +52,7 @@ func (client *Client) worktreeRemoval(ctx context.Context, machine, id, method s
 	return failure
 }
 
-// Worktrees reads the native account's whole repository pool. Each response
+// Worktrees reads the selected account's registered skid checkouts. Each response
 // pins its account and physical source directory, including after pagination.
 func (client *Client) Worktrees(ctx context.Context, machine string, input api.AgentWorktreesRequest) Result {
 	var pool api.AgentWorktreePage
@@ -70,7 +70,7 @@ func (client *Client) Worktrees(ctx context.Context, machine string, input api.A
 		}
 		last := input.After
 		for _, row := range page.Worktrees {
-			if row.Root <= last || row.Owner != nil && !row.Owner.Conversation.MatchesAccount("Codex", input.Account) {
+			if row.Root <= last || row.Owner != nil && (row.Owner.Conversation.Account != input.Account || row.Owner.Conversation.Provider != "Codex" && row.Owner.Conversation.Provider != "Claude") {
 				return Failed("invalid_response", "not_sent")
 			}
 			last = row.Root
@@ -105,7 +105,7 @@ func (client *Client) sessionWorktrees(ctx context.Context, selected resolved) R
 	if err != nil {
 		return reviewFailure(err)
 	}
-	if view.Target.Foreground.Provider != "Codex" || selected.observed.Session.CWD == "" {
+	if view.Target.Foreground.Provider == "" || selected.observed.Session.CWD == "" {
 		return Failed("AgentWorktreesUnavailable", "not_sent")
 	}
 	result := client.Worktrees(ctx, selected.ref.Machine, api.AgentWorktreesRequest{

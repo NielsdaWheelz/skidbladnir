@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -110,22 +112,33 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 	if err != nil || expectedAccount != "" && expectedAccount != scope {
 		return errAccountCommandNotStarted
 	}
-	var options []string
-	if operation != "" {
-		options = []string{"--account-operation", operation}
-	}
-	resolved, err := manager.qualifiedProfile(ctx, profile, false, options)
-	if err != nil {
+	worker := manager.workerExecutable
+	provider := strings.ToLower(profile.Provider.String())
+	var argv []string
+	if operation == "worktree.list" || operation == "worktree.remove" {
+		results := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
+		argv = []string{"--managed-worktrees", results, provider, "--account-home", account.Home, "--expected-account", scope}
+	} else {
+		var options []string
 		if operation != "" {
-			return errAccountOperationUnqualified
+			options = []string{"--account-operation", operation}
 		}
-		return errAccountCommandNotStarted
+		resolved, err := manager.qualifiedProfile(ctx, profile, false, options)
+		if err != nil {
+			if operation != "" {
+				return errAccountOperationUnqualified
+			}
+			return errAccountCommandNotStarted
+		}
+		worker = resolved[1]
+		argv = []string{mode, provider, "--account-home", account.Home, "--expected-account", scope, "--executable", resolved[0]}
+		if mode == "--list-conversations" {
+			argv = append(argv, "--results", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "--environment", manager.recovery.machine.String())
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	argv := []string{mode, strings.ToLower(profile.Provider.String()), "--account-home", account.Home,
-		"--expected-account", scope, "--executable", resolved[0]}
-	command := exec.CommandContext(ctx, resolved[1], append(argv, args...)...)
+	command := exec.CommandContext(ctx, worker, append(argv, args...)...)
 	command.ExtraFiles = files
 	command.WaitDelay = time.Second
 	owner, err := manager.workdir.ParseStart("~")
@@ -173,21 +186,151 @@ func (manager *Manager) checkRetainedSelection(ctx context.Context, profile agen
 	return nil
 }
 
-// Read the already provisioned local T3 shell, even when it has no open Skid pane.
-// The worker checks the source's permitted environments before reading any titles.
-func (manager *Manager) HostThreadReferences(ctx context.Context, query api.HostThreadReferenceQuery) (api.HostThreadReferences, error) {
-	var out api.HostThreadReferences
-	data, err := json.Marshal(query)
-	if err != nil {
-		return out, err
+// conversationIDs resolves either spelling in the selected native account without starting a writer.
+func (manager *Manager) conversationIDs(ctx context.Context, provider, account, cwd, thread string) (app, native string, err error) {
+	if !api.ValidUUID(thread) || !api.ValidSHA256(account) {
+		return "", "", ErrRetainedUnavailable
 	}
-	command := exec.CommandContext(ctx, manager.workerExecutable, "--t3-reference-catalog", filepath.Join(filepath.Dir(manager.recovery.path), "t3"))
+	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "resolve": map[string]string{"provider": provider, "account": account, "cwd": cwd, "thread": thread}})
+	if err != nil {
+		return "", "", err
+	}
+	var response struct{ App, Native string }
+	if err = manager.readConversationCatalog(ctx, data, &response); err != nil || !api.ValidUUID(response.App) || !api.ValidUUID(response.Native) || thread != response.App && thread != response.Native {
+		return "", "", ErrRetainedUnavailable
+	}
+	return response.App, response.Native, nil
+}
+
+func (manager *Manager) readConversationCatalog(ctx context.Context, data []byte, result any) error {
+	command := exec.CommandContext(ctx, manager.workerExecutable, "--reference-catalog", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), manager.recovery.machine.String())
 	command.Stdin = bytes.NewReader(data)
 	command.WaitDelay = time.Second
-	data, err = command.Output()
-	if err != nil || len(data) > 256<<10 || json.Unmarshal(data, &out) != nil || out.Threads == nil || len(out.Threads) > 50 {
+	output, err := command.Output()
+	if err != nil || len(output) > 256<<10 || json.Unmarshal(output, result) != nil {
+		return ErrRetainedUnavailable
+	}
+	return nil
+}
+
+// ConversationDescriptor is the native destination currently bound to one app thread.
+type ConversationDescriptor struct {
+	Thread, Native, Provider, Profile, Account, CWD string
+}
+
+func (manager *Manager) CurrentConversation(ctx context.Context, thread string) (ConversationDescriptor, error) {
+	var result ConversationDescriptor
+	if !api.ValidUUID(thread) {
+		return result, ErrRetainedUnavailable
+	}
+	data, err := json.Marshal(map[string]string{"environment": manager.recovery.machine.String(), "current": thread})
+	if err != nil || manager.readConversationCatalog(ctx, data, &result) != nil || result.Thread != thread ||
+		!api.ValidUUID(result.Native) || !api.ValidSHA256(result.Account) || !validWorkspacePath(result.CWD) {
+		return ConversationDescriptor{}, ErrRetainedUnavailable
+	}
+	profile, ok := manager.Profile(agentruntime.ProfileKey(result.Profile))
+	if !ok || !strings.EqualFold(result.Provider, profile.Provider.String()) {
+		return ConversationDescriptor{}, ErrRetainedUnavailable
+	}
+	if profile.AuthHome != "" {
+		profile.Home = profile.AuthHome
+	}
+	scope, err := agentruntime.AccountScope(profile)
+	if err != nil || scope != result.Account {
+		return ConversationDescriptor{}, ErrRetainedUnavailable
+	}
+	result.Provider = profile.Provider.String()
+	return result, nil
+}
+
+// HostThreadReferences reads only app conversations visible from the specified source.
+func (manager *Manager) HostThreadReferences(ctx context.Context, query api.HostThreadReferenceQuery) (api.HostThreadReferences, error) {
+	var result struct {
+		api.HostThreadReferences
+		Bindings map[string]struct{ Native, CWD, Account, Profile string } `json:"bindings"`
+	}
+	machine := manager.recovery.machine.String()
+	if query.Environment != machine {
+		return result.HostThreadReferences, ErrRetainedUnavailable
+	}
+	if len(query.ThreadIDs) == 0 {
+		meta, _ := json.Marshal(struct {
+			api.HostThreadReferenceQuery
+			Inventory bool `json:"inventory"`
+		}{query, true})
+		if manager.readConversationCatalog(ctx, meta, &result) != nil || result.EnvironmentID != machine {
+			return api.HostThreadReferences{}, ErrRetainedUnavailable
+		}
+		// One native membership read per enrolled profile, batched to the native page size.
+		type scope struct{ profile, account string }
+		groups := map[scope][]string{}
+		for _, b := range result.Bindings {
+			k := scope{b.Profile, b.Account}
+			groups[k] = append(groups[k], b.Native)
+		}
+		eligible := []string{}
+		for key, ids := range groups {
+			profile, ok := manager.Profile(agentruntime.ProfileKey(key.profile))
+			if !ok {
+				continue
+			}
+			for chunk := range slices.Chunk(ids, 60) {
+				selected, _ := json.Marshal(chunk)
+				var page api.AgentConversationPage
+				if err := manager.retainedCommand(ctx, profile, "", key.account, []string{"--reference-ids", string(selected)}, &page); err != nil || page.Conversations == nil || page.Truncated {
+					return api.HostThreadReferences{}, ErrRetainedUnavailable
+				}
+				for _, row := range page.Conversations {
+					b, ok := result.Bindings[row.Conversation.Thread]
+					if ok && !row.Archived && b.Account == key.account && b.Profile == key.profile && b.CWD == row.CWD {
+						eligible = append(eligible, row.Conversation.Thread)
+					}
+				}
+			}
+		}
+		data, _ := json.Marshal(struct {
+			api.HostThreadReferenceQuery
+			Eligible []string `json:"eligible"`
+		}{query, eligible})
+		result.Bindings = nil
+		result.HostThreadReferences = api.HostThreadReferences{}
+		if manager.readConversationCatalog(ctx, data, &result) != nil || result.EnvironmentID != machine || result.Threads == nil {
+			return api.HostThreadReferences{}, ErrRetainedUnavailable
+		}
+		result.Machine = machine
+		return result.HostThreadReferences, nil
+	}
+	data, err := json.Marshal(query)
+	if err != nil || manager.readConversationCatalog(ctx, data, &result) != nil || result.EnvironmentID != machine || result.Threads == nil {
 		return api.HostThreadReferences{}, ErrRetainedUnavailable
 	}
-	out.Machine = manager.recovery.machine.String()
-	return out, nil
+	result.Machine = machine
+	for _, ref := range result.Threads {
+		binding, ok := result.Bindings[ref.ThreadID]
+		if !ok || !api.ValidUUID(binding.Native) {
+			return api.HostThreadReferences{}, ErrRetainedUnavailable
+		}
+		profile, ok := manager.Profile(agentruntime.ProfileKey(binding.Profile))
+		if !ok {
+			return api.HostThreadReferences{}, ErrRetainedUnavailable
+		}
+		eligible := func() bool {
+			page, err := manager.readAgentConversations(ctx, profile, binding.CWD, "", ref.ThreadID)
+			return err == nil && len(page.Conversations) == 1 && !page.Truncated && !page.Conversations[0].Archived &&
+				page.Conversations[0].Conversation.Thread == ref.ThreadID && page.Conversations[0].Conversation.Account == binding.Account
+		}
+		if !eligible() {
+			return api.HostThreadReferences{}, ErrRetainedUnavailable
+		}
+		if query.Read {
+			var page api.ThreadReferencePage
+			args := []string{"--cwd", binding.CWD, "--thread", ref.ThreadID, "--reference-page", "--after", query.After}
+			if err := manager.retainedCommand(ctx, profile, "", binding.Account, args, &page); err != nil || page.Messages == nil || !eligible() {
+				return api.HostThreadReferences{}, ErrRetainedUnavailable
+			}
+			page.Thread = ref
+			result.Page = &page
+		}
+	}
+	return result.HostThreadReferences, nil
 }

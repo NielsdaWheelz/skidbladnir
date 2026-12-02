@@ -84,6 +84,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch request.Operation {
+	case "reference-read":
+		return client.readReference(ctx, request)
 	case "workspace-trust":
 		return client.workspaceTrust(ctx, request)
 	case "list":

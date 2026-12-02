@@ -18,10 +18,10 @@ type ManagedSideChat struct {
 func (client *Client) SideChat(ctx context.Context, id string, source api.ReviewSideChatFrom, create bool) (api.ReviewAsideChild, error) {
 	target := source.Target
 	ref := Reference{Machine: target.Session.Machine, TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
-	if !api.ValidUUID(source.Epoch) || !api.ValidT3ID(source.EnvironmentID) || !ref.valid() {
+	if !api.ValidUUID(source.Epoch) || !api.ValidConversationID(source.EnvironmentID) || !ref.valid() {
 		return api.ReviewAsideChild{}, Failed("invalid_input", "not_sent").Error
 	}
-	result := client.sideChat(ctx, ref, Request{ID: id, Observe: !create, ReviewTarget: &target, Epoch: source.Epoch, EnvironmentID: source.EnvironmentID})
+	result := client.sideChat(ctx, ref, Request{ID: id, Observe: !create, ReviewTarget: &target, Epoch: source.Epoch, EnvironmentID: source.EnvironmentID, ThroughTurn: source.ThroughTurn})
 	if !result.OK {
 		return api.ReviewAsideChild{}, result.Error
 	}
@@ -52,7 +52,7 @@ func (client *Client) sideChat(ctx context.Context, ref Reference, request Reque
 	if !slices.Contains(view.Capabilities, api.ReviewSideChatCapability) {
 		return Failed("ReviewSideChatUnavailable", "not_sent")
 	}
-	source := api.ReviewSideChatFrom{Target: *view.Target, Epoch: view.Epoch, EnvironmentID: view.EnvironmentID}
+	source := api.ReviewSideChatFrom{Target: *view.Target, Epoch: view.Epoch, EnvironmentID: view.EnvironmentID, ThroughTurn: request.ThroughTurn}
 	if !sideChatSourceMatches(ref, request, source) {
 		return Failed("ReviewStale", "not_sent")
 	}
@@ -83,7 +83,8 @@ func (client *Client) sideChat(ctx context.Context, ref Reference, request Reque
 
 func sideChatSourceMatches(ref Reference, request Request, source api.ReviewSideChatFrom) bool {
 	return managedTargetMatches(ref, source.Target) && api.ValidSHA256(source.Target.Account) &&
-		api.ValidT3ID(source.Target.Thread) && api.ValidT3ID(source.EnvironmentID) && api.ValidUUID(source.Epoch) &&
+		api.ValidConversationID(source.Target.Thread) && api.ValidConversationID(source.EnvironmentID) && api.ValidUUID(source.Epoch) &&
+		(source.ThroughTurn == request.ThroughTurn || request.Observe && request.ThroughTurn == "") &&
 		(request.Epoch == "" || request.Epoch == source.Epoch) &&
 		(request.EnvironmentID == "" || request.EnvironmentID == source.EnvironmentID) &&
 		(request.ReviewTarget == nil || *request.ReviewTarget == source.Target)

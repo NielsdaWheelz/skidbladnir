@@ -270,8 +270,8 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 			return fleetclient.Request{}, "saved conversation selection changed · choose again", formLaunch
 		}
 		if request.NewWorktree {
-			if scope.provider != "Codex" || row.Archived {
-				return fleetclient.Request{}, "choose an active saved codex conversation to fork", formLaunch
+			if row.Archived {
+				return fleetclient.Request{}, "choose an active saved conversation to fork", formLaunch
 			}
 			request.ForkFrom = &row.Conversation
 		} else {
@@ -542,7 +542,7 @@ func (m *model) draftKeys() []key {
 			act: func(m *model) tea.Cmd { return m.enter(m.form.inspection.Reference) }})
 	}
 	if scope, _ := m.retainedScope(); scope.provider != "" && m.field == formDirectory &&
-		(m.form.retained == nil || scope.provider == "Codex" && !m.form.retained.row.Archived) {
+		(m.form.retained == nil || !m.form.retained.row.Archived) {
 		label := "new worktree"
 		if m.form.retained != nil {
 			label = "fork in a new worktree"
@@ -556,7 +556,7 @@ func (m *model) draftKeys() []key {
 				return nil
 			}})
 	}
-	if scope, _ := m.retainedScope(); m.field == formDirectory && scope.provider == "Codex" {
+	if scope, _ := m.retainedScope(); m.field == formDirectory && scope.provider != "" {
 		keys = append(keys, key{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "browse worktrees", rank: 2,
 			can: func(m *model) string {
 				cwd, _, _ := parseDirectoryDraft(m.form.directory)

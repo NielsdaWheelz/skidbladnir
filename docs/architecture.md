@@ -3645,6 +3645,11 @@ fresh installation remains `bash install`, then `skid`.
    `scripts/build-host-binary` (go.mod's Go family at or above its patch,
    `GOTOOLCHAIN=local`, trimmed and stamped; Mac deployment target 26.0), the APK
    by Gradle `assembleRelease`, never the debug keystore.
+   `scripts/build-managed-worker` uses uv 0.13.4 to build the checkout’s
+   `managed/` wheel and install only hashed wheels from `managed/uv.lock`. it
+   bundles a checksum-pinned, relocatable cpython 3.12.13 for each host. the
+   enrolled provider executable is selected at launch. python component notices
+   live under `managed/licenses` and dependency notices stay with their wheels.
 3. Exactly nine assets: both host archives and their `.sig`,
    `skidbladnir-android.apk`, `android-signing-cert.sha256`, `install`, a
    five-entry `SHA256SUMS` naming every asset but itself and the signatures, and

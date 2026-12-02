@@ -10,7 +10,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-const ExecutionBackend = "t3/0.1.13"
+const ExecutionBackend = "skid/native-1"
 
 var ErrPassageProtocol = errors.New("different managed passage protocol")
 var ErrSessionProtocol = errors.New("different managed session protocol")
@@ -38,7 +38,9 @@ func sessionHandshake(ctx context.Context, socket string) (ReviewComposition, er
 		}
 		// Older workers may close an unknown operation without a reply.
 		if errors.Is(err, io.EOF) {
-			return ReviewComposition{}, errors.Join(ErrSessionProtocol, err)
+			if state, statusErr := Call(ctx, socket, Request{Op: "status"}); statusErr == nil && state.State != "" {
+				return ReviewComposition{}, ErrSessionProtocol
+			}
 		}
 		return ReviewComposition{}, err
 	}

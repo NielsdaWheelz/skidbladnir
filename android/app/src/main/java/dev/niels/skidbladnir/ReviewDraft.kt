@@ -385,7 +385,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val existing = journal.sideChat
         if (existing != null && command != null) throw ReviewCallFailure(null, "Check the previous side chat")
         val attempt = existing ?: run {
-            if (source == null || source != sideChatSource()) throw ReviewCallFailure(null, "Conversation changed · reopen side chat")
+            if (source == null || source.copy(throughTurn = null) != sideChatSource()) throw ReviewCallFailure(null, "Conversation changed · reopen side chat")
             if (command != null && sideChatCommand(command.note) != command) {
                 throw ReviewCallFailure(null, "Side chat command changed")
             }
@@ -406,7 +406,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             }
             // A lost creation reply is observed under its original id. An authenticated miss
             // can retry that same id and source if the parent still offers it.
-            if (existing != null && failure.missing && attempt.digest == null && attempt.source == sideChatSource()) {
+            if (existing != null && failure.missing && attempt.digest == null && attempt.source.copy(throughTurn = null) == sideChatSource()) {
                 api.read<SideChatReceipt>(pane.lifetime.machine, "PUT", path, body)
             } else throw ReviewCallFailure(null, "Side chat outcome unknown · check again")
         }
@@ -459,7 +459,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     suspend fun finishSideChat(receipt: SideChatReceipt) {
         val attempt = journal.sideChat?.takeIf { it.id == receipt.asideId } ?: return
         val command = attempt.command
-        if (command == null || attempt.source != sideChatSource()) {
+        if (command == null || attempt.source.copy(throughTurn = null) != sideChatSource()) {
             persist { copy(sideChat = null) }
             return
         }

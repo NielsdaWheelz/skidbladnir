@@ -218,7 +218,7 @@ private fun ForgeFormContent(
                     SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
                 forge.form.launch,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            if (profile?.provider != null && (retained == null || profile.provider == AgentProvider.Codex && !retained.archived)) {
+            if (profile?.provider != null && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
                     listOf(SessionFormChoice(false, if (retained == null) "Use this folder" else "Resume here", fieldsEnabled),
@@ -268,7 +268,7 @@ private fun ForgeFormContent(
                 ) {
                     Text(if (retained == null) "Browse conversations" else "Choose another conversation")
                 }
-                if (conversationScope.provider == AgentProvider.Codex && forge.form.conversationDirectoryFilter() != null) {
+                if (forge.form.conversationDirectoryFilter() != null) {
                     TextButton(onClick = {
                         focus.clearFocus()
                         keyboard?.hide()

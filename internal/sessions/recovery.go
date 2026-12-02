@@ -956,7 +956,7 @@ func (manager *Manager) claimRecoveryWorkers(ctx context.Context, recipe *checkp
 			}
 			worker.Key, err = managedworker.SocketKey(stateDir, held.Socket)
 			if err == nil {
-				command, err = worker.command(stateDir, target.Profile, commands[key])
+				command, err = worker.command(stateDir, manager.recovery.machine.String(), target.Profile, commands[key])
 			}
 			if err == nil {
 				reserved[key] = held

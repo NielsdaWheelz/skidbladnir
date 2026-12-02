@@ -50,13 +50,14 @@ type collection struct {
 }
 
 type InputClaim struct {
-	ContextHome  *api.SessionRef `json:",omitempty"`
-	Home         string          `json:",omitempty"`
-	ContextAside string          `json:",omitempty"`
-	Socket       string          `json:",omitempty"`
-	WantResult   bool            `json:",omitempty"`
-	Mode         string
-	Receipt      api.ReviewReceipt
+	ThreadReferences []api.ReviewThreadReference `json:",omitempty"`
+	ContextHome      *api.SessionRef             `json:",omitempty"`
+	Home             string                      `json:",omitempty"`
+	ContextAside     string                      `json:",omitempty"`
+	Socket           string                      `json:",omitempty"`
+	WantResult       bool                        `json:",omitempty"`
+	Mode             string
+	Receipt          api.ReviewReceipt
 }
 
 type document struct {

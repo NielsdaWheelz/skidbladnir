@@ -97,7 +97,9 @@ import sys
 import tarfile
 
 required = {"skidbladnir", "release.json", "providers/shell-init", "providers/terminal-context-init",
-            "third-party-notices.txt"}
+            "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
+            "managed/licenses/LICENSE.cpython.txt", "third-party-notices.txt"}
+executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12"}
 runtime = "terminal-runtime/SkidTerminals.app"
 runtime_members = {"terminal-runtime", runtime, runtime + "/Contents", runtime + "/Contents/MacOS",
                    runtime + "/Contents/Info.plist", runtime + "/Contents/MacOS/skid-terminals",
@@ -113,10 +115,16 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
         path = pathlib.PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or name in seen:
             sys.exit("release archive has unsafe or duplicate members")
-        if path.parts[0] not in {"skidbladnir", "release.json", "providers", "third-party-notices.txt", "Skid.app", "terminal-runtime"}:
+        if path.parts[0] not in {"skidbladnir", "release.json", "providers", "managed", "third-party-notices.txt", "Skid.app", "terminal-runtime"}:
             sys.exit("release archive has unexpected members")
         if path.parts[0] == "terminal-runtime" and (sys.argv[2] != "darwin-arm64" or name not in runtime_members):
             sys.exit("release archive has unexpected terminal runtime resources")
+        if name in executables and not member.isfile():
+            sys.exit("release executable is not a regular file")
+        if path.parts[0] == "managed" or name in executables:
+            expected_mode = 0o755 if member.isdir() or name in executables else 0o644
+            if member.mode != expected_mode:
+                sys.exit("release worker or launch member has an invalid mode")
         seen.add(name)
         if not (member.isfile() or member.isdir()):
             sys.exit("release archive member type differs")
@@ -287,6 +295,20 @@ verify_archive() (
     printf '%s has an invalid release manifest\n' "$(basename "$archive")" >&2
     return 1
   }
+  cmp "$source_dir/deployment/providers/skid-agent-launch" "$staging_dir/providers/skid-agent-launch" || return 1
+  # The protocol identifies a compatible worker, not its implementation. Check
+  # every Skid-owned module and resource even outside full dependency reproduction.
+  diff -qr -x __pycache__ "$source_dir/managed/src/skid_managed" \
+    "$staging_dir/managed/lib/python3.12/site-packages/skid_managed" || return 1
+  if [[ "$platform" == "$native_platform" ]]; then
+    local worker="$staging_dir/managed/bin/skid-managed-worker"
+    [[ "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --managed-execution)" == skid/native-1 &&
+      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --session-protocol)" == managed-session/2 &&
+      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --passage-protocol)" == 1 ]] || {
+      printf 'packaged worker cannot serve the release protocols in a clean environment\n' >&2
+      return 1
+    }
+  fi
   # Authenticate untouched mac artifacts before any reproduction normalization.
   if [[ "$goos" == darwin ]]; then
     mkdir "$staging_dir/gateway" "$staging_dir/runtime" "$staging_dir/notification"
@@ -298,6 +320,8 @@ verify_archive() (
     verify_mac_app "$staging_dir/Skid.app" "$tag" "$sha" "$staging_dir" || return 1
   fi
   if [[ -n "$reproduce" ]]; then
+    "$source_dir/scripts/build-managed-worker" "$source_dir" "$platform" "$staging_dir/expected-managed" || return 1
+    diff -qr "$staging_dir/expected-managed" "$staging_dir/managed" || return 1
     expected_binary="$staging_dir/expected-skidbladnir"
     "$repo_dir/scripts/build-host-binary" \
       "$source_dir" "$tag" "$sha" "$platform" ./cmd/skidbladnir "$expected_binary" || {

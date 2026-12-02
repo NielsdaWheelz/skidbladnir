@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -51,6 +52,7 @@ type Gateway struct {
 	checkout        *checkout.Service
 	checkoutActions checkout.Actions
 	reviews         *review.Store
+	schedules       *automation.Store
 	pressure        *pressure.Monitor
 	fleet           *fleet.Service
 	notifications   *notifier.Observer
@@ -83,6 +85,7 @@ func New(config Config) *Gateway {
 		workdir:       config.Workdir,
 		checkout:      config.Checkout,
 		reviews:       review.New(config.StateDir, config.Machine.String()),
+		schedules:     automation.New(config.StateDir),
 		pressure:      config.Pressure,
 		fleet:         config.Fleet,
 		notifications: config.Notifications,

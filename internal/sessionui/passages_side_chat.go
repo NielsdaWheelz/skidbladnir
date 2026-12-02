@@ -80,6 +80,33 @@ func (p *passageView) submitSideChat(mode string, draft []api.ReviewSegment, tex
 	return p.checkSideChat(true)
 }
 
+func (p *passageView) selectedForkTurn() string {
+	i := p.book.caret.block
+	if i != p.book.anchor.block || i < 0 || i >= len(p.book.page.Blocks) || !p.workCurrent || p.latest.Target == nil ||
+		p.window.WorkID != "" || p.window.Conversation == nil || p.latest.Conversation == nil || *p.window.Conversation != *p.latest.Conversation ||
+		p.window.Epoch != p.latest.Epoch || !slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
+		return ""
+	}
+	source := p.book.page.Blocks[i].Source
+	if source.Kind != "item" || source.Thread != p.latest.Target.Thread || source.Account != p.latest.Target.Account || source.Turn == p.latest.CurrentRoot || !api.ValidReviewWorkID(source.Turn) {
+		return ""
+	}
+	return source.Turn
+}
+
+func (p *passageView) forkSelectedTurn() tea.Cmd {
+	turn := p.selectedForkTurn()
+	if turn == "" || p.local.SideChat != nil || p.sideChatBusy {
+		return nil
+	}
+	p.local.SideChat = &passageSideChat{Source: api.ReviewSideChatFrom{Target: *p.latest.Target, Epoch: p.latest.Epoch, EnvironmentID: p.latest.EnvironmentID, ThroughTurn: turn}, ID: newUUID(), InputID: newUUID()}
+	if !p.persist() {
+		p.local.SideChat = nil
+		return nil
+	}
+	return p.checkSideChat(true)
+}
+
 func (p *passageView) checkSideChat(create bool) tea.Cmd {
 	pending := p.local.SideChat
 	if pending == nil || p.sideChatBusy {
@@ -200,7 +227,7 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 	p.local.SideChat = nil
 	var clear tea.Cmd
 	current, _ := p.editorText()
-	if p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, passageSameSegment) {
+	if pending.Source.ThroughTurn == "" && p.note == pending.Note && p.child == nil && slices.EqualFunc(*current, pending.Original, passageSameSegment) {
 		noteThreads := p.local.NoteThreads
 		if p.note {
 			p.local.NoteThreads = nil
@@ -215,11 +242,15 @@ func (p *passageView) settleSideChat(out passageSideChatResult) tea.Cmd {
 		p.local.SideChat = pending
 		return nil
 	}
-	p.notice = "side chat ready"
+	name := "side chat"
+	if pending.Source.ThroughTurn != "" {
+		name = "fork"
+	}
+	p.notice = name + " ready"
 	if !p.visible() {
 		return clear
 	}
 	return tea.Batch(clear, func() tea.Msg {
-		return passageOpened{from: p, ref: ref, name: "side chat", cwd: p.cwd, profile: child.Profile}
+		return passageOpened{from: p, ref: ref, name: name, cwd: p.cwd, profile: child.Profile}
 	})
 }

@@ -645,7 +645,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.save = m.Mod&tea.ModAlt != 0
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX)
 		p.book.caret = p.book.anchor
-		if p.selectedDetail() != nil {
+		if p.selectedDetail() != nil || p.selectedForkTurn() != "" {
 			p.focus, p.follow = passageConversation, false
 			p.book.top = p.rows[0].pos()
 		}
@@ -1121,6 +1121,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.editKey(key)
 	case passageConversation:
 		switch key.String() {
+		case "f":
+			return p.forkSelectedTurn()
 		case "d":
 			return p.openDetail()
 		case "r":

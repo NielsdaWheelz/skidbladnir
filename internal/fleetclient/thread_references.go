@@ -20,7 +20,7 @@ type ThreadReferences struct {
 }
 
 func ValidThreadReference(ref api.ReviewThreadRef) bool {
-	return api.ValidT3ID(ref.EnvironmentID) && api.ValidT3ID(ref.ThreadID) &&
+	return api.ValidConversationID(ref.EnvironmentID) && api.ValidConversationID(ref.ThreadID) &&
 		strings.TrimSpace(ref.Title) != "" && utf8.ValidString(ref.Title) && utf8.RuneCountInString(ref.Title) <= 512 &&
 		!strings.ContainsFunc(ref.Title, displaytext.IsControl)
 }
@@ -47,13 +47,13 @@ func (client *Client) ReviewThreadReferences(ctx context.Context, target api.Rev
 	return out, nil
 }
 
-// ThreadReferenceLink is the token that pairs with a T3 inline context record.
+// ThreadReferenceLink is the token that pairs with an attached thread record.
 func ThreadReferenceLink(ref api.ReviewThreadReference) string {
 	label := strings.Join(strings.Fields(strings.NewReplacer("[", " ", "]", " ", "\\", " ").Replace(ref.Title)), " ")
 	if label == "" {
 		label = "thread"
 	}
-	return "[" + label + "](t3-context://v1/thread/" + ref.ContextID + ")"
+	return "[" + label + "](skid-context://v1/thread/" + ref.ContextID + ")"
 }
 
 func commandLineThreadReferences(action string, refs []api.ReviewThreadRef) ([]api.ReviewThreadReference, error) {

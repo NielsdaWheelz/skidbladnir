@@ -154,14 +154,14 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	}
 	if len(input.ThreadReferences) != 0 {
 		controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
-		if err != nil || !threadReferenceScope(controls, thread, input.Epoch) {
+		if err != nil || !threadReferenceScope(controls, thread, input.Epoch) || controls.EnvironmentID != input.Target.Session.Machine || !g.verifyThreadReferences(ctx, input.Target, input.ThreadReferences) {
 			receipt.State, receipt.Reason = "conflict", "thread_reference_unavailable"
 			return g.reviews.FinishInput(receipt)
 		}
 	}
 	request := managedworker.Request{
-		ThreadReferences: input.ThreadReferences,
-		WantResult:       input.WantResult, Op: "review-input", ActionID: id, Thread: thread,
+		ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
+		WantResult: input.WantResult, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
@@ -174,6 +174,9 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	if err := g.sessions.CheckConversationWriter(ctx, receipt.Target); err != nil {
 		receipt.State, receipt.Reason = "conflict", "conversation writer could not be verified."
 		return g.reviews.FinishInput(receipt)
+	}
+	if input.Action != nil && scheduleOperation(input.Action.Operation) {
+		return g.applySchedule(ctx, socket, input, receipt)
 	}
 	out, err := managedworker.Call(ctx, socket, request)
 	var netErr *net.OpError
@@ -223,6 +226,14 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	receipt := claim.Receipt
 	if err != nil || active {
 		return receipt, err
+	}
+	if claim.Mode == "action" && (receipt.State == "claimed" || receipt.State == "unknown") {
+		if effect, ok, err := g.schedules.Receipt(id); err != nil {
+			return receipt, err
+		} else if ok && effect.Digest == receipt.Digest {
+			receipt.State, receipt.Reason, receipt.NativeID = effect.State, effect.Reason, effect.NativeID
+			return g.reviews.FinishInput(receipt)
+		}
 	}
 	if receipt.Epoch == "" {
 		// Settle an old native insert claim without touching its terminal.

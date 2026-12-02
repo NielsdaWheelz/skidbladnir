@@ -386,6 +386,7 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 	}
 	var found *agentWriter
 	var nativePanes []string
+	var nativeID string
 	seen := make(map[string]bool)
 	for _, pane := range panes {
 		if seen[pane.PaneID] {
@@ -433,7 +434,15 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 		thread := ""
 		if socket == "" {
 			thread = agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID)
-			if thread == "" || thread == c.Thread || agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID) != thread {
+			// Managed panes expose the app id. A native pane can only expose the
+			// provider id. Resolve the pair once, and only when a raw pane needs it.
+			if thread != "" && thread != c.Thread && nativeID == "" {
+				_, nativeID, err = manager.conversationIDs(ctx, c.Provider, c.Account, "", c.Thread)
+				if err != nil {
+					return nil, errors.New("a native pane's conversation could not be verified")
+				}
+			}
+			if thread == "" || thread == c.Thread || thread == nativeID || agentruntime.NativeProcessThread(ctx, provider, env, foreground.PID) != thread {
 				nativePanes = append(nativePanes, pane.PaneID)
 			}
 		} else {
@@ -495,4 +504,14 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 		return nil, fmt.Errorf("native pane %s may hold this conversation; close it before resuming", names)
 	}
 	return found, nil
+}
+
+// The host claims one public identity for both spellings of a provider thread.
+func (manager *Manager) publicConversation(ctx context.Context, c api.AgentConversation, cwd string) (*api.AgentConversation, error) {
+	app, _, err := manager.conversationIDs(ctx, c.Provider, c.Account, cwd, c.Thread)
+	if err != nil {
+		return nil, err
+	}
+	c.Thread = app
+	return &c, nil
 }

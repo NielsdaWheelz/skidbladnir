@@ -8,6 +8,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -95,6 +96,15 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			input.Review != nil && *input.Review, input.Explain != nil && *input.Explain)
 		if status := inspected.TerminalStatus; status.Source == api.SourceUnavailable {
 			gateway.logObservationFailure(id, status.Reason, time.Since(startedAt))
+		}
+		if c := inspected.Review; err == nil && c != nil && c.SessionProtocol == api.ManagedSessionProtocol && api.ValidUUID(c.Epoch) && c.Target.Thread != "" {
+			var tasks []automation.Task
+			tasks, _, err = gateway.schedules.Tasks(scheduleScope(c.Target))
+			if err == nil {
+				work, actions := scheduleOffers(c.Target, tasks)
+				c.Work = append(c.Work, work...)
+				c.AvailableActions = append(c.AvailableActions, actions...)
+			}
 		}
 		result = inspected
 	case "read":

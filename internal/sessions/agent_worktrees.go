@@ -20,7 +20,7 @@ func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorkt
 		return page, workdir.Invalid
 	}
 	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
-	if !found || profile.Provider != agentruntime.ProviderCodex {
+	if !found || profile.Provider == "" {
 		return page, ErrRetainedUnavailable
 	}
 	account := profile

@@ -217,10 +217,8 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 		}
 		thread, e := liveWorkerThread(ctx, socket)
 		if e != nil {
-			if birth.Provider == agentruntime.ProviderCodex.String() {
-				if progress := manager.worktreeLaunchProgress(id, socket); progress != "" {
-					birth.Receipt.Reason = progress
-				}
+			if progress := manager.worktreeLaunchProgress(id, socket); progress != "" {
+				birth.Receipt.Reason = progress
 			}
 			return birth.Receipt
 		}
@@ -265,12 +263,20 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 }
 
 type checkoutProgress struct {
-	LaunchID string `json:"launchId"`
-	State    string `json:"state"`
-	Source   string `json:"source"`
-	Root     string `json:"root,omitempty"`
-	CWD      string `json:"cwd,omitempty"`
-	Thread   string `json:"thread,omitempty"`
+	LaunchID     string `json:"launchId"`
+	State        string `json:"state"`
+	Source       string `json:"source"`
+	Root         string `json:"root,omitempty"`
+	CWD          string `json:"cwd,omitempty"`
+	Thread       string `json:"thread,omitempty"`
+	Socket       string `json:"socket"`
+	NativeThread string `json:"nativeThread,omitempty"`
+	Provider     string `json:"provider"`
+	Account      string `json:"account"`
+	Common       string `json:"common"`
+	ForkFrom     string `json:"forkFrom"`
+	Base         string `json:"base"`
+	Registration string `json:"registration,omitempty"`
 }
 
 func readCheckoutProgress(path, id string) (checkoutProgress, error) {
@@ -279,15 +285,16 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	if err != nil {
 		return p, err
 	}
-	if strictjson.Decode(data, &p) == nil && p.LaunchID == id && validWorkspacePath(p.Source) {
+	if strictjson.Decode(data, &p) == nil && p.LaunchID == id && validWorkspacePath(p.Source) &&
+		validWorkspacePath(p.Root) && validWorkspacePath(p.CWD) && (p.CWD == p.Root || strings.HasPrefix(p.CWD, p.Root+"/")) {
 		switch p.State {
 		case "allocating":
-			if p.Root == "" && p.CWD == "" && p.Thread == "" {
+			if p.Thread == "" && p.Registration == "" {
 				return p, nil
 			}
-		case "allocated", "binding", "bound":
-			if validWorkspacePath(p.Root) && validWorkspacePath(p.CWD) && (p.CWD == p.Root || strings.HasPrefix(p.CWD, p.Root+"/")) &&
-				(p.State == "allocated" && p.Thread == "" || p.State != "allocated" && api.ValidUUID(p.Thread)) {
+		case "allocated", "bound", "removed":
+			if api.ValidWorktreeRegistration(p.Registration) && (p.Thread == "" || api.ValidUUID(p.Thread)) &&
+				(p.State != "bound" || p.Thread != "") {
 				return p, nil
 			}
 		}
@@ -295,36 +302,39 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	return p, errors.New("invalid checkout launch record")
 }
 
-func (manager *Manager) checkoutProgressPath(socket, id string) string {
+func (manager *Manager) checkoutProgressPath(id string) string {
 	dir := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
-	return filepath.Join(dir, "managed-"+filepath.Base(socket)+".worktree-"+id+".json")
+	return filepath.Join(dir, "checkouts", id+".json")
 }
 
 // An unresolved fresh launch can already have allocated a native checkout.
 // Its location informs recovery. Only the writer lease can authorize a writer.
 func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
-	p, err := readCheckoutProgress(manager.checkoutProgressPath(socket, id), id)
-	if err != nil {
+	p, err := readCheckoutProgress(manager.checkoutProgressPath(id), id)
+	if err != nil || p.Socket != filepath.Base(socket) {
 		return ""
 	}
 	if p.State == "allocating" {
 		return fmt.Sprintf("checkout creation is unconfirmed. inspect the worktrees for %q before starting another session", p.Source)
 	}
 	if p.Thread != "" {
-		return fmt.Sprintf("codex reported conversation %s in %q. the session launch is still unconfirmed", p.Thread, p.Root)
+		return fmt.Sprintf("skid recorded conversation %s in %q. the session launch is still unconfirmed", p.Thread, p.Root)
 	}
-	return fmt.Sprintf("codex created a checkout at %q. the session launch is still unconfirmed", p.Root)
+	return fmt.Sprintf("skid created a checkout at %q. the session launch is still unconfirmed", p.Root)
 }
 
 // LaunchAgent reserves the birth before tmux sees it. A crash after reservation
 // can leave unknown forever; repeating the request never creates another pane.
 func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, label, "", "", nil)
+	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "")
 }
 
 // Both kinds of aside have an independent birth and independent first input.
-func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.ReviewAsideSetup, from *api.ReviewSideChatFrom) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.ReviewAsideSetup, from *api.ReviewSideChatFrom, native string) (api.AgentLaunchReceipt, error) {
 	name := "ask-" + id
+	if from != nil && from.ThroughTurn != "" {
+		name = "fork-" + id
+	}
 	request := api.AgentLaunchRequest{
 		SessionProtocol: api.ManagedSessionProtocol, Profile: setup.Profile, CWD: setup.CWD,
 		OptionalTmuxName: &name, Parent: &setup.Supervisor, Admission: strings.ReplaceAll(id, "-", ""),
@@ -335,10 +345,10 @@ func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.Re
 	if setup.Effort != "" {
 		request.Effort = &setup.Effort
 	}
-	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from)
+	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn)
 }
 
-func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
@@ -350,8 +360,10 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	encoded, err := json.Marshal(struct {
 		Request           api.AgentLaunchRequest
 		Provider, Account string
+		ForkNative        string                  `json:",omitempty"`
+		ForkTurn          string                  `json:",omitempty"`
 		SideChatFrom      *api.ReviewSideChatFrom `json:",omitempty"`
-	}{request, provider, account, from})
+	}{request, provider, account, forkNative, forkTurn, from})
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
@@ -375,7 +387,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if !request.ValidExactResume(id) {
 			return api.AgentLaunchReceipt{}, errors.New("invalid exact resume")
 		}
-		original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
+		request.Conversation, err = manager.publicConversation(ctx, *request.Conversation, "")
+		if err == nil {
+			birth.Conversation = request.Conversation
+			original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
+		}
 		if err != nil {
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)
@@ -388,7 +404,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	input := createInput{
 		TerminalInput: TerminalInput{CWD: request.CWD, Parent: request.Parent, Admission: request.Admission, Group: label},
-		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from},
+		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from, ForkNative: forkNative, ForkTurn: forkTurn},
 		Profile:       request.Profile, Model: request.Model, Effort: request.Effort,
 	}
 	if request.OptionalTmuxName != nil {
@@ -418,16 +434,26 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if err == nil && c != nil && !c.MatchesAccount(birth.Provider, birth.Account) {
 		err = errors.New("the conversation belongs to a different profile account")
 	}
+	if err == nil && c != nil && original == nil {
+		c, err = manager.publicConversation(ctx, *c, cwd)
+		if err == nil {
+			request.Conversation, birth.Conversation = c, c
+		}
+	}
 	if fork := request.ForkFrom; err == nil && fork != nil {
 		if !request.NewWorktree || c != nil || request.RestoreArchive || request.SelectedRetained ||
-			fork.Provider != agentruntime.ProviderCodex.String() || !fork.MatchesAccount(birth.Provider, birth.Account) || !api.ValidUUID(fork.Thread) {
-			err = errors.New("a worktree fork requires one saved codex conversation from the selected account")
+			!fork.MatchesAccount(birth.Provider, birth.Account) || !api.ValidUUID(fork.Thread) {
+			err = errors.New("a worktree fork requires one saved conversation from the selected account")
 		} else {
 			// Look up the saved source without claiming it as a resumed writer.
 			selection := request
 			selection.Conversation, selection.ExpectedAccount = fork, fork.Account
-			err = manager.checkRetainedSelection(ctx, profile, cwd, selection)
-			input.Worker.RetainedAccount = fork.Account
+			selection.Conversation, err = manager.publicConversation(ctx, *fork, cwd)
+			if err == nil {
+				request.ForkFrom = selection.Conversation
+				err = manager.checkRetainedSelection(ctx, profile, cwd, selection)
+				input.Worker.RetainedAccount = fork.Account
+			}
 		}
 	}
 	if err == nil && request.SelectedRetained {

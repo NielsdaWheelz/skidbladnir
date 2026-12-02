@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Build the private, relocatable worker runtime inside one signed host release."""
+
+import csv
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+PYTHON = "3.12.13"
+PBS = "20260807"
+PLATFORMS = {
+    "darwin-arm64": ("aarch64-apple-darwin", "aarch64-apple-darwin",
+                     "25baa97c65b3f0aa90e21131b4f9e80aef8899e8144006db8a9d2c1ab9e807e3"),
+    "linux-amd64": ("x86_64-unknown-linux-gnu", "x86_64-manylinux_2_39",
+                    "506191be3ee7bd190a8834dcdc1b3bc70aab50608deccc711935aa007239cabd"),
+}
+
+
+def download(cache, name, url, digest):
+    path = cache / name
+    if not path.is_file():
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
+            pending = Path(tmp.name)
+        try:
+            subprocess.run(["curl", "-fsSL", "--retry", "2", "--proto", "=https", "--proto-redir",
+                            "=https", url, "-o", pending], check=True)
+            verify(pending, digest)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    verify(path, digest)
+    return path
+
+
+def verify(path, digest):
+    with path.open("rb") as stream:
+        checksum = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+    if checksum.hexdigest() != digest:
+        raise SystemExit(f"runtime dependency checksum differs: {path.name}")
+
+
+def unpack_python(cache, target, arch, digest):
+    name = f"cpython-{PYTHON}+{PBS}-{arch}-install_only_stripped.tar.gz"
+    url = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS}/{name}"
+    with tarfile.open(download(cache, name, url, digest), "r:gz") as archive:
+        for entry in archive:
+            rel = Path(entry.name).relative_to("python")
+            # Ship the interpreter and its runtime libraries. pip, build aliases and
+            # its bundled wheel installer have no place on the session launch path.
+            if not entry.isfile() or not (str(rel) == "bin/python3.12" or
+                                         rel.parts[0] == "lib"):
+                continue
+            if any(part in ("site-packages", "ensurepip", "pkgconfig", "__pycache__") for part in rel.parts):
+                continue
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(entry) as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    # Astral ships component notices in the matching source tree; stripped
+    # install-only archives retain only the CPython notice.
+    notices = download(cache, f"{PBS}-source.tar.gz",
+                       f"https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/{PBS}",
+                       "7381b66fd6674fb1f2d2fe6b8240a474f1d9b4ac1135c458943657c9cc2318ae")
+    (target / "licenses").mkdir()
+    with tarfile.open(notices, "r:gz") as archive:
+        for entry in archive:
+            path = Path(entry.name)
+            if entry.isfile() and len(path.parts) == 2 and path.name.startswith("LICENSE"):
+                with archive.extractfile(entry) as src, (target / "licenses" / path.name).open("wb") as out:
+                    shutil.copyfileobj(src, out)
+
+
+def build(source, platform, output):
+    arch, wheel_platform, digest = PLATFORMS[platform]
+    version = subprocess.check_output(["uv", "--version"], text=True).split()[1]
+    if version != "0.13.4":
+        raise SystemExit("building the managed runtime requires uv 0.13.4")
+    project = source / "managed"
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "skid-managed-build"
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        scratch = Path(tmp)
+        root = scratch / "managed"
+        unpack_python(cache, root, arch, digest)
+        site = root / "lib/python3.12/site-packages"
+        requirements = scratch / "requirements.txt"
+        subprocess.run(["uv", "--no-config", "export", "--project", project, "--locked", "--no-dev",
+                        "--no-emit-project", "--output-file", requirements], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["uv", "--no-config", "pip", "install", "--python-version", PYTHON,
+                        "--python-platform", wheel_platform, "--require-hashes", "--only-binary", ":all:",
+                        "--no-deps", "--link-mode", "copy", "--target", site, "-r", requirements],
+                       check=True, env={**os.environ, "UV_COMPILE_BYTECODE": "false"})
+        # Only Skid has an executable entry. The SDK must run the enrolled native
+        # CLI; its duplicate CLI and build-machine console scripts do not ship.
+        if (site / "bin").is_dir():
+            shutil.rmtree(site / "bin")
+        (site / ".lock").unlink(missing_ok=True)
+        (site / "claude_agent_sdk/_bundled/claude").unlink()
+        for record in site.glob("*.dist-info/RECORD"):
+            with record.open(newline="") as stream:
+                rows = [row for row in csv.reader(stream) if (site / row[0]).is_file()]
+            with record.open("w", newline="") as stream:
+                csv.writer(stream).writerows(rows)
+        subprocess.run(["uv", "--no-config", "build", "--wheel", "--out-dir", scratch, project],
+                       check=True)
+        wheel, = scratch.glob("*.whl")
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(site)
+        launcher = root / "bin/skid-managed-worker"
+        launcher.write_text('#!/bin/sh\nbin=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
+                            'exec "$bin/python3.12" -I -B -m skid_managed.worker "$@"\n')
+        for path in root.rglob("*"):
+            execute = path.is_dir() or path in (launcher, root / "bin/python3.12")
+            path.chmod(0o755 if execute else 0o644)
+        root.chmod(0o755)
+        root.rename(output)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[2] not in PLATFORMS:
+        sys.exit("usage: build-managed-worker SOURCE_DIR {darwin-arm64|linux-amd64} ABSOLUTE_OUTPUT")
+    build(Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve())
