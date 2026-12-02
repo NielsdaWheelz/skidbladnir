@@ -23,7 +23,8 @@ log. step 3's bar was seen only in the rig's stand-in terminal and generated
 frames. where its rules are silent the build chose; each choice is marked
 "the build's choice" under the bar's rules below and is his to strike. still
 open: his check, his look in real ghostty and apple terminal (the bar's too),
-his word on item 3 and on the bar's choices, step 4.
+his word on item 3 and on the bar's choices. split screen is its own
+record, [split-screen](split-screen.md).
 line numbers below are as of `964aac47` and have moved; the quoted words still
 find their lines.
 
@@ -505,13 +506,8 @@ each step is one pull request and ships alone.
      columns narrower" (2282–2287) gains the row. the design language (540,
      581): the bar's look, and `▐` on the tab on screen under the shown row's
      rule.
-4. **split screen.** not designed. what this plan leaves ready: a tab names a
-   session, not a pane; "on screen" belongs to a pane; the bar lies over the
-   session's columns, not over a pane; a second floating pane sits beside the
-   first with one browser-drawn column between (run). it needs its own
-   design: the key that opens a tab beside, which pane a digit acts on, the
-   rule that keeps one session out of two panes, where the right sidebar
-   goes, the least width.
+4. **split screen.** not designed. it has its own record:
+   [split-screen](split-screen.md).
 
 proof:
 
