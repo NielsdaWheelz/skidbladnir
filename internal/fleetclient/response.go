@@ -208,6 +208,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 					return nil, false
 				}
 			}
+			normalizeLineCounts(value.Repository)
 		}
 		return value, true
 	case "directory_search":
@@ -284,4 +285,53 @@ func decodeValue[T any](encoded []byte) (any, bool) {
 		return nil, false
 	}
 	return value, true
+}
+
+// normalizeLineCounts admits the explicit host measurement independently of
+// file identity. A malformed measurement never prevents opening its file.
+func normalizeLineCounts(repo *checkout.Repository) {
+	coverage := repo.LineCountCoverage
+	explicit := coverage == "complete" || coverage == "partial" || coverage == "unavailable"
+	omitted := repo.Changed > len(repo.Files)
+	complete := coverage == "complete" && repo.Conflicts == 0 && repo.Changed >= len(repo.Files) &&
+		repo.Added != nil && repo.Removed != nil && *repo.Added >= 0 && *repo.Removed >= 0
+	addedLeft, removedLeft := 0, 0
+	if complete {
+		addedLeft, removedLeft = *repo.Added, *repo.Removed
+	}
+	known := coverage == "partial" && omitted
+	for i := range repo.Files {
+		f := &repo.Files[i]
+		if explicit && f.Code != "U" {
+			if f.LineCountReason == "" && f.Added != nil && f.Removed != nil && *f.Added >= 0 && *f.Removed >= 0 {
+				known = true
+				if complete {
+					if *f.Added > addedLeft || *f.Removed > removedLeft {
+						complete = false
+					} else {
+						addedLeft -= *f.Added
+						removedLeft -= *f.Removed
+					}
+				}
+				continue
+			}
+			if f.Added == nil && f.Removed == nil &&
+				(f.LineCountReason == "binary" || f.LineCountReason == "submodule" || f.LineCountReason == "special") {
+				known = true
+				continue
+			}
+		}
+		complete = false
+		f.Added, f.Removed, f.LineCountReason = nil, nil, "unmeasured"
+		if f.Code == "U" {
+			f.LineCountReason = "conflict"
+		}
+	}
+	if complete && (omitted || addedLeft == 0 && removedLeft == 0) {
+		return
+	}
+	repo.Added, repo.Removed, repo.LineCountCoverage = nil, nil, "unavailable"
+	if known {
+		repo.LineCountCoverage = "partial"
+	}
 }

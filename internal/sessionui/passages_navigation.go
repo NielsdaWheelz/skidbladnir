@@ -163,9 +163,11 @@ func (p *passageView) acceptResolved(result passageSourceResolved) (tea.Model, t
 		p.notice = "original position unavailable"
 		return p, nil
 	}
+	p.retireCheckout()
+	next.ground = p.ground
 	next.follow, next.focus, next.jumpBack = false, passageConversation, true
 	p.notice = ""
-	return next, tea.Batch(next.tick(), next.readBindings())
+	return next, tea.Batch(next.tick(), next.readBindings(), next.readCheckout())
 }
 
 func (p *passageView) returnParent() tea.Cmd {

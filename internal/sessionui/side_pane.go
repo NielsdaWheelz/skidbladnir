@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -44,7 +43,6 @@ func (m *model) sideLines() []line {
 	var sharers []line
 	var sections [3]sideSection
 	var files []checkout.SizedFile
-	var conflicts int
 	if report == nil {
 		if reason == "" {
 			reason = s.reason
@@ -124,22 +122,9 @@ func (m *model) sideLines() []line {
 				}
 			}
 
-			diff := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "uncommitted"}
 			if repository.Changed > 0 {
-				heading := line{{text: " "}, {text: fmt.Sprintf("uncommitted %d", repository.Changed), bold: true}}
-				heading = sideSizes(heading, repository.Added, repository.Removed, inkRole)
-				sections[0] = sideSection{heading: sideControl(heading, diff), total: repository.Changed}
-				files = slices.Clone(repository.Files)
-				slices.SortStableFunc(files, func(a, b checkout.SizedFile) int {
-					switch {
-					case (a.Code == "U") == (b.Code == "U"):
-						return 0
-					case a.Code == "U":
-						return -1
-					default:
-						return 1
-					}
-				})
+				sections[0] = sideSection{heading: line{}, total: repository.Changed}
+				files = checkoutFiles(repository)
 			}
 			sections[1] = sideCommits(report, "committed", repository.Committed, inkRole, "")
 			pr := ""
@@ -150,7 +135,6 @@ func (m *model) sideLines() []line {
 				}
 			}
 			sections[2] = sideCommits(report, "pushed", repository.Pushed, quietRole, pr)
-			conflicts = repository.Conflicts
 
 			var fact string
 			switch {
@@ -219,8 +203,6 @@ func (m *model) sideLines() []line {
 			}
 			if h := section.heading; h != nil {
 				switch {
-				case i == 0 && conflicts > 0 && (folded || (shown[i] == 0 || files[0].Code != "U") && !slices.Contains(report.Next, "resolve")):
-					h = sideControl(sideRight(slices.Clone(h[:2]), fmt.Sprintf("%d in conflict", conflicts), emberRole, true, panelEdge), h[1].pointer.target)
 				case folded && i == 1 && remote != nil:
 					h = sideRight(slices.Clone(h[:2]), remote[2].text, quietRole, false, panelEdge)
 					h[1 : len(h)-1].mark(section.heading[1].pointer.target)
@@ -273,8 +255,17 @@ func (m *model) sideLines() []line {
 			}
 		}
 		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
-			if shown[0] > 0 {
-				copy(pile[1:], sideFiles(report, files[:shown[0]]))
+			if sections[0].heading != nil {
+				visible := files[:shown[0]]
+				resolveVisible := slices.ContainsFunc(button, func(part span) bool { return part.text == "resolve " })
+				rows := uncommittedRows(report.Repository, visible, panelEdge-1, resolveVisible)
+				for i, row := range rows {
+					target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "uncommitted"}
+					if i > 0 {
+						target = pointerTarget{kind: pointerFile, ref: report.ref, folder: report.Folder, file: visible[i-1].File}
+					}
+					pile[i] = sideControl(append(line{{text: " "}}, row...), target)
+				}
 			}
 			return slices.Concat(head, make([]line, air), pile, notes, []line{base, button})
 		}
@@ -375,62 +366,6 @@ func sideRight(row line, value string, ink role, bold bool, edge int) line {
 	}
 	value = ansi.Truncate(value, room, "…")
 	return append(row, span{text: strings.Repeat(" ", room+1-ansi.StringWidth(value))}, span{text: value, role: ink, bold: bold})
-}
-
-func sideSize(n *int, sign string) string {
-	if n == nil || *n <= 0 {
-		return ""
-	}
-	switch {
-	case *n >= 10000:
-		return sign + strconv.Itoa(*n/1000) + "k"
-	case *n >= 1000:
-		return sign + strings.TrimSuffix(fmt.Sprintf("%.1f", float64(*n)/1000), ".0") + "k"
-	default:
-		return sign + strconv.Itoa(*n)
-	}
-}
-
-// The two right edges match the pane pictures. An absent size needs no column.
-func sideSizes(row line, added, removed *int, ink role) line {
-	return sideRight(sideRight(row, sideSize(added, "+"), ink, false, 25), sideSize(removed, "−"), ink, false, 31)
-}
-
-func sideFiles(report *sideReport, files []checkout.SizedFile) []line {
-	names := make(map[string]int, len(files))
-	for _, file := range files {
-		path := strings.TrimSuffix(displaytext.SingleLine(file.Path), "/")
-		names[path[strings.LastIndex(path, "/")+1:]]++
-	}
-	var rows []line
-	for _, file := range files {
-		path := displaytext.SingleLine(file.Path)
-		base := strings.TrimSuffix(path, "/")
-		at := strings.LastIndex(base, "/") + 1
-		name := path[at:]
-		if names[base[at:]] > 1 {
-			name = path
-		}
-		room := sideText
-		if size := sideSize(file.Removed, "−"); size != "" {
-			room = 31 - 4 - ansi.StringWidth(size)
-		}
-		if size := sideSize(file.Added, "+"); size != "" {
-			room = 25 - 4 - ansi.StringWidth(size)
-		}
-		sign := span{text: file.Code, role: quietRole}
-		if file.Code == "U" {
-			sign.role, sign.bold = emberRole, true
-		}
-		visible := ansi.Truncate(name, room, "…")
-		if names[base[at:]] > 1 && visible != name {
-			visible = "…" + tail(name, room-1)
-		}
-		row := line{{text: " "}, sign, {text: " "}, {text: visible, strike: file.Code == "D"}}
-		row = sideSizes(row, file.Added, file.Removed, quietRole)
-		rows = append(rows, sideControl(row, pointerTarget{kind: pointerFile, ref: report.ref, folder: report.Folder, file: file.File}))
-	}
-	return rows
 }
 
 func sideCommits(report *sideReport, section string, commits *checkout.Commits, ink role, fact string) sideSection {

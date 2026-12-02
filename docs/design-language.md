@@ -587,10 +587,11 @@ the state.
 
 the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
 of text and a blank. the branch and the three section headings are bold. ink
-marks local work and sharers' names. pushed subjects, file codes and per-file
-sizes are quiet. conflict codes and counts are bold ember. each sharer's sign
-keeps its rail colour. line counts have no hue and a deleted name is struck
-through. the editor folder and the bottom action are underlined. a press
+marks local work and sharers' names. pushed subjects and file codes are quiet.
+conflict codes and counts are bold ember. each sharer's sign keeps its rail
+colour. the uncommitted heading and file rows align signed additions in moss
+and deletions in ember, with quiet zeros. a deleted name is struck through.
+the wide managed shelf uses the same count columns. the editor folder and the bottom action are underlined. a press
 raises the whole row until release. the sidebar keeps its ink while the stage
 has the keys. under `NO_COLOR` position and signs carry the same layout.
 
