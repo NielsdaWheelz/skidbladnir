@@ -271,7 +271,7 @@ func (p *passageView) paint() string {
 	}
 	caption := "message to " + p.name
 	if p.note {
-		caption = "send or queue this note to " + p.name + " · main draft parked"
+		caption = "main draft kept · send or queue this note to the agent"
 	} else if editor := p.latest.Editor; editor != nil && editor.PendingClaimed || p.local.WaitRevision != 0 ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" {
 		caption = "next message to " + p.name
