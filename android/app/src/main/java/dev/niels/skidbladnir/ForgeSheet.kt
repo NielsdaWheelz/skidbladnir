@@ -198,12 +198,12 @@ private fun ForgeFormContent(
             }
             if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (managed in listOf(false, true)) {
+                    for ((choice, label) in listOf(AgentInterface.Auto to "Auto · Managed", AgentInterface.Managed to "Managed", AgentInterface.Native to "Native")) {
                         FilterChip(
-                            selected = agent.managed == managed,
-                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(managed = managed)) } },
+                            selected = agent.agentInterface == choice,
+                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(agentInterface = choice)) } },
                             enabled = fieldsEnabled,
-                            label = { Text(if (managed) "Managed" else "Native") },
+                            label = { Text(label) },
                         )
                     }
                 }

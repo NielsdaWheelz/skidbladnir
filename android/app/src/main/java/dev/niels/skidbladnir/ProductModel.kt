@@ -17,7 +17,7 @@ internal fun String.hasDisplayUnsafeCodePoint(): Boolean = codePoints().anyMatch
 }
 
 internal sealed interface LaunchChoice {
-    data class Agent(val profile: ProfileKey, val managed: Boolean = false) : LaunchChoice
+    data class Agent(val profile: ProfileKey, val agentInterface: AgentInterface = AgentInterface.Auto) : LaunchChoice
     data object Terminal : LaunchChoice
 }
 

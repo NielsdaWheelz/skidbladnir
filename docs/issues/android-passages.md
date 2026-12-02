@@ -1,16 +1,13 @@
-# android passages: open items
+# android passages phone qualification
 
-the android half of [terminal passages](../terminal-passages.md) is built and green on a temporary jvm journey (`android/app/src/test/.../PassageJourneyTest.kt`, fake gateway). nothing below has run on a phone.
+[terminal passages](../terminal-passages.md) now builds on macbook. the temporary jvm journey exercises the new wire, quoted draft editing, offline composition recovery, receipt custody, and the exact source and child preview. this evidence uses a fake gateway. no apk was installed on the phone.
 
-| item | impact | proves it resolved |
+| open check | impact | proves it resolved |
 | --- | --- | --- |
-| touch save on release rides compose's toolbar request (`LocalTextContextMenuToolbarProvider`), which compose 1.11.3 issues after a long press lifts and after a handle drag ends. a parent pointer modifier sees the long-press lift but not handle drags, because handles live in popup windows. | if a device skips the request after a handle drag, the adjusted range is never saved | paired phone: long-press, drag both handles, release; one shelf row with the adjusted words, copy still in the menu. if it fails, the owner picks an explicit **save** item instead |
-| a touch selection spans blocks only within one loaded window | cross-window passages need two saves | owner accepts, or a window merge lands |
-| unsent child questions and the open form live in memory | process death loses the question; the private draft journal does not cover it | journal the question beside the note, then kill the app mid-question |
-| each draft keystroke fsyncs the private journal on the main thread | possible typing jank on slow storage | gboard typing at speed on the paired phone shows no dropped frames |
-| a freshly launched child is linked only once the inventory lists it | "child opened" can lack its link until the next inventory read | open a child; its terminal opens directly |
-| native literal insert keeps no outbox | process death after reservation leaves the receipt readable only on the host | owner accepts, or the receipt is journaled |
-| models are typed free-form | no model discovery on the phone | a discovery route lands and the form lists its models |
-| bindings decode either a bare array or `{bindings: [...]}` from `POST /v1/review-bindings` | none once the gateway's shape is fixed | the gateway's response type is pinned and the lenient branch is deleted |
+| compose toolbar request as the touch release point | the native long press and selection handles stay intact. handle drags live in popup windows, so a parent pointer modifier cannot observe their release. if compose skips the toolbar request, the adjusted range will never save. | long-press, adjust both handles, and release on the paired phone. one shelf row contains the adjusted words, with copy still available. an explicit save action would change the agreed interaction and needs the owner's acceptance if this hook fails. |
+| selection across loaded windows | selection spans blocks within one window. a passage spanning two wire windows needs two saves. | select one continuous passage across two loaded windows and jump to the exact original. |
+| gboard and hardware keyboard in the physical app | the journal records the last observed composition synchronously. responsiveness under real storage and the physical ime's final event remain unmeasured. | type with composing text, lose transport, kill the app, and restart. recover the words exactly once. confirm hardware enter and tab, software newline, rotation and child return. |
+| native capture and reveal | verified literal insert is available where the native prompt supports it. native terminal transport gives no per-viewer exact scrollback locator. | select the second of two identical native passages and reveal precisely that occurrence without moving a second viewer. |
+| child lifecycle on the paired fleet | model choices, preflight, sealed previews, receipt checks and saved questions have app code. real child navigation, a capacity refusal with revised child, and cross-host binding relay still need phone acceptance. | run the spec's long cross-provider question, observe its exact preview and receipt, open the child, and return to the unchanged parent draft. after a structured capacity refusal, shorten the retained question and open a fresh child under the parent. |
 
-physical acceptance (gboard and a hardware keyboard, rotation with the keyboard up, child round trip, process death, worker restart) is the spec's journey table and still outstanding. delete the jvm journey after those pass on final code.
+keep the temporary jvm journey until the relevant physical journeys pass on final code.

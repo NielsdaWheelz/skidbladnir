@@ -1,9 +1,7 @@
-# claude needs a conditional steer
+# claude steering can land in the next turn
 
-claude code 2.1.334 can accept a message while one turn is running and start it on the next turn. the python agent sdk 0.2.130 exposes no expected turn on streamed input. skid cannot promise that enter steers the displayed turn. the managed worker offers queue while claude is busy and accepts direct input while idle.
+claude code 2.1.334 can accept a message while one turn is running and start it on the next. the python agent sdk 0.2.130 exposes no expected turn on streamed input. in the macbook duplicate-steer fixture, the first message appeared in the active turn. claude queued the second identical message and ran it as its own turn after the original finished.
 
-on macbook, the duplicate-steer fixture submitted a second identical message after the first appeared in the active root’s journal. native command lifecycle queued it, completed the original root, then started the second message on its own root. its result echoed only its own action uuid. skid has no safe client-side check across that boundary.
+the owner approved best-effort steering. skid checks the observed turn before contacting claude. after contact, the receipt can bind either outcome to the actual turn and item. when the message lands in a later turn, the client says “sent as the next turn.”
 
-resolution requires an atomic provider operation that rejects a changed root before effect. prove two identical inputs bind different native user items on one root, then race its completion and prove refusal without a new turn.
-
-[claude agent sdk](https://code.claude.com/docs/en/agent-sdk/python)
+close after the managed worker proves both outcomes with the original action uuids, each sent once. a late observation must settle the existing receipt without repeating the input. [claude agent sdk](https://code.claude.com/docs/en/agent-sdk/python)

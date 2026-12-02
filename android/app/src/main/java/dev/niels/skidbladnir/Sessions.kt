@@ -14,6 +14,11 @@ import kotlinx.serialization.encoding.Encoder
 
 @JvmInline @Serializable internal value class ProfileKey(val encoded: String)
 @Serializable internal enum class AgentProvider { Codex, Claude }
+@Serializable internal enum class AgentInterface {
+    @SerialName("auto") Auto,
+    @SerialName("managed") Managed,
+    @SerialName("native") Native,
+}
 @Serializable internal data class ProfileChoice(
     val key: ProfileKey,
     val label: String,
@@ -28,6 +33,7 @@ import kotlinx.serialization.encoding.Encoder
     val provider: AgentProvider,
     val pid: Long,
     val startIdentity: String,
+    @SerialName("interface") val agentInterface: AgentInterface? = null,
     val profile: ProfileKey? = null,
     /** The host's configured label for [profile]; absent when unset or unconfigured. */
     val label: String? = null,
@@ -82,6 +88,8 @@ internal fun TmuxSession.naming(): SessionNaming = when (nameMode) {
     val connection: RemoteConnection? = null,
 ) {
     val parent: SessionLifetime? get() = reportedParent.takeUnless { parentUnresolved }
+    /** A managed agent renders its conversation; native agents and shells stay terminals. */
+    val managed: Boolean get() = agent?.agentInterface == AgentInterface.Managed
     val isTopLevel: Boolean get() = !parentUnresolved && parent == null
 
     /** tmux reuses session ids, so one lifetime is the id plus the gateway's identity token. */

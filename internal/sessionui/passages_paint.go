@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -134,6 +135,22 @@ func (p *passageView) paint() string {
 		stage(p.copyY, ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy"))
 	} else if p.focus == passageShelf && len(p.shelf) > 0 {
 		stage(p.height-2, dim.Styled("q quote  n note  a ask  j jump  x remove"))
+	} else if p.focus == passageEditor && p.child == nil {
+		hints := []string{}
+		if slices.Contains(p.latest.Modes, "direct") {
+			label := "enter send"
+			if p.latest.CurrentRoot != "" {
+				label = "enter steer"
+				if p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
+					label = "enter steer if possible"
+				}
+			}
+			hints = append(hints, label)
+		}
+		if slices.Contains(p.latest.Modes, "queue") {
+			hints = append(hints, "tab queue")
+		}
+		stage(p.height-2, dim.Styled(strings.Join(hints, "  ·  ")))
 	}
 	if p.notice != "" {
 		stage(p.height-1, displaytext.SingleLine(p.notice))

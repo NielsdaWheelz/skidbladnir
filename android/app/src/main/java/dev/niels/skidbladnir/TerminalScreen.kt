@@ -86,6 +86,8 @@ internal fun TerminalScreen(
     val sheet = remember(state.attempt) { NavigationSelection(false, controller::claimNavigation) }
     var sessionSheet by sheet
     val inputAdmissible = terminalInputAdmissible(state.attempt.status, state.attempt.viewport)
+    // A managed agent's conversation covers the terminal, whose size is held while it shows.
+    val conversation = state.target.session.managed && controller.conversationShown
     val recovering = terminalPageLive(state.attempt.status) && state.attempt.viewport == TerminalViewport.TooSmall
     val target = state.target
     val inventory = state.machine.inventory
@@ -117,9 +119,11 @@ internal fun TerminalScreen(
             place = place,
             presence = presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
-            onDetach = if (controller.asideReturn != null) controller::returnFromAside else onDetach,
-            detachLabel = if (controller.asideReturn != null) "Back to passage" else "Detach",
-            onRead = { controller.readTerminal(state.attempt, target) },
+            onDetach = onDetach,
+            conversation = if (target.session.managed) controller.conversationShown else null,
+            onConversation = controller::showConversation,
+            parentName = target.session.parent?.let { controller.sessionAt(it.machine, it)?.tmuxName },
+            onParent = { controller.openParent(target) },
             onSession = { sessionSheet = true },
         )
 
@@ -148,12 +152,14 @@ internal fun TerminalScreen(
                                         context = context,
                                         nominalTextSizeSp = textSize.nominalSp,
                                         attempt = state.attempt,
-                                        onPassage = { action, capture -> controller.read(source, action, capture) },
+                                        onInsert = if (source.session.agent != null && !source.session.managed) {
+                                            { capture -> controller.insertLiteral(source, capture) }
+                                        } else null,
                                         onModifiersChanged = { modifiers = it },
                                     )
                                 },
                                 update = { view ->
-                                    view.isEnabled = inputAdmissible
+                                    view.isEnabled = inputAdmissible && !conversation
                                     if (!view.isEnabled) view.clearFocus()
                                 },
                                 onRelease = LockedTerminalWebView::dispose,
@@ -187,9 +193,10 @@ internal fun TerminalScreen(
                 )
             }
 
-            if (recovering) {
+            if (recovering && !conversation) {
                 TerminalTooSmall(onTextSize = controller::openTextSize)
             }
+            if (conversation) key(target.lifetime) { ConversationScreen(target, controller) }
         }
         // The deck's ground continues under the navigation bar or keyboard.
         // A separate band, not deck padding, so the recovery overlay above
@@ -239,8 +246,10 @@ private fun TerminalRail(
     presence: String,
     presenceColor: Color,
     onDetach: () -> Unit,
-    detachLabel: String,
-    onRead: () -> Unit,
+    conversation: Boolean?,
+    onConversation: (Boolean) -> Unit,
+    parentName: String?,
+    onParent: () -> Unit,
     onSession: () -> Unit,
 ) {
     Surface(color = DeepSurface, modifier = Modifier.fillMaxWidth()) {
@@ -261,9 +270,12 @@ private fun TerminalRail(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(detachLabel, color = Gold, style = MaterialTheme.typography.labelLarge)
+                Text("Detach", color = Gold, style = MaterialTheme.typography.labelLarge)
             }
-            TextButton(onClick = onRead) { Text("Read") }
+            if (conversation != null) TextButton(onClick = { onConversation(!conversation) }) {
+                Text(if (conversation) "Terminal" else "Conversation")
+            }
+            if (parentName != null) TextButton(onClick = onParent) { Text("↑ ${parentName.take(12)}", maxLines = 1) }
             CloseDetailsButton(controller)
             Row(
                 modifier = Modifier

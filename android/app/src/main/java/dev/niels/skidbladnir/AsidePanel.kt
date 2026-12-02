@@ -1,128 +1,172 @@
 package dev.niels.skidbladnir
 
-import androidx.compose.foundation.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.serialization.json.*
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
-@Composable internal fun AsidePanel(w: PassageReview, machines: List<MachineState>, live: List<SessionTarget>,
-    controller: SkidbladnirController, act: ReviewAction) {
-    val mark = w.keptPassage ?: return
-    val a = w.book.aside?.takeIf { it.mark.id == mark.id && it.mark.revision == mark.revision }
-    val turn = w.asideResponse?.takeIf { it.word("actionId") == a?.action }
-    val childRef = turn?.objectAt("child")
-    val child = live.find { it.machineHandle == a?.execution && it.session.tmuxId == childRef?.word("tmuxId") &&
-        it.session.identityToken == childRef.word("identityToken") && it.session.activePaneId == childRef.word("paneId") }
-    val scopeInfo = mark.snapshot.parts.map { it.source }
-    val history = mark.snapshot.history
-    val through = scopeInfo.lastOrNull()?.takeIf {
-        history != null &&
-        scopeInfo.all { s -> s.word("kind") == "item" && s.word("thread") == it.word("thread") && !s.word("cutoff").isNullOrEmpty() }
-    }
-    var historical by remember(mark.id) { mutableStateOf(through != null) }
-    var parent by remember(mark.id) { mutableStateOf(live.find { it.lifetime == w.home }) }
-    var machine by remember(mark.id, historical) { mutableStateOf(if (historical) mark.snapshot.session.machine else parent?.machineHandle ?: w.home.machine) }
-    val choices = machines.find { it.machine.handle == machine }?.inventory?.lastSnapshot()?.profiles.orEmpty().filter { it.managed }
-    val origin = live.find { it.lifetime == mark.snapshot.session }
-    var profile by remember(machine, historical, mark.id) { mutableStateOf(if (historical) history?.profile.orEmpty() else origin?.session?.agent?.profile?.encoded.orEmpty()) }
-    var cwd by remember(machine, historical, mark.id) {
-        mutableStateOf((if (historical) history?.cwd else if (machine == origin?.machineHandle) origin.session.cwd else parent?.takeIf { it.machineHandle == machine }?.session?.cwd).orEmpty())
-    }
-    val receipt = turn?.objectAt("receipt")
-    val disposition = receipt?.word("state")
-    val boundChild = turn?.objectAt("launchReceipt")?.objectAt("ready") != null
-    val follow = a?.takeIf { disposition in setOf("accepted", "steered", "queued") || disposition in setOf("unknown", "refused") && boundChild }
-    val root = receipt?.word("actualRoot")
-    var childControls by remember(a?.action) { mutableStateOf<ReviewControls?>(null) }
-    LaunchedEffect(child, turn?.get("revision")) {
-        if (child != null) w.report {
-            val body = JsonObject(child.reviewPane().filterKeys { it != "tmuxId" } + ("review" to JsonPrimitive(true)))
-            val response = w.api.read<JsonObject>(child.machineHandle, "POST", listOf("sessions", child.session.tmuxId, "terminal", "inspect"), body)
-            childControls = response.objectAt("review")?.let { productJson.decodeFromJsonElement(it) }
+/** The private question form. Prepared bytes can be read page by page before opening the child. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun AsidePanel(q: ChildQuestion, parent: SessionTarget, controller: SkidbladnirController, onDismiss: () -> Unit) {
+    val reader = controller.reader(parent)
+    val page = reader.latest
+    val origin = page?.target
+    val profiles = controller.childProfiles()
+    val ownProfile = origin?.word("profile")
+    val ownAccount = origin?.word("account")
+    val ownProvider = origin?.objectAt("foreground")?.word("provider")
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    fun act(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { block() } catch (e: CancellationException) { throw e }
+            catch (e: ReviewCallFailure) { q.status = e.message }
+            catch (_: IOException) { q.status = "private question could not be saved" }
+            catch (_: IllegalArgumentException) { q.status = "invalid context response" }
+            finally { busy = false }
         }
     }
-    Column(Modifier.fillMaxWidth().background(DeepSurface, NidavellirShapes.Card).padding(12.dp)) {
-        Text("aside [${mark.number}]", color = Gold, fontFamily = NidavellirType.Data)
-        if (a == null) {
-            if (through != null) Row {
-                TextButton(onClick = { historical = true }) { Text("Through turn ${through.word("turn")}") }
-                TextButton(onClick = { historical = false }) { Text("Excerpt only") }
+    fun draftChanged() {
+        try {
+            q.invalidate()?.let { id -> scope.launch { q.cancelPreparation(id) } }
+        } catch (_: IOException) {
+            q.status = "private question could not be saved"
+        }
+    }
+    fun choose(option: ChildProfileChoice?, model: String, cwd: String) {
+        val provider = option?.profile?.provider?.name ?: ownProvider
+        val profile = option?.profile?.key?.encoded ?: ownProfile
+        val machine = option?.machine ?: parent.machineHandle
+        val account = if (machine == parent.machineHandle && profile == ownProfile) ownAccount else option?.profile?.accountScope
+        q.setup = if (provider == null || profile == null || account == null) null
+            else ChildSetup(machine, profile, provider, account, model, cwd)
+        draftChanged()
+    }
+    LaunchedEffect(origin) {
+        if (q.setup == null && origin != null) {
+            choose(profiles.find { it.machine == parent.machineHandle && it.profile.key.encoded == ownProfile }, page.model.orEmpty(), parent.session.cwd.orEmpty())
+        }
+    }
+    LaunchedEffect(q) {
+        if (q.confirmed) act { q.checkResult(controller::awaitSession) }
+    }
+    val setup = q.setup
+    val editable = !busy && !q.confirmed
+    var models by remember(setup?.machine, setup?.profile, setup?.account) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(setup?.machine, setup?.profile, setup?.account) {
+        setup?.let { chosen ->
+            models = try { controller.reviewGateway.models(chosen.machine, chosen.profile, chosen.account) }
+            catch (_: ReviewCallFailure) { emptyList() }
+        }
+    }
+    val candidates = q.candidates()
+    val blocks = reader.window?.blocks.orEmpty().filter { it.sealed }
+    val lastSelected = blocks.indexOfLast { it.source in candidates }
+    val starts = if (lastSelected >= 0) blocks.take(lastSelected + 1).distinctBy { it.source } else emptyList()
+    var pickingStart by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, shape = NidavellirShapes.Sheet) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("ask with", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                profiles.forEach { option ->
+                    val profile = option.profile
+                    FilterChip(selected = setup?.profile == profile.key.encoded && setup.machine == option.machine, enabled = editable,
+                        onClick = {
+                            val model = setup?.takeIf { it.provider == profile.provider?.name && it.machine == option.machine &&
+                                it.profile == profile.key.encoded }?.model.orEmpty()
+                            choose(option, model, setup?.cwd ?: parent.session.cwd.orEmpty())
+                        },
+                        label = { Text("${profile.label} · ${option.host}") })
+                }
             }
-            if (!historical) ReviewBar {
-                machines.forEach { m ->
-                    key(m.machine.handle) {
-                        FilterChip(selected = m.machine.handle == machine, onClick = { machine = m.machine.handle },
-                            label = { Text(m.machine.label.text) })
+            OutlinedTextField(setup?.model.orEmpty(), { model -> setup?.let { q.setup = it.copy(model = model); draftChanged() } },
+                Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true,
+                label = { Text("model · blank uses the profile default") })
+            if (models.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = ""); draftChanged() }) { Text("Profile default") }
+                models.forEach { model ->
+                    TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = model); draftChanged() }) { Text(model) }
+                }
+            }
+            OutlinedTextField(setup?.cwd.orEmpty(), { cwd -> setup?.let { q.setup = it.copy(cwd = cwd); draftChanged() } },
+                Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true, label = { Text("working directory") })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(q.includeChat, { q.includeChat = it; draftChanged() }, enabled = candidates.isNotEmpty() && editable)
+                Text(if (candidates.isNotEmpty()) "include chat through the last selected reply" else "include chat · needs a finished reply",
+                    color = if (candidates.isNotEmpty()) Bone else Muted)
+            }
+            if (q.includeChat && (starts.isNotEmpty() || q.start != null)) {
+                Box {
+                    TextButton(enabled = editable, onClick = { pickingStart = true }) {
+                        Text(if (q.start == null) "Shorten history" else "Change history start")
+                    }
+                    DropdownMenu(expanded = pickingStart, onDismissRequest = { pickingStart = false }) {
+                        DropdownMenuItem(text = { Text("First available item") }, onClick = {
+                            pickingStart = false; q.start = null; draftChanged()
+                        })
+                        starts.forEach { block ->
+                            DropdownMenuItem(text = { Text(block.visibleText.lineSequence().first().take(70)) }, onClick = {
+                                pickingStart = false; q.start = block.source; draftChanged()
+                            })
+                        }
                     }
                 }
             }
-            PickSession("Supervisor", parent, machines, live, !w.busy) { parent = it }
-            if (!historical) ReviewBar {
-                choices.forEach { p ->
-                    key(machine, p.key) {
-                        FilterChip(selected = p.key.encoded == profile, onClick = { profile = p.key.encoded }, label = { Text(p.label) })
-                    }
+            SegmentField(q.question, "question · the cited excerpts travel with it", onChange = {
+                q.question.edit(it)
+                draftChanged()
+            }, onCitation = {}, enabled = editable)
+            TextButton(enabled = !busy && setup != null && origin != null && q.question.segments.any { !it.text.isNullOrBlank() }, onClick = {
+                act { if (q.hasPreparation) q.showPage(0) else q.prepare(requireNotNull(origin)) }
+            }) { Text("Preview") }
+            q.preview?.let { preview ->
+                val host = profiles.find { it.machine == setup?.machine }?.host
+                Text("to ${host.orEmpty()} · ${setup?.provider} · ${setup?.profile}${setup?.model?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                    color = Gold, style = MaterialTheme.typography.labelMedium)
+                Text("${preview.length} bytes" + if (preview.missingBefore) " · the beginning of the chat is missing" else "", color = Muted,
+                    style = MaterialTheme.typography.labelMedium)
+                preview.manifest.objectAt("bounds")?.let { bounds ->
+                    val from = bounds.objectAt("first")?.word("itemKind") ?: "first available item"
+                    val through = bounds.objectAt("last")?.word("itemKind") ?: "selected reply"
+                    Text("$from through $through", color = Muted, style = MaterialTheme.typography.labelMedium)
                 }
+                Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    Text(preview.text, color = Bone, fontFamily = NidavellirType.Data)
+                }
+                if (preview.length > CONTEXT_PAGE_BYTES) Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !busy && preview.offset > 0, onClick = { act { q.showPage(preview.offset - CONTEXT_PAGE_BYTES) } }) { Text("Earlier bytes") }
+                    Text("${preview.offset + 1}–${minOf(preview.offset + CONTEXT_PAGE_BYTES, preview.length)}", color = Muted)
+                    TextButton(enabled = !busy && preview.offset + CONTEXT_PAGE_BYTES < preview.length,
+                        onClick = { act { q.showPage(preview.offset + CONTEXT_PAGE_BYTES) } }) { Text("Later bytes") }
+                }
+                Button(enabled = !busy && (!q.confirmed || q.canResume), onClick = { act {
+                    q.open(controller::awaitSession)
+                    val child = q.child
+                    if (child != null && q.status == null) {
+                        controller.openTerminal(child)
+                        onDismiss()
+                    }
+                } }) { Text(if (q.confirmed) "Resume opening" else "Open child") }
             }
-            if (!historical) OutlinedTextField(cwd, { cwd = it }, label = { Text("Working directory") }, singleLine = true)
-        }
-        val saved = turn?.objectAt("launch")?.objectAt("setup") ?: a?.request?.objectAt("setup")
-        val selectedScope = saved?.word("scope") ?: if (historical) "through" else "excerpt"
-        Text("${saved?.word("profile") ?: profile} · " + (if (selectedScope == "through") "through turn ${through?.word("turn")}" else "excerpt only") +
-            " · can act in ${saved?.word("cwd") ?: cwd}", color = Bone)
-        if (selectedScope == "through") Text("${history?.account.orEmpty()} · includes the completed turn and any summarized history", color = Muted)
-        if (a != null) Text(turn?.word("question") ?: a.request.word("question").orEmpty(), color = Bone)
-        if (a != null && w.answer.isNotEmpty() && w.answerAction == a.action) {
-            var range by remember(a.action) { mutableStateOf(TextRange.Zero) }
-            BasicTextField(TextFieldValue(w.answer, range), { range = it.selection }, readOnly = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
-            TextButton(onClick = { act { w.quoteAnswer(a, range) } }) { Text("Quote answer") }
-        }
-        var field by remember(mark.id) { mutableStateOf(TextFieldValue(w.book.question, w.book.questionCaret.range)) }
-        LaunchedEffect(w.book.question, w.book.questionCaret) {
-            if (field.text != w.book.question || field.selection != w.book.questionCaret.range)
-                field = TextFieldValue(w.book.question, w.book.questionCaret.range)
-        }
-        val ready = !w.busy && w.book.questionAction.isEmpty() && field.text.isNotBlank() && (a == null && parent != null && profile.isNotEmpty() && cwd.isNotBlank() || follow != null)
-        val submit: (String) -> Unit = { mode -> act {
-            if (ready) w.ask(mark, machine, profile, cwd, parent?.lifetime ?: w.home, selectedScope, mode, follow, childControls?.currentRoot)
-        } }
-        val focus = LocalFocusManager.current
-        val modes = childControls?.availableModes.orEmpty()
-        fun editQuestion(value: TextFieldValue) {
-            field = value
-            val caret = QuestionCaret(value.selection.start, value.selection.end)
-            val textChanged = value.text != w.book.question
-            if (textChanged || caret != w.book.questionCaret) w.editLocal {
-                w.save(w.book.copy(question = value.text, questionCaret = caret,
-                    questionRevision = if (textChanged) w.book.questionRevision + 1 else w.book.questionRevision))
+            if (q.confirmed) {
+                TextButton(enabled = !busy, onClick = { act { q.checkResult(controller::awaitSession) } }) { Text("Check child") }
+                if (q.canFinish) TextButton(enabled = !busy, onClick = { act { q.finish(); onDismiss() } }) { Text("Done") }
+            }
+            q.status?.let { status ->
+                Text(status, color = Gold)
+                q.child?.let { child -> TextButton(onClick = { controller.openTerminal(child); onDismiss() }) { Text("Open ${child.session.tmuxName}") } }
             }
         }
-        OutlinedTextField(field, ::editQuestion,
-            label = { Text(if (a == null) "Ask about this passage" else "Follow up") }, modifier = Modifier.fillMaxWidth().reviewKeys(field, focus,
-                { submit("direct") }.takeIf { ready && (a == null || "direct" in modes) }, { submit("queue") }.takeIf { ready && "queue" in modes }))
-        ReviewBar {
-            TextButton(enabled = ready && (a == null || "direct" in modes), onClick = { submit("direct") }) {
-                Text(if (follow == null) "Ask" else if (childControls?.currentRoot != null) "Steer aside" else "Follow up")
-            }
-            TextButton(onClick = { editQuestion(field.newline()) }) { Text("Newline") }
-            if ("queue" in modes) TextButton(enabled = ready, onClick = { submit("queue") }) { Text("Queue") }
-            if (a != null && disposition == null && turn?.objectAt("launchReceipt")?.word("state") !in setOf("refused", "unknown"))
-                TextButton(enabled = !w.busy, onClick = { act { w.advanceAside(a, resume = true) } }) { Text("Resume same question") }
-            if (child != null) TextButton(onClick = { controller.inspectAside(child, mark) }) {
-                Text(if (childControls?.activity == "approval" || child.session.terminalStatus.interaction == TerminalInteraction.Permission) "Needs approval · open aside" else "Open aside terminal")
-            }
-            if (a != null && root != null && turn.objectAt("result") == null)
-                TextButton(onClick = { act { w.stopAside(a, root) } }) { Text("Stop this turn") }
-        }
-        val status = receipt ?: turn?.objectAt("launchReceipt")
-        status?.let { Text(it.word("reason") ?: it.word("state").orEmpty(), color = Muted) }
     }
 }

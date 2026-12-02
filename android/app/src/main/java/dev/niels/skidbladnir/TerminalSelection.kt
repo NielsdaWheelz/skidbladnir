@@ -15,8 +15,6 @@ import android.window.OnBackInvokedDispatcher
 import kotlinx.serialization.Serializable
 import kotlin.math.roundToInt
 
-internal enum class PassageAction { Quote, Note, Ask }
-
 @Serializable
 internal data class ScreenCapture(
     val window: String,
@@ -34,13 +32,14 @@ internal data class ScreenCapture(
 }
 
 // The native half of the page-owned selection: a floating action toolbar over
-// the page's released selection. Closing it by Copy, Back or a framework
+// the page's released selection. Copy is always offered; an agent pane also offers
+// literal insert, which the host performs only where it verified prompt paste. Closing it by Copy, Back or a framework
 // dismissal clears that release on its page; hide() closes it
 // quietly because the page already dropped the selection or is being reset.
 // Main-thread only, like the view it belongs to.
 internal class TerminalSelectionToolbar(
     private val view: View,
-    private val onPassage: (PassageAction, ScreenCapture) -> Unit,
+    private val onInsert: ((ScreenCapture) -> Unit)?,
 ) {
     private var mode: ActionMode? = null
     private var unregisterBack: (() -> Unit)? = null
@@ -63,9 +62,8 @@ internal class TerminalSelectionToolbar(
                 }
                 menu.add(Menu.NONE, R.id.terminal_selection_copy_action, Menu.NONE, R.string.terminal_selection_copy)
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                for (action in PassageAction.entries) {
-                    menu.add(Menu.NONE, action.ordinal + 1, Menu.NONE, action.name)
-                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                if (onInsert != null) {
+                    menu.add(Menu.NONE, INSERT_ITEM, Menu.NONE, "Insert as text").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                 }
                 return true
             }
@@ -77,9 +75,9 @@ internal class TerminalSelectionToolbar(
                 if (item.itemId == R.id.terminal_selection_copy_action) {
                     if (copy(capture.selected)) dismiss(mode)
                 } else {
-                    val action = PassageAction.entries.getOrNull(item.itemId - 1) ?: return false
+                    if (item.itemId != INSERT_ITEM || onInsert == null) return false
                     dismiss(mode)
-                    onPassage(action, capture)
+                    onInsert(capture)
                 }
                 return true
             }
@@ -136,3 +134,5 @@ internal class TerminalSelectionToolbar(
         return true
     }
 }
+
+private const val INSERT_ITEM = 1
