@@ -121,9 +121,6 @@ func (p *passageView) paint() string {
 		}
 	}
 	if p.answer != nil {
-		if p.answer.WorkID != "" {
-			stage(2, displaytext.SingleLine("work "+p.answer.WorkID))
-		}
 		heading, details, _ := strings.Cut(p.answer.Message, "\n")
 		titleLines := wrapped(heading, p.textW)
 		stage(3, bold.Styled(titleLines[0]))
@@ -142,6 +139,21 @@ func (p *passageView) paint() string {
 		}
 		detailRoom := room - min(len(choices), (room+1)/2)
 		p.answerTop = min(p.answerTop, max(0, len(detailLines)-detailRoom))
+		summary := ""
+		if len(detailLines) > detailRoom {
+			if detailRoom > 0 {
+				summary = fmt.Sprintf("details %d–%d of %d", p.answerTop+1, p.answerTop+detailRoom, len(detailLines))
+			} else {
+				summary = "enlarge terminal for details"
+			}
+		}
+		if p.answer.WorkID != "" {
+			if summary != "" {
+				summary += " · "
+			}
+			summary += "work " + displaytext.SingleLine(p.answer.WorkID)
+		}
+		stage(2, dim.Styled(ansi.Truncate(summary, p.textW, "…")))
 		for _, line := range detailLines[p.answerTop:min(len(detailLines), p.answerTop+detailRoom)] {
 			stage(row, line)
 			row++
@@ -259,7 +271,7 @@ func (p *passageView) paint() string {
 	}
 	caption := "message to " + p.name
 	if p.note {
-		caption = "note to " + p.name
+		caption = "send or queue this note to " + p.name + " · main draft parked"
 	} else if editor := p.latest.Editor; editor != nil && editor.PendingClaimed || p.local.WaitRevision != 0 ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" {
 		caption = "next message to " + p.name
