@@ -22,6 +22,14 @@ desktop and phone from the same release. a stale phone and a reachable old
 worker must each stop before a reservation, with an update message naming the
 component. the new action store is `passage-actions.json`.
 
+macbook and the paired phone were staged locally on december 1. the mac gateway
+is `5bba2487`, the worker is `8e1d4c2`, and both clients report `0.35.0`.
+the installed gateway answered inventory after restart. tmux kept its process
+and launch configuration. the mac had no old passage paths to quarantine.
+invoke the installer with the saved terminal service environment to avoid
+turning a shell path difference into a runtime replacement. other hosts still
+need their coordinated cutover.
+
 close after a detached upgrade rehearsal and both physical client journeys
 pass. record the named revisions, cleanup and receipt hash separately. see the
 [implementation spec](../terminal-passages.md#hard-cut-and-proof).

@@ -1,6 +1,6 @@
 # android passages phone qualification
 
-[terminal passages](../terminal-passages.md) now builds on macbook. the temporary jvm journey exercises the new wire, quoted draft editing, offline composition recovery, receipt custody, and the exact source and child preview. this evidence uses a fake gateway. no apk was installed on the phone.
+[terminal passages](../terminal-passages.md) is staged on the paired phone. the signed `0.35.0` installation preserved its app data and launched. the temporary jvm journey exercised quoted draft editing, offline composition recovery, receipt custody, exact sources and child preview against a fake gateway. physical input still needs the checks below.
 
 | open check | impact | proves it resolved |
 | --- | --- | --- |

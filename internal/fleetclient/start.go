@@ -184,18 +184,15 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 			return finish()
 		}
 		status := inspected.Value.(api.Inspect).TerminalStatus
-		if status.Source == api.SourceUnavailable {
-			value.Failure = &Failure{Code: "TerminalUnavailable", Dispatch: "not_sent"}
-			return finish()
-		}
-		if status.Notice != api.NoticeNone || status.Interaction != api.InteractionNone && status.Interaction != api.InteractionUnknown {
+		available := status.Source != api.SourceUnavailable
+		if available && (status.Notice != api.NoticeNone || status.Interaction != api.InteractionNone && status.Interaction != api.InteractionUnknown) {
 			value.Failure = &Failure{Code: "TerminalInputBlocked", Dispatch: "not_sent", TerminalInputMessage: api.InputBlockedNotReady}
 			if status.Interaction.Request() {
 				value.Failure.TerminalInputMessage = api.InputBlockedDialog
 			}
 			return finish()
 		}
-		if status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone {
+		if available && status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone {
 			sent := client.callMachine(ctx, ref.Machine, "terminal_send", ref.TmuxID, input)
 			value.ReplyAddressIncluded = &included
 			if !sent.OK {
