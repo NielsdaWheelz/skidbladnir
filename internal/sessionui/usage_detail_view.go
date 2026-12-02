@@ -25,13 +25,13 @@ func quotaAccount(account, workspace, plan string) string {
 func codexQuotaAccount(report *api.QuotaReport) string {
 	account := report.AccountLabel
 	if account == "" && report.Seat != "" {
-		account = "verified codex seat " + report.Seat[:min(12, len(report.Seat))]
+		account = "verified codex seat " + report.Seat
 	}
 	return quotaAccount(account, report.WorkspaceLabel, report.Plan)
 }
 
 func quotaLocalTime(instant time.Time) string {
-	return instant.Local().Format("2006-01-02 15:04:05.999999999 -07:00")
+	return instant.Local().Format("2006-01-02 15:04:05.999999999 -07:00 MST")
 }
 
 func quotaAge(age time.Duration) string {
@@ -84,36 +84,6 @@ func quotaGrantTerms(g api.QuotaGrant) []string {
 	return []string{quotaGrantTitle(g), coverage, expiry}
 }
 
-func (choice quotaChoice) rank(now time.Time) quotaRank {
-	sample := choice.sample
-	report := sample.profile.Report
-	elapsed := max(0, now.Sub(sample.receivedAt))
-	for _, meter := range report.Meters {
-		for _, window := range meter.Windows {
-			if window.ResetsAt == nil || window.ResetsAt.Sub(sample.observedAt) > elapsed {
-				return quotaRank{true, choice.stale, sample.receivedAt, choice.machine}
-			}
-		}
-	}
-	ahead := usageWindowAvailable(report.FiveHour, sample.observedAt, elapsed) || usageWindowAvailable(report.SevenDay, sample.observedAt, elapsed)
-	return quotaRank{ahead, choice.stale, sample.receivedAt, choice.machine}
-}
-
-func quotaSeatWinners(choices []quotaChoice, now time.Time) map[string]quotaChoice {
-	winners := make(map[string]quotaChoice)
-	for _, candidate := range choices {
-		report := candidate.sample.profile.Report
-		if report == nil || report.Seat == "" {
-			continue
-		}
-		old, known := winners[report.Seat]
-		if !known || candidate.rank(now).preferredTo(old.rank(now)) {
-			winners[report.Seat] = candidate
-		}
-	}
-	return winners
-}
-
 func (m *model) quotaText() []string {
 	d := &m.quotaDetails
 	choices := m.quotaChoices()
@@ -141,72 +111,81 @@ func (m *model) quotaText() []string {
 	if receipt, ok := m.quotaReceipts[d.target]; ok {
 		lines = append(lines, receipt.message+" · "+receipt.account)
 	}
-	if d.reading {
+	if choice.detail != nil && choice.detail.lane.flight != 0 {
+
 		lines = append(lines, "checking usage…")
 	}
-	if d.target.provider == "Claude" {
-		lines = m.claudeQuotaText(lines)
+	rows := m.usageRows()
+	if choice.denied {
+		lines = append(lines, "access rejected")
+	} else if choice.provider == "Claude" {
+		lines = m.claudeQuotaText(lines, choice)
 	} else {
-		lines = m.codexQuotaText(lines, &choices[index])
+		lines = m.codexQuotaText(lines, choice, usageRowFor(rows, choice.quotaTarget))
 	}
-	return append(lines, m.quotaChoiceText(choices)...)
+	return append(lines, m.quotaChoiceText(choices, rows)...)
 }
 
-func (m *model) codexQuotaText(lines []string, choice *quotaChoice) []string {
-	d := &m.quotaDetails
-	scoped := d.detail == nil || d.detail.Profile.AccountScope != "" && d.detail.Profile.AccountScope == choice.scope
-	if !scoped {
-		choice.sample = usageProfile{}
+func (m *model) codexQuotaText(lines []string, choice quotaChoice, row *usageRow) []string {
+	sample := choice.sample
+	if r := choice.detail; r != nil && r.detail != nil && quotaIdentity(sample.profile) == quotaIdentity(r.detail.Profile) {
+		// Detail can carry account and meter labels absent from a summary.
+		if report := r.detail.Profile.Report; report != nil {
+			lines = append(lines, codexQuotaAccount(report))
+		}
+	} else if report := sample.profile.Report; report != nil {
+		lines = append(lines, codexQuotaAccount(report))
 	}
-	sample, retained := choice.sample, true
-	if d.detail != nil && d.detail.Profile.Report != nil {
-		report := d.detail.Profile.Report
-		sample = usageProfile{
-			profile:    api.ProfileUsage{Report: report},
-			observedAt: d.detail.ObservedAt, receivedAt: d.receivedAt,
+	balance := "banked resets: unknown"
+	if row != nil {
+		if row.seat != "" {
+			lines = append(lines, "seat "+row.seat)
 		}
-		retained = d.stale
-		if !d.stale {
-			choice.sample, choice.stale = sample, false
+		if b := row.banked; b.count != nil {
+			balance = fmt.Sprintf("banked resets: %d", *b.count)
+			if b.stale {
+				balance += " · retained / stale · " + quotaAge(b.age)
+			}
+			if b.source.quotaTarget != choice.quotaTarget {
+				balance += " · " + b.source.host + " / " + b.source.label
+			}
 		}
+	}
+	lines = append(lines, balance)
+	r := choice.detail
+	if r != nil && r.problem != "" {
+		lines = append(lines, "reset details unavailable here · "+r.problem)
+	}
+	if choice.sample.profile.ReadState == "no_login" {
+		lines = append(lines, "signed out")
+	}
+	if r != nil && r.detail != nil && !r.grantsInvalid && r.detail.Profile.Report != nil {
+		report := r.detail.Profile.Report
+		age := r.detail.ObservedAt.Sub(report.ReportedAt) + max(0, m.now.Sub(r.receivedAt))
+		if r.failed || age >= usageStaleAfter {
+			lines = append(lines, "reset details retained / stale · "+quotaAge(age))
+		}
+		for _, grant := range report.Grants {
+			terms := quotaGrantTerms(grant)
+			if selected := m.quotaDetails.grant; selected != nil && selected.Grant.Equal(grant) {
+				terms[0] = "[" + terms[0] + "]"
+			}
+			lines = append(lines, terms[0]+" · "+terms[2])
+		}
+		if report.BankedCount != nil && *report.BankedCount > len(report.Grants) {
+			lines = append(lines, "some reset details unavailable here · see the native codex usage screen")
+		}
+	} else if row != nil && row.banked.count != nil && *row.banked.count > 0 && (r == nil || r.problem == "") {
+		lines = append(lines, "reset details unavailable here · see the native codex usage screen")
 	}
 	if report := sample.profile.Report; report != nil {
-		lines = append(lines, codexQuotaAccount(report))
 		elapsed := max(0, m.now.Sub(sample.receivedAt))
 		age := sample.observedAt.Sub(report.ReportedAt) + elapsed
 		fact := "native reading · " + quotaAge(age)
-		if retained || age >= usageStaleAfter {
+		if choice.stale {
 			fact += " · retained / stale"
 		}
 		lines = append(lines, fact)
-		switch {
-		case report.BankedCount == nil:
-			lines = append(lines, "banked resets: unknown")
-		case *report.BankedCount == 0:
-			lines = append(lines, "banked resets: 0")
-		default:
-			lines = append(lines, fmt.Sprintf("banked resets: %d", *report.BankedCount))
-			grants := m.selectableQuotaGrants()
-			if len(grants) == 0 {
-				if report.Grants == nil {
-					lines = append(lines, "reset details unavailable here · see the native codex usage screen")
-				} else {
-					lines = append(lines, "no selectable reset here · see the native codex usage screen")
-				}
-				lines = append(lines, "https://chatgpt.com/codex/settings/usage")
-			} else {
-				for _, grant := range grants {
-					title := quotaGrantTitle(grant)
-					if grant.ID == d.grant {
-						title = "[" + title + "]"
-					}
-					lines = append(lines, title)
-				}
-				if *report.BankedCount > len(grants) {
-					lines = append(lines, "some banked resets have no selectable details here")
-				}
-			}
-		}
 		reference := sample.observedAt.Add(elapsed)
 		appendWindow := func(label string, used float64, reset *time.Time) {
 			lines = append(lines, fmt.Sprintf("%s · %d%% left · %s", label, percentLeft(used), quotaDeadline(reset, reference)))
@@ -231,13 +210,13 @@ func (m *model) codexQuotaText(lines []string, choice *quotaChoice) []string {
 		if len(report.Meters) != 0 || report.FiveHour != nil || report.SevenDay != nil {
 			return lines
 		}
-	} else if !d.reading {
+	} else if r == nil || r.lane.flight == 0 {
 		lines = append(lines, "native usage unavailable")
 	}
 	// Estimate only from a currently attributable local foreground on this
 	// machine. No terminal evidence supplies a deadline or a grant.
 	peer := m.peers[m.peerIndex(choice.machine)]
-	if peer.Error != nil || !scoped {
+	if peer.Error != nil {
 		return lines
 	}
 	usage := codexTerminalSample(peer, choice.key, choice.provider)
@@ -254,21 +233,37 @@ func (m *model) codexQuotaText(lines []string, choice *quotaChoice) []string {
 	return lines
 }
 
-func (m *model) quotaChoiceText(choices []quotaChoice) []string {
+func (m *model) quotaChoiceText(choices []quotaChoice, rows []usageRow) []string {
 	lines := []string{"machine / profile"}
-	winners := quotaSeatWinners(choices, m.now)
 	for _, choice := range choices {
 		name := choice.host + " / " + choice.label
+		if choice.label != choice.key || choice.host != choice.machine {
+			name += " (" + choice.machine + " / " + choice.key + ")"
+		}
 		if choice.quotaTarget == m.quotaDetails.target {
 			name = "› " + name
 		}
-		if report := choice.sample.profile.Report; report != nil {
-			if report.Seat == "" {
+		if choice.denied {
+			name += " · access rejected"
+		} else if seat := quotaIdentity(choice.sample.profile); choice.provider == "Codex" && seat != "" {
+			if row := usageRowFor(rows, choice.quotaTarget); row != nil {
+				first := row.sources[0]
+				if first.quotaTarget != choice.quotaTarget {
+					name += " · same seat as " + first.host + " / " + first.label
+				} else if row.banked.count != nil {
+					name += fmt.Sprintf(" · %d banked", *row.banked.count)
+				}
+			}
+		} else if choice.provider == "Codex" {
+			switch {
+			case choice.sample.profile.ReadState == "no_login":
+				name += " · signed out"
+			case choice.sample.profile.Report != nil:
 				name += " · identity unavailable"
-			} else if winner := winners[report.Seat]; winner.quotaTarget != choice.quotaTarget {
-				name += " · same seat as " + winner.host + " / " + winner.label
-			} else if report.BankedCount != nil {
-				name += fmt.Sprintf(" · %d banked", *report.BankedCount)
+			case choice.balanceFailed || !choice.reachable:
+				name += " · usage unavailable"
+			default:
+				name += " · no reading"
 			}
 		}
 		lines = append(lines, name)
@@ -276,25 +271,25 @@ func (m *model) quotaChoiceText(choices []quotaChoice) []string {
 	return lines
 }
 
-func (m *model) claudeQuotaText(lines []string) []string {
-	d := &m.quotaDetails
-	if d.detail != nil {
-		profile := d.detail.Profile
+func (m *model) claudeQuotaText(lines []string, choice quotaChoice) []string {
+	d, r := &m.quotaDetails, choice.detail
+	if r != nil && r.detail != nil {
+		profile := r.detail.Profile
 		lines = append(lines, quotaAccount(profile.AccountLabel, profile.WorkspaceLabel, profile.Plan))
 	}
 	lines = append(lines, "open claude usage settings", claudeUsageSettings)
 	if d.handoff != "" {
 		lines = append(lines, d.handoff)
 	}
-	if d.detail == nil || d.detail.ClaudeUsage == nil {
-		if !d.reading {
+	if r == nil || r.detail == nil || r.detail.ClaudeUsage == nil {
+		if r == nil || r.lane.flight == 0 {
 			lines = append(lines, "account reading unavailable")
 		}
 		return lines
 	}
-	reading := d.detail.ClaudeUsage
+	reading := r.detail.ClaudeUsage
 	label := "claude account reading"
-	if d.stale {
+	if r.failed {
 		label += " · retained / stale"
 	}
 	lines = append(lines, label)

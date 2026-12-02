@@ -113,6 +113,7 @@ type model struct {
 	usagePeers            []usagePeer
 	claudeUsage           []fleetclient.ClaudeProfile
 	usageNext             time.Time
+	usagePoll             uint64
 	bankReads             map[quotaTarget]*bankRead
 	quotaDetails          quotaDetails
 	quotaReceipts         map[quotaTarget]quotaReceipt
@@ -303,7 +304,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case fleetMsg:
-		command = tea.Batch(m.onFleet(), m.reconcileQuotaDetail())
+		command = m.onFleet()
 	case checkoutMsg:
 		command = m.acceptCheckout(message)
 	case sideActionMsg:
@@ -322,15 +323,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.answerSide(reviewError(message.err))
 		}
 	case usageMsg:
-		command = tea.Batch(m.acceptUsage(message), m.reconcileQuotaDetail())
+		command = m.acceptUsage(message)
 	case bankReadMsg:
-		if m.bankReads[message.target] == message.read {
-			message.read.detail = message.detail
-			message.read.receivedAt = message.receivedAt
-			m.invalidateAccess(message.target.machine, message.failure)
-		}
-	case quotaReadMsg:
-		m.acceptQuotaDetail(message)
+		m.acceptBankRead(message)
 	case quotaRedeemMsg:
 		command = m.acceptQuotaRedemption(message)
 	case quotaHandoffMsg:
@@ -342,7 +337,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case inventoryMsg:
-		command = tea.Batch(m.acceptInventory(message), m.reconcileQuotaDetail())
+		command = m.acceptInventory(message)
 	case contextMsg:
 		command = m.acceptContext(message)
 	case notificationMsg:
@@ -371,9 +366,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
+	selectedQuota := m.reconcileQuotaBindings()
 	frame := m.viewport()
 	m.top = frame.top
-	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads))
+	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads, selectedQuota))
 }
 
 func (m *model) onFleet() tea.Cmd {
@@ -566,6 +562,7 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	if index < 0 {
 		return
 	}
+	m.forgetQuotaMachine(machine)
 	m.fenceInventory(index)
 	m.forgetContext(index)
 	m.inventoryLanes[index].trailing = true

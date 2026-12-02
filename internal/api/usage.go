@@ -31,6 +31,17 @@ type QuotaGrant struct {
 	ExpiresAt   *time.Time `json:"expiresAt" required:"true"`
 }
 
+// Equal compares the exact grant terms, including the absolute expiry instant.
+func (g QuotaGrant) Equal(other QuotaGrant) bool {
+	if g.ID != other.ID || g.Type != other.Type || g.Title != other.Title || g.Description != other.Description {
+		return false
+	}
+	if g.ExpiresAt == nil || other.ExpiresAt == nil {
+		return g.ExpiresAt == other.ExpiresAt
+	}
+	return g.ExpiresAt.Equal(*other.ExpiresAt)
+}
+
 type QuotaRedeem struct {
 	AccountScope string     `json:"accountScope" required:"true"`
 	Seat         string     `json:"seat" required:"true"`
