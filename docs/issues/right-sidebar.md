@@ -8,8 +8,6 @@ checkout footer now offers `commit` on the left and `push` on the right.
 push publishes existing commits while the worktree has edits. the current
 checkout contract and sidebar layout live in [architecture](../architecture.md#checkouts).
 
-[line counts in the uncommitted section](uncommitted-line-counts.md)
-
 ## problem
 
 the owner, 2026-11-29, of the [right sidebar](../architecture.md#browser) shipped
