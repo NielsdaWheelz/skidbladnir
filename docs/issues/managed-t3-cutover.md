@@ -15,3 +15,5 @@ the private production join subscribes to the stock app thread and renders its o
 open qualification includes the physical android handset, the actual jarvis tool runner, in-place native steering with exact receiving evidence, and recovery after a pane or server restart. use the assembled client and prove the same target, draft and unresolved receipt survive each loss boundary.
 
 release checks still include enrolled account variants and both directions of mixed-version refusal on the assembled package. use the [managed parity contract](../managed-session-parity.md) and reference capability ledger for the remaining feature families.
+
+two visible differences from stable t3 remain in the combined checkout. closing an unused side chat keeps its thread. thread search can return more than five matches in a different order. [unused side chats](managed-t3-unused-side-chat.md) · [thread picker](managed-t3-thread-picker.md)
