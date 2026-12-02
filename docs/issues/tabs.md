@@ -1,22 +1,25 @@
 # tabs: a number for the few sessions he steers, and a bar to show them
 
 status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
-ordered the build on 2026-12-01. steps 1 and 2 are built in branch `feat/tabs`.
-main moved twice under the build. #479 (`c438f907`) made a managed session
-open as a view the browser draws over the whole window, not as a visit in the
-session's pane. #480 to #488 (`c82a359c`, merged into the branch) turned that
-view into the managed reader: one reader kept per session for the browser's
-life, a way back to the reader it was opened from, a way back from a visit it
-opened, links to its parent and children, and a reader run alone by
-`skid enter` with no table. this record was written before both. "a managed
-session's reader" below is the builder's reading of the approved design on
-that ground, not his ruling: his to overturn. its items 1 to 6 are built on
-the branch; item 7 waits for step 3. step 2 was built before his check; if the
-check fails the eleven bindings and the option forms go, inside a reader too.
-his check is not done: his one logged run, in ghostty
-(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc, ctrl-c
-and ctrl-z, and no option key or shift+enter; apple terminal has no log. still
-open: his check, his look in real ghostty and apple terminal, steps 3 and 4.
+ordered the build on 2026-12-01. steps 1 and 2 are built in branch
+`feat/tabs`, which carries main at `c82a359c`, and the contract documents say
+what they do. main moved twice under the build. #479 (`c438f907`) made a
+managed session open as a view the browser draws over the whole window, not
+as a visit in the session's pane. #480 to #488 (`c82a359c`, merged into the
+branch) turned that view into the managed reader: one reader kept per session
+for the browser's life, a way back to the reader it was opened from, a way
+back from a visit it opened, links to its parent and children, and a reader
+run alone by `skid enter` with no table. this record was written before both.
+"a managed session's reader" below is the builder's reading of the approved
+design on that ground, not his ruling: his to overturn. its items 1 to 6 are
+built on main's reader and pass the scratch rig's temporary tests, which also
+cover main's own links and returns beside the tab keys; item 7 waits for
+step 3. step 2 was built before his check; if the check fails the eleven
+bindings and the option forms go, inside a reader too. his check is not done:
+his one logged run, in ghostty (`spike/keys-pointer/owner-ghostty.log`),
+pressed letters, arrows, esc, ctrl-c and ctrl-z, and no option key or
+shift+enter; apple terminal has no log. still open: his check, his look in
+real ghostty and apple terminal, his word on item 3, steps 3 and 4.
 line numbers below are as of `964aac47` and have moved; the quoted words still
 find their lines.
 
@@ -113,7 +116,9 @@ the two steps in the middle:
   notice, or the last row of a reader on screen.
 - bring the row under the cursor (main's `selectLinkedRow`): a lost draft is
   parked and a search ended; a row the view does not list is unfolded to or
-  shown as a guest, `needs input` giving way to `all` for a child.
+  shown as a guest, `needs input` giving way to `all` for a child. a tab key
+  meets a lost draft only from inside a reader: in the table and the list its
+  fold takes the key, as the rest says.
 - then `attach`. so a digit for the session on screen hands it the keys. a
   managed session opens as its reader, as `enter` opens it.
 
@@ -137,7 +142,11 @@ the rest:
   does nothing there.
 - with a fold open these keys are what the fold makes them. from the key map
   they close it and act (`keys.go:180-195`). while a write is in flight they
-  do nothing, as every key does.
+  do nothing, as every key does. inside a reader no fold applies: a fold or a
+  search the list had beside a visit the reader opened stays under the reader
+  when it returns (main's), and the option keys are then the table's own
+  (`keys()`): one that opens a session closes it as `enter` does; one refused
+  or for the reader's own session leaves it for his return.
 - shift+enter reaches skid in ghostty and is plain `enter` in apple terminal.
 
 a tab goes, and the two remembered sessions forget a session, when no
@@ -164,11 +173,14 @@ a session on screen like any other:
    key table and nothing else changes for the reader's keys: its plain digits
    and letters stay its own. the key leaves the reader as it is (draft,
    place, way back, an open question) and opens the tab's session, in a visit
-   or in its own reader. what it opens does not lead back to the reader he
-   left: a tab key is not a link. so two readers flipped with option+`` ` ``
-   never stack up ways back, and a reader he returns to by a tab key is as he
-   left it. main's own links differ on purpose: a child, a parent or a jump
-   shows a way back, and a visit opened from a reader returns to it.
+   or in its own reader; like every way out of a reader it drops a send still
+   waiting for the draft to save. what it opens does not lead back to the
+   reader he left: a tab key is not a link. so two readers flipped with
+   option+`` ` `` never stack up ways back, a reader he returns to by a tab
+   key is as he left it, and a visit the key asks for that then fails to start
+   says so in the table, not over the reader. main's own links differ on
+   purpose: a child, a parent or a jump shows a way back, and a visit opened
+   from a reader returns to it.
 4. option+digit for the session whose reader is on screen changes nothing.
 5. a refusal from inside a reader (`tab 7 is empty; nothing was opened.`, an
    unreachable machine) leaves it on screen and is written on its notice
@@ -324,6 +336,17 @@ signs and screens are invented; this record's rules are the authority.
   (escape timeout 50 ms) joins an escape and a digit, `` ` `` or `0` that
   follow within it into the option key: a tab key, and neither stroke reaches
   the reader. tmux's 1 ms join above is the session's; this is the reader's.
+- `ctrl-]` and option+digit for the reader's own session, arriving in one
+  read, end on the table: the option key finds the reader still on screen and
+  changes nothing (item 4), then main's leave runs. typed apart they end in
+  the reader. for another session the same read opens it and the late leave
+  is ignored.
+- a reader taken off screen before its first page arrives shows no page when
+  it comes back, by a tab key or by `enter` (main's: it keeps the page off
+  screen and every later read is told nothing changed;
+  [managed-reader-findings](managed-reader-findings.md), item 8). two quick
+  tab keys reach it: option+1 to a reader never opened and option+2 a tenth
+  of a second later, with that reader's machine 150 ms away.
 - a reader reopened within a second of its last page read can keep that
   read's poll and start another (main's; `ctrl-]` and `enter` do the same).
   option+`` ` `` between two readers makes each return one stroke, so quick
@@ -556,8 +579,8 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
 - the same day, the stand-in's view, its question open: option+1 started
   another session's visit and option+2 reopened the view, its question still
   open (`enter confirms · esc returns`); `ctrl-]` stayed, `esc` and then
-  `ctrl-]` left. the diff, kept with the view in `managedViews` as the
-  question is, read from the code, not run.
+  `ctrl-]` left. the diff was then read from the code, not run; 2026-12-02 it
+  was run on the merged tree (below).
 - the same day, the rig, frames sampled while option+1 went from the
   stand-in's view to a bytelog session's visit and option+2 back, six of each
   at 130 and at 90 columns: to the visit, the table over the whole window for
@@ -578,6 +601,33 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
 - 2026-12-02, the rig on the merged tree: 212 of 214 temporary tests passed
   unchanged; the two that failed check the home after quit, where main now
   also writes `quota/profile-bindings-v2.json`.
+- 2026-12-02, the rig, on `c82a359c` and on the merged tree alike: a reader,
+  a visit and quit add to east's home (the browser's) the reader's
+  `passage-viewer/…/<uuid>.json.lock` and `quota/profile-bindings-v2.json`
+  with its `.lock`, and to west's only the bindings and their `.lock`.
+- 2026-12-02, the rig on the merged tree, 130 columns: a reader returned by
+  the end of a visit it opened (its program's exit or `ctrl-d`) over a list
+  left with `/zz` typing, a rename open or `x`'s question open: option+1 opened
+  nothing and said nothing, or closed the hidden question, until `keys()`
+  gave the table's keys under a reader; then each opened tab 1, option+7 was
+  refused on the reader's last row, and without an option key the question
+  was still there when `ctrl-]` left the reader. at 170 columns: a reader's
+  diff open, option+1 started a visit and option+`` ` `` brought the reader
+  back with the diff open; `ctrl-]` did nothing there and `esc` closed it.
+- the same day, the rig: `enter` and `ctrl-]` in one write on a reader never
+  opened, then `enter` again: no page, on `c82a359c` too. option+1 and
+  option+2 in one write, or a tenth of a second apart with the reader's
+  machine 150 ms away: the same. `ctrl-]` and option+1 in one write, tab 1
+  the reader's own session: the table.
+- the same day, after the fixes: the whole rig (261 temporary tests) three
+  times, 260 passing each time. the one failure in two of them was a reader's
+  `local draft is unavailable` under load
+  ([managed-reader-findings](managed-reader-findings.md), item 7); in the third
+  it was the list without its rows (not known, below). each passed when
+  rerun. the reader's own keys, typed text, option+letter keys
+  and `ctrl-]`, captured at 130 and 90 and run alone: 28 captures, the same
+  cell for cell on `c82a359c` and on the branch. three later whole runs
+  passed 261 of 261.
 
 ## not known
 
@@ -585,6 +635,19 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
   they answer tmux's question for the window's size in pixels.
 - the look in a real terminal. it was judged from generated frames.
 - whether agents redraw cleanly when the bar takes or returns a row.
+- why the rig's window once showed the list beside a newly started visit
+  without its rows. in a reviewer's whole-suite run on 2026-12-02 (a reader's
+  question open, option+1 to a bytelog session's visit at 130) it showed the
+  strip and no list rows for 5 s; in a later whole-suite run (`T` on a row
+  beside a visit, no reader) it showed the strip, the new row and the hint
+  line, and the rows above the new one blank. so it is not the tab keys' path
+  from a reader. the list's own pane was not captured either time, so whether
+  the browser or only the rig's terminal lost the rows is not known: the rig's
+  terminal ignores left and right margins (its README), but a session's
+  redraw beside the list did not wipe the rows when probed. both tests passed
+  when rerun, and 24 switches from a reader probed under the whole suite's
+  load never showed a frame without the cursor, on the window or in the
+  list's own pane.
 
 ## left out
 

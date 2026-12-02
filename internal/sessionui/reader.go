@@ -55,11 +55,19 @@ func (m *model) closeReaders() {
 	}
 }
 
+// hideReader takes the reader on screen off it. Its draft, place and way back
+// stay; its queued send, drag and checkout lane belong to the screen.
+func (m *model) hideReader() {
+	if p := m.managed; p != nil {
+		p.sendAfterEdit, p.drag = nil, false
+		p.retireCheckout()
+		m.managed = nil
+	}
+}
+
 func (m *model) resumeReader(p *passageView) tea.Cmd {
-	if old := m.managed; old != nil && old != p {
-		old.sendAfterEdit = nil
-		old.drag = false
-		old.retireCheckout()
+	if m.managed != p {
+		m.hideReader()
 	}
 	m.managed = p
 	m.remember(p.ref.SessionRef())
@@ -228,7 +236,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg,
 		passageClipboardError, checkoutMore:
-		if p == nil {
+		// The table's option keys reach the browser from a reader as from inside
+		// a session. A reader run alone has no table.
+		if p == nil || m.readerTTY == nil && m.optionKey(message) {
 			return nil, false
 		}
 		if !m.terminalLent && !m.rail.moving {

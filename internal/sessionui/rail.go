@@ -157,12 +157,8 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	candidate := visit{
 		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
 	}
-	if m.managed != nil {
-		candidate.returnTo = m.managed
-		m.managed.retireCheckout()
-		m.managed.sendAfterEdit = nil
-		m.managed = nil
-	}
+	candidate.returnTo = m.managed
+	m.hideReader()
 	client := m.rail.client
 	return m.moveKeys(func() movementResult {
 		// The returned id is the attempted start, even if tmux reported an error.

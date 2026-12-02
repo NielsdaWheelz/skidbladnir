@@ -564,7 +564,8 @@ a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
 reserve that cell. children indent two cells per level. space and the arrow
 reveal children inline. while any tab exists, a column of a blank and one
 quiet digit follows the name lane, so a tabbed session's number lines up with
-the others and an untabbed row leaves the digit blank. the caption names an
+the others and an untabbed row leaves the digit blank; the session tree in a
+managed reader's shelf draws its rows without the column. the caption names an
 exceptional host or group and known direct children hidden by the current
 view. the parent editor reviews the chosen name and host, or `top-level`, with
 enough lines to distinguish choices in the rail. one rule separates the body
@@ -572,8 +573,8 @@ from the usage band, while shown, and the controls. hints use ink and quiet.
 a successful close removes the row and proposal together. visible saves and
 intentional detach need no footer. an interrupt receipt names the session, host
 and confirmed delivery. the first deliberate action clears it and acts, but an
-option key from inside a session or a managed session's view that opens
-nothing, one for the session on screen or a refused one, leaves it. on idle
+option key from inside a session or a managed reader that opens nothing, one
+for the session on screen or a refused one, leaves it. on idle
 it expires on the first five-second tick after two seconds. errors keep their
 specific evidence. `! details` opens a report or parked draft on demand.
 on phone, close details fits the existing bar and leaves the terminal and ime

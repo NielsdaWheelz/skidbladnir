@@ -3,7 +3,7 @@
 found by reading main at `c82a359c` on 2026-12-02 while [tabs](tabs.md) was
 fitted to the managed reader, and by the tabs rig at `c438f907` where a line
 says run. none of it is tabs' own, and none of it is fixed on the tabs branch.
-each item says what proves it gone. one record for seven items is a choice:
+each item says what proves it gone. one record for eight items is a choice:
 they belong to one piece of work and one owner.
 
 1. **a way back survives going back.** going back from reader b to reader a
@@ -52,6 +52,17 @@ they belong to one piece of work and one owner.
    `local draft is unavailable`. run at `c438f907`: 2 of 7 whole runs of the
    tabs rig. gone when a loaded machine never shows that line for a draft
    nobody else holds.
+8. **a reader left before its first page arrives never shows it.** `accept`
+   (`passages_view.go`, the latest read) keeps the page in `p.latest` but
+   draws it only while the reader is on screen, and every later read asks
+   `Since` that page's revision and is told `Unchanged`. so the reader shows
+   no page when it comes back, from the table or by any key, until the
+   conversation changes. run on `c82a359c` and on the tabs branch,
+   2026-12-02: `enter` and `ctrl-]` in one write on a reader never opened,
+   then `enter` again, showed no page; on the branch two tab keys a tenth of
+   a second apart, the reader's machine 150 ms away, did the same. impact: a
+   reader looks empty until its agent writes. gone when a reader opened after
+   such a leave shows its page.
 
 sentences in the contract that the reader's own work left false or silent
 (not rewritten on the tabs branch):

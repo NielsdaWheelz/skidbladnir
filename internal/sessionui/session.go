@@ -207,13 +207,8 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	// A reader on screen takes every key but the table's option keys, which
-	// reach the browser as they do from inside a session. A reader run alone
-	// has no table.
-	if m.managed == nil || m.readerTTY != nil || !m.optionKey(message) {
-		if command, handled := m.updateReader(message); handled {
-			return m, command
-		}
+	if command, handled := m.updateReader(message); handled {
+		return m, command
 	}
 	if m.readerTTY != nil {
 		switch message.(type) {
@@ -559,13 +554,14 @@ func (m *model) inform(text string) {
 func (m *model) fail(text string) { m.notice, m.noticeFailure, m.fold.ownsNotice = text, true, false }
 
 // refuse says why a key did nothing where he looks: a reader on screen covers
-// the list, so its notice line takes it.
+// the list, so its notice line takes it and the list's notice keeps its owner.
 func (m *model) refuse(text string) {
 	if m.managed != nil {
 		m.managed.notice = text
 		return
 	}
 	m.fail(text)
+	m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
 }
 
 // accessRejected reports a failure that holds for its whole host until the next inventory.

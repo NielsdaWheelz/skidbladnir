@@ -1659,7 +1659,7 @@ checkout. the browser presents facts from those observations.
     the work line, the Fable underline and the pointer's underline.
 12. A visit starts on `enter`, shift+enter, a tab's digit, `` ` ``, `0`, a
     session name click or a creation and keeps its reference for life. On a
-    managed session each opens its view in place of a visit.
+    managed session each opens its reader in place of a visit.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
     compositor before each write's result and each input but pointer motion,
@@ -2174,35 +2174,51 @@ unavailable and is refused.
 **tabs.** a tab is a number from 1 to 9 given to one session's lifetime, never
 to a pane or a row's place. a number has at most one session and a session at
 most one number. a new tab takes the lowest free number, a number never
-changes, and a tab off screen holds no connection. `t` gives the selected
-session a tab or removes its own. shift+enter is `enter` that also gives the
-session a tab when it has none; it never removes one. a digit opens its tab's
-session. the browser also remembers the session it showed last and the one
-before, and `` ` `` opens that earlier one, so a second press returns. both
-change when the compositor adopts a visit, also one whose session then fails
-to connect, and when a managed session's view comes on screen, by `enter`'s
-path or from inside another view (a child, its parent, a jump); showing the
-last one again changes neither. `0` moves the cursor as `tab` does, refused
-where `tab` is, and then opens its row. each opens as `enter` on that row
-would, in a visit or a managed session's view, by the path the right
-sidebar's sharer click takes: the row's own attach check refuses before
+changes, and a tab off screen holds no terminal and reads no pages. `t` gives
+the selected session a tab or removes its own. shift+enter is `enter` that
+also gives the session a tab when it has none; it never removes one. a digit
+opens its tab's session. the browser also remembers the session it showed last
+and the one before, and `` ` `` opens that earlier one, so a second press
+returns. both change when the compositor adopts a visit, also one whose
+session then fails to connect, and whenever a managed reader comes on screen:
+by `enter`, a tab key or a link inside another reader, by going back to the
+reader before, and when a visit a reader opened ends and the reader returns.
+showing the last one again changes neither. `0` moves the cursor as `tab`
+does, refused where `tab` is, and then opens its row. each opens as `enter` on
+that row would, in a visit or a managed reader, and shares two steps with the
+right sidebar's and the reader's session links, which first check the link on
+their own path: the row's attach check (`attachGuard`) refuses before
 anything moves, so a refused `0` leaves the cursor on the row it reached and a
-refused digit or `` ` `` leaves the key map open, as a refused `enter` does; a
+refused digit or `` ` `` leaves the key map open, as a refused `enter` does;
+then the row comes under the cursor (`selectLinkedRow`): a lost draft is
+parked, which a tab key meets only from inside a reader, a search ends, and a
 row the view does not draw is unfolded to or shown as a guest, `needs input`
-giving way to `all` for a child; a digit for the session on screen hands it
-the keys.
+giving way to `all` for a child or a row whose parent is unresolved. a digit
+for the session on screen hands it the keys.
 in the table and the rail a digit, `` ` `` or `0` with option held is the same
 table key, and from the stage the rail takes it while the stage keeps the
 keys: the visit it starts gives them to its session, as every visit does; one
 for the shown session changes nothing, and a refused one leaves them in the
 stage, its notice in the browser. a key handoff drops these strokes as it
-drops all input. inside a managed session's view the browser takes the same
-eleven option keys and the view every other key, its own option keys
-included: a key that opens a session closes the view as `ctrl-]` pressed back
-to the table would, with the views it was opened from, and starts a visit or
-puts another managed session's view in its place; one for the view's own
-session, a child's or a parent's once he moved there, changes nothing; a
-refused one leaves the view on screen with its notice on the view's last row.
+drops all input. inside a managed reader the browser takes the same eleven
+option keys and the reader every other key, its own option keys included.
+there they are the table's own keys, whatever fold or search the table under
+the reader was left with: one that opens a session closes it as `enter` does,
+and one refused or for the reader's own session leaves it for his return. a
+tab key that opens a session leaves the reader as it is, with its draft,
+place, way back and any open question, diff or session tree, and starts a
+visit or puts another reader on screen; like every way out of a reader it
+drops a send still waiting for the draft to save. a tab key is not a link:
+what it opens records no way back and no return to the reader left, so
+readers flipped with option and `` ` `` never stack up ways back, a visit it
+asks for that then fails says so in the table, and inside a visit a reader
+opened a tab key drops that return, as an onward `enter` does. the reader's
+own links (a parent, a child, a sharer, a jump to a source) differ: a reader
+one opens shows a way back, and a visit one starts returns to the reader. a
+tab key for the reader's own session, which is another's once he moved there
+by a link or by going back, changes nothing; a refused one leaves the reader
+on screen with its notice on its last row. a
+reader run alone (direct managed entry) has no table and keeps every key.
 `enter`, a name click, a digit, `` ` ``, `0`, a creation and `ctrl-d` change
 no tab. a tab or remembered session goes when no machine lists its lifetime,
 never because a view stops showing its row: an unreachable machine keeps it
@@ -2211,10 +2227,10 @@ ends with it. the refusals are `tab 7 is empty; nothing was opened.`, `all
 nine tabs are in use; nothing was added.`, `no session selected; nothing was
 added.` and `no earlier session; nothing was opened.` shift+enter with nine in
 use opens and says `all nine tabs are in use; no tab was added.`, which under
-110 columns he reads once `ctrl-]` ends the visit; a managed session's view
-says it on its last row. these are table keys, so the rail and the key map
-have them, a fold makes them what it makes any key, and the search box admits
-only shift+enter.
+110 columns he reads once `ctrl-]` ends the visit; a managed reader says it on
+its last row. these are table keys, so the rail and the key map have them, a
+fold in the table or the rail makes them what it makes any key, and the search
+box admits only shift+enter.
 
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
@@ -2419,18 +2435,21 @@ claude settings open on the viewing computer and the terminal shows the url.
   stay in the rail when it has the keys, and the last two quit skid. A stray
   movement key then `enter`, or a stray digit, `` ` `` or `0` alone, can switch
   the session, mark its ready as seen and send subsequent typing there; from
-  the stage or a managed session's view the same key with option held can
-  too. A view excluding the shown row omits its mark.
+  the stage or a managed reader the same key with option held can too. A view
+  excluding the shown row omits its mark.
 - `ctrl-]` then `t` acts on the cursor's row: the session on screen, except
   when a creation returned while the stage had the keys, when the stage took
   the keys while a write was pending, or for a child entered from a search
   begun in `needs input`. Under 110 columns `ctrl-]` ends the visit first, so
-  the session given a tab is reopened with `enter`. In a managed session's
-  view opened inside another `ctrl-]` returns to the view before, one press
-  each, and the view's question and diff ignore it, so there `ctrl-]` and
-  then a table key takes more strokes; the option form takes one. A
+  the session given a tab is reopened with `enter`; when a reader opened that
+  visit, `ctrl-]` shows that reader and `t` is typed into its draft. A managed
+  reader that shows a way back, from a link or kept from an earlier opening,
+  goes back one reader a `ctrl-]`; an open session tree in its shelf takes
+  one `ctrl-]` to close, and its question and diff ignore it. There `ctrl-]`
+  and then a table key takes more strokes; the option form takes one. A
   notification's click opens its own window (`skid enter`), which the running
-  browser's tabs and remembered sessions never learn of.
+  browser's tabs and remembered sessions never learn of; on a managed session
+  that is a reader run alone, with no table and no tab keys.
 - No stage program receives option with `1`–`9`, `` ` `` or `0`, so a shell
   loses readline's and zsh's digit argument. An escape and a digit that tmux
   joins are option and that digit, so vim's escape and count become a tab key.
@@ -2442,17 +2461,28 @@ claude settings open on the viewing computer and the terminal shows the url.
   option and a digit types its symbol into the session. Under 110 columns a
   refused option key shows nothing from the stage, which covers the browser
   and its notice, and option with `0` walks the view from the cursor unseen,
-  as it does from a managed session's view at any width. Inside a managed
-  session's view the browser reads the keys itself, and its reader joins an
-  escape and a digit, `` ` `` or `0` that follow within its 50 ms escape
-  timeout into the option key, so neither stroke reaches the view. A refusal
-  there stands on the view's last row until the view writes a notice of its
-  own, across leaving and reopening the view, and meanwhile hides the view's
-  `agent needs an answer` and pending-draft lines; the view's question, its
-  diff and a window under 8 rows or 12 columns draw no last row, so a refusal
-  there shows only once one is drawn. An option key from the view that starts
-  a visit can draw the table over the whole window for a frame before the
-  session's pane.
+  as it does from a managed reader at any width. Inside a managed reader the
+  browser reads the keys itself, and its key decoder joins an escape and a
+  digit, `` ` `` or `0` that follow within its 50 ms escape timeout into the
+  option key, so neither stroke reaches the reader. A refusal there stands on
+  the reader's last row until the reader writes a notice of its own, across
+  leaving and reopening the reader, and meanwhile hides the reader's `agent
+  needs an answer` and pending-draft lines; the reader's question, its diff
+  and a window under 8 rows or 12 columns draw no last row, so a refusal there
+  shows only once one is drawn. An option key from the reader that starts a
+  visit can draw the table over the whole window for a frame before the
+  session's pane. A reader reopened within a second of its last page read can
+  run a second poll beside its own, as after `ctrl-]` and `enter`; option with
+  `` ` `` makes that round trip one stroke, so quick flips between two readers
+  can add page reads until one is left for a second. `ctrl-]` and option with
+  the digit of the reader's own session, arriving in one read, end in the
+  table: the option key finds the reader still on screen and changes nothing,
+  then the reader leaves; typed apart they end in the reader. A reader taken
+  off screen before its first page arrives shows no page when it returns, as
+  after `enter` and `ctrl-]` typed together; two quick tab keys reach it too.
+  A reader draws no list,
+  so no tab's number shows over it, and the session tree in its shelf draws
+  the list's rows without the digits.
 - The tab keys make the `?` map four lines longer. Beside a list that fills
   the body, three columns show every key from 34 rows, where 26 were enough
   before, and below that the last give way to `… n more keys`; one column

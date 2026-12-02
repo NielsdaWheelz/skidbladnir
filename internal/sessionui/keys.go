@@ -75,7 +75,6 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 				entry.onRefusal(m)
 			}
 			m.refuse(refusal)
-			m.fold.ownsNotice = m.fold.metadata() || m.fold.kind == foldParent
 			return nil
 		}
 		// A key typed at the list answers its notice and caption. An option key
@@ -151,6 +150,12 @@ func (m *model) keys() []key {
 	}
 	var entries []key
 	switch {
+	case m.managed != nil:
+		// A reader covers the table and hands it only the table's option keys,
+		// which a fold or a search left open beneath must not take. closeFold
+		// never meets this case: a visit is live under a reader only once enter
+		// has closed the fold.
+		entries = m.tableKeys()
 	case m.fold.lost != nil:
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
@@ -526,10 +531,9 @@ func (m *model) giveTab(ref api.SessionRef) bool {
 // view does not list. The row's own check refuses before anything moves. The
 // session on screen with the keys needs nothing: moving the cursor would show,
 // a handoff would drop the next stroke, and enter would open its reader again.
-// A reader always has the keys. A save in flight leaves the row selected and
-// unattached.
+// A reader always has the keys.
 func (m *model) openSession(row fleetclient.Row) tea.Cmd {
-	if refusal := m.attachGuard(row); refusal != "" && !m.busy {
+	if refusal := m.attachGuard(row); refusal != "" {
 		m.refuse(refusal)
 		return nil
 	}
@@ -539,16 +543,9 @@ func (m *model) openSession(row fleetclient.Row) tea.Cmd {
 	}
 	m.feedback, m.activationDisarmed = actionCaption{}, false
 	m.selectLinkedRow(&row)
-	if m.busy {
-		return nil
-	}
-	// A tab key leaves the reader on screen as ctrl-] to the table would:
-	// what it opens neither returns to that reader nor goes back to it.
-	if p := m.managed; p != nil {
-		p.sendAfterEdit, p.drag = nil, false
-		p.retireCheckout()
-		m.managed = nil
-	}
+	// A tab key is not a link: enter would give what it opens a way back or a
+	// return to the reader on screen, so that reader leaves the screen first.
+	m.hideReader()
 	return m.attach()
 }
 
