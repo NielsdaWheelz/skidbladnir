@@ -233,21 +233,6 @@ def _choices(worker: ClaudeWorker) -> tuple[dict[str, tuple[str, tuple[str, ...]
     return models, efforts
 
 
-def _qualified_models(
-    worker: ClaudeWorker, models: dict[str, tuple[str, tuple[str, ...]]]
-) -> dict[str, tuple[str, str]]:
-    choices = {}
-    for alias, (resolved, efforts) in models.items():
-        if resolved == worker.model:
-            continue
-        verified = {
-            effort for effort in efforts if worker.permits(f"model.set.{alias}.{resolved}.{effort}")
-        }
-        if len(verified) == 1:
-            choices[alias] = resolved, next(iter(verified))
-    return choices
-
-
 def _idle(worker: ClaudeWorker) -> bool:
     return not (
         worker.pending
@@ -727,15 +712,15 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                     }
                 )
         if models:
-            choices = _qualified_models(worker, models)
+            choices = [alias for alias, (resolved, _) in models.items() if resolved != worker.model]
             actions.append(
                 {
                     "operation": "model.set",
                     "target": target,
-                    "choices": list(choices),
+                    "choices": choices,
                     "current": worker.model,
                     **(
-                        {"reason": "No verified model change for the current settings"}
+                        {"reason": "The native catalog has no alternative model"}
                         if not choices
                         else {}
                     ),
@@ -2953,15 +2938,16 @@ async def apply(
             return identifier
 
         expected_model = worker.model
-        expected_effort = value if key == "effort" else None
         expected_provider = worker.model_provider
         expected_mode = state.mode
+        models, current_efforts = _choices(worker)
         if key == "model":
-            models, _ = _choices(worker)
-            selected = _qualified_models(worker, models).get(value)
-            if selected is None:
-                raise UnsupportedCapability("Claude no longer qualifies the selected model change")
-            expected_model, expected_effort = selected
+            selected = models.get(value)
+            if selected is None or selected[0] == expected_model:
+                raise UnsupportedCapability("Claude no longer offers the selected model change")
+            expected_model, _ = selected
+        elif value not in current_efforts:
+            raise UnsupportedCapability("Claude no longer offers the selected effort")
         with _confirm_mutation(worker):
             if key == "model":
                 identifier, _ = await _request(
@@ -2976,12 +2962,12 @@ async def apply(
             if not isinstance(applied, dict) or not isinstance(applied.get("model"), str):
                 raise ProtocolDefect("Claude did not report its effective settings")
             worker.observe_settings(applied)
-            if worker.model != expected_model or state.effort != expected_effort:
+            if worker.model != expected_model or (key == "effort" and state.effort != value):
                 raise ProtocolDefect("Claude did not apply the requested setting")
-            if key == "model" and (
+            if (
                 worker.model_provider != expected_provider
                 or state.mode != expected_mode
-                or (worker.enrolled_inference_route and not worker.permits("send"))
+                or not worker.permits("send")
             ):
                 raise ProtocolDefect(
                     "Claude did not enter the verified settings for the selected model"

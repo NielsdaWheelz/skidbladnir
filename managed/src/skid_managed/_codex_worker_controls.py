@@ -928,8 +928,7 @@ def _preset_command(
                 _validate_model(state, args, worker.effective.get("model"))
             except InvalidAgentRequest:
                 return None
-            model = args.get("model", worker.effective.get("model"))
-            if not worker.permits(f"settings.update.{model}.{args.get('effort')}"):
+            if not worker.permits("settings.update"):
                 return None
             return "settings.update", None, args
         case ("permissions", selection) if selection:
@@ -1227,18 +1226,14 @@ def available(worker: CodexWorker) -> list[_Args]:
         current = (model, worker.effective.get("reasoningEffort"))
         targets = {}
         for name, entry in state.models.items():
-            efforts = tuple(
-                effort
-                for effort in entry["efforts"]
-                if (name, effort) != current and worker.permits(f"settings.update.{name}.{effort}")
-            )
+            efforts = tuple(effort for effort in entry["efforts"] if (name, effort) != current)
             if efforts:
                 targets[name] = efforts
         rows[0]["current"] = model
         if not state.models:
             rows[0]["reason"] = "native model inventory unavailable"
         elif not targets:
-            rows[0]["reason"] = "no verified model or effort change for the current settings"
+            rows[0]["reason"] = "the native catalog has no alternative model or effort"
         else:
             rows[0].update(
                 choices=list(targets),
@@ -2030,10 +2025,7 @@ async def _update_model(
     _validate_model(state, selection, current)
     if selection == {"model": current, "effort": worker.effective.get("reasoningEffort")}:
         raise InvalidAgentRequest("these settings are already effective")
-    grant = f"settings.update.{model}.{effort}"
-    if not worker.permits(grant):
-        raise UnsupportedCapability("the selected model and effort change is not verified")
-
+    worker.require_permits("settings.update")
     before = worker.qualification_settings()
     await refresh_models(worker, state)
     _validate_model(state, selection, current)
@@ -2042,7 +2034,7 @@ async def _update_model(
 
     def send_authorized() -> None:
         authorize()
-        worker.require_permits(grant)
+        worker.require_permits("settings.update")
         if (
             worker.root_id is not None
             or worker._waiting

@@ -175,16 +175,10 @@ def _verified_grants(
                     or operation.startswith("settings.permissions.")
                 ) and not {"permission_profile", "approvals_reviewer"} <= effective_values.keys():
                     continue
-                model_change = operation == "settings.update" or operation.startswith(
-                    "settings.update."
-                )
                 if (
-                    model_change
-                    or operation in ("send", "steer", "queue", "queue.recall")
+                    operation in ("send", "steer", "queue", "queue.recall")
                     or operation.startswith("input.")
                 ) and effective_values.get("history_mode") not in ("legacy", "paginated"):
-                    continue
-                if model_change and "service_tier" not in effective_values:
                     continue
             if operation in _LIVE_LOCAL_OPERATIONS[provider]:
                 if launch_values != {} or effective_values:
@@ -337,6 +331,7 @@ def qualification_checker(
                 if settings.get("goals") == "true" and settings.get("goal_readable") is True:
                     operations |= {"goal.set", "goal.clear"}
                 operations |= {
+                    "settings.update",
                     "thread.fork",
                     "request.answer.command.root",
                     "request.answer.file.root",
@@ -351,6 +346,8 @@ def qualification_checker(
                 if settings.get("interrupt_receipts") is True:
                     operations |= {"session.interrupt"}
                 operations |= {
+                    "model.set",
+                    "effort.set",
                     "fork_conversation",
                     "request.answer.bash.root",
                     "request.answer.bash.child",

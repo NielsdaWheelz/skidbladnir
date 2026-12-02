@@ -63,6 +63,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	if old := m.managed; old != nil && old != p {
 		old.sendAfterEdit = nil
 		old.drag = false
+		old.cancelDictation()
 		old.retireCheckout()
 	}
 	m.managed = p
@@ -231,6 +232,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case passageLeave:
 		if p == event.from && !m.terminalLent {
+			p.cancelDictation()
 			p.retireCheckout()
 			m.managed = nil
 			m.selectVisit(p.ref)

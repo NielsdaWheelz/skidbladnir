@@ -197,6 +197,7 @@ func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
 	}
 	if m.managed != nil {
 		candidate.returnTo = m.managed
+		m.managed.cancelDictation()
 		m.managed.retireCheckout()
 		m.managed.sendAfterEdit = nil
 		m.managed = nil

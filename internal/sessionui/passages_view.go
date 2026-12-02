@@ -787,6 +787,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.acceptTranscript(event)
 	case tea.BlurMsg:
 		p.blurred = true
+		if p.speech != nil && p.speech.recording && !p.speech.finishing {
+			p.cancelDictation()
+		}
 		p.readPainted, p.readAttempted = "", ""
 	case tea.FocusMsg:
 		p.blurred = false
@@ -840,6 +843,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.capture == p.speech && event.view == p {
 			if event.Recording {
 				event.capture.recording = true
+				if p.blurred {
+					p.cancelDictation()
+					return p, nil
+				}
 				return p, func() tea.Msg { return <-event.capture.events }
 			}
 			p.speech = nil
@@ -977,8 +984,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if active := p.speech; active != nil {
 		switch key.String() {
 		case "esc":
-			active.cancel()
-			p.speech = nil
+			p.cancelDictation()
 		case "enter":
 			if active.recording && !active.finishing {
 				if _, err := active.control.WriteString("finish\n"); err != nil {

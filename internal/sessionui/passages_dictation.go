@@ -48,6 +48,14 @@ func localSpeechHelper() string {
 	return ""
 }
 
+func (p *passageView) cancelDictation() {
+	if active := p.speech; active != nil {
+		active.cancel()
+		p.speech = nil
+		p.notice = "dictation canceled"
+	}
+}
+
 func (p *passageView) startDictation() tea.Cmd {
 	ctx, cancel := context.WithCancel(p.ctx)
 	r, w, err := os.Pipe()
