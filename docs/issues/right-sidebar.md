@@ -63,7 +63,7 @@ branch, standing on a line that names that branch. a normal day, 32 by 44:
  pushed 2                           commits on the remote branch, not in main
    move the quota rule to docs
    sketch the quota refresh
- ─ main   fetched 09:41 ───────     the main line
+ ─ main ───────────────────────     the main line
  → commit, push                     the one button
 ```
 
@@ -108,9 +108,8 @@ details:
 - **a fact about the remote** stands on its own row under the last `committed`
   row, quiet, right-aligned: `2 to pull`, `no remote branch`,
   `remote branch gone`, `3 old copies on origin`.
-- **the main line** is drawn in every state. read: the default branch's name in
-  ink, then `fetched 09:41` or a date, or `never fetched`, quiet. no default
-  known: `default branch unknown`. outside git: `not in git`. not read: `—`.
+- **the main line** shows the default branch's name in ink. when the default is
+  unknown it reads `default branch unknown`. outside git: `not in git`. not read: `—`.
   a failed read: the host's sentence. a row the browser does not ask:
   `ssh or mosh connection`, `machine unavailable`.
 - **a short pane** gives up, in order: the empty space; sharers' names; the
