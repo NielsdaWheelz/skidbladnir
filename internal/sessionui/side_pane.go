@@ -141,15 +141,8 @@ func (m *model) sideLines() []line {
 					}
 				})
 			}
-			sections[1] = sideCommits(report, "committed", repository.Committed, inkRole, "")
-			pr := ""
-			if info := report.PullRequest; info != nil {
-				pr = fmt.Sprintf("#%d", info.Number)
-				if info.Checks != "" {
-					pr += " · " + info.Checks
-				}
-			}
-			sections[2] = sideCommits(report, "pushed", repository.Pushed, quietRole, pr)
+			sections[1] = sideCommits(report, "committed", repository.Committed, inkRole)
+			sections[2] = sideCommits(report, "pushed", repository.Pushed, quietRole)
 			conflicts = repository.Conflicts
 
 			var fact string
@@ -185,7 +178,7 @@ func (m *model) sideLines() []line {
 			}
 		}
 	}
-	button := m.sideFooter(report)
+	button, review := m.sideFooter(report), m.sideReview(report)
 	notice, committed := m.sideReceipt(report)
 	hasSubject := false
 	if committed && report.Repository != nil && len(sections[1].rows) > 0 {
@@ -270,6 +263,12 @@ func (m *model) sideLines() []line {
 				head[0] = note
 			default:
 				base = sideRule(receipt, quietRole)
+			}
+		}
+		if review != nil && !(height == 3 && pushFact != "" && receipt != "") {
+			notes = append(notes, review)
+			if len(notes)+2 == height {
+				head = nil
 			}
 		}
 		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
@@ -433,13 +432,12 @@ func sideFiles(report *sideReport, files []checkout.SizedFile) []line {
 	return rows
 }
 
-func sideCommits(report *sideReport, section string, commits *checkout.Commits, ink role, fact string) sideSection {
+func sideCommits(report *sideReport, section string, commits *checkout.Commits, ink role) sideSection {
 	if commits == nil || commits.Count == 0 {
 		return sideSection{}
 	}
 	target := pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: section}
 	heading := line{{text: " "}, {text: fmt.Sprintf("%s %d", section, commits.Count), bold: true}}
-	heading = sideRight(heading, fact, quietRole, false, compositor.SideColumns-1)
 	var rows []line
 	for i, subject := range commits.Subjects[:min(5, len(commits.Subjects))] {
 		row := sideWords(subject, ink)

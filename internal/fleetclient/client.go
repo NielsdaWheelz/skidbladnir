@@ -176,9 +176,10 @@ func (client *Client) Checkout(ctx context.Context, ref Reference) Result {
 }
 
 // CheckoutSteps submits one report's steps against its exact pane.
-func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string) Result {
+func (client *Client) CheckoutSteps(ctx context.Context, ref Reference, worktree, branch string, steps []string, pullRequestTarget string) Result {
 	body, _ := json.Marshal(api.CheckoutStepsRequest{
 		IdentityToken: ref.IdentityToken, PaneID: ref.PaneID, Worktree: worktree, Branch: branch, Steps: steps,
+		PullRequestTarget: pullRequestTarget,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

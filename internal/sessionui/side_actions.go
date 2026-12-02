@@ -24,16 +24,17 @@ const (
 )
 
 type sideAction struct {
-	ref      fleetclient.Reference
-	folder   string
-	branch   string
-	verb     string
-	previous time.Time // the last checkout receipt before the start
-	pending  bool      // a request to start has not answered yet
-	refused  bool      // the reply refused the request, a fresh checkout read is due
-	provider string    // a resolve uses terminal send
-	asked    time.Time
-	working  bool
+	ref          fleetclient.Reference
+	folder       string
+	branch       string
+	verb         string
+	reviewTarget string    // host identity observed when this create was offered
+	previous     time.Time // the last checkout receipt before the start
+	pending      bool      // a request to start has not answered yet
+	refused      bool      // the reply refused the request, a fresh checkout read is due
+	provider     string    // a resolve uses terminal send
+	asked        time.Time
+	working      bool
 }
 
 type sideActionMsg struct {
@@ -119,8 +120,6 @@ func (m *model) sideFooter(report *sideReport) line {
 			switch verb {
 			case "commit", "pull":
 				left = verb
-			case "pr":
-				left = "open pr"
 			case "resolve":
 				if report.Repository != nil {
 					conflicts = report.Repository.Conflicts
@@ -138,7 +137,7 @@ func (m *model) sideFooter(report *sideReport) line {
 	case action != nil && action.pending:
 		if action.verb == "push" {
 			right = "push…"
-		} else {
+		} else if action.verb != "pr" {
 			left, conflicts = "starting…", 0
 		}
 	case running != nil:
@@ -151,10 +150,8 @@ func (m *model) sideFooter(report *sideReport) line {
 			left, conflicts = "committing…", 0
 		case "pull":
 			left, conflicts = "pulling…", 0
-		case "pr":
-			left, conflicts = "opening pr…", 0
 		}
-	case action != nil:
+	case action != nil && action.verb != "pr":
 		switch {
 		case action.verb == "push":
 			right = "push…"
@@ -165,10 +162,6 @@ func (m *model) sideFooter(report *sideReport) line {
 		}
 	}
 
-	target := pointerTarget{kind: pointerCheckoutSteps}
-	if report != nil {
-		target.ref, target.folder, target.branch = report.ref, report.Folder, sideBranch(report.Repository)
-	}
 	row := line{{text: " "}}
 	var slot line
 	switch {
@@ -191,9 +184,8 @@ func (m *model) sideFooter(report *sideReport) line {
 		for i := range label {
 			label[i].under = ansi.UnderlineSingle
 		}
-		target.value = verb
 		slot = append(slot, span{text: strings.Repeat(" ", leftWidth-slot.width())})
-		slot.mark(target)
+		slot.mark(report.control(pointerCheckoutSteps, verb))
 	}
 	row = append(row, slot...)
 	if !canPush || busy {
@@ -202,8 +194,7 @@ func (m *model) sideFooter(report *sideReport) line {
 	const rightWidth = 7
 	row = append(row, span{text: strings.Repeat(" ", rightEdge-rightWidth-row.width())})
 	slot = line{{text: strings.Repeat(" ", rightWidth-len(right))}, {text: right, under: ansi.UnderlineSingle}}
-	target.value = "push"
-	slot.mark(target)
+	slot.mark(report.control(pointerCheckoutSteps, "push"))
 	return append(row, slot...)
 }
 
@@ -218,6 +209,9 @@ func (m *model) sideReceipt(report *sideReport) (string, bool) {
 	}
 	last := report.Last
 	if failed := last.Failed; failed != nil {
+		if failed.Step == "pr" && (report.PullRequest != nil || report.PullRequestOutcomeUnknown) {
+			return "", false
+		}
 		return failed.Step + ": " + failed.Line, false
 	}
 	if len(last.Steps) == 1 {
@@ -226,11 +220,56 @@ func (m *model) sideReceipt(report *sideReport) (string, bool) {
 			return "", true
 		case "pull":
 			return "pulled", false
-		case "pr":
-			return "pr opened", false
 		}
 	}
 	return "", false
+}
+
+// Review belongs to the published branch. A known link remains usable during a Git write.
+func (m *model) sideReview(report *sideReport) line {
+	if report == nil || report.Repository == nil {
+		return nil
+	}
+	a := m.side.action
+	creating := a != nil && a.verb == "pr" && !a.refused
+	if creating && a.pending || report.Running != nil && report.Running.Step == "pr" {
+		return sideWords("creating pull request…", quietRole)
+	}
+
+	pr := report.PullRequest
+	var target pointerTarget
+	var sign, label, status string
+	switch {
+	case pr != nil:
+		if pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
+			return nil
+		}
+		sign, label, status = "↗", "pr #"+strconv.Itoa(pr.Number), pr.Checks
+		if pr.State == "MERGED" || pr.State == "CLOSED" {
+			status = strings.ToLower(pr.State)
+		}
+		target = report.control(pointerVisitReview, pr.URL)
+		if m.side.copyReview == target {
+			sign, label, status = "→", "copy "+label+" url", "open failed"
+			target.kind = pointerCopyReview
+		}
+	case creating || report.needsRefresh() && slices.Equal(report.Last.Steps, []string{"pr"}):
+		return sideWords("checking pull request…", quietRole)
+	case report.PullRequestOutcomeUnknown || m.side.unknownReview != nil:
+		return sideWords("pr outcome unknown", quietRole)
+	case report.CanCreatePullRequest && report.PullRequestTarget != "" && report.Running == nil && a == nil && !report.needsRefresh():
+		sign, label = "→", "create pull request"
+		target = report.control(pointerCheckoutSteps, "pr")
+		target.reviewTarget = report.PullRequestTarget
+	default:
+		return nil
+	}
+	row := line{{text: " "}, {text: sign, role: quietRole}, {text: " "}, {text: label, under: ansi.UnderlineSingle}}
+	return sideControl(sideRight(row, status, quietRole, false, compositor.SideColumns-1), target)
+}
+
+func (r *sideReport) control(kind pointerKind, value string) pointerTarget {
+	return pointerTarget{kind: kind, ref: r.ref, folder: r.Folder, branch: sideBranch(r.Repository), value: value}
 }
 
 func sideBranch(repository *checkout.Repository) string {
@@ -250,6 +289,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 	}
 	action := &sideAction{
 		ref: target.ref, folder: target.folder, branch: target.branch, verb: target.value, pending: true,
+		reviewTarget: target.reviewTarget,
 	}
 	if last := s.report.Last; last != nil {
 		action.previous = last.At
@@ -281,7 +321,7 @@ func (m *model) startSideAction(target pointerTarget) tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
-		return sideActionMsg{action, client.CheckoutSteps(ctx, target.ref, target.folder, target.branch, []string{target.value})}
+		return sideActionMsg{action, client.CheckoutSteps(ctx, target.ref, target.folder, target.branch, []string{target.value}, target.reviewTarget)}
 	}
 }
 
@@ -318,9 +358,17 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	return nil
 }
 
+func (a *sideAction) matches(report *sideReport) bool {
+	return a.ref == report.ref && a.folder == report.Folder && a.branch == sideBranch(report.Repository) &&
+		(a.verb != "pr" || a.reviewTarget == report.PullRequestTarget)
+}
+
 func (m *model) reconcileSideAction(report *sideReport) {
 	s, a := &m.side, m.side.action
-	if a != nil && (a.ref != report.ref || a.folder != report.Folder || a.branch != sideBranch(report.Repository)) {
+	if u := s.unknownReview; u != nil && (!u.matches(report) || report.CanCreatePullRequest || report.PullRequest != nil) {
+		s.unknownReview = nil
+	}
+	if a != nil && !a.matches(report) {
 		s.action, a = nil, nil
 	}
 	if report.needsRefresh() {
@@ -349,6 +397,9 @@ func (m *model) reconcileSideAction(report *sideReport) {
 				verb = "commit"
 			}
 			a = &sideAction{ref: report.ref, folder: report.Folder, branch: sideBranch(report.Repository), verb: verb}
+			if verb == "pr" {
+				a.reviewTarget = report.PullRequestTarget
+			}
 			if report.Last != nil {
 				a.previous = report.Last.At
 			}
@@ -356,8 +407,13 @@ func (m *model) reconcileSideAction(report *sideReport) {
 		}
 	case a != nil:
 		s.action = nil
-		if report.Last == nil || !report.Last.At.After(a.previous) || !slices.Equal(report.Last.Steps, []string{a.verb}) {
+		if report.Last != nil && report.Last.At.After(a.previous) && slices.Equal(report.Last.Steps, []string{a.verb}) {
+			return
+		}
+		if a.verb != "pr" {
 			m.answerSide(a.verb + ": outcome unknown")
+		} else if a.reviewTarget != "" && report.PullRequest == nil && !report.CanCreatePullRequest {
+			s.unknownReview = a
 		}
 	}
 }

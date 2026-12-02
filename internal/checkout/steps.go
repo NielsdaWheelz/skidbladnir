@@ -25,9 +25,10 @@ type Running struct {
 }
 
 type Last struct {
-	At     time.Time `json:"at"`
-	Steps  []string  `json:"steps"`
-	Failed *Failure  `json:"failed,omitempty"`
+	At           time.Time    `json:"at"`
+	Steps        []string     `json:"steps"`
+	Failed       *Failure     `json:"failed,omitempty"`
+	reviewTarget reviewTarget // scope a PR receipt to the forge target it concerns
 }
 
 type Failure struct {
@@ -43,8 +44,11 @@ type Actions struct {
 }
 
 type run struct {
-	running *Running
-	last    *Last
+	running    *Running
+	last       *Last
+	observed   *retainedReview // last forge observation for busy or overlapping reads
+	observedAt time.Time
+	created    *retainedReview // last submitted PR until the forge reconciles it
 }
 
 func supportsMessage(profile agentruntime.Profile) bool {
@@ -62,18 +66,21 @@ func (actions *Actions) Read(ctx context.Context, service *Service, report *Repo
 	current := actions.runs[repo.gitDir]
 	actions.mu.Unlock()
 	report.Running, report.Last = current.running, current.last
-	if current.last != nil && !current.last.At.Before(report.ObservedAt) {
+	stale := current.last != nil && !current.last.At.Before(report.ObservedAt)
+	actions.readReview(ctx, service, report, profile, current, stale)
+	if target := report.reviewTarget; target.origin != "" {
+		// Neither Git refs nor GitHub repository names can contain a newline.
+		report.PullRequestTarget = target.origin + "\n" + target.base + "\n" + target.head
+	}
+	if stale {
 		report.BlockActions("checking checkout")
 		return
 	}
-	var pr *PullRequest
-	var offerPR bool
-	if current.running == nil {
-		pr, offerPR = service.readPullRequest(ctx, report, supportsMessage(profile))
+	if current.last != nil && current.last.reviewTarget.origin != "" && current.last.reviewTarget != report.reviewTarget {
+		report.Last = nil
 	}
-	report.PullRequest = pr
 	report.Next = nil
-	if step := nextStep(repo, profile, offerPR); step != "" {
+	if step := nextStep(repo, profile); step != "" {
 		report.Next = []string{step}
 	}
 }
@@ -81,12 +88,13 @@ func (actions *Actions) Read(ctx context.Context, service *Service, report *Repo
 // BlockActions keeps publication visible while preventing checkout actions.
 func (report *Report) BlockActions(reason string) {
 	report.Next = nil
+	report.CanCreatePullRequest = false
 	if report.Push != nil {
 		report.Push = &PushOffer{Reason: reason}
 	}
 }
 
-func nextStep(repo *Repository, profile agentruntime.Profile, offerPR bool) string {
+func nextStep(repo *Repository, profile agentruntime.Profile) string {
 	if repo.Conflicts > 0 {
 		if profile.Key != "" {
 			return "resolve"
@@ -108,8 +116,6 @@ func nextStep(repo *Repository, profile agentruntime.Profile, offerPR bool) stri
 		if supportsMessage(profile) {
 			return "commit"
 		}
-	case offerPR:
-		return "pr"
 	}
 	return ""
 }
@@ -128,7 +134,9 @@ func (actions *Actions) Start(ctx context.Context, service *Service, report Repo
 		return ErrBusy
 	}
 	allowed := len(report.Next) == 1 && report.Next[0] == step && step != "resolve"
-	if step == "push" {
+	if step == "pr" {
+		allowed = report.CanCreatePullRequest
+	} else if step == "push" {
 		allowed = report.Push != nil && report.Push.Ready
 	}
 	if !allowed || current.last != nil && !current.last.At.Before(report.ObservedAt) {
@@ -144,7 +152,8 @@ func (actions *Actions) Start(ctx context.Context, service *Service, report Repo
 	if actions.runs == nil {
 		actions.runs = make(map[string]run)
 	}
-	actions.runs[key] = run{running: &Running{Step: phase, Since: time.Now().UTC()}, last: current.last}
+	current.running = &Running{Step: phase, Since: time.Now().UTC()}
+	actions.runs[key] = current
 	go actions.run(service, report, profile, step)
 	return nil
 }
@@ -152,6 +161,7 @@ func (actions *Actions) Start(ctx context.Context, service *Service, report Repo
 func (actions *Actions) run(service *Service, report Report, profile agentruntime.Profile, step string) {
 	key := report.Repository.gitDir
 	var err error
+	var created *retainedReview
 	switch step {
 	case "commit":
 		err = service.commit(report, profile, func(phase string) {
@@ -177,14 +187,20 @@ func (actions *Actions) run(service *Service, report Report, profile agentruntim
 		}
 		cancel()
 	case "pr":
-		err = service.createPullRequest(report, profile)
+		created, err = service.createPullRequest(report, profile)
 	}
 	result := &Last{At: time.Now().UTC(), Steps: []string{step}}
 	if err != nil {
 		result.Failed = &Failure{Step: step, Line: err.Error()}
 	}
 	actions.mu.Lock()
-	actions.runs[key] = run{last: result}
+	current := actions.runs[key]
+	current.running, current.last = nil, result
+	if step == "pr" {
+		result.reviewTarget = report.reviewTarget
+		current.created = created
+	}
+	actions.runs[key] = current
 	actions.mu.Unlock()
 }
 

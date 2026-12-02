@@ -1384,7 +1384,12 @@ status can run the repository's clean filters.
   `oldCopies` identifies a remote divergence made entirely of patches already
   on the local branch. A verified merged GitHub pull request can also establish
   that the default branch already carries a squash-merged topic. `pullRequest`
-  carries the known PR and check state.
+  carries a verified GitHub number, URL, state and optional checks. The checkout
+  looks up the configured origin tracking branch by its remote name against
+  origin's default branch. An open review takes precedence. Historical matches
+  require the applicable head. A review can survive an empty pushed section.
+  `pullRequestTarget` identifies that origin, base and tracked head for
+  same-target reconciliation after a lost reply.
 - `sharedWith` names other sessions in the same checkout. One inventory
   read revalidates the caller's session. Up to eight candidate sessions are
   considered, with one root lookup per distinct descendant folder. The result
@@ -1393,10 +1398,15 @@ status can run the repository's clean filters.
   `push` object governs the right action. It carries `ready` and, when
   blocked, a `reason`. The host derives outgoing work from the branch's push
   destination and local Git refs independently of the `committed` list.
+  `canCreatePullRequest` independently offers `pr` when the checkout can write
+  a message, the local tip equals its published origin tip, the pushed range is
+  nonempty and a forge read proves there is no applicable review. Staged and
+  unstaged edits can coexist with this offer.
   To start an offered write, send
-  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps}`
-  with the selected verb as the sole member of `steps`. The host resolves the
-  target and rereads Git before accepting that verb for the worktree and branch.
+  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps, pullRequestTarget?}`
+  with the selected verb as the sole member of `steps`. A `pr` request
+  includes the displayed `pullRequestTarget`. The host resolves the pane and
+  rereads Git before accepting the verb for the same worktree, branch and PR target.
   A concurrent run on the same worktree yields `CheckoutBusy`. A changed
   worktree, branch or action offer yields `CheckoutChanged`. Acceptance is 204,
   before Git finishes. The report then shows `running{step,since}` or `last{at,steps,failed?{step,line}}`.
@@ -1415,8 +1425,15 @@ status can run the repository's clean filters.
   commits with hooks enabled. A commit includes what is on disk at staging,
   including changes by sharers while the message was written. The steps have
   independent time limits and kill their process groups on timeout. Resolve
-  uses guarded terminal send for the exact pane. PR creation uses the checkout
-  host's authenticated `gh` and the push and base branches already observed.
+  uses guarded terminal send for the exact pane. PR creation generates its
+  text from the published range, then rechecks eligibility and the observed
+  Git objects and forge target before sending through the host's authenticated
+  `gh`. GitHub uses branch names, and the review follows later pushes. A
+  known review stays readable during a same-target checkout write, with
+  checks omitted until the forge is read again. A confirmed create URL bridges
+  list lag. An inconclusive create calls for another observation of the same
+  target, and `pullRequestOutcomeUnknown` reports that the host is idle
+  without a confirmed result. The host never resubmits on its own.
 - `CheckoutUnavailable` reports Git unavailable, a timed-out read, a folder
   that cannot be read, or Git failing in that folder.
 
@@ -1912,12 +1929,16 @@ nonempty `uncommitted`, `committed` and `pushed` sections rise from the
 bottom, with their files, subjects and counts together. the remote fact belongs
 under the committed section. the main line sits on the penultimate row. the
 bottom row holds the checkout action on the left and push at the right edge.
-both can be offered at once. a pending action owns its slot and disables
-both controls. a completed commit appears as a clickable subject in
-`committed` when that comparison is available. receipts and push blockers
-appear above the main line. a failed or inapplicable read uses the main line
-to name the reason. a short pane gives up detail before it gives up section
-headings and the last two rows.
+both can be offered at once. one pending write disables the write controls.
+a completed commit appears as a clickable subject in `committed` when
+that comparison is available. the conditional review row directly above
+the rule offers `create pull request`, shows progress or an unknown outcome,
+or links the confirmed number and shows available checks or closed status.
+the whole numbered row opens its exact URL in the viewer's browser, even
+when the checkout is remote or a write is running. creation keeps focus in
+skid. if the opener fails, the row offers to copy the URL. a short pane folds
+subjects and spacing first. receipts and push blockers can take the rule
+or review row if both need space.
 
 the browser reads the shown visit when the sidebar appears, the active pane
 changes, work ends, the user presses `ctrl-r` or the report turns a minute
@@ -2311,6 +2332,7 @@ claude settings open on the viewing computer and the terminal shows the url.
   by visiting it. Its counts against the remote are as old as the last fetch. A
   squash-merged branch leaves the pushed section when GitHub reports a merge
   into the default branch and the observed branch contains the merged head.
+  the merged review remains reachable while its head is the published tip.
   A repository without `origin/HEAD`, or whose remote is not named `origin`,
   reads `default branch unknown`. A repository at the home folder is unseen from
   its subfolders. The folder is the pane's foreground process's: an agent whose

@@ -35,11 +35,13 @@ type side struct {
 	editing bool             // the editor command is running
 	popup   bool             // a reader is open or capturing
 
-	key         sideKey
-	action      *sideAction
-	answer      actionCaption
-	polling     bool
-	resultUntil time.Time
+	unknownReview *sideAction   // a lost create reply with no scoped host result
+	copyReview    pointerTarget // the exact link whose browser handoff failed
+	key           sideKey
+	action        *sideAction
+	answer        actionCaption
+	polling       bool
+	resultUntil   time.Time
 }
 
 type sideReport struct {
@@ -91,6 +93,7 @@ func (m *model) checkoutAfterInventory(previous, received fleetclient.Peer) {
 	if before == nil || after == nil || before.Ref != after.Ref || before.CWD != after.CWD {
 		s.lane.fence()
 		s.report, s.reason, s.action, s.lane.trailing = nil, "", nil, true
+		s.unknownReview, s.copyReview = nil, pointerTarget{}
 		s.answer, s.resultUntil = actionCaption{}, time.Time{}
 		return
 	}
@@ -130,6 +133,7 @@ func (m *model) paintSide() tea.Cmd {
 	if s.visit != m.rail.visit {
 		s.lane.fence()
 		s.visit, s.report, s.reason, s.lane.trailing = m.rail.visit, nil, "", true
+		s.unknownReview, s.copyReview = nil, pointerTarget{}
 		s.key, s.action, s.answer, s.polling, s.resultUntil = 0, nil, actionCaption{}, false, time.Time{}
 	}
 	if state.Side && !seen.Side {

@@ -25,15 +25,21 @@ var (
 
 // Report is the checkout document. Optional members are omitted, never null.
 type Report struct {
-	ObservedAt  time.Time    `json:"observedAt"`
-	Home        string       `json:"home"`                 // the host's home, so a client can draw ~
-	Folder      string       `json:"folder"`               // absolute
-	Repository  *Repository  `json:"repository,omitempty"` // absent: not in git
-	Next        []string     `json:"next,omitempty"`
-	Push        *PushOffer   `json:"push,omitempty"`
-	Running     *Running     `json:"running,omitempty"`
-	Last        *Last        `json:"last,omitempty"`
-	PullRequest *PullRequest `json:"pullRequest,omitempty"`
+	ObservedAt                time.Time    `json:"observedAt"`
+	Home                      string       `json:"home"`                 // the host's home, so a client can draw ~
+	Folder                    string       `json:"folder"`               // absolute
+	Repository                *Repository  `json:"repository,omitempty"` // absent: not in git
+	Next                      []string     `json:"next,omitempty"`
+	Push                      *PushOffer   `json:"push,omitempty"`
+	Running                   *Running     `json:"running,omitempty"`
+	Last                      *Last        `json:"last,omitempty"`
+	PullRequest               *PullRequest `json:"pullRequest,omitempty"`
+	PullRequestTarget         string       `json:"pullRequestTarget,omitempty"` // opaque identity for same-target reconciliation
+	CanCreatePullRequest      bool         `json:"canCreatePullRequest,omitempty"`
+	PullRequestOutcomeUnknown bool         `json:"pullRequestOutcomeUnknown,omitempty"`
+
+	reviewTarget reviewTarget
+	reviewHead   string
 }
 
 type Repository struct {

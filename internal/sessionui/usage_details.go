@@ -1,8 +1,6 @@
 package sessionui
 
 import (
-	"os/exec"
-	"runtime"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -192,12 +190,7 @@ func (m *model) activateQuotaDetail() tea.Cmd {
 		target, generation := d.target, d.generation
 		d.handoff = "opening claude usage settings…"
 		return func() tea.Msg {
-			opener := "xdg-open"
-			if runtime.GOOS == "darwin" {
-				opener = "open"
-			}
-			err := exec.CommandContext(m.ctx, opener, claudeUsageSettings).Run()
-			return quotaHandoffMsg{target, generation, err}
+			return quotaHandoffMsg{target, generation, openDesktopURL(m.ctx, claudeUsageSettings)}
 		}
 	}
 	if d.grant == nil || !m.currentQuotaGrant(*d.grant) {
