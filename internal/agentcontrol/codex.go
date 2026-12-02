@@ -595,7 +595,7 @@ func codexComposer(screen screen, end int) (reading, bool) {
 		read.inputFirst, read.inputEnd = inputRow, padding
 	}
 	if !band.side && !band.editor && !band.disconnected && screen.rows[footerFirst].presence == rowParsed {
-		read.usage, read.footer = codexReadStatusline(screen.rows[footerFirst], screen.width)
+		read.footer = codexReadStatusline(screen.rows[footerFirst], screen.width)
 	}
 	if band.side {
 		read.rules = append(read.rules, "codex.scope.side")

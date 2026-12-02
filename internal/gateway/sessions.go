@@ -304,7 +304,6 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 func apiSession(session sessions.Session) api.Session {
 	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
-		TerminalUsage:   session.TerminalUsage,
 		TerminalFooter:  session.TerminalFooter,
 		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,

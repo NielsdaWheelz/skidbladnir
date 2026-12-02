@@ -18,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
@@ -59,6 +60,8 @@ type Gateway struct {
 	machine         machine.Handle
 	stateDir        string
 	quota           *quota.Observer
+	usage           quotaState
+	quotaPeers      *fleetclient.Client
 	routes          *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
@@ -92,6 +95,13 @@ func New(config Config) *Gateway {
 		live:          make(map[*liveConnection]struct{}),
 		closedDevices: make(map[string]bool),
 	}
+	if config.Fleet != nil {
+		local, _ := config.Fleet.Watch()
+		gateway.quotaPeers = fleetclient.New(config.StateDir, local)
+		if config.Sessions != nil {
+			gateway.AdoptQuotaSettings(local)
+		}
+	}
 	// Each pattern without its method is the route name in the request log.
 	gateway.routes = http.NewServeMux()
 	// A session mutation's error answers were not dispatched unless the handler says unknown. PATCH
@@ -120,10 +130,12 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
-	gateway.routes.HandleFunc("GET "+api.ProfileUsagePath, gateway.readProfileUsage)
-	gateway.routes.HandleFunc("GET "+api.ClaudeUsagePath, gateway.readProfileUsage)
-	gateway.routes.HandleFunc("GET "+api.ProfileUsagePath+"/{key}", gateway.readUsageDetail)
-	mutation("POST "+api.ProfileUsagePath+"/{key}/redeem", gateway.redeemUsage)
+	gateway.routes.Handle("GET "+api.QuotaProfilesPath, endpoint{HandlerFunc: gateway.readProfileUsage, query: true})
+	gateway.routes.HandleFunc("GET "+api.QuotaProfilesPath+"/{key}/prepare", gateway.prepareReset)
+	gateway.routes.HandleFunc("GET "+api.QuotaObservationPath, gateway.readHostQuota)
+	gateway.routes.HandleFunc("GET "+api.QuotaObservationPath+"/{key}", gateway.readHostQuota)
+	gateway.routes.HandleFunc("GET "+api.QuotaEvidencePath, gateway.readHostQuota)
+	mutation("POST "+api.QuotaProfilesPath+"/{key}/redeem", gateway.redeemUsage)
 	gateway.routes.HandleFunc("GET /v1/pressure", gateway.readPressure)
 	gateway.routes.HandleFunc("/", func(writer http.ResponseWriter, _ *http.Request) { writeError(writer, errorInvalidRequest) })
 	return gateway

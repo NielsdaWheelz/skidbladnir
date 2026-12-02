@@ -44,28 +44,17 @@ private const val CODEX_USAGE_SETTINGS = "https://chatgpt.com/codex/settings/usa
 @Composable
 internal fun ForgeQuotaDisclosure(
     quota: ForgeQuotaState?,
-    machine: MachineState,
-    profile: ProfileChoice,
     onOpen: () -> Unit,
 ) {
-    val summary = quota?.summary
-    val native = summary?.profile?.report
-    val claude = summary?.claudeUsage
-    val terminal = machine.terminalQuota(profile, if (summary == null) profile.accountScope else summary.profile.accountScope)?.first
-    val subscription = listOfNotNull(
-        (native?.fiveHour?.usedPercent ?: claude?.fiveHour?.usage?.usedPercent)?.let { "5h · ${remaining(it)}" },
-        (native?.sevenDay?.usedPercent ?: claude?.sevenDay?.usage?.usedPercent)?.let { "7d · ${remaining(it)}" },
-    )
-    val estimates = listOfNotNull(
-        terminal?.fiveHour?.let { "5h · ~${remaining(it.usedPercent)}" },
-        terminal?.sevenDay?.let { "7d · ~${remaining(it.usedPercent)}" },
-    )
+    val view = quota?.view
     val amount = when {
-        subscription.isNotEmpty() -> subscription.joinToString("   ·   ") +
-            if (quota?.summaryFailed == true || summary?.profile?.readState == QuotaReadState.Unavailable) " · retained" else ""
-        estimates.isNotEmpty() -> estimates.joinToString("   ·   ") + " · terminal estimate"
-        summary != null || quota?.summaryFailed == true -> "Allowance unavailable"
-        else -> "Checking allowance…"
+        view?.state == QuotaReadState.AccountConflict -> "Account conflict"
+        view?.state == QuotaReadState.Ready -> listOfNotNull(
+            (view.fiveHour?.usedPercent ?: view.claudeUsage?.fiveHour?.usage?.usedPercent)?.let { "5h · ${remaining(it)}" },
+            (view.sevenDay?.usedPercent ?: view.claudeUsage?.sevenDay?.usage?.usedPercent)?.let { "7d · ${remaining(it)}" },
+        ).joinToString("   ·   ").ifEmpty { "Allowance unavailable" } + if (quota.failed) " · retained" else ""
+        view == null && quota?.failed != true -> "Checking allowance…"
+        else -> "Allowance unavailable"
     }
     Column {
         Text(amount, color = Muted, style = MaterialTheme.typography.bodyMedium)
@@ -76,14 +65,13 @@ internal fun ForgeQuotaDisclosure(
 @Composable
 internal fun ForgeQuotaScreen(
     quota: ForgeQuotaState,
-    machine: MachineState,
-    choice: ProfileChoice?,
+    canSpend: Boolean,
     controller: SkidbladnirController,
 ) {
     val selected = quota.selectedGrant
-    val profile = quota.detail?.profile
-    val title = "${profile?.label ?: choice?.label ?: quota.target.profile.encoded} · ${machine.machine.label.text}"
-    val identity = profile?.accountIdentity.orEmpty().joinToString(" · ")
+    val profile = quota.view
+    val title = profile?.label ?: quota.target.encoded
+    val identity = profile?.accountName.orEmpty()
     val back: () -> Unit = if (selected == null) controller::closeForgeQuota else controller::cancelForgeQuotaGrant
     if (quota.confirmation == null) ModalBackHandler(back)
     var now by remember { mutableStateOf(Instant.now()) }
@@ -118,23 +106,12 @@ internal fun ForgeQuotaScreen(
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (identity.isNotEmpty()) Text(identity)
         quota.outcome?.let {
-            val message = when (it.kind) {
-                QuotaFeedbackKind.Provider -> it.message
-                QuotaFeedbackKind.NotSent -> "Nothing was sent. ${it.message}"
-                QuotaFeedbackKind.Unknown -> "Outcome unknown. ${it.message}"
-            }
-            val target = it.confirmation
-            val same = target.target == quota.target && profile != null && profile.accountScope == target.accountScope &&
-                profile.report?.seat == target.seat
-            val receipt = if (same) message else listOf(
-                "Originally selected · ${target.targetName}", target.accountName, message,
-            ).filter(String::isNotEmpty).joinToString("\n")
+            val receipt = listOf(it.profileLabel, it.accountName, it.message).filter(String::isNotEmpty).joinToString("\n")
             Text(receipt, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (quota.spending != null) Text("Using reset…", color = Muted)
         if (quota.reading) Text("Checking allowance…", color = Muted)
-        if (quota.stale) Text("Retained reading · balances stale", color = Muted)
-        quota.readError?.let { Text(it, color = Muted) }
+        if (quota.failed && profile != null) Text("Retained reading", color = Muted)
         if (linkError) Text("No browser is available.", color = Muted)
         if (selected != null) {
             HorizontalDivider()
@@ -142,62 +119,57 @@ internal fun ForgeQuotaScreen(
             Text(selected.displayCoverage)
             Text(expiryText(selected.expiresAt), color = Muted)
             Button(onClick = controller::reviewForgeQuotaSpend,
-                enabled = machine.canMutate && selected in quota.selectableGrants(now)) {
+                enabled = canSpend && selected in quota.selectableGrants(now)) {
                 Text("Use this reset")
             }
         } else {
-            when (profile?.provider ?: choice?.provider) {
+            if (profile?.state != QuotaReadState.Ready) {
+                if (profile?.state == QuotaReadState.AccountConflict) Text("Account conflict", color = Muted)
+                else if (!quota.reading) Text("Allowance unavailable", color = Muted)
+            } else when (profile.provider) {
                 AgentProvider.Codex -> {
-                    val report = profile?.report
-                    val windowsShown = report != null &&
-                        (report.meters.isNotEmpty() || report.fiveHour != null || report.sevenDay != null)
-                    if (windowsShown) {
-                        Text(measurementText(report.reportedAt, now), color = Muted)
-                        if (report.meters.isEmpty()) {
-                            report.fiveHour?.let { Text(windowText("5h", it.usedPercent, it.resetsAt, now)) }
-                            report.sevenDay?.let { Text(windowText("7d", it.usedPercent, it.resetsAt, now)) }
-                        } else for (meter in report.meters) {
-                            Text(meter.label.ifBlank { meter.id }, style = MaterialTheme.typography.titleSmall)
-                            for (window in meter.windows) {
-                                Text(windowText(durationText(window.durationMinutes), window.usedPercent, window.resetsAt, now))
-                            }
-                        }
-                    } else if (!quota.reading) {
-                        Text("Native allowance unavailable", color = Muted)
-                        val expectedScope = if (profile == null) choice?.accountScope else profile.accountScope
-                        choice?.let { machine.terminalQuota(it, expectedScope) }?.let { (terminal, sampledAt) ->
-                            Text("Terminal estimate · ${measurementText(sampledAt, now)}", color = Muted)
-                            terminal.fiveHour?.let { Text(windowText("5h", it.usedPercent, null, now, estimate = true)) }
-                            terminal.sevenDay?.let { Text(windowText("7d", it.usedPercent, null, now, estimate = true)) }
+                    profile.windowsAt?.let { Text(measurementText(it, now), color = Muted) }
+                    profile.fiveHour?.let { Text(windowText("5h", it.usedPercent, it.resetsAt, now)) }
+                    profile.sevenDay?.let { Text(windowText("7d", it.usedPercent, it.resetsAt, now)) }
+                    for (meter in profile.meters) {
+                        Text(meter.label.ifBlank { "Allowance" }, style = MaterialTheme.typography.titleSmall)
+                        meter.measuredAt?.let { Text(measurementText(it, now), color = Muted) }
+                        for (window in meter.windows) {
+                            Text(windowText(durationText(window.durationMinutes), window.usedPercent, window.resetsAt, now))
                         }
                     }
-                    if (!quota.reading || report != null) {
-                        HorizontalDivider()
-                        val count = report?.bankedCount
-                        Text(when (count) {
-                            null -> "Banked reset balance unknown"
-                            1 -> "1 banked reset"
-                            else -> "$count banked resets"
-                        }, style = MaterialTheme.typography.titleMedium)
-                        val grants = quota.selectableGrants(now)
-                        for (grant in grants) {
-                            TextButton(onClick = { controller.selectForgeQuotaGrant(grant) }, enabled = machine.canMutate) {
-                                Text(grant.displayTitle)
-                            }
+                    HorizontalDivider()
+                    val count = profile.bankedCount
+                    Text(when (count) {
+                        null -> "Banked reset balance unknown"
+                        1 -> "1 banked reset"
+                        else -> "$count banked resets"
+                    }, style = MaterialTheme.typography.titleMedium)
+                    profile.countAt?.let { Text(measurementText(it, now), color = Muted) }
+                    if (count != null && count > 0 && profile.expiryKnown) {
+                        val expiry = profile.nextExpiry
+                        if (expiry == null || expiry > now) {
+                            Text(expiryText(expiry), color = Muted)
+                            profile.expiryAt?.let { Text(measurementText(it, now), color = Muted) }
                         }
-                        if (count != null && count > grants.size && !quota.reading && !quota.stale && quota.spending == null) {
-                            Text("Some banked grants are unavailable here.", color = Muted)
-                            TextButton(onClick = { openLink(CODEX_USAGE_SETTINGS) }) { Text("Open Codex usage settings") }
+                    }
+                    val grants = quota.selectableGrants(now)
+                    for (grant in grants) {
+                        TextButton(onClick = { controller.selectForgeQuotaGrant(grant) }, enabled = canSpend) {
+                            Text(grant.displayTitle)
                         }
+                    }
+                    if (count != null && count > grants.size && !quota.reading && !quota.failed && quota.spending == null) {
+                        Text("Some reset details are unavailable.", color = Muted)
+                        TextButton(onClick = { openLink(CODEX_USAGE_SETTINGS) }) { Text("Open Codex usage settings") }
                     }
                 }
                 AgentProvider.Claude -> {
                     Text("Match this profile’s account in the browser to manage its resets.", color = Muted)
                     TextButton(onClick = { openLink(CLAUDE_USAGE_SETTINGS) }) { Text("Open Claude usage settings") }
-                    val claude = quota.detail?.claudeUsage
+                    val claude = profile.claudeUsage
                     if (claude == null && !quota.reading) {
-                        Text(if (profile?.readState == QuotaReadState.SignedOut) "No Claude sign-in reported"
-                            else "Claude allowance unavailable", color = Muted)
+                        Text("Allowance unavailable", color = Muted)
                     }
                     for ((label, window) in listOf(
                         "5h" to claude?.fiveHour, "7d" to claude?.sevenDay, "Fable · 7d" to claude?.fableSevenDay,
@@ -210,17 +182,13 @@ internal fun ForgeQuotaScreen(
                             Text("Refill checked ${localTime(it.fetchedAt)}", color = Muted)
                         }
                     }
-                    if (claude != null && profile?.readState == QuotaReadState.Unavailable) {
-                        Text("Retained reading", color = Muted)
-                    }
                 }
-                null -> if (!quota.reading) Text("Allowance unavailable", color = Muted)
             }
         }
     }
     quota.confirmation?.let { confirmation ->
         ConfirmForgeQuotaReset(
-            confirmation, machine.canMutate && confirmation.grant in quota.selectableGrants(now),
+            confirmation, canSpend && confirmation.grant in quota.selectableGrants(now),
             onCancel = controller::cancelForgeQuotaConfirmation,
             onConfirm = { controller.confirmForgeQuotaSpend(confirmation) },
         )
@@ -257,6 +225,7 @@ private fun ConfirmForgeQuotaReset(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(confirmation.targetName)
                 if (confirmation.accountName.isNotEmpty()) Text(confirmation.accountName)
+                Text("${confirmation.route.count} banked " + if (confirmation.route.count == 1) "reset" else "resets")
                 Text(confirmation.grant.displayTitle)
                 Text(confirmation.grant.displayCoverage)
                 Text(expiryText(confirmation.grant.expiresAt))
@@ -285,9 +254,9 @@ private fun durationText(minutes: Int): String = when {
 }
 
 private fun windowText(
-    label: String, used: Double?, resetsAt: Instant?, now: Instant, estimate: Boolean = false, noDeadline: Boolean = false,
+    label: String, used: Double?, resetsAt: Instant?, now: Instant, noDeadline: Boolean = false,
 ): String {
-    val amount = used?.let { (if (estimate) "~" else "") + remaining(it) } ?: "remaining unavailable"
+    val amount = used?.let { remaining(it) } ?: "remaining unavailable"
     val reset = when {
         noDeadline -> "no scheduled refill"
         resetsAt == null -> "refill time unavailable"

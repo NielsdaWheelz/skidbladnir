@@ -5,13 +5,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/claudeusage"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -19,37 +21,56 @@ const (
 	claudeFailureBackoff = 5 * time.Minute
 )
 
+type BindingState string
+
+const (
+	BindingVerified     BindingState = "verified"
+	BindingSignedOut    BindingState = "signed_out"
+	BindingChanged      BindingState = "changed"
+	BindingInconclusive BindingState = "inconclusive"
+)
+
+func ProfileScope(profile agentruntime.Profile) (string, error) {
+	scope, err := agentruntime.AccountScope(profile)
+	if profile.Provider == agentruntime.ProviderClaude && profile.ClaudeConfigDir == "" && errors.Is(err, os.ErrNotExist) {
+		// The default global Claude login is outside the Claude directory.
+		return agentruntime.ConfiguredAccountScope(profile), nil
+	}
+	return scope, err
+}
+
 // Usage carries the observation for one configured provider profile.
 type Usage struct {
-	Profile        agentruntime.Profile
-	Report         *api.QuotaReport
-	CodexSignedOut bool
-	Claude         ClaudeSample
+	Profile      agentruntime.Profile
+	Scope        string
+	Report       *api.QuotaReport
+	Claude       ClaudeSample
+	BindingState BindingState
+	BindingAt    time.Time
+	Principal    string
 }
 
 type Observation struct {
-	ObservedAt         time.Time
-	Profiles           []Usage
-	ClaudeAccounts     []api.ClaudeUsage
-	HistoryUnavailable bool
+	Profiles         []Usage
+	SettingsRevision uint64
 }
 
 // Observer owns the gateway's quota reads and any native work they start.
 type Observer struct {
-	manager  *sessions.Manager
-	stateDir string
-	logger   *slog.Logger
-	ctx      context.Context
-	cancel   context.CancelFunc
+	manager *sessions.Manager
+	logger  *slog.Logger
+	ctx     context.Context
+	cancel  context.CancelFunc
 
 	mu      sync.Mutex
 	pending sync.WaitGroup
 	next    map[string]time.Time // zero means an attempt is running
+	detail  singleflight.Group
 }
 
-func NewObserver(parent context.Context, manager *sessions.Manager, stateDir string, logger *slog.Logger) *Observer {
+func NewObserver(parent context.Context, manager *sessions.Manager, logger *slog.Logger) *Observer {
 	ctx, cancel := context.WithCancel(parent)
-	return &Observer{manager: manager, stateDir: stateDir, logger: logger, ctx: ctx, cancel: cancel, next: make(map[string]time.Time)}
+	return &Observer{manager: manager, logger: logger, ctx: ctx, cancel: cancel, next: make(map[string]time.Time)}
 }
 
 func (observer *Observer) Close() {
@@ -59,91 +80,91 @@ func (observer *Observer) Close() {
 	observer.pending.Wait()
 }
 
-// Observe reads Codex profiles concurrently. Passive reads do no native work and
-// also publish retained accounts with no bound profile.
-func (observer *Observer) Observe(parent context.Context, passive bool) (Observation, error) {
-	return observer.observe(parent, passive, "")
+func (observer *Observer) Observe(parent context.Context) (Observation, error) {
+	return observer.observe(parent, "")
 }
 
 func (observer *Observer) Detail(ctx context.Context, key agentruntime.ProfileKey) (Observation, error) {
-	return observer.observe(ctx, false, key)
+	return observer.observe(ctx, key)
 }
 
-func (observer *Observer) observe(parent context.Context, passive bool, key agentruntime.ProfileKey) (Observation, error) {
+func (observer *Observer) observe(parent context.Context, key agentruntime.ProfileKey) (Observation, error) {
 	ctx, cancel := context.WithTimeout(parent, readTimeout)
 	defer cancel()
 	revision := observer.manager.SettingsRevision()
-	observed := Observation{Profiles: []Usage{}, ClaudeAccounts: []api.ClaudeUsage{}}
+	observed := Observation{SettingsRevision: revision}
 	for _, profile := range observer.manager.Profiles() {
-		if key != "" && key != profile.Key {
-			continue
-		}
-		if profile.Provider == agentruntime.ProviderClaude || !passive && profile.Provider == agentruntime.ProviderCodex {
-			observed.Profiles = append(observed.Profiles, Usage{Profile: profile})
+		if (key == "" || key == profile.Key) && profile.Provider != "" {
+			scope, err := ProfileScope(profile)
+			usage := Usage{Profile: profile, Scope: scope, BindingState: BindingInconclusive, BindingAt: time.Now().UTC()}
+			if errors.Is(err, os.ErrNotExist) {
+				usage.BindingState = BindingChanged
+			}
+			observed.Profiles = append(observed.Profiles, usage)
 		}
 	}
 	var pending sync.WaitGroup
 	for index := range observed.Profiles {
 		usage := &observed.Profiles[index]
-		if usage.Profile.Provider == agentruntime.ProviderCodex {
-			pending.Go(func() {
-				connection := openCodex(ctx, usage.Profile)
-				if connection != nil {
-					defer connection.CloseNow()
-					usage.Report, usage.CodexSignedOut = readCodex(ctx, connection, key != "")
-				}
-			})
+		if usage.Profile.Provider != agentruntime.ProviderCodex || usage.Scope == "" {
+			continue
 		}
+		pending.Go(func() {
+			if key == "" {
+				usage.applyCodex(observeCodex(ctx, usage.Profile, false))
+				return
+			}
+			flight := observer.detail.DoChan(strconv.FormatUint(revision, 10)+"/"+usage.Scope, func() (any, error) {
+				ctx, cancel := context.WithTimeout(observer.ctx, readTimeout)
+				defer cancel()
+				return observeCodex(ctx, usage.Profile, true), nil
+			})
+			select {
+			case result := <-flight:
+				usage.applyCodex(result.Val.(codexObservation))
+			case <-ctx.Done():
+				usage.BindingAt = time.Now().UTC()
+			}
+		})
 	}
-	pending.Wait()
-	// Date Claude bindings when they are read. A full read waiting on Codex
-	// must not give an earlier login a later timestamp than a passive sign-out.
+	// Date each local cache read without waiting for the concurrent Codex reads.
 	observer.mu.Lock()
 	for index := range observed.Profiles {
 		usage := &observed.Profiles[index]
-		if usage.Profile.Provider == agentruntime.ProviderClaude {
+		if usage.Profile.Provider == agentruntime.ProviderClaude && usage.Scope != "" {
 			usage.Claude = ReadClaudeProfile(usage.Profile)
-		}
-	}
-	observed.ObservedAt = time.Now().UTC()
-	observer.mu.Unlock()
-	positions := make(map[string]int)
-	for index := range observed.Profiles {
-		usage := &observed.Profiles[index]
-		if reading := usage.Claude.Reading; reading.Account != "" {
-			if position, ok := positions[reading.Account]; ok {
-				observed.ClaudeAccounts[position].Merge(reading)
-			} else {
-				positions[reading.Account] = len(observed.ClaudeAccounts)
-				observed.ClaudeAccounts = append(observed.ClaudeAccounts, reading)
+			usage.BindingAt = time.Now().UTC()
+			usage.Principal = usage.Claude.Reading.Account
+			switch usage.Claude.ReadState {
+			case "ok":
+				usage.BindingState = BindingVerified
+			case "no_login":
+				usage.BindingState = BindingSignedOut
 			}
 		}
-		// only a wall-clock step dates a report after the sample; clients refuse the whole host for one.
-		if report := usage.Report; report != nil && report.ReportedAt.After(observed.ObservedAt) {
-			usage.Report = nil
-		}
 	}
-	for index, reading := range observed.ClaudeAccounts {
-		saved, err := claudeusage.Remember(ctx, observer.stateDir, reading)
-		observed.HistoryUnavailable = observed.HistoryUnavailable || err != nil
-		observed.ClaudeAccounts[index] = saved
-	}
-	if passive {
-		represented := make(map[string]bool, len(positions))
-		for account := range positions {
-			represented[account] = true
+	observer.mu.Unlock()
+	pending.Wait()
+	for index := range observed.Profiles {
+		usage := &observed.Profiles[index]
+		scope, err := ProfileScope(usage.Profile)
+		if scope != usage.Scope {
+			state := BindingInconclusive
+			if scope != "" || errors.Is(err, os.ErrNotExist) {
+				state = BindingChanged
+			}
+			*usage = Usage{Profile: usage.Profile, Scope: scope, BindingState: state, BindingAt: time.Now().UTC()}
 		}
-		other, err := claudeusage.Others(observer.stateDir, represented)
-		observed.HistoryUnavailable = observed.HistoryUnavailable || err != nil
-		observed.ClaudeAccounts = append(observed.ClaudeAccounts, other...)
 	}
 	if observer.manager.SettingsRevision() != revision {
 		return Observation{}, errors.New("quota configuration changed")
 	}
-	if !passive {
-		observer.demand(observed, revision)
-	}
+	observer.demand(observed, revision)
 	return observed, nil
+}
+
+func (usage *Usage) applyCodex(sample codexObservation) {
+	usage.Report, usage.BindingState, usage.BindingAt, usage.Principal = sample.report, sample.state, sample.bindingAt, sample.principal
 }
 
 func (observer *Observer) demand(observed Observation, revision uint64) {

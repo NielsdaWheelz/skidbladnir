@@ -13,16 +13,15 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
-// Dir is the private state shared by quota records and machine bindings.
-func Dir(stateDir string) string {
-	return filepath.Join(stateDir, "quota", "claude")
+func accountsDir(stateDir string) string {
+	return filepath.Join(stateDir, "quota", "claude", "accounts")
 }
 
 func accountPath(stateDir, account string) (string, error) {
 	if !filepath.IsLocal(account) || filepath.Base(account) != account {
 		return "", errors.New("invalid claude usage account filename")
 	}
-	return filepath.Join(Dir(stateDir), "accounts", account+".json"), nil
+	return filepath.Join(accountsDir(stateDir), account+".json"), nil
 }
 
 // Load reads the last coherent record. A verified login can precede its first reading.
@@ -51,17 +50,17 @@ func Load(stateDir, account string) (api.ClaudeUsage, error) {
 	return saved, nil
 }
 
-// Others returns saved accounts without a current profile row in filename order.
+// Records returns saved account readings in filename order.
 // A damaged record leaves all other readable accounts available.
-func Others(stateDir string, represented map[string]bool) ([]api.ClaudeUsage, error) {
-	entries, err := os.ReadDir(filepath.Join(Dir(stateDir), "accounts"))
+func Records(stateDir string) ([]api.ClaudeUsage, error) {
+	entries, err := os.ReadDir(accountsDir(stateDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	var records []api.ClaudeUsage
 	for _, entry := range entries {
 		account, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !entry.Type().IsRegular() || represented[account] {
+		if !ok || !entry.Type().IsRegular() {
 			continue
 		}
 		record, readErr := Load(stateDir, account)

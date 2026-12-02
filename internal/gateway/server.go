@@ -56,7 +56,12 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	if err != nil {
 		return err
 	}
-	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.stateDir, gateway.logger)
+	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.logger)
+	var quotaDone = make(chan struct{})
+	go func() {
+		defer close(quotaDone)
+		gateway.RunQuota(ctx)
+	}()
 	defer func() {
 		if err := stopRecovery(); err != nil {
 			result = errors.Join(result, fmt.Errorf("close workspace recovery: %w", err))
@@ -83,6 +88,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	}
 	cancel()
 	gateway.quota.Close()
+	<-quotaDone
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 	if err := gateway.closeLiveConnections(shutdownContext); err != nil {

@@ -2,18 +2,11 @@ package api
 
 import "time"
 
-// UsageDetail is the fresh observation of one configured profile on one machine.
-type UsageDetail struct {
-	Machine     Machine      `json:"machine"`
-	ObservedAt  time.Time    `json:"observedAt"`
-	Profile     ProfileUsage `json:"profile"`
-	ClaudeUsage *ClaudeUsage `json:"claudeUsage,omitempty"`
-}
-
 type QuotaMeter struct {
-	ID      string             `json:"id"`
-	Label   string             `json:"label"`
-	Windows []QuotaMeterWindow `json:"windows"`
+	ID         string             `json:"id,omitempty"`
+	Label      string             `json:"label"`
+	Windows    []QuotaMeterWindow `json:"windows"`
+	MeasuredAt time.Time          `json:"measuredAt,omitzero"`
 }
 
 type QuotaMeterWindow struct {
@@ -45,11 +38,13 @@ func (g QuotaGrant) Equal(other QuotaGrant) bool {
 type QuotaRedeem struct {
 	AccountScope string     `json:"accountScope" required:"true"`
 	Seat         string     `json:"seat" required:"true"`
+	Count        *int       `json:"count" required:"true"`
+	Order        QuotaOrder `json:"order" required:"true"`
 	Grant        QuotaGrant `json:"grant" required:"true"`
 	RequestID    string     `json:"requestId" required:"true"`
 }
 
 type QuotaRedeemResult struct {
+	Version int    `json:"version"`
 	Outcome string `json:"outcome"`
-	Message string `json:"message"`
 }

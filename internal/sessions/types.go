@@ -110,7 +110,6 @@ type Session struct {
 	Agent            *agentruntime.Agent
 	AgentLabel       string             // configured label in the settings that attributed Agent.Profile
 	TerminalStatus   api.TerminalStatus // zero (invalid) until agentcontrol observes the session
-	TerminalUsage    *api.TerminalUsage
 	TerminalFooter   *api.TerminalFooter
 	Connection       *api.Connection
 	Objective        string

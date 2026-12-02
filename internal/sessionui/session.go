@@ -110,13 +110,14 @@ type model struct {
 	sessionLineage
 	extent        columnExtent
 	expanded      map[api.SessionRef]bool
-	usagePeers    []usagePeer
-	claudeUsage   []fleetclient.ClaudeProfile
+	usage         []api.QuotaProfileView
+	usageFleet    string
+	usageRevision uint64
+	usageFailed   bool
 	usageNext     time.Time
-	usagePoll     uint64
-	bankReads     map[quotaTarget]*bankRead
+	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
-	quotaReceipts map[quotaTarget]quotaReceipt
+	quotaReceipts map[quotaReceiptKey]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -146,7 +147,7 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		rail:   rail{client: compositorClient, state: state},
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
-	m.claudeUsage = client.KnownClaudeUsage()
+	m.usageFleet, m.usageRevision = client.QuotaConfigRevision()
 	m.initRoster()
 	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
 	cancel()
@@ -158,7 +159,6 @@ func (m *model) initRoster() {
 	for _, machine := range m.client.Machines() {
 		m.peers = append(m.peers, fleetclient.Peer{Label: machine.Label, Machine: machine.Handle})
 		m.inventoryLanes = append(m.inventoryLanes, &inventoryLane{})
-		m.usagePeers = append(m.usagePeers, usagePeer{machine: machine})
 	}
 }
 
@@ -166,7 +166,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(false), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -267,7 +267,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.refreshUsage(false), tick())
+		command = tea.Batch(m.refresh(false), tick())
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
 			if m.now.Sub(m.reveal) < revealFrames*revealFrame {
@@ -296,11 +296,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.answerSide(reviewError(message.err))
 		}
 	case usageMsg:
-		command = m.acceptUsage(message)
-	case bankReadMsg:
-		m.acceptBankRead(message)
+		m.acceptUsage(message)
+	case quotaPrepareMsg:
+		m.acceptQuotaPreparation(message)
 	case quotaRedeemMsg:
-		command = m.acceptQuotaRedemption(message)
+		m.acceptQuotaRedemption(message)
 	case reviewHandoffMsg:
 		report := m.side.report
 		if message.err != nil && message.visit == m.side.visit && report != nil && report.PullRequest != nil &&
@@ -312,7 +312,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case quotaHandoffMsg:
 		d := &m.quotaDetails
-		if d.target == message.target && d.generation == message.generation {
+		if d.generation == message.generation {
 			d.handoff = "opened claude usage settings · verify the browser login there"
 			if message.err != nil {
 				d.handoff = "could not open the browser · use the address above"
@@ -351,21 +351,32 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.rail.client == nil {
 		return m, command
 	}
-	selectedQuota := m.reconcileQuotaBindings()
+	m.reconcileQuotaProfile()
 	frame := m.viewport()
 	m.top = frame.top
-	return m, tea.Batch(command, m.paintSide(), m.reconcileBankReads(frame.bankedReads, selectedQuota))
+	return m, tea.Batch(command, m.paintSide(), m.refreshUsage(frame.bankedReads), m.prepareQuotaDetails())
 }
 
 func (m *model) onFleet() tea.Cmd {
 	m.fleetPending = false
-	if !m.reconcileFleet() {
+	fleetID, revision := m.client.QuotaConfigRevision()
+	quotaChanged := fleetID != m.usageFleet || revision != m.usageRevision
+	rosterChanged := m.reconcileFleet()
+	if quotaChanged {
+		m.usageFleet, m.usageRevision = fleetID, revision
+		m.usage, m.usageFailed = nil, false
+		if d := &m.quotaDetails; d.pending == nil {
+			*d = quotaDetails{key: d.key, generation: d.generation + 1}
+		}
+	}
+	if quotaChanged || rosterChanged {
+		m.usageLane.fence()
+		m.usageLane.trailing = true
+	}
+	if !rosterChanged {
 		return nil
 	}
 	var commands []tea.Cmd
-	if m.rail.client != nil {
-		commands = append(commands, m.refreshUsage(false))
-	}
 	for index, lane := range m.inventoryLanes {
 		if !lane.settled {
 			commands = append(commands, m.refreshInventory(index, false))
@@ -461,7 +472,6 @@ func (m *model) onActionFailure(operation, subject string, failure *fleetclient.
 func (m *model) adoptCreated(index int, value fleetclient.ObservedSession) tea.Cmd {
 	// Creation is a separate sample. Do not attach its observation metadata
 	// to this peer's earlier inventory receipt.
-	value.Session.TerminalUsage = nil
 	value.Session.TerminalFooter = nil
 	m.endSearch()
 	if m.view.kind == viewNeedsInput || m.view.kind == viewGroup && m.view.label != value.Session.Group {
@@ -550,7 +560,6 @@ func (m *model) invalidateAccess(machine string, failure *fleetclient.Failure) {
 	if index < 0 {
 		return
 	}
-	m.forgetQuotaMachine(machine)
 	m.fenceInventory(index)
 	m.forgetContext(index)
 	m.inventoryLanes[index].trailing = true

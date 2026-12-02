@@ -80,19 +80,7 @@ internal fun ForgeSheet(
             )
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
-                val machine = machines.singleOrNull { it.machine.handle == quota.target.machine }
-                if (machine != null) {
-                    val profile = machine.inventory.lastSnapshot()?.profiles?.singleOrNull { it.key == quota.target.profile }
-                    ForgeQuotaScreen(quota, machine, profile, controller)
-                } else {
-                    ModalBackHandler(controller::closeForgeQuota)
-                    SheetForm {
-                        Text("This machine is unavailable.")
-                        TextButton(onClick = controller::closeForgeQuota) {
-                            Text("Back to launch")
-                        }
-                    }
-                }
+                ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
         }
     }
@@ -154,7 +142,8 @@ private fun ForgeFormContent(
     SheetForm(actions = {
         Button(
             onClick = controller::forge,
-            enabled = forge.admissibleSubmission() != null && selected?.canMutate == true,
+            enabled = forge.admissibleSubmission() != null && selected?.canMutate == true &&
+                (forge.form.launch !is LaunchChoice.Agent || inventory?.profiles?.any { it.key == forge.form.launch.profile } == true),
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (forge.pending) {
@@ -173,6 +162,11 @@ private fun ForgeFormContent(
             machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), !forge.pending && it.canMutate) },
             forge.form.machineHandle,
         ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
+        val quota = forge.quota
+        if (quota != null && quota.declared != false &&
+            (quota.view != null || inventory?.profiles?.any { it.key == quota.target && it.provider != null } == true)) {
+            ForgeQuotaDisclosure(quota, controller::openForgeQuota)
+        }
         if (selected == null) {
             Text(
                 "Choose a machine to choose a working directory and launch.",
@@ -186,10 +180,6 @@ private fun ForgeFormContent(
                     SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
                 agent?.let { LaunchChoice.Agent(it.profile) } ?: forge.form.launch,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
-            val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
-            if (profile?.provider != null) {
-                ForgeQuotaDisclosure(forge.quota, selected, profile, controller::openForgeQuota)
-            }
             if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for ((choice, label) in listOf(AgentInterface.Auto to "Auto · Managed", AgentInterface.Managed to "Managed", AgentInterface.Native to "Native")) {

@@ -2,7 +2,6 @@ package agentcontrol
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -10,7 +9,7 @@ import (
 )
 
 // The screen grammars admit literal model/effort phrases for both providers
-// and displayed quota windows for Codex. None affect terminal classification.
+// for the provider footers. They do not affect terminal classification.
 const (
 	claudePercent        = `(?:0|[1-9][0-9]?|100)%(?: \([1-9][0-9]{0,2}[hdy] old\))?`
 	claudeGeneralWindows = `(?:5h ` + claudePercent + `(?: · 7d ` + claudePercent + `)?|7d ` + claudePercent + `)`
@@ -18,50 +17,27 @@ const (
 )
 
 var (
-	codexUsageItem             = regexp.MustCompile(`^(5h|weekly) (0|[1-9][0-9]?|100)% left$`)
 	codexTerminalFooterPhrase  = regexp.MustCompile(`^(?:[gG][pP][tT]-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*|codex-auto-review|Codex Auto Review) (?:default|minimal|low|medium|high|xhigh|max|ultra|persistent)(?: Fast)?$`)
-	claudeTerminalFooterSuffix = regexp.MustCompile(`^ │ ctx (?:(?:0|[1-9][0-9]*)%|--)(?: │ (?:` + claudeGeneralWindows + `(?: · ` + claudeFableWindow + `)?|` + claudeFableWindow + `))?$`)
+	claudeTerminalFooterSuffix = regexp.MustCompile(`^ │ ctx (?:(?:0|[1-9][0-9]*)%|--)(?: │ (?:account conflict|` + claudeGeneralWindows + `(?: · ` + claudeFableWindow + `)?|` + claudeFableWindow + `))?$`)
 )
 
-// codexReadStatusline reads the ` · `-separated items of F's first row, where
-// codex draws its statusline. Usage comes only from complete duration-labelled
-// items: upstream renders remaining quota, and monthly, context and arbitrary
-// primary or secondary windows cannot supply either account window. The footer
-// is the one complete model/effort item.
-func codexReadStatusline(line row, width int) (*api.TerminalUsage, *api.TerminalFooter) {
+// codexReadStatusline returns the one complete model/effort item in F's first row.
+func codexReadStatusline(line row, width int) *api.TerminalFooter {
 	text := strings.TrimRight(cellText(line.cells), " ")
 	items := strings.Split(strings.TrimLeft(text, " "), " · ")
-	usage, usageOK := &api.TerminalUsage{}, len(text) < width && !strings.Contains(text, "…")
 	var footer *api.TerminalFooter
-	footerOK := true
 	for index, item := range items {
-		if codexTerminalFooterPhrase.MatchString(item) {
-			// A separator closes an item. Without one, require room at the right
-			// edge; byte length conservatively bounds columns after authored text.
-			phrase := api.TerminalFooter(item)
-			footerOK = footerOK && footer == nil && !(index == len(items)-1 && len(text) >= width) && phrase.Valid()
-			footer = &phrase
-		}
-		match := codexUsageItem.FindStringSubmatch(item)
-		if match == nil {
-			usageOK = usageOK && !strings.HasPrefix(item, "5h ") && !strings.HasPrefix(item, "weekly ")
+		if !codexTerminalFooterPhrase.MatchString(item) {
 			continue
 		}
-		target := &usage.FiveHour
-		if match[1] == "weekly" {
-			target = &usage.SevenDay
+		// Without a separator, room at the right edge establishes completeness.
+		phrase := api.TerminalFooter(item)
+		if footer != nil || index == len(items)-1 && len(text) >= width || !phrase.Valid() {
+			return nil
 		}
-		usageOK = usageOK && *target == nil
-		remaining, _ := strconv.Atoi(match[2]) // the grammar admits only canonical 0..100
-		*target = &api.QuotaWindow{UsedPercent: float64(100 - remaining)}
+		footer = &phrase
 	}
-	if !usageOK || usage.FiveHour == nil && usage.SevenDay == nil {
-		usage = nil
-	}
-	if !footerOK {
-		footer = nil
-	}
-	return usage, footer
+	return footer
 }
 
 // The managed model/effort phrase sits immediately above the ordinary mode

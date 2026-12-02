@@ -210,12 +210,6 @@ func UnknownStatus(reason StatusReason) TerminalStatus {
 	return status
 }
 
-// TerminalUsage is literal displayed provider usage, not a native account report.
-type TerminalUsage struct {
-	FiveHour *QuotaWindow `json:"fiveHour,omitempty"`
-	SevenDay *QuotaWindow `json:"sevenDay,omitempty"`
-}
-
 // TerminalFooter is literal displayed provider text, not an execution setting.
 type TerminalFooter string
 

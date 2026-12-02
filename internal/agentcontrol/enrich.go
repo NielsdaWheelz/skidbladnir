@@ -149,7 +149,7 @@ func (service *Service) Inventory(parent context.Context) (sessions.Inventory, [
 
 	var failures []ObservationFailure
 	for index, read := range reads {
-		observed[index].TerminalStatus, observed[index].TerminalUsage, observed[index].TerminalFooter = read.status, read.usage, read.footer
+		observed[index].TerminalStatus, observed[index].TerminalFooter = read.status, read.footer
 		if read.status.Source == api.SourceUnavailable {
 			failures = append(failures, ObservationFailure{TmuxID: observed[index].TmuxID, Reason: read.status.Reason, Elapsed: elapsed[index]})
 		}
@@ -168,7 +168,7 @@ func (service *Service) EnrichCreated(parent context.Context, created sessions.S
 	if err != nil {
 		read = detection{status: api.UnknownStatus(api.ReasonCaptureFailed)}
 	}
-	created.TerminalStatus, created.TerminalUsage, created.TerminalFooter = read.status, read.usage, read.footer
+	created.TerminalStatus, created.TerminalFooter = read.status, read.footer
 	return created
 }
 
