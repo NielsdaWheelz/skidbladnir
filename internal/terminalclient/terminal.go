@@ -2,6 +2,7 @@
 package terminalclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,12 @@ import (
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
+
+// ctrlBracket is ctrl-] as a terminal sends it, plain and in the csi-u and
+// xterm forms it switches to once the host's tmux asks for extended keys. A
+// form counts only whole within one read: holding a lone ESC for the rest
+// would delay it.
+var ctrlBracket = [][]byte{{0x1d}, []byte("\x1b[93;5u"), []byte("\x1b[27;5;93~")}
 
 var errDimensions = errors.New("terminal size must be 20–1024 columns and 5–512 rows; detached, work continues")
 var errDetached = errors.New("terminal detached")
@@ -233,7 +240,7 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 		settled = timer.C
 		defer timer.Stop()
 	}
-	prefix := false
+	var prefix []byte
 	for {
 		select {
 		case <-ctx.Done():
@@ -320,22 +327,30 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 			forwarded := event.body
 			detach := false
 			if !stage {
-				forwarded = make([]byte, 0, len(event.body)+1)
-				for _, b := range event.body {
-					if prefix {
-						prefix = false
-						if b == 'd' {
+				forwarded = make([]byte, 0, len(event.body)+len(prefix))
+				for body := event.body; len(body) > 0; {
+					key, bracket := body[:1], false
+					for _, form := range ctrlBracket {
+						if bytes.HasPrefix(body, form) {
+							key, bracket = form, true
+							break
+						}
+					}
+					body = body[len(key):]
+					if prefix != nil {
+						if string(key) == "d" {
 							detach = true
 							break
 						}
-						forwarded = append(forwarded, 0x1d)
-						if b != 0x1d {
-							forwarded = append(forwarded, b)
+						if !bracket {
+							forwarded = append(forwarded, prefix...)
 						}
-					} else if b == 0x1d {
-						prefix = true
+						forwarded = append(forwarded, key...)
+						prefix = nil
+					} else if bracket {
+						prefix = key
 					} else {
-						forwarded = append(forwarded, b)
+						forwarded = append(forwarded, key...)
 					}
 				}
 			}

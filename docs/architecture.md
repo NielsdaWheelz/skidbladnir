@@ -1791,7 +1791,11 @@ History owns the saved reading position and focus for each return.
 - **Terminal WebSocket**: the client requires a 20–1024 × 5–512 TTY, sends `Resize`
   before anything else and waits at most 15 s for `Hello` or `Error`. Binary frames
   are PTY bytes both ways; `Presence` is ignored. In `skid enter`, `ctrl-] d` sends
-  `Detach`, `ctrl-] ctrl-]` sends one `0x1d`, and SIGWINCH resends `Resize`.
+  `Detach`, `ctrl-] ctrl-]` sends the second `ctrl-]` alone, `ctrl-]` then another
+  key sends both, and SIGWINCH resends `Resize`. It reads `ctrl-]` as `0x1d`, or as
+  `CSI 27;5;93 ~` or `CSI 93;5 u`, which a terminal sends in its place once the
+  host's tmux has asked it for extended keys. A form cut across two reads is not
+  read as the chord and reaches the session.
   Browser visits decode no chord and resend `Resize` when the size settles and
   differs from the last send. Other bytes reach the remote program. SIGINT,
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
