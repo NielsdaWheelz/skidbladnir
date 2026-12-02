@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -43,6 +44,36 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 	}
 	if out != nil && (bytes.Equal(bytes.TrimSpace(encoded), []byte("null")) || json.Unmarshal(encoded, out) != nil) {
 		return Failed("protocol_error", route.dispatch()).Error
+	}
+	return nil
+}
+
+func (client *Client) CheckPassageProtocol(ctx context.Context, machine string) error {
+	return client.checkPassageProtocol(ctx, machine, false)
+}
+
+func (client *Client) CheckManagedPassageProtocol(ctx context.Context, machine string) error {
+	return client.checkPassageProtocol(ctx, machine, true)
+}
+
+func (client *Client) checkPassageProtocol(ctx context.Context, machine string, managed bool) error {
+	target, ok := client.peerByMachine(machine)
+	if !ok {
+		return Failed("machine_unknown", "not_sent").Error
+	}
+	var support api.PassageSupport
+	if err := client.Review(ctx, machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
+		var failure *Failure
+		if errors.As(err, &failure) && (failure.Code == "InvalidRequest" || failure.Code == "protocol_error") {
+			return &Failure{Code: "PassageProtocolMismatch", Dispatch: "not_sent", Message: target.Label + " needs a skid gateway update."}
+		}
+		return err
+	}
+	if support.Gateway != api.PassageProtocol {
+		return &Failure{Code: "PassageProtocolMismatch", Dispatch: "not_sent", Message: target.Label + " needs a skid gateway update."}
+	}
+	if managed && support.Worker != api.PassageProtocol {
+		return &Failure{Code: "PassageWorkerMismatch", Dispatch: "not_sent", Message: target.Label + " needs a managed worker update."}
 	}
 	return nil
 }

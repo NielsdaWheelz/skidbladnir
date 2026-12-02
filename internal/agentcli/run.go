@@ -23,6 +23,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessionui"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"golang.org/x/term"
@@ -145,10 +146,11 @@ var commandHelp = [...]struct{ name, text string }{
   status evidence.
 `},
 	{"enter", `skid enter HANDLE
-  enters the terminal from this tty; ctrl-] then d detaches. navigation and
-  terminal size are shared with every other client of the session.
+  opens managed chat or the native terminal from this tty. managed chat keeps
+  its own scroll position and ctrl-] leaves it. in a native terminal,
+  ctrl-] then d detaches, and navigation and terminal size are shared.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--managed] [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE] [--model MODEL] [--effort EFFORT] [--stdin]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--interface auto|managed|native] [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE] [--model MODEL] [--effort EFFORT] [--stdin]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
@@ -158,8 +160,8 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   the directory defaults to home; quote ~ so this shell leaves it.
   skid runs each configured command once after normal shell startup.
   aliases, functions, environment and provider settings remain effective.
-  --managed opens a coding worker with a shared prompt for passage review.
-  profiles that support it can also start in their usual native interface.
+  supported profiles open managed chat by default. use --interface native
+  for the provider terminal or --interface managed to require managed chat.
   --model and --effort select native provider options for this launch. overrides
   require a codex/claude profile whose plain command forwards provider arguments.
   omitted options preserve its configured command; provider acceptance is separate.
@@ -342,11 +344,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request) ([]
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--managed":
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent":
+		case "--config", "--machine", "--machine-id", "--ref", "--reply-to", "--profile", "--interface", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -396,7 +398,12 @@ func parse(args []string) (command, error) {
 	result.stdin = values.has("--stdin")
 	wantsHelp := values.has("--help")
 	result.delegate = values.has("--delegate")
-	result.request.Managed = values.has("--managed")
+	if values.has("--interface") {
+		result.request.Interface = api.AgentInterface(values["--interface"])
+		if !result.request.Interface.Valid() {
+			return result, errors.New("interface must be auto, managed or native")
+		}
+	}
 	result.request.TerminalOnly = values.has("--terminal-only")
 	result.request.Explain = values.has("--explain")
 	result.request.ParentHandle = values["--parent"]
@@ -520,7 +527,7 @@ func parse(args []string) (command, error) {
 		request.Kind = fleetclient.LaunchAgent
 		if values.has("--terminal") {
 			request.Kind = fleetclient.LaunchTerminal
-			if result.stdin || request.Managed || request.Model != nil || request.Effort != nil {
+			if result.stdin || request.Interface != "" || request.Model != nil || request.Effort != nil {
 				return result, errors.New("terminal start rejects initial prompt and provider options")
 			}
 		}
@@ -583,7 +590,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	}
-	if request.MaxBytes != 0 && operation != "read" || (request.Managed || request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil) && operation != "start" {
+	if request.MaxBytes != 0 && operation != "read" || (request.Interface != "" || request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil) && operation != "start" {
 		return result, invalid
 	}
 	switch operation {
@@ -705,11 +712,24 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	parsed.machines = client.Machines()
 	if parsed.request.Operation == "enter" {
-		io.WriteString(stderr, "ctrl-] then d detaches; navigation and terminal size are shared\n")
 		ref, failure := client.ResolveTerminal(ctx, parsed.request)
 		if failure != nil {
 			return report(fleetclient.Result{Error: failure})
 		}
+		inventory := client.InventoryMachine(ctx, ref.Machine)
+		if !inventory.OK {
+			return report(inventory)
+		}
+		for _, row := range inventory.Value.(fleetclient.Peer).Sessions {
+			if row.Ref.Reference == ref && row.Agent != nil && row.Agent.Interface == api.InterfaceManaged {
+				if err := sessionui.RunManaged(ctx, client, ref, row, stdin.(*os.File), stdout.(*os.File)); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
+			}
+		}
+		io.WriteString(stderr, "ctrl-] then d detaches; navigation and terminal size are shared\n")
 		result := terminalclient.Run(ctx, client, ref, stdin.(*os.File), stdout.(*os.File))
 		if result.NotificationErr != nil {
 			fmt.Fprintln(stderr, "notifications unavailable")

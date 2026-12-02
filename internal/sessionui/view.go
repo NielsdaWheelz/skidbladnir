@@ -221,6 +221,9 @@ func (m *model) paint() paintedBrowser {
 }
 
 func (m *model) View() tea.View {
+	if m.managed != nil {
+		return m.managed.View()
+	}
 	painted := m.paint()
 	// A listing that moved under a still pointer underlines nothing. The ink role
 	// has no pigment, so no underline colour is written: Mosh misreads one.

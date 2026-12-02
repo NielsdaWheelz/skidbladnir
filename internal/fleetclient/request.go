@@ -35,7 +35,7 @@ type Request struct {
 	PeerSource     PeerSource // automatic return destination
 	ReplyAddress   ReplyAddress
 	Kind           LaunchKind
-	Managed        bool
+	Interface      api.AgentInterface
 	Profile        string
 	Model          *string
 	Effort         *string

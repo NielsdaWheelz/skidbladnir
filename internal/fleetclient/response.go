@@ -13,11 +13,12 @@ import (
 )
 
 type Agent struct {
-	PID           int64  `json:"pid"`
-	StartIdentity string `json:"startIdentity"`
-	Provider      string `json:"provider"`
-	Profile       string `json:"profile,omitempty"`
-	Label         string `json:"-"` // the host's configured label for Profile
+	Interface     api.AgentInterface `json:"interface"`
+	PID           int64              `json:"pid"`
+	StartIdentity string             `json:"startIdentity"`
+	Provider      string             `json:"provider"`
+	Profile       string             `json:"profile,omitempty"`
+	Label         string             `json:"-"` // the host's configured label for Profile
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -133,7 +134,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 		if agent.Provider != "Codex" && agent.Provider != "Claude" {
 			return Session{}, false
 		}
-		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		row.Agent = &Agent{Interface: agent.Interface, Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
 	}
 	return row, true
 }

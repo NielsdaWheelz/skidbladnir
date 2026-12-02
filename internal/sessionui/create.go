@@ -30,7 +30,7 @@ const (
 const (
 	formMachine = iota
 	formLaunch
-	formManaged
+	formInterface
 	formName
 	formDirectory
 	formGroup
@@ -42,7 +42,7 @@ type createDraft struct {
 	machine                fleetclient.Machine
 	name, directory, group string
 	launch                 launchChoice
-	managed                bool
+	agentInterface         api.AgentInterface
 	parent                 *api.SessionRef
 	parentQuery            string
 }
@@ -234,14 +234,14 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if refusal := m.attachRefusal(); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
 	}
-	if m.form.managed && !m.managedAvailable() {
-		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formManaged
+	if m.form.agentInterface == api.InterfaceManaged && !m.managedAvailable() {
+		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formInterface
 	}
 	id, err := machine.Parse(m.form.machine.Handle)
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	return fleetclient.Request{Operation: "start", Managed: m.form.managed, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
+	return fleetclient.Request{Operation: "start", Interface: m.form.agentInterface, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
 }
 
 func (m *model) managedAvailable() bool {
@@ -346,14 +346,14 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			for _, profile := range peer.Profiles {
 				options = append(options, launchChoice{kind: fleetclient.LaunchAgent, profile: profile.Key})
 			}
-			m.form.managed = false
+			m.form.agentInterface = ""
 			m.form.launch = cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
 		}
 	case formMachine:
 		previous := m.form.machine.Handle
 		m.cycleMachine(direction)
 		if m.form.machine.Handle != previous {
-			m.form.managed = false
+			m.form.agentInterface = ""
 			m.form.directory = ""
 			if m.form.launch.kind != fleetclient.LaunchTerminal {
 				m.form.launch = launchChoice{kind: fleetclient.LaunchTerminal}
@@ -411,7 +411,7 @@ func (m *model) draftKeys() []key {
 			act: func(m *model) tea.Cmd { m.fold = fold{}; m.clearDirectorySearch(); return nil }},
 	}
 	switch m.field {
-	case formManaged:
+	case formInterface:
 		keys = append(keys, key{keys: []string{"space", " ", "left", "right"}, show: "space", label: "toggle", rank: 2,
 			can: func(m *model) string {
 				if !m.managedAvailable() {
@@ -419,7 +419,17 @@ func (m *model) draftKeys() []key {
 				}
 				return ""
 			},
-			act: func(m *model) tea.Cmd { m.form.managed = !m.form.managed; return nil }})
+			act: func(m *model) tea.Cmd {
+				switch m.form.agentInterface {
+				case api.InterfaceManaged:
+					m.form.agentInterface = api.InterfaceNative
+				case api.InterfaceNative:
+					m.form.agentInterface = api.InterfaceAuto
+				default:
+					m.form.agentInterface = api.InterfaceManaged
+				}
+				return nil
+			}})
 	case formCreate:
 		keys[0].keys, keys[0].rank = []string{"tab"}, 2
 		request, refusal, field := m.draftRequest()

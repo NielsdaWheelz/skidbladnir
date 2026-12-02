@@ -2,9 +2,7 @@ package fleetclient
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -70,8 +68,12 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 			if !submit || t.Receipt != nil {
 				return t, nil
 			}
-			if t.PayloadDigest != literalDigest || fmt.Sprintf("%x", sha256.Sum256([]byte(t.Input.Payload))) != literalDigest {
+			if t.Context == nil || t.Input.SealedInput == nil || t.Context.SHA256 != literalDigest ||
+				t.Input.SealedInput.Manifest.SHA256 != literalDigest {
 				return t, Failed("ReviewStale", "not_sent").Error
+			}
+			if err := client.stageAsideContext(ctx, *t.Context, t.AsideID); err != nil {
+				return t, err
 			}
 			err = client.Review(ctx, host, http.MethodPut, inputPath, *t.Input, &r)
 		}
@@ -156,8 +158,11 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 		if !submit || t.LaunchReceipt != nil {
 			return t, nil
 		}
-		if t.PayloadDigest != literalDigest {
+		if t.Context == nil || t.Context.SHA256 != literalDigest {
 			return t, Failed("ReviewStale", "not_sent").Error
+		}
+		if err := client.stageAsideContext(ctx, *t.Context, t.AsideID); err != nil {
+			return t, err
 		}
 		if failure := client.checkBranchWriter(ctx, setup.Supervisor.Machine); failure != nil {
 			return t, failure

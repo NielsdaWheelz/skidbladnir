@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -85,6 +86,7 @@ func Launch(ctx context.Context, tmux, command, config string, input, output *os
 	args := []string{"-u", "-S", socket, "-T", "RGB", "-f", conf, "new-session", "-s", "skid", "--"}
 	args = append(args, paneCommand(command, "rail", config, "--compositor", directory, "--tmux", tmux)...)
 	attach := tmuxCommand(ctx, tmux, args...)
+	attach.Env = append(attach.Env, "SKID_VIEWER_CLIPBOARD="+ViewerClipboard())
 	// A normal tmux shutdown restores the outer TTY before its client exits.
 	attach.Cancel = func() error { return attach.Process.Signal(syscall.SIGTERM) }
 	attach.WaitDelay = 250 * time.Millisecond
@@ -127,7 +129,8 @@ func tmuxCommand(ctx context.Context, tmux string, args ...string) *exec.Cmd {
 	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Env = []string{}
 	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "TMUX=") && !strings.HasPrefix(value, "TMUX_PANE=") {
+		if !strings.HasPrefix(value, "TMUX=") && !strings.HasPrefix(value, "TMUX_PANE=") &&
+			!strings.HasPrefix(value, "SKID_VIEWER_CLIPBOARD=") {
 			cmd.Env = append(cmd.Env, value)
 		}
 	}
@@ -152,4 +155,19 @@ func escapeSemicolons(args []string) []string {
 		}
 	}
 	return args
+}
+
+// ViewerClipboard identifies a clipboard receiver in the viewing process.
+// Call before the compositor introduces its own tmux environment.
+func ViewerClipboard() string {
+	program, term := os.Getenv("TERM_PROGRAM"), os.Getenv("TERM")
+	remote := os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != ""
+	if runtime.GOOS == "darwin" && !remote && os.Getenv("TMUX") == "" &&
+		(program == "Apple_Terminal" || program == "ghostty") {
+		return "pasteboard"
+	}
+	if program == "ghostty" || term == "xterm-ghostty" {
+		return "osc52"
+	}
+	return "unavailable"
 }

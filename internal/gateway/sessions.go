@@ -11,6 +11,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -18,7 +19,7 @@ import (
 // Request members decode null as absent. A pointer marks a member whose
 // absence answers differently from its empty value.
 type createSessionRequest struct {
-	Managed          bool                `json:"managed"`
+	Interface        api.AgentInterface  `json:"interface"`
 	Kind             sessions.LaunchKind `json:"kind"`
 	CWD              *string             `json:"cwd"`
 	Profile          *string             `json:"profile"`
@@ -100,6 +101,10 @@ func (gateway *Gateway) listSessions(writer http.ResponseWriter, request *http.R
 
 func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.Request) {
 	startedAt := time.Now()
+	if request.Header.Get(api.PassageProtocolHeader) != api.PassageProtocol {
+		writeError(writer, errorPassageClientMismatch)
+		return
+	}
 	input, ok := decodeJSON[createSessionRequest](writer, request)
 	if !ok {
 		return
@@ -114,12 +119,12 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 	}
 	switch input.Kind {
 	case sessions.LaunchAgent:
-		if input.Profile == nil {
+		if input.Profile == nil || !input.Interface.Valid() {
 			writeError(writer, errorInvalidRequest)
 			return
 		}
 	case sessions.LaunchTerminal:
-		if input.Managed || input.Profile != nil || input.Model != nil || input.Effort != nil {
+		if input.Interface != "" || input.Profile != nil || input.Model != nil || input.Effort != nil {
 			writeError(writer, errorInvalidRequest)
 			return
 		}
@@ -142,8 +147,9 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		return
 	}
 	create := sessions.CreateInput{
-		Kind:   input.Kind,
-		Parent: input.Parent, Admission: input.Admission,
+		Kind:      input.Kind,
+		Interface: input.Interface,
+		Parent:    input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
 		Profile:          valueOf(input.Profile),
 		OptionalTmuxName: valueOf(input.OptionalTmuxName),
@@ -151,9 +157,6 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		Group:            label,
 		Model:            input.Model,
 		Effort:           input.Effort,
-	}
-	if input.Managed {
-		create.Worker = &sessions.WorkerLaunch{}
 	}
 	created, err := gateway.sessions.Create(request.Context(), create)
 	gateway.completeCreation(request.Context(), writer, created, err, startedAt)
@@ -174,6 +177,10 @@ func (gateway *Gateway) createShell(writer http.ResponseWriter, request *http.Re
 }
 
 func (gateway *Gateway) completeCreation(ctx context.Context, writer http.ResponseWriter, created sessions.ObservedSession, err error, startedAt time.Time) {
+	if errors.Is(err, managedworker.ErrPassageProtocol) {
+		writeError(writer, errorPassageWorkerMismatch)
+		return
+	}
 	if errors.Is(err, sessions.ErrCreateDispatchUnknown) {
 		failure := errorInternal
 		failure.Dispatch = "unknown"
@@ -315,7 +322,11 @@ func apiSession(session sessions.Session) api.Session {
 		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil && session.Connection == nil),
 	}
 	if agent := session.Agent; agent != nil {
-		wire.Agent = &api.Agent{PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
+		iface := api.InterfaceNative
+		if agent.WorkerSocket != "" {
+			iface = api.InterfaceManaged
+		}
+		wire.Agent = &api.Agent{Interface: iface, PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
 	}
 	return wire
 }

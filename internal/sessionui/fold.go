@@ -347,19 +347,22 @@ func (m *model) draftLines(capacity, width int) []line {
 		title = []line{{{text: "new session", bold: true}}}
 		capacity--
 	}
-	managed := "[ ]"
-	if m.form.managed {
-		managed = "[x]"
+	agentInterface := string(m.form.agentInterface)
+	if agentInterface == "" || m.form.agentInterface == api.InterfaceAuto {
+		agentInterface = "auto · native"
+		if m.managedAvailable() {
+			agentInterface = "auto · managed"
+		}
 	}
-	if !m.managedAvailable() {
-		managed += " unavailable"
+	if m.form.launch.kind == fleetclient.LaunchTerminal {
+		agentInterface = "—"
 	}
 	nameDraft := m.form.name
 	if nameDraft != "" {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
-	names := [...]string{"machine", "launch", "managed", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine.Label, m.form.launch.label(), managed, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	names := [...]string{"machine", "launch", "interface", "name", "directory", "group", "parent"}
+	values := [...]string{m.form.machine.Label, m.form.launch.label(), agentInterface, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""

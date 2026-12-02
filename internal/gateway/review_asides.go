@@ -49,6 +49,10 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if g.sessions.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+			reviewError(w, managedworker.ErrPassageProtocol)
+			return
+		}
 		var owns bool
 		child, owns, err = g.reviews.ClaimAsideLaunch(id, l)
 		if err == nil && owns {
@@ -108,73 +112,37 @@ func asideWorkerKey(id string) []byte {
 	sum := sha256.Sum256([]byte("review aside " + id))
 	return sum[:16]
 }
-func (g *Gateway) evidencePath(id string) string {
-	return filepath.Join(g.stateDir, "review-forks", id)
-}
 func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
 	setup := l.Setup
 	input := sessions.CreateInput{
-		Kind: sessions.LaunchAgent, Profile: setup.Profile, CWD: setup.CWD,
-		Worker: &sessions.WorkerLaunch{Key: asideWorkerKey(child.AsideID)}, OptionalTmuxName: "aside-" + child.AsideID,
+		Kind: sessions.LaunchAgent, Profile: setup.Profile, CWD: setup.CWD, Interface: api.InterfaceManaged,
+		Worker: &sessions.WorkerLaunch{Key: asideWorkerKey(child.AsideID)}, OptionalTmuxName: "ask-" + child.AsideID,
 		Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""),
 	}
-	launch := func() error {
-		if setup.Scope == "through" {
-			origin, err := g.reviews.AsideOrigin(l)
-			if err != nil {
-				return err
-			}
-			profile, ok := g.sessions.Profile(agentruntime.ProfileKey(setup.Profile))
-			if !ok || !profile.Managed || profile.Provider.String() != origin.Target.Foreground.Provider {
-				return review.ErrStale
-			}
-			account, err := agentruntime.AccountScope(profile)
-			if err != nil {
-				return err
-			}
-			if account != origin.Target.Account {
-				return review.ErrStale
-			}
-			input.Model, input.Effort = origin.Model, origin.Effort
-			last := l.Snapshot.Parts[len(l.Snapshot.Parts)-1].Source
-			input.Worker.Fork = &sessions.ReviewFork{
-				Thread: last.Thread, Cutoff: last.Cutoff, Evidence: g.evidencePath(child.AsideID), Settings: origin.SettingsDigest,
-			}
-			b, err := api.EncodeJSON(l.Snapshot)
-			if err != nil {
-				return err
-			}
-			if err := privatefile.WriteFile(input.Worker.Fork.Evidence, b); err != nil {
-				return err
-			}
-		}
-		observed, err := g.sessions.Create(ctx, input)
-		if target := observed.Target(); target != nil {
-			child.Child = target
-			child.State = "created"
-		}
-		return err
+	if setup.Model != "" {
+		input.Model = &setup.Model
 	}
-	if err := launch(); err != nil && child.Child == nil {
+	if setup.Effort != "" {
+		input.Effort = &setup.Effort
+	}
+	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(setup.Profile))
+	account, accountErr := agentruntime.AccountScope(profile)
+	if !ok || !profile.Managed || profile.Provider.String() != setup.Provider || accountErr != nil || account != setup.Account {
+		child.State, child.Reason = "refused", "the selected managed profile or account changed."
+		return child, g.reviews.FinishAsideLaunch(child)
+	}
+	observed, err := g.sessions.Create(ctx, input)
+	if target := observed.Target(); target != nil {
+		child.Child, child.State = target, "created"
+	} else {
 		var sessionErr *sessions.Error
 		switch {
 		case errors.Is(err, sessions.ErrCreateDispatchUnknown):
-			child.State, child.Reason = "unknown", "launch unknown. inspect the supervisor."
+			child.State, child.Reason = "unknown", "launch unknown. inspect the parent session."
 		case errors.As(err, &sessionErr):
 			child.State, child.Reason = "refused", sessionErr.Message
-		case errors.Is(err, review.ErrStale):
-			child.State, child.Reason = "refused", "historical source, profile or checkout changed. reopen the passage."
 		default:
 			child.State, child.Reason = "refused", "child could not be started."
-		}
-		if input.Worker.Fork != nil && child.State == "refused" {
-			if _, e := os.Stat(input.Worker.Fork.Evidence); e == nil {
-				if e = privatefile.Remove(input.Worker.Fork.Evidence); e != nil {
-					return child, errors.Join(g.reviews.FinishAsideLaunch(child), e)
-				}
-			} else if !errors.Is(e, os.ErrNotExist) {
-				return child, errors.Join(g.reviews.FinishAsideLaunch(child), e)
-			}
 		}
 	}
 	return child, g.reviews.FinishAsideLaunch(child)
@@ -186,7 +154,7 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 	if child.State == "created" && child.Ready == nil {
 		t := child.Child
 		var ready *api.ReviewTarget
-		var reason string
+		var model, reason string
 		if _, err := os.Stat(marker); err == nil {
 			reason = "child worker failed before readiness. inspect the child terminal."
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -205,24 +173,35 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 					return child, nil
 				}
 				target.Thread = status.Thread
-				ready = &target
+				setup := child.Destination
+				if setup == nil || target.Account != setup.Account || target.Profile != setup.Profile ||
+					target.Foreground.Provider != setup.Provider {
+					reason = "child opened · question not sent. the profile or account changed."
+					break
+				}
+				actual, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-destination", Thread: status.Thread})
+				if err != nil || actual.State != "ready" || actual.Thread != target.Thread || actual.Model == "" {
+					return child, nil
+				}
+				if setup.Model != "" && (setup.Model != actual.RequestedModel || !actual.ModelConfirmed) {
+					reason = "child opened · question not sent. the provider did not confirm the selected model."
+					break
+				}
+				model, ready = actual.Model, &target
 			}
 		}
 		var err error
-		child, err = g.reviews.SettleAsideStartup(child.AsideID, ready, reason)
+		child, err = g.reviews.SettleAsideStartup(child.AsideID, ready, model, reason)
 		if err != nil {
 			return child, err
 		}
 	}
-	// The fork and its visible-item checks precede worker readiness. Reopening
-	// completes cleanup after a crash between recording the outcome and unlink.
-	for _, path := range []string{g.evidencePath(child.AsideID), marker} {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return child, err
-		}
-		if err := privatefile.Remove(path); err != nil {
+	if child.State != "created" || child.Ready != nil {
+		if _, err := os.Stat(marker); err == nil {
+			if err := privatefile.Remove(marker); err != nil {
+				return child, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return child, err
 		}
 	}

@@ -32,7 +32,7 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 		arguments = []string{arguments[1], "-h"}
 	}
 	switch arguments[0] {
-	case "rail", "stage", "review-reader":
+	case "rail", "stage", "checkout-diff":
 		return agentcli.RunPane(context.Background(), arguments[0], arguments[1:], stdin, stdout)
 	case "terminal-context":
 		if err := terminalContext(arguments[1:]); err != nil {

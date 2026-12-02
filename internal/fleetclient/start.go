@@ -3,6 +3,7 @@ package fleetclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -75,6 +76,17 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 	}
 	admission := ""
 	protocol := 0
+	if request.Kind == LaunchAgent {
+		if err := client.CheckPassageProtocol(ctx, selected.Machine); err != nil {
+			var failure *Failure
+			if errors.As(err, &failure) {
+				value.Failure = failure
+			} else {
+				value.Failure = Failed("unavailable", "not_sent").Error
+			}
+			return finish()
+		}
+	}
 	if parent != nil {
 		value.Failure = client.checkBranchWriter(ctx, parent.Machine)
 		if value.Failure == nil && parent.Machine != selected.Machine {
@@ -86,19 +98,22 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		protocol = api.BranchProtocol
 		admission = NewBranchID()
 	}
+	if request.Kind == LaunchAgent && request.Interface == "" {
+		request.Interface = api.InterfaceAuto
+	}
 	body, _ := json.Marshal(struct {
-		Kind      LaunchKind      `json:"kind"`
-		CWD       string          `json:"cwd"`
-		Profile   string          `json:"profile,omitempty"`
-		Managed   bool            `json:"managed,omitempty"`
-		Name      string          `json:"optionalTmuxName,omitempty"`
-		Group     string          `json:"group,omitempty"`
-		Model     *string         `json:"model,omitempty"`
-		Effort    *string         `json:"effort,omitempty"`
-		Parent    *api.SessionRef `json:"parent,omitempty"`
-		Admission string          `json:"admission,omitempty"`
-		Protocol  int             `json:"protocol,omitempty"`
-	}{request.Kind, cwd, request.Profile, request.Managed, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
+		Kind      LaunchKind         `json:"kind"`
+		CWD       string             `json:"cwd"`
+		Profile   string             `json:"profile,omitempty"`
+		Interface api.AgentInterface `json:"interface,omitempty"`
+		Name      string             `json:"optionalTmuxName,omitempty"`
+		Group     string             `json:"group,omitempty"`
+		Model     *string            `json:"model,omitempty"`
+		Effort    *string            `json:"effort,omitempty"`
+		Parent    *api.SessionRef    `json:"parent,omitempty"`
+		Admission string             `json:"admission,omitempty"`
+		Protocol  int                `json:"protocol,omitempty"`
+	}{request.Kind, cwd, request.Profile, request.Interface, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()

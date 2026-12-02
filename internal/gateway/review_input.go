@@ -47,19 +47,30 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, errorMachineIdentityMismatch)
 		return
 	}
+	// The managed main and note execution claims are reachable only after
+	// the owning gateway has reserved the immutable message.
+	if input.Scope != "native" && input.Scope != "child" {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
 	if discard {
 		receipt, err := g.reviews.DiscardInput(id, input)
 		reviewResult(w, receipt, err)
 		return
 	}
 	receipt, err := g.submitReviewInput(r.Context(), id, input)
-	if err != nil && !errors.Is(err, review.ErrInvalid) && !errors.Is(err, review.ErrStale) && !errors.Is(err, review.ErrOversize) {
+	if err != nil && !errors.Is(err, review.ErrInvalid) && !errors.Is(err, review.ErrStale) && !errors.Is(err, review.ErrOversize) && !errors.Is(err, managedworker.ErrPassageProtocol) {
 		w.(*trackedResponseWriter).dispatch = "unknown"
 	}
 	reviewResult(w, receipt, err)
 }
 
 func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.ReviewInput) (api.ReviewReceipt, error) {
+	if input.Target.Thread != "" {
+		if _, err := g.managedActor(ctx, input.Target); err != nil {
+			return api.ReviewReceipt{}, err
+		}
+	}
 	receipt, owned, err := g.reviews.ClaimInput(id, input)
 	if err != nil || !owned {
 		return receipt, err
@@ -74,17 +85,30 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	case err != nil || actual != t || session.Agent == nil:
 		receipt.State, receipt.Reason = "refused", "destination changed. reopen the terminal."
 	case session.Agent.WorkerSocket == "":
-		if input.Mode != "insert" || t.Thread != "" {
+		if input.Scope != "native" || input.Mode != "insert" || t.Thread != "" {
 			receipt.State, receipt.Reason = "refused", "this terminal has no independent send."
 		} else {
 			receipt.State, receipt.Reason = g.nativeReviewInsert(ctx, session, input)
 		}
+	case input.Scope == "native":
+		receipt.State, receipt.Reason = "refused", "destination is a managed conversation."
 	default:
 		if err := g.reviews.BindWorker(id, session.Agent.WorkerSocket); err != nil {
 			receipt.State, receipt.Reason = "refused", "worker binding could not be saved."
 			return g.reviews.FinishInput(receipt)
 		}
-		out, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{WantResult: input.WantResult, Op: "review-input", ActionID: id, Thread: t.Thread, Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot, EditorRevision: input.EditorRevision})
+		if input.SealedInput != nil {
+			if err := g.verifyAsideInput(id, input, session.Agent.WorkerSocket); err != nil {
+				receipt.State, receipt.Reason = "refused", "sealed input unavailable or destination changed."
+				return g.reviews.FinishInput(receipt)
+			}
+		}
+		out, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{
+			WantResult: input.WantResult, Op: "review-input", ActionID: id, Thread: t.Thread,
+			Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
+			EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
+			Home: input.Home, SealedInput: input.SealedInput,
+		})
 		var netErr *net.OpError
 		if errors.As(err, &netErr) && netErr.Op == "dial" {
 			receipt.State, receipt.Reason = "refused", "worker unavailable."
@@ -124,7 +148,8 @@ func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Sessi
 func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResult bool) (api.ReviewReceipt, error) {
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt
-	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued") {
+	needsBinding := (receipt.State == "accepted" || receipt.State == "steered") && receipt.AcceptedItem == ""
+	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued" && !needsBinding) {
 		return receipt, err
 	}
 	if claim.Socket == "" {
@@ -144,6 +169,24 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	var out managedworker.Response
 	if errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity {
 		out, err = managedworker.DepartedReceipt(g.stateDir, claim.Socket, id, t.Thread)
+		if err == nil && needsBinding && out.AcceptedItem == "" {
+			// A resumed launch can prove the prior item's association from history.
+			// This observation has no dispatch authority.
+			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			session, actual, observeErr := g.reviewActor(readCtx, sessions.TerminalTarget{
+				TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID,
+			})
+			if observeErr == nil && session.Agent != nil && session.Agent.WorkerSocket == claim.Socket &&
+				actual.Account == t.Account && actual.Foreground.Provider == t.Foreground.Provider {
+				resumed, observeErr := managedworker.Call(readCtx, claim.Socket, managedworker.Request{
+					Op: "review-receipt", ActionID: id, Thread: t.Thread,
+				})
+				if observeErr == nil && resumed.State == receipt.State && resumed.ActualRoot == receipt.ActualRoot {
+					out = resumed
+				}
+			}
+			cancel()
+		}
 		if err == nil && out.State == "missing" && receipt.State == "claimed" {
 			// The departed worker durably recorded each action before provider contact.
 			out.State, out.Reason = "refused", "worker ended before receipt of this input."
@@ -169,8 +212,8 @@ func setWorkerReceipt(receipt *api.ReviewReceipt, out managedworker.Response) {
 		}
 		return
 	case "accepted", "steered", "queued", "inserted", "refused":
-		receipt.State, receipt.ActualRoot, receipt.Reason = out.State, out.ActualRoot, out.Reason
+		receipt.State, receipt.ActualRoot, receipt.AcceptedItem, receipt.Reason = out.State, out.ActualRoot, out.AcceptedItem, out.Reason
 		return
 	}
-	receipt.State, receipt.ActualRoot, receipt.Reason = "unknown", "", "delivery unknown. inspect the destination."
+	receipt.State, receipt.ActualRoot, receipt.AcceptedItem, receipt.Reason = "unknown", "", "", "delivery unknown. inspect the destination."
 }

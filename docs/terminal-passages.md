@@ -1,0 +1,124 @@
+# passages in the live conversation
+
+desktop and android · implementation spec · design only
+
+## what the user does
+
+1. **save.** ordinary mac drag selects for copy and preserves keyboard focus. option–left-drag saves to the shelf and focuses its new row. on android, long-press, adjust the handles and release. save only from finished replies. earlier replies stay available while the agent works.
+2. **write.** choose a row. `q` inserts a citation at the main caret. `n` starts a separate note to this agent. `a` opens the new-session form for a child question. type after the citation, escape to the shelf and repeat on another row. `x` removes only the loose selection.
+3. **send.** enter sends when idle or steers when supported. tab queues for the next turn in a busy editor offering queue. shift+enter inserts a newline. in the child form tab navigates and enter on the ready question opens the child. android offers labeled **send**, **queue** and **open child** actions. software return inserts a newline.
+4. **jump.** click a citation in a draft or sent message, or press `j` on a shelf row. the original words light up in their scrollable conversation. escape or android back restores the caller, caret, position and follow setting, even across sessions. other viewers keep their places.
+
+**lifetimes.** the shelf is local to one viewer and session until skid quits. the worker owns the shared main draft. each device keeps private notes and unsent child questions. each sent message keeps its own numbered citations across devices and restarts.
+
+**desktop.** pin rows during drag while output continues. ignore empty ranges. show excerpts, one selected row and one key strip. use the existing right rail below folder details at 162+ columns, left rail at 110–161, edge overlay below 110. keep terminal dimensions fixed. click words to focus, number to jump. keyboard users focus the conversation, move with arrows, extend with shift+arrows and enter to save. letters in editors always type.
+
+**copy.** skid receives plain drag during mouse tracking. desktop owns this temporary highlight and a clickable **copy** action that keeps keyboard focus. copy on the viewing mac with `pbcopy` via stdin, or on verified remote-terminal clipboards with `tea.SetClipboard` (osc 52). choose the clipboard at the outer viewing client before tmux. use the mac pasteboard only for an identified local gui terminal. an ssh login on a mac is remote. verify both paths with different clipboard sentinels. saving leaves the clipboard alone.
+
+**android.** a compact tray, labeled 48 dp targets and a full-width editor keep controls reachable above gboard. preserve caret, draft and reading position across rotation and child visits.
+
+## capability contract
+
+| | managed codex and claude | explicit native session or shell |
+| --- | --- | --- |
+| capture and jump | normal live conversation, exact range, historical loading | capture visible words when addressable. jump only when the same occurrence can still be verified and revealed. |
+| quote and note | shared main draft or private note, with independently advertised start, steer and queue | offer literal insert only for verified prompt paste. an independent note requires a direct send capability that preserves the native draft. label literal text plainly. |
+| ask | managed child on an eligible profile/model, with optional history | captured excerpts can start a managed child. history requires identifiable source items and a finished endpoint. |
+
+new supported agent launches default to managed. native is an explicit choice. existing sessions keep their interface. shells stay terminals. keep native application mouse handling and copy. dual pane, a generic reader, a transcript database, and complete provider-app parity are outside this release. [native parity issue](issues/managed-session-parity.md)
+
+## ownership
+
+one writer per boundary. each feature designer owns its labels, example and rejection test. integration owns shared registration, storage layout, release wiring and the temporary harness.
+
+| owner | principal files | what the designer must demonstrate |
+| --- | --- | --- |
+| source and jump | worker `_review_items.py`, `_worker_codex.py`, `_worker_claude.py`, `_claude_history.py`. skid `internal/{review/source,api/review_source,gateway/review_pages}.go` | the second of two identical sentences lights up. distinguish “finding original…”, “source offline” and “original position unavailable”. |
+| quote, note and delivery | worker `_worker_terminal.py`, `_worker_review.py`. skid `internal/review/{render,delivery}.go`, `internal/{api/review,gateway/review_input}.go` | “message to backups” and “note to backups” show whose draft is open. “queued for next turn” and “delivery unknown · inspect backups” describe distinct effects. |
+| ask and context | new worker `_context_transfer.py`. skid `internal/{review/aside,api/review_aside,gateway/review_asides}.go` | “ask with”, “include chat through reply 8”, destination, bytes and preview tell the user what will travel. “child opened · question not sent” links to the child. |
+| desktop | `internal/sessionui/{review_*,side*,create}.go`, `internal/compositor`, managed visit/enter | a saved selection and one key strip fit all three widths. grabbing text to copy never steals focus. |
+| android | `TerminalScreen.kt`, `TerminalSelection.kt`, `PassageReview*.kt`, `Review{Editor,Draft,Aside,Data}.kt`, `AsidePanel.kt`, `ForgeSheet.kt` and controller | two cited comments stay legible with the keyboard up. all actions are reachable by touch. |
+| integration | gateway registration, `internal/{managedworker,fleetclient,agentcli,sessions}`, `internal/review/store.go`, worker `worker.py`, dev-server worker pin | an incompatible peer names the component requiring update before a write. |
+
+## source and jump
+
+both clients render the normal managed session from ordered provider items, including browser visits, `skid enter` and resume. preserve activity, interrupts and permission prompts. printed terminal rows lose item identity. native keeps its terminal transport.
+
+```text
+conversation = provider + stable account scope + thread
+source route = owning machine + session locator (re-resolve on reopen)
+item         = conversation + turn + provider item id + kind
+part         = item + projection version + [startByte,endByte) + prefix digest through endByte
+citation     = id + exact displayed words + ordered parts or verified native locator
+segment      = text | citation
+editor       = identity + revision + ordered segments
+binding      = execution conversation + turn + accepted user item → home + action
+```
+
+reuse `ReviewSource`, `ReviewBlock.StartByte` and layout `window/atX/parts`. seal a finished reply from the history used by seek (codex thread items or claude journal). reject a drag crossing unfinished output. offsets count utf-8 bytes in the unwrapped item, on grapheme boundaries. soft wrap adds zero bytes. convert android utf-16 at the layout edge. verify every part’s version, identity, bytes and order. re-resolve the route by stable conversation on reopen.
+
+use one projection for display, seek and export. preserve message and public nested-tool order. show user/assistant text, tool name and visible arguments, command/output/exit, file path and visible diff, mcp arguments/result/error. fix field order and control-character handling across replay and live display. retain redactions, binary placeholders and truncation labels. page long visible output. exclude hidden reasoning, system prompts and undisplayed fields. never fetch omitted data from files or raw logs.
+
+index item-to-provider cursors in bounded worker memory during paging. cold seek uses keyed reads where available. for opaque cursors, scan one bounded page per step. return control within one second with “finding original…” and an expiring continuation. reuse an outstanding read across polls. cancel on navigation or transport deadline. only exhaustion or failed identity verification proves the position unavailable. disconnection means “source offline”.
+
+## composition and delivery
+
+the worker atomically persists the segmented main draft, revision and pending action on its host. restore before publishing a new worker epoch. this model replaces the plain tty prompt buffer. tty, desktop and phone edit the same segments under one lock. each viewer owns its caret at an observed revision. move, replace and delete a citation as one unit. typed `[1]` stays ordinary text.
+
+journal each local edit, including the composition last reported by gboard, to the existing private atomic draft with editor id, base revision, edit id and offsets. coalesce committed edits after a typing pause. send in order, one in flight. leave active composition with the input method. before dispatch, finish composition, flush and await acknowledgement. after a crash restore unacknowledged text visibly. retry an uncertain edit under its original id. on conflict preserve it for explicit reapplication.
+
+freeze one action uuid, target, editor revision, ordered segments and expanded text. number citations in message order. expand each beside its comment using the existing renderer. settle only the accepted editor revision. queue acceptance freezes its payload. a note leaves the main draft intact.
+
+every human main submit, including tty enter/tab, reserves at the managed session’s home gateway before execution claims it. provision a credential limited to this session’s main input and exact target at launch. the tty records the pending action on its draft, releases the lock, then calls the authenticated gateway asynchronously. only the claimed worker operation contacts the provider. gateway offline leaves the draft and id intact. at admission compare the submitted revision under lock. an earlier racing edit rejects it before provider contact. once claimed, freeze that revision, show pending on every editor and keep newly typed words local. on settlement clear only accepted text and offer those local words in the current draft. an unknown effect stays inspectable and permits a fresh draft without replay. remove direct tty start/steer. delegated jobs retain their own admission.
+
+keep the citation manifest with the durable home action and the home locator with the execution claim. bind sent pages by accepted user item. batch lookup by stable conversation across devices. prove each relation live before building dependent ui.
+
+| operation | required provider evidence |
+| --- | --- |
+| codex start or queued dispatch | persist the action-to-root marker before contact. bind the accepted root to its provider-designated initiating user item. |
+| codex steer | the accepted item id and its echoed action uuid. |
+| claude start, steer or queued dispatch | submit the action uuid as the user uuid. follow the recorded acceptance or queued-command source uuid to the concrete user item. |
+
+accepted without a binding reads “sent · citation link pending”. recover by observation. text, time and a shared turn id cannot distinguish identical steers. an unprovable relation blocks release.
+
+## child question
+
+reuse the `N` form. default to the parent’s profile/model. allow another configured managed profile and its default or explicit model id. discover models where supported and clear the old model on provider change. verify the actual child, account and model or provider-confirmed alias. the child replaces the parent in the main window. click its parent name to return. it uses its own permissions.
+
+**include chat** starts unchecked. off sends the cited excerpts and question. on defaults to recorded history through the latest selected finished reply, including visible tools. a tool passage ends at its enclosing reply. preview destination, exact text, bytes, endpoints and any missing beginning. a missing endpoint disables history. a gap or capacity refusal requires an explicitly shorter complete range. retain disjoint excerpts beside the question. visible file contents can travel to another account.
+
+seal history as quoted background followed by the question. stream the exact utf-8 first input in 32 kib pages, reusing offsets and hashes in `review/aside.go` and `api/jobs.go`. decode once reassembled. preview and submission read identical bytes. the 16 mib answer limit is inapplicable. bound storage by available space. use provider capacity preflight where available, otherwise prove intact input or explicit refusal. byte counts alone cannot prove fit. after definitive refusal, a revised question can target the same child under a new action. unknown delivery permits inspection only.
+
+## api changes
+
+extend authenticated home/exec routing. each mutation validates its exact target.
+
+| operation | request and result |
+| --- | --- |
+| create | replace agent wire `managed: bool` with `interface: auto / managed / native`. resolve auto once from the configured profile. use native for native-only profiles. reject unsupported explicit choices. |
+| view | extend `POST /v1/review-pages` and worker `review_page` with exactly one of latest, cursor, seek. subsequent reads require the same thread. return bounded blocks, older/newer cursors, epoch/revision, active root, activity, modes, draft revision and pending interaction. read changes since that revision as ordered deltas or reset. edits preserve sealed positions. |
+| edit | `PUT /v1/sessions/{session}/managed/editor/{editId}` carries target, epoch, editor, expected revision, replacement range, segments and resulting caret. coordinates count graphemes and atomic citations. same id/body observes its prior result. conflict returns current draft. sibling `interactions/{id}/answer` consumes one answer to the exact current prompt and epoch. |
+| submit | existing home `deliveries/{action}` freezes one message. execution `review-input/{action}` claims it in the observed mode/root. main compare-and-set occurs at worker acceptance. queued receipts gain their binding only on actual dispatch. ordinary submitted text is at most 32 kib expanded, ordinary request envelopes 64 kib, view responses 1 mib. validate both text and serialized limits before claiming a send. store the segment manifest once, reference it by action across hops. |
+| prepare | `PUT /v1/review-context/{action}` seals source thread, ordered range, question and destination. manifest binds action, source, endpoints, full child setup, account, model, length and sha256. `GET …/{action}?offset=N` reads a bounded preview/page. `DELETE …/{action}` cancels unsubmitted work. a changed form needs a new preparation. |
+| stage | `PUT /v1/review-asides/{aside}/input/{action}?offset=N` carries manifest and page. serialize offset advances. exact duplicate bytes return progress, gaps or conflicts reject. fsync, reopen and verify complete length/hash before launch. clean on cancel or settlement. expire idle unsubmitted preparations, retaining claimed/unknown state for reconciliation. |
+| open | existing `PUT /v1/reviews/{home}/asides/{aside}/turns/{action}` reserves confirmed form and manifest. claim launch → create with parent/admission → bind child → claim first input. socket accepts an ordinary brief or an action-bound sealed-input reference. worker opens its own private spool, verifies identity and digest, and submits exactly one first message. recovery uses the same child and action. |
+
+reject invalid shape (400), changed target/revision/conflicting replay (409), over-limit input (413) or a proven lost occurrence (410). keep transport loss and resumable lookup distinct. an unconfirmed external effect can remain unknown.
+
+## hard cut and proof
+
+abandon all old passage selections, private review drafts, receipts and unfinished review sends. fence old writes and retire old passage queues/workers on each execution host before enabling new writes. atomically move old stores/outboxes outside runtime lookup. rollbacks must start with an empty old namespace. an already-contacted provider may finish. never drain, adopt or replay an old action. reject incompatible clients pre-write. discard obsolete local files on next startup. offline phones need no migration. preserve ordinary provider history, unrelated jobs and projects.
+
+remove `shift+r`, `shift+p`, `f6`, the full-screen reader, phone read entry, durable marks on capture, batch editor, native-fork paths and obsolete routes/decoders. preserve direct git diff, terminal copy, parent navigation and shared input/receipt primitives still in use.
+
+1. check the installed worker on both profiles. the examined dev-server pin is `ea10c540` and the observed mac link named `bd3f28e9`. write the red journeys before implementation. qualify gestures and source/delivery identities first, then child transfer. build both clients against the contracts. change defaults and cut legacy last.
+2. get green on macbook with both providers, a second viewer, physical trackpad in ghostty and apple terminal, and a paired android with gboard and hardware keyboard. a swallowed option gesture fails that terminal’s qualification. refactor duplicate range, segment and claim logic at its owner. rerun the journeys on final code.
+3. detached rehearsals use dev-server’s `scripts/rehearse-worktree`. record fixtures, revisions, provider/model and expected/observed effects outside scratch. reopen and hash evidence. inner checks tear down fixtures. report verification and cleanup separately. delete temporary journeys after green/refactor. the retained scenarios and receipts permit recreation, at the cost of continuous regression coverage. use declared deployment hosts.
+
+| temporary red journey | required green |
+| --- | --- |
+| ordinary drag while typing. try saving a streaming rewrite with partial escape bytes and a finished reply. save the second repeated phrase across wraps. cross items and wide/combining glyphs. resize, page out, jump, scroll and return. repeat by touch. | normal copy retains focus. only finished replies enter the shelf. the exact original lights up on this viewer only. no clipboard change on save, no resize, original caret and follow restored. cold lookup stays responsive. a missing occurrence never jumps to its twin. |
+| start with `left▏right`. quote there. separately send or queue two excerpts and comments, then remove their shelf entries. submit a cited main message from the tty. edit on the phone with gboard composing, lose the connection and kill the app before acknowledgement. race an approval and restart. | exact submitted message, one effect, no unintended approval, recovered local words appear exactly once, including after a conflict. tty-sent citations reopen on the phone. native reports actual capabilities. |
+| accept duplicate-text starts, two identical steers on one root and a queued dispatch on each provider. reopen on the other device and after restart. | sent numbers stay fixed, each binds to its own accepted item and original range. unresolved sends never borrow a duplicate’s identity. |
+| ask in both provider directions, switch model, send with history off and on. include a tool call, a long result and a later excluded sentinel. interrupt a transfer over 128 kib, repeat a page, corrupt it and test model refusal. lose launch and first-input acknowledgements. | first/middle/last bytes and destination match preview, excluded words absent, one child and at most one first input. corrupt input never reaches the provider. a refused question remains editable. |
+| rotate with gboard open, return from a child, reopen after process death and worker restart. test all desktop widths, native copy and stale worker. upgrade an old offline phone and an unresolved legacy send. | touch and keyboard work. loose shelf expires on quit, sent citations persist. old pending action stays abandoned. mismatched components make zero writes. |

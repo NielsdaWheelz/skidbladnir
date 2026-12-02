@@ -39,8 +39,6 @@ type State struct {
 	Returns       int
 	Focused       bool
 	Side          bool
-	ReviewVisit   string
-	Reviews       int
 	SideClicks    int
 	SideClick     [5]int // down x, down y, controls revision, up x, up y
 	SideDown      [3]int // x, y, controls revision, or zero when up
@@ -74,13 +72,13 @@ func (client *Client) Woken() <-chan os.Signal { return client.woken }
 func (client *Client) State() (State, error) {
 	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}\t" +
-		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_reviews}\t#{@skid_review_visit}\t#{@skid_side_down}"
+		"#{window_panes}\t#{@skid_side_clicks}\t#{@skid_side_click}\t#{@skid_side_down}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 14 {
+	if len(fields) != 12 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
@@ -102,11 +100,6 @@ func (client *Client) State() (State, error) {
 	if fields[8] != "1" && fields[8] != "2" && fields[8] != "3" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.ReviewVisit = fields[12]
-	state.Reviews, err = strconv.Atoi(fields[11])
-	if err != nil {
-		return State{}, errors.New("invalid compositor state")
-	}
 	state.SideClicks, err = strconv.Atoi(fields[9])
 	if err != nil {
 		return State{}, errors.New("invalid compositor state")
@@ -124,7 +117,7 @@ func (client *Client) State() (State, error) {
 			}
 		}
 	}
-	if down := fields[13]; down != "" && down != "again" {
+	if down := fields[11]; down != "" && down != "again" {
 		parts := strings.Split(down, " ")
 		if len(parts) != len(state.SideDown) {
 			return State{}, errors.New("invalid compositor state")
@@ -263,29 +256,25 @@ func (client *Client) Side(frame string, paint int) error {
 	return err
 }
 
-// Review opens a private client overlay. Its PTY never participates in stage sizing.
-func (client *Client) Review(ctx context.Context, opening []byte) ([]byte, error) {
-	file, err := os.CreateTemp(client.directory, "review-")
+// CheckoutDiff shows a read-only popup without changing the stage's size.
+func (client *Client) CheckoutDiff(ctx context.Context, data []byte) error {
+	file, err := os.CreateTemp(client.directory, "checkout-diff-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	path := file.Name()
 	defer os.Remove(path)
-	defer os.Remove(path + ".return")
-	_, err = file.Write(opening)
+	_, err = file.Write(data)
 	if err = errors.Join(err, file.Close()); err != nil {
-		return nil, err
+		return err
 	}
-	args := []string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "-e", "SKID_REVIEW_OPEN=" + path, "--"}
-	args = append(args, paneCommand(client.command, "review-reader", client.config)...)
-	if err := client.control(ctx, args...).Run(); err != nil {
-		return nil, fmt.Errorf("reader closed with an error: %w", err)
+	args := []string{"display-popup", "-E", "-B", "-w", "100%", "-h", "100%", "-e", "SKID_CHECKOUT_DIFF=" + path}
+	if clipboard := os.Getenv("SKID_VIEWER_CLIPBOARD"); clipboard != "" {
+		args = append(args, "-e", "SKID_VIEWER_CLIPBOARD="+clipboard)
 	}
-	result, err := os.ReadFile(path + ".return")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return result, err
+	args = append(args, "--")
+	args = append(args, paneCommand(client.command, "checkout-diff", "")...)
+	return client.control(ctx, args...).Run()
 }
 
 func (client *Client) run(args ...string) (string, error) {
