@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +34,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/gateway"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
@@ -61,6 +64,7 @@ type passageJourney struct {
 	lostPath   string
 	lostMethod string
 	lostCount  int
+	lostStatus int
 }
 
 func newPassageJourney(t *testing.T) *passageJourney {
@@ -135,9 +139,12 @@ func newPassageJourney(t *testing.T) *passageJourney {
 	worker := filepath.Join(state, "worker.py")
 	// The real worker still makes real authenticated HTTP calls. Only the
 	// destination port of its fixed loopback socket differs in this fixture.
-	mustWrite(worker, fmt.Sprintf(`import os
+	mustWrite(worker, fmt.Sprintf(`import hashlib
+import json
+import os
 import sys
 from http.client import HTTPConnection
+from pathlib import Path
 from provider_runtime.agent_runtime import worker
 
 port = %s
@@ -148,6 +155,28 @@ def connection(host, requested_port, **options):
     return HTTPConnection(host, port, **options)
 
 worker.HTTPConnection = connection
+if %q == "capacity":
+    from provider_runtime.agent_runtime._worker_claude import ClaudeWorker
+
+    native_send = ClaudeWorker._send
+
+    async def send(self, action, text):
+        if not text.startswith("earlier conversation and excerpts are quoted background.") or "\n> [commandExecution]\n> " not in text:
+            return await native_send(self, action, text)
+        raw = text.encode()
+        receipt = Path(__file__).with_name("fixture-capacity-receipt.json")
+        with receipt.open("x") as out:
+            json.dump({"actionId": action, "length": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}, out)
+        assert self.root.id == action
+        outcome = self._for_root(self.root, {
+            "type": "result", "session_id": self.thread_id, "user_message_uuids": [action],
+            "terminal_reason": "prompt_too_long", "subtype": "error_during_execution", "is_error": True,
+        })
+        assert outcome.reason == "capacity_refused"
+        self.root.result.set_result(outcome)
+
+    ClaudeWorker._send = send
+
 provider = sys.argv[1]
 sys.argv[1:] = [provider,
     "--socket", os.environ["SKID_MANAGED_SOCKET"],
@@ -155,7 +184,7 @@ sys.argv[1:] = [provider,
     "--executable", os.environ["PASSAGE_TEST_PROVIDER"],
     *sys.argv[2:]]
 worker.main()
-`, port), 0600)
+`, port, os.Getenv("SKID_PASSAGE_GATEWAY_SCOPE")), 0600)
 	for _, provider := range []agentruntime.Provider{agentruntime.ProviderCodex, agentruntime.ProviderClaude} {
 		label := strings.ToLower(provider.String())
 		profileName := "work2"
@@ -252,6 +281,9 @@ func (j *passageJourney) serve(w http.ResponseWriter, r *http.Request) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, r)
 	if lost {
+		j.lock.Lock()
+		j.lostStatus = rec.Code
+		j.lock.Unlock()
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
 			_ = conn.Close()
@@ -443,6 +475,16 @@ func TestPassagesGatewayLive(t *testing.T) {
 	defer cancel()
 	target := j.create(ctx, "gpt-6.2-sol", "codex")
 	initial := j.awaitPage(ctx, target, liveReady)
+	if os.Getenv("SKID_PASSAGE_GATEWAY_SCOPE") == "capacity" {
+		// Only the provider request triggered by the revised short question uses
+		// real model quota. The parent supplies routing identity without a turn.
+		const text = "synthetic capacity reply"
+		source := api.ReviewSource{Kind: "item", Provider: initial.Conversation.Provider, Account: initial.Conversation.Account,
+			Thread: initial.Conversation.Thread, Projection: 1, Turn: "fixture-turn", Item: "fixture-reply", ItemKind: "agentMessage", Cutoff: "fixture-reply"}
+		part := api.ReviewAnchor{Source: source, Text: text, EndByte: len(text), PrefixDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+		j.capacityRefusal(ctx, initial, api.ReviewCitation{ID: liveID(), Route: initial.Session, Text: text, Parts: []api.ReviewAnchor{part}})
+		return
+	}
 	const phrase = "skid café-ship twin"
 	for turn := range 2 {
 		prompt := fmt.Sprintf("Reply with exactly this single line, no decoration: %s. This is test %d; omit the test number. Do not use tools except any required memory startup.", phrase, turn)
@@ -551,6 +593,167 @@ func TestPassagesGatewayLive(t *testing.T) {
 		t.Fatal("Claude reply was not independently sealable")
 	}
 	j.crossProvider(ctx, child, *selected, "codex", "gpt-6.2-sol", false)
+}
+
+func (j *passageJourney) capacityRefusal(ctx context.Context, source api.ReviewPage, citation api.ReviewCitation) {
+	j.t.Helper()
+	profile := j.profiles["claude"]
+	account, err := agentruntime.AccountScope(profile)
+	if err != nil {
+		j.t.Fatal(err)
+	}
+	cwd := filepath.Join(j.state, "portable-claude-capacity")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		j.t.Fatal(err)
+	}
+	setup := api.ReviewAsideSetup{Machine: j.machine, Profile: string(profile.Key), Provider: profile.Provider.String(),
+		Account: account, Model: "haiku", CWD: cwd, Supervisor: source.Session}
+	question := []api.ReviewSegment{{Citation: &citation}, liveText("Reply only CAPACITY-SHORT-OBSERVED.")}
+	endpoint := citation.Parts[0].Source
+	first := endpoint
+	first.Item, first.ItemKind = "synthetic-capacity-tool", "commandExecution"
+	request := api.ReviewContextPrepare{Source: source.Session, Destination: setup, Question: question,
+		Range: &api.ReviewContextRange{Target: *source.Target, Candidates: []api.ReviewSource{endpoint}}}
+	// Supply only synthetic projected history at the source writer seam. All
+	// preview, paging, staging, child admission and provider input are real.
+	random := make([]byte, 125000)
+	rand.NewChaCha8(sha256.Sum256([]byte("skid synthetic capacity fixture"))).Read(random)
+	history := "> [commandExecution]\n> " + base64.StdEncoding.EncodeToString(random) + "\n> [agentMessage]\n> " + citation.Text + "\n"
+	firstAside, firstAction := liveID(), liveID()
+	j.cleanSession("ask-" + firstAside)
+	manifest, err := review.New(j.state, j.machine).PrepareContext(ctx, firstAction, request, func(dst io.Writer) (api.ReviewContextBounds, error) {
+		_, err := io.WriteString(dst, history)
+		return api.ReviewContextBounds{First: first, Last: endpoint}, err
+	})
+	if err != nil || manifest.Length < 128<<10 {
+		j.t.Fatalf("capacity fixture preparation: %d bytes (%v)", manifest.Length, err)
+	}
+	var preview bytes.Buffer
+	for offset := 0; offset < manifest.Length; {
+		page, err := j.client.ReadAsideContext(ctx, manifest, offset)
+		if err != nil {
+			j.t.Fatal(err)
+		}
+		offset += len(page.Data)
+		preview.Write(page.Data)
+	}
+	if manifest.SHA256 != fmt.Sprintf("%x", sha256.Sum256(preview.Bytes())) || !bytes.Contains(preview.Bytes(), []byte(history)) {
+		j.t.Fatal("capacity fixture changed through preview paging")
+	}
+	j.lock.Lock()
+	j.lostMethod, j.lostPath = http.MethodPut, "/v1/review-asides/"+firstAside+"/input/"+firstAction
+	beforeLoss := j.lostCount
+	j.lock.Unlock()
+	if _, err := j.client.OpenPreparedAside(ctx, manifest, firstAside); err == nil {
+		j.t.Fatal("first of the prepared context's staging acknowledgements should be lost")
+	}
+	j.lock.Lock()
+	lost, status := j.lostCount, j.lostStatus
+	j.lock.Unlock()
+	if lost != beforeLoss+1 || status != http.StatusOK {
+		j.t.Fatalf("large input failed before the planned staging interruption: status %d", status)
+	}
+	j.ok(ctx, http.MethodGet, "/v1/review-asides/"+firstAside, nil, nil, http.StatusNotFound)
+	parent := source.Session
+	turn, err := j.client.ResumeAside(ctx, parent.Machine, parent.Handle(), firstAside, firstAction, manifest.SHA256)
+	if err != nil || turn.Child == nil || turn.Receipt == nil || turn.Receipt.State != "accepted" {
+		j.t.Fatalf("Haiku did not admit the exact recovered first input: %+v (%v)", turn.Receipt, err)
+	}
+	oldChild := *turn.Child
+	for turn.Result == nil && ctx.Err() == nil {
+		turn, err = j.client.ReadAside(ctx, parent.Machine, parent.Handle(), firstAside, firstAction)
+		if err != nil {
+			j.t.Fatal(err)
+		}
+		if turn.Result == nil {
+			time.Sleep(240 * time.Millisecond)
+		}
+	}
+	if turn.Result == nil || turn.Result.State != api.JobFailed || turn.Result.Reason != "capacity_refused" ||
+		turn.Receipt == nil || turn.Result.ActualRoot != turn.Receipt.ActualRoot {
+		j.t.Fatalf("expected the original accepted root's structured capacity refusal: %+v", turn.Result)
+	}
+	firstResult := *turn.Result
+	var arrived struct {
+		ActionID string `json:"actionId"`
+		Length   int    `json:"length"`
+		SHA256   string `json:"sha256"`
+	}
+	witness, err := os.ReadFile(filepath.Join(j.state, "fixture-capacity-receipt.json"))
+	if err != nil || json.Unmarshal(witness, &arrived) != nil || arrived.ActionID != firstAction ||
+		arrived.SHA256 != manifest.SHA256 || arrived.Length != manifest.Length {
+		j.t.Fatalf("structured refusal fixture received different bytes or action: %+v (%v)", arrived, err)
+	}
+	for attempt := 0; ; attempt++ {
+		pane, err := exec.CommandContext(ctx, "tmux", "capture-pane", "-p", "-t", oldChild.PaneID).Output()
+		if err == nil && bytes.Contains(pane, []byte("model refused the input")) {
+			break
+		}
+		if attempt == 10 || ctx.Err() != nil {
+			j.t.Fatalf("the refused child did not display its capacity outcome: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	j.t.Logf("fixture SDK result in real %s worker recorded staged-page recovery and capacity refusal: %d bytes sha256=%s action=%s root=%s child=%s",
+		turn.LaunchReceipt.EffectiveModel, manifest.Length, manifest.SHA256, firstAction, firstResult.ActualRoot, oldChild.TmuxID)
+
+	request.Range = nil
+	newAside, newAction := liveID(), liveID()
+	j.cleanSession("ask-" + newAside)
+	shortened, err := j.client.PrepareAsideContext(ctx, request, newAction)
+	if err != nil {
+		j.t.Fatal(err)
+	}
+	shortPreview, err := j.client.ReadAsideContext(ctx, shortened, 0)
+	if err != nil || shortened.Bounds != nil || len(shortPreview.Data) != shortened.Length ||
+		shortened.SHA256 != fmt.Sprintf("%x", sha256.Sum256(shortPreview.Data)) ||
+		bytes.Contains(shortPreview.Data, []byte("commandExecution")) {
+		j.t.Fatalf("the revised question did not omit the rejected history: %v", err)
+	}
+	opened, err := j.client.OpenPreparedAside(ctx, shortened, newAside)
+	if err != nil || opened.Child == nil || *opened.Child == oldChild || opened.Receipt == nil || opened.Receipt.State != "accepted" {
+		j.t.Fatalf("revised question did not open a fresh child: %+v (%v)", opened.Receipt, err)
+	}
+	answer := j.awaitPage(ctx, *opened.Child, func(p api.ReviewPage) bool {
+		return liveReady(p) && slices.ContainsFunc(p.Blocks, func(b api.ReviewBlock) bool {
+			return liveAssistant(b) && strings.Contains(b.VisibleText, "CAPACITY-SHORT-OBSERVED")
+		})
+	})
+	inputs := 0
+	for _, block := range answer.Blocks {
+		if block.Source.ItemKind == "user" || block.Source.ItemKind == "userMessage" {
+			inputs++
+			if block.VisibleText != string(shortPreview.Data) {
+				j.t.Fatal("revised native input changed from preview")
+			}
+		}
+	}
+	if inputs != 1 {
+		j.t.Fatalf("revised child recorded %d provider inputs", inputs)
+	}
+	j.restartGateway()
+	original, err := j.client.ReadAside(ctx, parent.Machine, parent.Handle(), firstAside, firstAction)
+	if err != nil || original.Child == nil || *original.Child != oldChild || original.Result == nil || *original.Result != firstResult {
+		j.t.Fatalf("previous child and refusal must stay inspectable after reopen: %v", err)
+	}
+	var branch api.BranchNode
+	j.ok(ctx, http.MethodPost, "/v1/sessions/"+parent.TmuxID+"/branch", api.BranchRequest{Protocol: api.BranchProtocol,
+		Action: "inspect", IdentityToken: parent.IdentityToken}, &branch, http.StatusOK)
+	for _, ref := range []api.Target{oldChild, *opened.Child} {
+		if !slices.ContainsFunc(branch.Children, func(edge api.BranchRegistration) bool {
+			return edge.Child.Machine == j.machine && edge.Child.TmuxID == ref.TmuxID && edge.Child.IdentityToken == ref.IdentityToken
+		}) {
+			j.t.Fatalf("parent lost a child: %s", ref.TmuxID)
+		}
+		var child api.BranchNode
+		j.ok(ctx, http.MethodPost, "/v1/sessions/"+ref.TmuxID+"/branch", api.BranchRequest{Protocol: api.BranchProtocol,
+			Action: "inspect", IdentityToken: ref.IdentityToken}, &child, http.StatusOK)
+		if child.Relationship.Parent == nil || *child.Relationship.Parent != parent {
+			j.t.Fatalf("child %s lost its original parent", ref.TmuxID)
+		}
+	}
+	j.t.Logf("same parent %s retained refused child %s and distinct shortened child %s; %d exact bytes sha256=%s admitted once, action=%s",
+		parent.TmuxID, oldChild.TmuxID, opened.Child.TmuxID, shortened.Length, shortened.SHA256, newAction)
 }
 
 func (j *passageJourney) independentNote(ctx context.Context, target api.Target, page api.ReviewPage, first api.ReviewBlock, second api.ReviewCitation) api.ReviewPage {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -24,6 +25,12 @@ import (
 )
 
 func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
+	for _, prior := range []string{"unbound", "claimed", "unknown"} {
+		t.Run(prior, func(t *testing.T) { provePassageChildCitation(t, prior) })
+	}
+}
+
+func provePassageChildCitation(t *testing.T, prior string) {
 	const home = "mh-11111111111111111111111111111111"
 	const exec = "mh-22222222222222222222222222222222"
 	const action = "00000000-0000-4000-8000-000000000001"
@@ -66,7 +73,7 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 	setup := api.ReviewAsideSetup{Machine: exec, Profile: "claude", Provider: "Claude", Account: "child-account", CWD: homeDir, Supervisor: parent}
 	manifest, err := source.reviews.PrepareContext(t.Context(), action, api.ReviewContextPrepare{
 		Source: parent, Destination: setup, Question: []api.ReviewSegment{{Citation: &citation}, {Text: &q}},
-		Range: &api.ReviewContextRange{Target: origin, Through: item},
+		Range: &api.ReviewContextRange{Target: origin, Candidates: []api.ReviewSource{item}},
 	}, func(w io.Writer) (api.ReviewContextBounds, error) {
 		_, err := io.WriteString(w, strings.Repeat("> old history [1]\n", 5000))
 		return api.ReviewContextBounds{First: item, Last: item}, err
@@ -101,7 +108,8 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 	turnPath := "/v1/reviews/" + parent.Handle() + "/asides/" + aside + "/turns/" + action
 	var turn api.ReviewAsideTurn
 	request(source, http.MethodPut, turnPath, map[string]any{"context": manifest, "mode": "direct", "citationManifest": first.CitationManifest}, &turn)
-	target := api.ReviewTarget{Session: childSession, PaneID: "%1", Foreground: api.PeerForeground{Provider: "Claude", PID: 1, StartIdentity: "1"},
+	// The same observable PID with a different start identifies a departed actor.
+	target := api.ReviewTarget{Session: childSession, PaneID: "%1", Foreground: api.PeerForeground{Provider: "Claude", PID: int64(os.Getpid()), StartIdentity: "1"},
 		Thread: "child-thread", Account: setup.Account, Profile: setup.Profile}
 	launch := api.ReviewAsideChild{ContextAction: action, Destination: &setup, EffectiveModel: "sonnet", Supervisor: &parent, Ready: &target,
 		AsideID: aside, Digest: turn.LaunchDigest, State: "created",
@@ -115,10 +123,17 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 	if err := destination.reviews.BindWorker(action, socket); err != nil {
 		t.Fatal(err)
 	}
-	accepted.State, accepted.ActualRoot = "accepted", "child-turn"
-	if _, err := destination.reviews.FinishInput(accepted); err != nil {
+	pending := accepted
+	if prior == "unbound" {
+		pending.State, pending.ActualRoot = "accepted", action
+	} else {
+		pending.State = prior
+		request(source, http.MethodPut, turnPath+"/receipt", pending, &turn)
+	}
+	if _, err := destination.reviews.FinishInput(pending); err != nil {
 		t.Fatal(err)
 	}
+	accepted.State, accepted.ActualRoot = "accepted", action
 	accepted.AcceptedItem = "child-1"
 	workerDoc, err := api.EncodeJSON(map[string]any{"entries": map[string]any{
 		action: map[string]any{"thread": target.Thread, "state": accepted.State,
@@ -134,7 +149,7 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	query := api.ReviewBindingQuery{Provider: "claude", Account: target.Account, Thread: target.Thread,
-		Items: []api.ReviewBindingItem{{Turn: "child-turn", Item: "child-1"}, {Turn: "child-turn", Item: "identical-child-2"}}}
+		Items: []api.ReviewBindingItem{{Turn: action, Item: "child-1"}, {Turn: action, Item: "identical-child-2"}}}
 	type answer struct {
 		Bindings []api.ReviewBinding `json:"bindings"`
 		Asides   []struct {
@@ -145,20 +160,26 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 	}
 	// The accepting host never stores the text of the citation.
 	destination = New(Config{Machine: execID, StateDir: execDir})
-	var remote answer
-	request(destination, http.MethodPost, "/v1/review-bindings", query, &remote)
-	if len(remote.Bindings) != 0 || len(remote.Asides) != 1 || remote.Asides[0].Home != parent ||
-		remote.Asides[0].AsideID != aside || remote.Asides[0].Receipt != accepted {
-		t.Fatalf("wrong exact execution route: %+v", remote)
+	if prior == "unbound" {
+		var remote answer
+		request(destination, http.MethodPost, "/v1/review-bindings", query, &remote)
+		if len(remote.Bindings) != 0 || len(remote.Asides) != 1 || remote.Asides[0].Home != parent ||
+			remote.Asides[0].AsideID != aside || remote.Asides[0].Receipt != accepted {
+			t.Fatalf("wrong exact execution route: %+v", remote)
+		}
 	}
 	// A fresh real client recovers the home receipt without an input call.
 	source = New(Config{Machine: homeID, StateDir: homeDir})
+	var execReads atomic.Int32
 	serverFor := func(g *Gateway) *httptest.Server {
 		mux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/v1/review-input/") {
-				t.Error("binding lookup reached provider-input authority")
-				w.WriteHeader(http.StatusConflict)
-				return
+				if g != destination || r.Method != http.MethodGet || r.URL.Path != "/v1/review-input/"+action || prior == "unbound" {
+					t.Error("receipt lookup reached provider-input authority")
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				execReads.Add(1)
 			}
 			g.routes.ServeHTTP(&trackedResponseWriter{ResponseWriter: w, dispatch: "not_sent"}, r)
 		}))
@@ -172,6 +193,20 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 			{Machine: home, Origin: homeServer.URL}, {Machine: exec, Origin: execServer.URL},
 		},
 	})
+	if prior != "unbound" {
+		request(source, http.MethodGet, turnPath, nil, &turn)
+		if turn.Receipt == nil || *turn.Receipt != pending {
+			t.Fatalf("home lost its original %s receipt: %+v", prior, turn.Receipt)
+		}
+		resolved, err := client.ResumeAside(t.Context(), home, parent.Handle(), aside, action, manifest.SHA256)
+		if err != nil || resolved.Receipt == nil || *resolved.Receipt != accepted || execReads.Load() != 1 {
+			t.Fatalf("expected exact accepted item after one execution read, got %+v with %d reads (%v)", resolved.Receipt, execReads.Load(), err)
+		}
+		request(source, http.MethodGet, turnPath, nil, &turn)
+		if turn.Receipt == nil || *turn.Receipt != accepted {
+			t.Fatalf("home did not keep the accepted action/root/item: %+v", turn.Receipt)
+		}
+	}
 	bindings, err := client.ReviewBindings(t.Context(), exec, query)
 	if err != nil || len(bindings) != 1 || bindings[0].Item != accepted.AcceptedItem ||
 		bindings[0].ActionID != action || len(bindings[0].Markers) != 1 ||
