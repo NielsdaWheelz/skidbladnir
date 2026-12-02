@@ -263,6 +263,14 @@ where it fits, which is the table. the 28-column list keeps today's hints. the
   a click on the bar's other cells does nothing and moves no keys
   ([floating-session](floating-session.md), the pointer).
 - with no colour: numbers, signs and `▐`.
+- from 162 columns the bar is as wide as the session. the right sidebar keeps
+  its own first line.
+- the bar keeps its ink whoever has the keys, as the right sidebar does; only
+  `▐` changes. it is the map for the option keys, read while the session has
+  them. (the build's choice, 2026-12-02, not his ruling.)
+- over a reader the pointer underlines no tab: a reader's screen hears the
+  pointer only while a button is held, and nothing on it is underlined. a
+  click on a tab still acts. (the build's choice, as above.)
 
 generated pictures of every state are on macbook: `./run.sh tour` in
 `~/Documents/code/tabs-scratch/mockup` (truecolor, 170x45). their names,
@@ -441,9 +449,9 @@ each step is one pull request and ships alone.
      events their row less one; a press on the bar is the browser's. the
      reader's own layout, hit areas, diff and session tree then need no
      change: they are all in the reader's own rows. the reader asks the
-     terminal for pointer motion only while a button is held, so step 3
-     decides whether a tab's name is underlined over a reader. a reader run
-     alone by `skid enter` has no bar.
+     terminal for pointer motion only while a button is held, and that
+     stays: over a reader no tab is underlined. a reader run alone by
+     `skid enter` has no bar.
    - the contract. architecture: a **bar** paragraph beside **strip**
      (1916–1922) with its place, order, squeeze, cut and pointer; "the view
      strip sits above it" (1857); the arrival heights (1864–1865); "under 110
