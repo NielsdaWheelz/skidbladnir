@@ -265,7 +265,13 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	var ended, action tea.Cmd
 	if m.rail.visit != nil {
 		ended = m.readRail(nil)
-		if m.rail.err != nil || m.rail.visit != nil && m.rail.state.StageKeys {
+		// The compositor sends the browser the table's option keys whoever has
+		// the keys. Other input it hears while the session has them was typed
+		// before a handoff or pressed over the list.
+		stroke, pressed := message.(tea.KeyPressMsg)
+		option := pressed && strings.HasPrefix(stroke.String(), "alt+") &&
+			slices.ContainsFunc(m.tableKeys(), func(entry key) bool { return slices.Contains(entry.keys, stroke.String()) })
+		if m.rail.err != nil || m.rail.visit != nil && m.rail.state.StageKeys && !option {
 			return ended
 		}
 	}

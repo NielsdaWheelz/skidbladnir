@@ -7,8 +7,25 @@ walk passes in the scratch rig (private gateways and tmux, a fake agent for
 `0`) at 130 and at 90 columns, except what needs the list beside a session,
 which exists only from 110 and ran at 130 alone: a digit from that list, a
 digit for the session on screen, `t` at 28 columns, `ctrl-d` and the list
-picture. still open: step 1's look in his real ghostty and apple terminal, his
-check before step 2, and steps 2 to 4. written against main at `964aac47`.
+picture. step 2, the option keys from inside a session, is built in the same
+branch before his check, as its own change above step 1's commit `34df8dce`,
+its contract in architecture and the codebase map; the design language draws
+no option key and is unchanged. it ships only once his check passes, in its
+own pull request, so step 1 can ship without it. its walk passes in the rig at
+130 and at 90 columns, what needs the list beside a session at 130 alone.
+review found two costs it adds, recorded below and not guarded: an escape and
+a digit joined into a tab key while the terminal leaves a question of tmux's
+unanswered, and a key typed right behind an option stroke reaching the
+session being left. his check is not done: his one logged run, in ghostty
+(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc, ctrl-c
+and ctrl-z, and no option key or shift+enter; apple terminal has no log.
+still open: his check, steps 1 and 2 in his real ghostty and apple terminal,
+and steps 3 and 4. written against main at `964aac47`. main has since moved
+to `c438f907` (#479), which removes F6 and its mailbox, the stage's `F6 read`
+hint and the passage reader's popup, opens a managed session's passages in
+the browser rather than in a visit, and binds option with the primary button.
+both steps rebase onto it before their pull requests; step 2's F6 and popup
+clauses, here and in architecture, then change, and both walks run again.
 
 step 3 needs [floating-session](floating-session.md). the blank pane on every
 switch is [switch-blank](switch-blank.md), separate work.
@@ -57,7 +74,8 @@ a tab is a number, 1 to 9, given to one session. the rules:
    exactly as `enter` does, so a session still counts as seen only once it
    draws on his screen (`terminalclient/terminal.go:114-143`).
 5. every tab key is a key in the table and in the 28-column list alike. from
-   inside a session it is `ctrl-]` and then the key.
+   inside a session a digit, `` ` `` or `0` is that key with option held, and
+   any tab key is `ctrl-]` and then the key.
 6. tabs live in the browser's memory. nothing is written to a host or to
    disk.
 
@@ -108,7 +126,8 @@ the rest:
   opens the session and says `all nine tabs are in use; no tab was added.`
 - in the search box `t`, digits and `` ` `` are text, as every printable key
   is. shift+enter works there (`keys.go:196`). it is disarmed where `enter`
-  is (`keys.go:62`).
+  is (`keys.go:62`). with option held a digit, `` ` `` or `0` is no text and
+  does nothing there.
 - with a fold open these keys are what the fold makes them. from the key map
   they close it and act (`keys.go:180-195`). while a write is in flight they
   do nothing, as every key does.
@@ -188,7 +207,23 @@ signs and screens are invented; this record's rules are the authority.
 
 - `T` sits beside `t`: a stray shift starts a terminal session.
 - a stray digit, `` ` `` or `0` opens another session and marks its `ready`
-  as seen.
+  as seen; from inside a session, so does the same key with option held.
+- no program in a session receives option+`1`–`9`, option+`` ` `` or
+  option+`0`: a shell loses readline's and zsh's digit argument.
+- an escape and then a digit that tmux joins are option+digit: a tab key, and
+  neither reaches the session, as with vim's escape and then a count. the
+  compositor's escape-time is 0, so tmux joins them only within about 1 ms,
+  except while one of its questions to the terminal is unanswered, when it
+  waits 500 ms: any question in skid's first 5 s, and the window's size in
+  pixels (`CSI 14 t`) for as long as the terminal leaves it unanswered, as
+  mosh may (GUESS). a link that bunches keys, as ssh or mosh to the machine
+  running skid might under lag (GUESS), joins them too.
+- a key typed within about 16 ms after an option stroke reaches the session
+  he is leaving: tmux hands the stroke to the browser at once, and the keys
+  move only when the browser starts the visit. `ctrl-]` and then a digit never
+  sends such a key to the session left.
+- apple terminal sends the option keys only with "use option as meta key" on.
+  without it option+digit types its symbol into the session, as before.
 - `ctrl-]` then `t` acts on the cursor's row. that is the session on screen,
   except when a creation returned while he typed in the session, when the
   session took the keys while a write was pending, or for a child entered
@@ -249,7 +284,8 @@ each step is one pull request and ships alone.
      a tab differs: its number is its own, not a position. the design
      language's terminal browser section gains the column and the labels.
    - size: about 100 lines of go (GUESS).
-2. **one stroke from inside a session.** waits for his check (below).
+2. **one stroke from inside a session.** built before his check (below); it
+   ships only once that check passes, in its own pull request.
    - the conf binds `M-1`…`M-9`, `M-0` and ``M-` `` in the root table, each as
      `send-keys -t %0` of the same key, so the browser receives it whoever has
      the keys.
@@ -258,7 +294,8 @@ each step is one pull request and ships alone.
      dropped there. during a switch they are dropped like any input
      (`rail.go:232-233`).
    - the session keeps the keys: the visit that follows gives them to the new
-     session, as every visit does.
+     session, as every visit does. option+digit for the session on screen
+     changes nothing: no cursor move, no handoff.
    - the contract: "The server binds `ctrl-]`, Home, End, the primary button
      and the plain wheel" (architecture 1719–1720) gains these and F6, which
      it already omits.
@@ -331,7 +368,10 @@ bytes it receives (the round's script is `spike/keys-pointer/owner-check.sh
 ghostty` and `… apple` in `~/Documents/code/tabs-scratch` on macbook).
 expected: option+1 arrives as `\x1b1` in ghostty; in apple terminal it types
 `¡` unless "use option as meta key" is on; shift+enter arrives as
-`\x1b[13;2u` in ghostty and as a plain return in apple terminal.
+`\x1b[13;2u` in ghostty and as a plain return in apple terminal. then, after
+the first 5 s, escape and `1` typed a fifth of a second apart arrive as two
+reads, `\x1b` and then `1`. one read means the terminal leaves a question of
+tmux's unanswered (costs).
 
 ## evidence
 
@@ -353,14 +393,35 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
   these keys. the weights are guesses, and `0` reaches the asker in one press
   only when it is the next row needing input.
 - switching sessions today takes 67.5 ms at the median on loopback.
+- 2026-12-01, the scratch rig (`suite/`): a root binding's `send-keys -t %0`
+  reaches the browser while the session's pane has the keys, so step 2 needs
+  no mailbox like F6's. the conf turns input off only on the session's pane,
+  never on `%0`, and bubble tea reads the key as `alt+1`. in the passage
+  reader's popup the option keys stay with the reader.
+- the same day, a program in the session, at `34df8dce` and with step 2:
+  shift+enter, ctrl+enter and alt+enter arrive unchanged under extended keys
+  off, under `on` asked as claude asks and under `csi-u` asked as codex asks.
+  option+1 arrived as `\e1`, `\e[27;3;49~` and `\e[49;3u`, option+`` ` `` and
+  option+`0` likewise; with step 2 none of the eleven arrives.
+- the same day, tmux 3.8 with the compositor's key lines on a pty answering a
+  chosen set of its questions (DA, DA2, XTVERSION, OSC 10 and 11, `CSI 14 t`
+  and `18 t`, mode 2026, `?996n`), the pane bound to nothing but `M-1`. all
+  answered: an escape and a `1` written 5, 100 and 300 ms apart reached the
+  pane as `\e1`. any one of DA, DA2, XTVERSION, OSC 10 and 11 or mode 2026
+  unanswered: 5 to 300 ms apart they fired `M-1` 1.5 to 3.3 s after the
+  start, and from 6 s they did not. `CSI 14 t` unanswered: `M-1` up to 450 ms
+  apart, still at 30 s; 600 ms apart never. `18 t` and `?996n` unanswered
+  changed nothing. the rig's stand-in answers all of them, OSC 10 and 11 only
+  on its full colour path, so its esc-then-digit proofs hold only there.
+- the same day, the rig on idle loopback, `y` written after option+digit from
+  inside a session, each write its own tmux client: 6 to 16 ms after the
+  stroke's write it reached the session left, 9 of 9; from 17 ms the new
+  session, 12 of 12.
 
 ## not known
 
-- the keys in his real ghostty and apple terminal (his check).
-- whether `send-keys -t %0` from a root binding reaches the browser while the
-  session has the keys. expected from tmux's rules; not run. if it does not,
-  step 2 does what F6 does: record the key and a counter, wake the browser
-  (`compositor.conf:106-110`, `rail.go:166`, `:198`).
+- the keys in his real ghostty and apple terminal (his check), and whether
+  they answer tmux's question for the window's size in pixels.
 - the look in a real terminal. it was judged from generated frames.
 - whether agents redraw cleanly when the bar takes or returns a row.
 

@@ -1718,7 +1718,12 @@ checkout. the browser presents facts from those observations.
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
 - **Compositor**: `skid` requires tmux 3.8 and starts a private server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
-  server binds `ctrl-]`, Home, End, the primary button and the plain wheel. It
+  server binds `ctrl-]`, F6, Home, End, option with `1`–`9`, `` ` `` or `0`, the
+  primary button and the plain wheel, and never enter with a modifier, which
+  agents use. F6 from the stage asks the rail to open the passage reader on the
+  visit, the keys staying put, and otherwise passes through. The eleven option
+  keys go to the rail's pane whoever has the keys, so no stage program receives
+  them; while the passage reader's popup is open it takes them. The server
   records whether the terminal has focus and whether the rail, a window under
   110 columns or the stage's exit ended the visit. the stage atomically publishes
   one bounded outcome per visit. the rail consumes its `kind`, `summary` and
@@ -2117,6 +2122,12 @@ refused `0` leaves the cursor on the row it reached and a refused digit or
 `` ` `` leaves the key map open, as a refused `enter` does; a row the view
 does not draw is unfolded to or shown as a guest, `needs input` giving way to
 `all` for a child; a digit for the session on screen hands it the keys.
+in the table and the rail a digit, `` ` `` or `0` with option held is the same
+table key, and from the stage the rail takes it while the stage keeps the
+keys: the visit it starts gives them to its session, as every visit does; one
+for the shown session changes nothing, and a refused one leaves them in the
+stage, its notice in the browser. a key handoff drops these strokes as it
+drops all input.
 `enter`, a name click, a digit, `` ` ``, `0`, a creation and `ctrl-d` change
 no tab. a tab or remembered session goes when no machine lists its lifetime,
 never because a view stops showing its row: an unreachable machine keeps it
@@ -2369,8 +2380,9 @@ computer, with the fixed provider url also visible in the terminal.
 - The browser accepts a literal `ctrl-]` in a paste. `escape`, `q` and `ctrl-c`
   stay in the rail when it has the keys, and the last two quit skid. A stray
   movement key then `enter`, or a stray digit, `` ` `` or `0` alone, can switch
-  the session, mark its ready as seen and send subsequent typing there. A view
-  excluding the shown row omits its mark.
+  the session, mark its ready as seen and send subsequent typing there; from
+  the stage the same key with option held can too. A view excluding the shown
+  row omits its mark.
 - `ctrl-]` then `t` acts on the cursor's row: the session on screen, except
   when a creation returned while the stage had the keys, when the stage took
   the keys while a write was pending, or for a child entered from a search
@@ -2378,6 +2390,17 @@ computer, with the fixed provider url also visible in the terminal.
   the session given a tab is reopened with `enter`. A notification's click
   opens its own window (`skid enter`), which the running browser's tabs and
   remembered sessions never learn of.
+- No stage program receives option with `1`–`9`, `` ` `` or `0`, so a shell
+  loses readline's and zsh's digit argument. An escape and a digit that tmux
+  joins are option and that digit, so vim's escape and count become a tab key.
+  The compositor's escape-time is 0, which joins them only within about 1 ms,
+  but tmux waits 500 ms while a question to the terminal is unanswered: any in
+  the first 5 s, and the window's size in pixels (`CSI 14 t`) for as long as
+  the terminal leaves it so. A link that bunches keys joins them too. Apple
+  Terminal sends these keys only with "use option as meta key" on; without it
+  option and a digit types its symbol into the session. Under 110 columns a
+  refused option key shows nothing from the stage, which covers the browser
+  and its notice, and option with `0` walks the view from the cursor unseen.
 - The tab keys make the `?` map four lines longer. Beside a list that fills
   the body, three columns show every key from 35 rows, where 28 were enough
   before, and below that the last give way to `… n more keys`; one column
@@ -2407,7 +2430,9 @@ computer, with the fixed provider url also visible in the terminal.
   value has 12 cells, the hint line holds two entries, `u` is refused and the
   interrupt question breaks a long name inside a word.
   The rail discards keys it handles while a switch is pending. In the stage,
-  keys wait for the new visit and `ctrl-c` can end it before readiness.
+  keys wait for the new visit and `ctrl-c` can end it before readiness; those
+  typed after an option stroke and before the rail starts its visit, about
+  16 ms on an idle machine, reach the stage being left.
 - an intentional detach is silent. a close receipt absorbs a generic disconnect
   from the same visit and closed lifetime in either arrival order. distinct
   input, restore, protocol and notification faults remain visible. a fresh

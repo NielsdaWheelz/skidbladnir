@@ -251,10 +251,13 @@ func (m *model) tableKeys() []key {
 	// An entry cannot see which of its keys was pressed: a digit each. The key
 	// map shows one for all nine, admitted while any digit is. A refusal is
 	// enter's, before anything moves, so the map stays open as it does for enter.
+	// A tab key's option form also reaches the browser from inside a session:
+	// browserInput admits there the table's alt keys, the ones the compositor
+	// binds.
 	shown := false
 	for index := range m.rail.tabs {
 		number := strconv.Itoa(index + 1)
-		entry := key{keys: []string{number}, label: "go to tab", group: "session",
+		entry := key{keys: []string{number, "alt+" + number}, label: "go to tab", group: "session",
 			can: func(m *model) string {
 				node := m.tree[m.rail.tabs[index]]
 				if node == nil {
@@ -271,7 +274,7 @@ func (m *model) tableKeys() []key {
 	entries = append(entries, []key{
 		// A visit can start after its lifetime left the tree, so earlier counts
 		// only while listed.
-		{keys: []string{"`"}, show: "`", label: "last session", group: "session",
+		{keys: []string{"`", "alt+`"}, show: "`", label: "last session", group: "session",
 			can: func(m *model) string {
 				node := m.tree[m.rail.earlier]
 				if node == nil {
@@ -281,7 +284,7 @@ func (m *model) tableKeys() []key {
 			},
 			act: func(m *model) tea.Cmd { return m.openSession(m.tree[m.rail.earlier].row, m.fail) }},
 		// tab, then enter: a refusal leaves the cursor on the row reached.
-		{keys: []string{"0"}, show: "0", label: "open next needing input", group: "session",
+		{keys: []string{"0", "alt+0"}, show: "0", label: "open next needing input", group: "session",
 			can: queuedGuard(1), act: func(m *model) tea.Cmd {
 				queuedMove(1)(m)
 				return m.openSession(*m.selectedRow(), m.fail)
@@ -506,13 +509,18 @@ func (m *model) giveTab(ref api.SessionRef) bool {
 
 // openSession is enter on row for a tab key or the right sidebar, which can
 // name a session the view does not list. The row's own check refuses before
-// anything moves, in refuse's place. needs input has no place for a child, so
-// one moves the view to all; the row is then unfolded to, or shown as a
-// guest. A save in flight leaves it selected and unattached.
+// anything moves, in refuse's place. The session on screen with the keys
+// needs nothing: moving the cursor would show, and a handoff would drop the
+// next stroke. needs input has no place for a child, so one moves the view to
+// all; the row is then unfolded to, or shown as a guest. A save in flight
+// leaves it selected and unattached.
 func (m *model) openSession(row fleetclient.Row, refuse func(string)) tea.Cmd {
 	ref := row.Session.Ref.Reference
 	if refusal := m.attachGuard(row); refusal != "" && !m.busy {
 		refuse(refusal)
+		return nil
+	}
+	if current := m.rail.visit; current != nil && m.rail.state.StageKeys && row.Session.Ref.SessionEqual(current.ref) {
 		return nil
 	}
 	if m.fold.lost != nil {
