@@ -1545,9 +1545,9 @@ checkout. the browser presents facts from those observations.
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
-| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, the nine tab numbers and the two sessions shown last; the right sidebar's frame, its checkout read, its clicks and the editor child |
+| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, the nine tab numbers and the two sessions shown last; the window's frame beside a visit (the rail, the dividers and the right sidebar), the sidebar's checkout read and clicks, and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
-| `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime, the right sidebar's pane, popups and every control call |
+| `internal/compositor` | The private browser tmux server: launch, the stage's floating pane and its rectangle (`StageSize`), pane focus and pointer routing, stage lifetime, popups and every control call |
 
 ### Desktop concepts
 
@@ -1569,9 +1569,9 @@ checkout. the browser presents facts from those observations.
   session name and listing host.
 
 - **Table**, **rail**, **stage**: the browser alone, the browser beside a visit,
-  and the compositor's pane holding that visit. The visit has one **shown row**.
-  From 162 columns the visit also has the **right sidebar**: a third pane, which
-  describes the shown row.
+  and the compositor's floating pane holding that visit. The visit has one
+  **shown row**. From 162 columns the browser also draws the **right sidebar**
+  right of the stage, which describes the shown row.
 - **Keys**: tmux's active pane. The rail or the stage has them; the right
   sidebar never does.
 - **Compositor**: the browser's private tmux server, absent from fleet inventory.
@@ -1687,37 +1687,51 @@ checkout. the browser presents facts from those observations.
   The current view, blank cells outside a control, metadata, status signs and
   overflow counts are inert.
 - The painted frame owns pane-cell hit areas, including clipping and overlays.
-  A release cannot redirect a press to a replacement. Drag, resize or focus
-  loss cancels a press. An open sheet owns input. A close-branch preview permits
-  vertical wheel over its list. Pending or disabled actions cannot dispatch.
+  A release cannot redirect a press to a replacement. A key or paste that
+  reaches the browser, a drag, a resize or focus loss cancels a press; on the
+  right sidebar a drag cancels it only off the pressed row. An open sheet owns
+  input. A close-branch preview permits vertical wheel over its list. Pending
+  or disabled actions cannot dispatch.
 - Pointer motion with no button and no modifier underlines the control a
   primary click on its cell would act on: a session name, a disclosure, another
-  view in the strip or a group heading. One control is underlined at most, and
-  only while the terminal has focus, no write or key handoff is in flight and no
-  editor or sheet is open. The underline is single, in each cell's own text
-  colour, and is drawn only while the frame paints that control on that cell.
-  A name whose terminal target changed is another control. Hover ends on
-  motion to an inert cell or with a button or modifier held, on a press,
-  release or wheel step while the browser has the keys, on a key or paste, a
-  resize, a key handoff, the pane losing focus, the terminal's focus changing,
-  and the second tick after the motion. Hover needs no keys. It moves no
+  view in the strip, a group heading or a control of the right sidebar. One
+  control is underlined at most, and only while the terminal has focus, no
+  write or key handoff is in flight and no editor or sheet is open. The
+  underline is single, in each cell's own text colour, and is drawn only while
+  the frame paints that control on that cell; a cell with an underline of its
+  own, such as a sign whose work continues, keeps it. A name whose terminal target
+  changed is another control. Hover ends on motion to an inert cell or with a
+  button or modifier held, on a press, release or wheel step the browser
+  takes, on a key or paste, a resize, a key handoff, the pane losing focus,
+  the terminal's focus changing, and the second tick after the motion. Hover
+  needs no keys. It moves no
   cursor, changes no caption, hint, fold or band, sends nothing to a host and
   runs no tmux command.
 - Wheel never transfers focus and browser gestures deliver no stage input.
   A subscribed stage receives its own mouse events. The browser's pane takes
-  mouse input with or without the keys. Without them it ignores the presses,
-  releases and wheel steps tmux leaves unbound, those of the middle and right
-  buttons and those with a modifier held. The stage takes none without the
-  keys. Native terminal text
+  mouse input with or without the keys, and tmux sends it every primary press,
+  drag and release on its cells. Without the keys it acts only on primary
+  presses and releases over the right sidebar and ignores every other press,
+  release and wheel step. A wheel step over a divider or the sidebar does
+  nothing. The stage takes none without the keys, and of a drag only one
+  begun on it: tmux ends a drag on the pane under the pointer, so the press
+  records whose gesture it is. Native terminal text
   selection stays available through the terminal's mouse reporting override.
   The injected outer PTY journey covers native event counts, focus, clipping,
   overlays, target replacement and stage isolation in a 110-column split.
-- The right sidebar publishes the revision of its controls with each frame.
-  A press fills its row and a release acts on the same control if its cells and
-  operand still match. Repainting the fill or other ink preserves the revision.
-  Dragging off the row cancels. The sidebar writes action feedback on its last
-  row. Session links confirm the shown session, relation and exact destination
-  pane before selecting a rail row or guest and opening that destination.
+- The right sidebar's controls are part of the browser's frame and follow its
+  rules. A press moves no keys and fills the pressed control until release; a
+  release acts on it if the fresh frame still holds it, with the same operand,
+  where it was pressed and under the pointer. A frame that put another control
+  where it was pressed, or took it from under a pointer that still sees it,
+  answers `listing changed. click again.`; a control gone to blank, or a
+  release off it, does nothing. While a fold or a write holds the list a
+  press still fills and its release does nothing. Dragging off the row
+  cancels. A press within 300 ms of the last one on the sidebar does nothing.
+  The sidebar writes action feedback on the row above its rule, where a
+  commit's receipt shows. Session links confirm the shown session, relation and exact
+  destination pane before selecting a rail row or guest and opening that
+  destination.
 
 ### Session family
 
@@ -1783,14 +1797,27 @@ History owns the saved reading position and focus for each return.
   110 columns or the stage's exit ended the visit. the stage atomically publishes
   one bounded outcome per visit. the rail consumes its `kind`, `summary` and
   independent `diagnostics` once. a missing or invalid outcome leaves the cause
-  unknown. only a generic post-ready disconnect can be explained by a close. From
-  162 columns a visit has a third pane, the right sidebar: an empty pane with no
-  process that the rail paints, waiting alone in a second window otherwise. Each
-  frame publishes its control revision after painting. The server records the
-  mouse cells and revision and wakes the rail. The passage reader keeps the
-  attached pane at its current dimensions beneath the popup. The checkout host
-  supplies the captured git text. A failed paint or popup control call ends
-  the browser with its error.
+  unknown. only a generic post-ready disconnect can be explained by a close.
+  The window has one tiled pane, the browser's, always the whole window: the
+  browser draws the rail, the dividers and the right sidebar on it and leaves
+  the stage's cells blank. The stage is one borderless floating pane over
+  them. The first visit makes it, empty, as the server's first pane after the
+  browser's, so nothing may make a pane, window or session before then; a
+  popup makes no pane. It keeps that id for the server's life and is hidden,
+  never destroyed, between visits. Its rectangle is the window under 110
+  columns, from 110 the part right of the rail and a divider, and from 162
+  also left of a divider and the 32-column sidebar. `StageSize` states it for
+  the browser and `skid-place` for the server, whose first row, `@skid_top`,
+  stays 0 as `StageSize` assumes. A visit places the pane before spawning its
+  program in the same command list, so the session starts at its final size,
+  and a resize places it again. tmux unzooms a window to resize a floating
+  pane, so the pane is placed only while a visit is live; otherwise the
+  browser's pane is zoomed over it. A primary press gives the stage the keys,
+  or beside a visit from 110 columns gives them to the rail on its 28 columns;
+  on a divider or the sidebar it moves none. The server wakes the browser when
+  the keys move. The passage reader keeps the attached pane at its current
+  dimensions beneath the popup. The checkout host supplies the captured git
+  text. A failed paint or popup control call ends the browser with its error.
 - **Editor**: the folder control and `e` run `/bin/sh -c <editor> sh <folder>` once on
   this computer. The report's folder, the checkout's top or the pane's own
   outside git, is `$1`, never part of the shell text. The child has its own
@@ -1951,13 +1978,14 @@ running on its host. when the keys go to the stage an open fold closes as its
 escape would, unless a write is in flight. a visit's end keeps the fold, so
 `ctrl-d` gives it the full width. while the stage has the keys the hint line
 reads `ctrl-] browse`.
-a click gives keys to a live pane, the right sidebar excepted. wheel and drag
-reach the active program when it asked for mouse input.
+a click on the rail's 28 columns or on the stage gives it the keys, and one on
+a divider or the right sidebar gives them to neither. the wheel, and a drag on
+the stage, reach the program with the keys when it asked for mouse input.
 
-**right sidebar.** from 162 columns a visit has a 32-column sidebar and a
-second divider. the title is the branch or detached commit, or the folder
-outside git. the folder block names the checkout, linked worktree and sharers.
-nonempty `uncommitted`, `committed` and `pushed` sections rise from the
+**right sidebar.** from 162 columns the browser draws a second divider and a
+32-column sidebar right of the stage. the title is the branch or detached
+commit, or the folder outside git. the folder block names the checkout,
+linked worktree and sharers. nonempty `uncommitted`, `committed` and `pushed` sections rise from the
 bottom, with their files, subjects and counts together. the uncommitted heading
 shows the whole checkout’s line counts or names the coverage gap. file rows use
 the same aligned count columns. the wide managed shelf shares that display.
@@ -1971,7 +1999,7 @@ the rule offers `create pull request`, shows progress or an unknown outcome,
 or links the confirmed number and shows available checks or closed status.
 the whole numbered row opens its exact URL in the viewer's browser, even
 when the checkout is remote or a write is running. creation keeps focus in
-skid. if the opener fails, the row offers to copy the URL. a short pane folds
+skid. if the opener fails, the row offers to copy the URL. a short window folds
 subjects and spacing first. receipts and push blockers can take the rule
 or review row if both need space.
 
@@ -2403,8 +2431,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   unseen outside a repository, and sessions in nested checkouts count against
   the eight asked. `changed` counts git's records. a file removed from the
   index and kept on disk is two.
-  The file list takes the rows the pane has left, in git's order, so a checkout
-  with standing edits lists them for as long as they stand.
+  The file list takes the rows the sidebar has left, in git's order, so a
+  checkout with standing edits lists them for as long as they stand.
 - A checkout read is up to a minute old and costs its host a target resolution
   and, in a repository, one inventory read; a failed one blanks the report.
   `status` runs the repository's clean filters, as the owner's own `git status`
@@ -2417,14 +2445,14 @@ claude settings open on the viewing computer and the terminal shows the url.
   whole repository. While a launcher runs the button is dead, and quitting
   abandons the wait, contrary to the
   [archived concurrency rule](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/rules.md#concurrency-and-lifetimes) against detached goroutines. the checkout host reads the selected diff with its bounded git runner.
-- tmux alone decides a repeat press on the right sidebar, at a fixed 300 ms: two
-  clicks that far apart are two clicks, a click on a second control sooner is
-  dropped, and the fourth press of a fast burst acts again. Two clicks inside
-  one read of the compositor keep the second. A frame's number names what the
-  pane holds, not what the eye has seen: a press just after a repaint acts on
-  the new frame. Each frame sent costs one tmux process on the private server.
-  A drag begun on the stage and released over the right sidebar loses its
-  release, as over the rail.
+- The browser drops a press on the right sidebar within a fixed 300 ms of the
+  last one there, timed as it hears them: two clicks that far apart are two
+  clicks, a click on a second control sooner is dropped, and so is every press
+  of a burst after its first. A drag begun on the stage and released over the
+  right sidebar loses its release, as over the rail.
+- The dividers and the rail's quiet follow the keys on the browser's repaint
+  after the server wakes it, a compositor read after tmux has moved the keys
+  and redrawn the stage.
 - The compositor re-encodes each key. Killing the launcher with SIGKILL leaves
   its private server and directory. SSH needs the terminal's terminfo on the
   remote host. Replacing the terminal service's tmux path requires a drain or a
@@ -2495,14 +2523,15 @@ claude settings open on the viewing computer and the terminal shows the url.
   read, unless highlighted. Opening a session ends the search. The words are
   not kept across runs. A box hidden by a resize keeps the keys, as any fold
   does. Search and the draft's parent field match by different rules.
-- A fast move off a control into the stage, the right sidebar or out of the
-  window leaves its underline until the second tick, up to 10 s. A pointer at
-  rest loses its underline 5 to 10 s after its last move and regains it on the
-  next. skid asks
+- A fast move off a control into the stage or out of the window leaves its
+  underline until the second tick, up to 10 s. A pointer at rest loses its
+  underline 5 to 10 s after its last move and regains it on the next. skid asks
   the terminal for every motion while it runs. With the stage holding the keys,
-  each middle, right or modified press, release or wheel step over the rail
-  costs one tmux read before it is dropped. A lost focus-in report leaves hover
-  off, and a lost focus-out report leaves it on, until the next. A terminal
+  each press, release or wheel step that reaches the browser's pane costs one
+  tmux read, also one it then drops: a primary press on a divider, a primary
+  release off the right sidebar, or a middle, right or modified one. A lost
+  focus-in report leaves hover off, and a lost focus-out report leaves it on,
+  until the next. A terminal
   that reports no focus is never gated, and a skid started in an unfocused
   window hovers until the first report. A short name is a small target. With
   an empty queue the needs-input view's underline runs two blank cells past its
@@ -2639,11 +2668,14 @@ claude settings open on the viewing computer and the terminal shows the url.
   from observed labels. A tab's digit is its own, not a position: given to one
   session, it stays until `t` takes it back or no machine lists that lifetime,
   whatever the rows and views around it do.
-- tmux composes the rail, stage and right sidebar with the terminal's own input
-  and rendering. A deliberate attach switches the stage, so cursor movement
-  resizes no session. The lip and dim show whether the rail or the stage has the
-  keys. Under 110 columns `ctrl-]` ends the visit before the layout moves, since
-  unzooming a live stage changes its size.
+- tmux composes the browser's whole-window pane and the stage floating over it
+  with the terminal's own input and rendering. One pane draws everything that
+  is not a session, so one painted frame decides what the pointer underlines,
+  what a press fills and what a release acts on, and each pointer rule is
+  written once. A deliberate attach switches the stage, so cursor movement
+  resizes no session. The lip, the dividers and the dim show whether the rail
+  or the stage has the keys. Under 110 columns the stage covers the window, so `ctrl-]` ends the
+  visit rather than hide a live session behind the rail.
 - The pointer underlines and never moves the cursor. Whatever hover sets can
   outlive the pointer, which no terminal reports leaving: an underline left
   behind is paint, and a cursor left behind is what `enter` and `x` act on. An
@@ -2654,9 +2686,8 @@ claude settings open on the viewing computer and the terminal shows the url.
   pointer crossing into the stage.
 - the right sidebar describes the shown row and no other, so a button can only
   act on what is on screen. the host reads git, not the agent's memory of its
-  work. empty sections disappear and `—` means unread. its pane has no process
-  and keeps the current focus. each frame names its controls so a paint can
-  fill the pressed row without invalidating the click.
+  work. empty sections disappear and `—` means unread. a press on it moves no
+  keys, so a click leaves them where the control's own act puts them.
 - folds preserve the table and put an answer or question beside its subject.
 - one fixed cell for status leaves room for trailing columns. the glyph shapes
   survive `NO_COLOR`. a failed host's rows read `—` so a glance cannot mistake

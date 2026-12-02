@@ -539,7 +539,7 @@ steps until it clears both fills.
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
 | quiet | group, profile, model, place, a tab's number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
-| gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
+| gold | `▌`, `▐` and the dividers while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
 | moss | ready | `#76B082` | `#3B7448` | `#76B082` |
 | frost | starting and working, the work line | `#78A9C6` | `#2C6688` | `#78A9C6` |
@@ -583,12 +583,16 @@ the search box puts `/` in column 2 and its words in column 5: gold `/` and
 bold words while the box has the keys, quiet `/` and plain words in the list.
 its count is quiet.
 
-`▐` marks the shown row before the rail's blank last column. on the full path
-the divider is gold when the stage has the keys and quiet when the rail has
-them. quiet replaces default foreground ink on the inactive side. on the plain
-path the stage's divider is bright yellow and both sides keep their usual ink.
-under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints carry
-the state.
+`▐` marks the shown row before the rail's blank last column. the browser draws
+the dividers. on the full path they are gold when the stage has the keys and
+quiet when the rail has them, and quiet replaces default foreground ink on the
+side without the keys: tmux quiets the stage, and the browser gives the rail's
+default-ink spans the quiet role, keeping their bold and leaving coloured spans
+and the right sidebar as they are. on the plain path the dividers are bright
+yellow when the stage has the keys and default ink otherwise, and both sides
+keep their usual ink. before the colours are read the dividers are default
+ink. under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints
+carry the state.
 
 the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
 of text and a blank. the branch and the three section headings are bold. ink
@@ -596,9 +600,11 @@ marks local work and sharers' names. pushed subjects and file codes are quiet.
 conflict codes and counts are bold ember. each sharer's sign keeps its rail
 colour. the uncommitted heading and file rows align signed additions in moss
 and deletions in ember, with quiet zeros. a deleted name is struck through.
-the wide managed shelf uses the same count columns. the editor folder and the bottom action are underlined. a press
-raises the whole row until release. the sidebar keeps its ink while the stage
-has the keys. under `NO_COLOR` position and signs carry the same layout.
+the wide managed shelf uses the same count columns. the editor folder and the
+bottom action are underlined. the pointer underlines a control as in the list,
+and a press raises the pressed control until release or a drag off its row.
+the sidebar keeps its ink while the stage has the keys. under `NO_COLOR`
+position and signs carry the same layout.
 
 a quiet `↑ parent` and a name in ink sit above the branch when the shown
 session has a reachable parent. direct children follow checkout sharing.
@@ -611,7 +617,7 @@ managed reader, `←` returns to the preceding reader and `↑` opens the parent
 
 empty sections leave no heading. the main line and the action occupy the last
 two rows. blank space goes between the folder block and the sections that
-rise from the main line. smaller panes fold children to a single row, compress
+rise from the main line. shorter windows fold children to a single row, compress
 sharing and give up working
 detail before losing the folder, headings or action. the bottom row also
 carries the action's progress and outcome.

@@ -2,11 +2,22 @@
 
 status: the owner approved this on 2026-11-30 as the way to draw the
 [tab bar](tabs.md) ("lgtm on all four") and ordered the build on 2026-12-01.
-nothing of it is built yet. written against main at `964aac47`; the branch now
-carries main at `c82a359c`. since the record was written main removed F6, its
-mailbox and the old reader's popup, bound option with the primary button, and
-made a managed session open as a reader the browser draws over the whole
-window with no visit (#479, then #480 to #488). it also gave the right
+built 2026-12-02 in branch `feat/tabs` as one cutover, the contract with it:
+the conf (`skid-place`, `@skid_top` at 0, the float made at the first visit,
+the shrunken layout aliases, the pointer bindings), `compositor/client.go`
+(`Visit`, `State`, `Paint`, `StageSize`; `Side` gone) and `sessionui` (the
+frame at the window's width, the sidebar's behaviours and the repeat press in
+the pointer code, the list's own quiet, the dividers). no `%2`, sidebar
+mailbox, border binding, parking window or revision counter is left; one
+server option, `@skid_stage_press`, records whose gesture a drag is. the
+spike's open questions are settled under evidence. still open: his ruling on
+what the build found (under 'what goes, what comes'); his look in ghostty and
+apple terminal and over mosh; go passes no `top` and nothing draws over the
+session until [tabs](tabs.md) step 3. written against main at `964aac47`; the
+branch now carries main at `c82a359c`. since the record was written main
+removed F6, its mailbox and the old reader's popup, bound option with the
+primary button, and made a managed session open as a reader the browser draws
+over the whole window with no visit (#479, then #480 to #488). it also gave the right
 sidebar more to click: links to the session's parent, children and sharers, a
 children count that shows the branch in the list, a pull request row, commit,
 push and pull steps, and diffs in a popup. the compositor's own files did not
@@ -39,7 +50,8 @@ what that structure cannot do, or does badly:
   (`compositor.conf:86-87`, `:123-124`, `:134-136`).
 - a terminal resize gives the session two or three size changes (three when
   it crosses 162 columns), the last about 270 ms late, with the list squeezed
-  to 3 columns in between.
+  to 3 columns in between. (the spike's measure; against the real conf the
+  rig found one, the right one, on today's build too: evidence.)
 - a split would be a fourth tiled pane and a second set of the conf's
   per-pane arithmetic (`compositor.conf:50-65`).
 
@@ -100,13 +112,19 @@ come from `launch.go`'s substitutions (`SPLIT_COLUMNS`, `WIDE_COLUMNS`,
 set -s command-alias[30] 'skid-place=run-shell -C -t %0 "resize-pane -t %1 -x #{e|-:#{e|-:#{window_width},#{?#{e|<:#{window_width},110},0,29}},#{?#{e|>=:#{window_width},162},33,0}} -y #{e|-:#{window_height},#{@skid_top}} ; move-pane -t %1 -X #{?#{e|<:#{window_width},110},0,29} -Y #{@skid_top}"'
 ```
 
-a visit is one list (`Client.Visit`, `client.go:146-170`):
+a visit is one list (`Client.Visit`, `client.go`), as built:
 
-- the first visit: `new-pane -d -B none -E` with the rectangle. every later
-  one: `skid-retire rail` if a visit is live (`client.go:152`).
-- unzoom the browser if zoomed; `skid-select-stage`; `skid-place`.
+- the first visit: `new-pane -d -B none -E -t %0`, unplaced; `skid-place`
+  places it below, so the conf states the rectangle once (rule 3). every
+  later one: `skid-retire rail` if a visit is live.
+- unzoom the browser if zoomed; `skid-place`; `skid-select-stage`. the place
+  comes first: `run-shell -C` runs the hooks the list has queued so far
+  (evidence), so a selection before it would run the layout hook while no
+  visit is live, which selects the list and zooms the browser over the
+  session.
 - `respawn-pane -k -t %1 -- skid stage …`.
-- set `@skid_visit`, `@skid_live 1`, `@skid_end ''`; `skid-mark-return`.
+- set `@skid_visit`, `@skid_live 1`, `@skid_end ''`; `skid-mark-return`. the
+  selection's layout hook runs after the list, with the visit live.
 
 `skid-layout` becomes: with one pane, nothing. with no live visit,
 `skid-select-rail` unless the browser is active and zoomed, then zoom the
@@ -130,6 +148,13 @@ pane for everything the browser draws, the rule is:
 - so under 110 a press on the bar cannot give a hidden list the keys.
 - `MouseDown1Pane`, `SecondClick1Pane` and `TripleClick1Pane` bind
   `skid-press`. the border bindings go; no tiled border is left.
+- a drag or a release reaches the session only in a gesture begun on it.
+  tmux sends a drag's motion to the pane it began on but its end to the pane
+  under the pointer, so `skid-press` records whether the press was the
+  session's (`@skid_stage_press`) and the up, drag and drag-end bindings
+  (`skid-pointer`) read it. this keeps today's "a gesture that began on the
+  side stays with the side", and also ends today's unpaired release into the
+  session from a gesture begun on a divider.
 - `browserInput` (`sessionui/rail.go:236-240`) admits pointer events whose
   target is on the bar or the sidebar while the session has the keys. it
   still drops everything else then.
@@ -144,16 +169,27 @@ the sidebar's behaviours (architecture, "The right sidebar publishes the
 revision of its controls") move into the browser's pointer code and stay:
 
 1. a press fills its row. drawn from the browser's own record of the press
-   (`touch.pressed`), in place of `State.SideDown`.
+   (`touch.pressed`), in place of `State.SideDown`. it fills while a fold or
+   a write holds the list too, as today, and its release then acts on
+   nothing (`admitsClick`).
 2. a release acts on the same control if the fresh frame still holds it with
-   the same operand; else `listing changed. click again.` this is the list's
-   own rule (`sessionui/pointer.go`); the revision numbers go. a session
+   the same operand; else, where the fresh frame holds another control or the
+   screen still shows the pressed one, `listing changed. click again.`; a
+   control gone to blank asks nothing, as today. the revision numbers go. as
+   built, the fresh frame is read where the control was pressed, and a release
+   off the control does nothing, as today's mailbox did. the list keeps its
+   own rule (`sessionui/pointer.go`): a release off
+   the pressed control in the frame on screen does nothing, and one on it
+   that the fresh frame no longer holds answers so. a session
    link keeps its own second check, of the exact pane and of the family edge
    against the inventory (`sessionLinkRow`), and the children count its check
    that the session shown is still the link's (`revealFamily`).
 3. dragging off the row cancels.
-4. the press moves no keys. the answer to a click is written on the
-   sidebar's last row (`answerSide`), not in the list's caption.
+4. the press moves no keys. the answer to a click is written in the sidebar
+   (`answerSide`), on the row above its rule where a commit's receipt shows
+   (`sideReceipt`), not in the list's caption. (this record and main's
+   architecture said its last row; `sideLines`, which this work leaves as
+   main has it, puts it above the rule and the buttons.)
 5. a click on a session (a sharer, the parent, a child) brings its row under
    the list's cursor first (`selectLinkedRow`): unfold, or show it where the
    view leaves it out, or change to `all` for a child in `needs input`; then
@@ -210,7 +246,10 @@ goes:
   `sameSideControls`, the matching of a recorded click to a sent frame (the
   first half of `sideClick`). what the sidebar says does not change;
   `sideLines` stays. the second half of `sideClick`, which opens a session
-  link and shows a branch, moves to the pointer code's click and stays.
+  link and shows a branch, stays in `side.go` as `sideClick`, which the
+  pointer code calls for a release on the sidebar: a list row and a sidebar
+  sharer are both `pointerAttach`, and only the sidebar's selects the linked
+  row first.
 
 comes:
 
@@ -229,6 +268,40 @@ comes:
 what he will see change: the underline in the sidebar; the fourth-press quirk
 gone; and the dividers and the list's quiet now change on the browser's
 repaint after the keys move, a moment after tmux's own redraw would have.
+
+the build found five more (2026-12-02). each is the build's choice, not his
+ruling; he can strike any of them.
+
+- on a terminal skid holds to be 256-colour (the rig plays Apple Terminal so:
+  `TERM=xterm-256color`, no `COLORTERM`; a real one and mosh are NOT_RUN),
+  three of the sidebar's inks change shade: muted `#aaa69d` becomes colour 248 (a
+  terminal's `$`, an idle `·`), moss `#76b082` becomes 108 (a ready `●`, the
+  counts of additions), frost `#78a9c6` becomes 110 (a working `▸`; by the
+  same renderer, not captured, the double underline of a sign whose work
+  continues). these are the codes the list beside it already gets for those
+  roles. cause: skid starts tmux's client with `-T RGB`
+  (`compositor/launch.go`), so tmux sends truecolor to every terminal, and
+  today's sidebar frame went to its pane past the browser's colour profile.
+  the sidebar is now the browser's own cells and passes the profile as the
+  list does. chosen because the alternative is a second painter that sends
+  truecolor to a terminal the browser holds unable to show it. ghostty is
+  truecolor and shows the same cells as today (evidence).
+- a key the browser hears ends a press on the sidebar, as it ends one on the
+  list; today's mailbox kept the press. one rule for a press.
+- a gesture begun on a divider no longer ends with an unpaired release in the
+  session. the press record that keeps a sidebar gesture out of the session
+  closes it too.
+- main's old rows after a resize ([rail-resize-repaint], removed with this
+  change) are gone: after 162x32 → 162x10 → 161x10 → 162x32 beside a visit
+  and the keys back to the list, the list equals a freshly opened one row for
+  row; today's build leaves 17 rows wrong (evidence). the browser's pane no
+  longer changes width when a visit starts or ends, and tmux resizes it once
+  with the window. which of the two cured it was not isolated.
+- the pointer's underline leaves a cell's own underline alone, so a sharer's
+  sign keeps its double line for work that continues while its row is
+  underlined.
+
+[rail-resize-repaint]: https://github.com/NielsdaWheelz/skidbladnir/blob/c82a359c/docs/issues/rail-resize-repaint.md
 
 this is not a small change. the code comes out about level (GUESS). the gain
 is one painter, one map of what a click hits, and each pointer behaviour
@@ -298,12 +371,12 @@ proof:
   listing changed; a sharer outside the view; a parent and a child link, to a
   session in a visit and to a managed one; the children count; `e` and `d`.
 - **resize.** 180x50 → 130x40 → 100x30 → 180x50 with a program in the session
-  that logs each size change: one change on a grow, two on a shrink (today:
-  two or three), the last one right, the list and the bar never covered for
-  more than a frame. and main's own sequence
-  ([rail-resize-repaint](rail-resize-repaint.md)): 162x32 → 162x10 → 161x10
-  → 162x32 beside a visit, then the keys to the list; say whether old rows
-  still survive.
+  that logs each size change: one change on every step, grow or shrink, and
+  the right one, as today (measured, evidence; the draft expected two on a
+  shrink, and two or three today), the list and the bar never covered for
+  more than a frame. and main's own sequence ([rail-resize-repaint]):
+  162x32 → 162x10 → 161x10 → 162x32 beside a visit, then the keys to the
+  list; say whether old rows still survive.
 - **the bar's row.** `top` to 1 and back with a session on screen: one size
   change each way.
 - the owner's look in ghostty and apple terminal, and over mosh.
@@ -350,15 +423,84 @@ repository). the rig used the real conf's options with its own bindings.
   for a float and for today's tiled pane alike (architecture 2320).
 - two floats side by side with one column between them are exact.
 
+macbook, 2026-12-02, tmux 3.8, the build in this branch: its browser and real
+conf under the rig in `~/Documents/code/tabs-scratch/suite` (a tmux stand-in
+terminal, private servers; tests `tests/float_*.py`), and probes on private
+servers under `~/Documents/code/tabs-scratch/spike/` (`float-real/`,
+`fix-r1/`). this settles four of the spike's open questions.
+
+- the real conf's aliases, hooks and bindings with a float: every
+  `float_*.py` test drives the browser built from this branch with its conf.
+- the real browser painting under a live float: a painter redrawing every
+  row 30 times a second beside the list, which repainted on each of 20 cursor
+  moves, showed only its own rows in the session's rectangle in every sampled
+  frame (`float_structure.py`).
+- `resize-pane` on the float, `%0` zoomed: it unzooms the window and shows
+  the float; `move-pane` on it fails while zoomed; the record's `skid-place`
+  unzooms (`float-real/RESULTS.md`, A). rule 4 is load-bearing: the conf
+  places the pane only while a visit is live, and the visit unzooms first.
+- the wheel that left the float with the keys: against the real conf's wheel
+  bindings, four variants, `%0` kept the keys. the spike's own binding ran
+  `copy-mode -e -t =` for a program without the mouse, which put the float in
+  copy mode and made it active, every time (`float-real/RESULTS.md`, B).
+  `float_pointer.py` guards it across three visits.
+- `run-shell -C` runs the hooks queued so far: in one command list,
+  `select-pane ; set @x 1` ran `window-pane-changed` after the list (it saw
+  1); with `run-shell -C` between them the hook ran inside it (it saw 0)
+  (`fix-r1/hookflush.sh`).
+- a drag's end goes to the pane under the pointer: before the press record,
+  a press on the sidebar dragged into the session and released there gave the
+  session an unpaired release (`\e[<0;52;5m`, the round-1 review's run);
+  after it, none, and a gesture begun on the session still reaches it whole
+  (`float_pointer.py`).
+- same cells as today: 33 captures of `float_cells.py` from today's build
+  (`2c767664`) and this one, the pointer outside the window, at 180x50,
+  130x40 and 100x30 on the full, plain (256-colour) and no-colour paths: 29
+  equal cell for cell, the session's pane on the same rectangle. the four
+  plain-path captures with a sidebar differ in its muted `$` (`#aaa69d`, now
+  248) and moss counts (`#76b082`, now 108), no other cell. the second verify
+  pass's captures at 180 (`verify-p2/verify_extra.py`): full colour played as
+  Apple Terminal differs the same way, the plain path played as ghostty
+  (truecolor) is equal. a sidebar with a working, a ready and an idle sharer
+  on both of those 256-colour paths (`fix-p2/inks.py`) differs in the three
+  signs (`#78a9c6` now 110, `#76b082` 108, `#aaa69d` 248) and the moss
+  counts, no other cell.
+- a press on the sidebar while the close fold is open, or while an interrupt
+  to a paused gateway is pending, fills its control on today's build and on
+  this one, and its release runs nothing (`float_sidebar.py`).
+- tmux 3.8, its client started with skid's `-T RGB`, sends a terminal with
+  `TERM=xterm-256color` and no answers to its queries those two inks as
+  `38;2;170;166;157` and `38;2;118;176;130`; without the flag it sends
+  `38;5;248` and `38;5;108`, what the browser's renderer now sends
+  (`fix-p1/rgb256_flags.py`, run with and without `-T RGB`; the verify pass's
+  `verify-p1/rgb256_flags.py` first). the build's own reading, from a run
+  without the flag (`fix-r1/rgb256.py`), had said such a terminal sees the
+  same cells; it does not.
+- resize against the real conf, a sizelog program in the session, the
+  session's keys, 180x50 → 130x40 → 100x30 → 180x50 three times on each
+  build (`fix-p1/probe_resize.py`): every step, grow or shrink, gave the
+  program one size change, the right one (today 0.59 to 0.61 s after the
+  resize; with the float 0.34 s on 130 → 100 and 100 → 180, 0.59 s on
+  180 → 130), and `%1`, polled every 5 ms or so, went straight to its final
+  rectangle 63 to 87 ms after it, with no clamp. the spike's counts (two on
+  a shrink with the float; two or three on today's conf) did not reproduce;
+  the spike's rig had its own bindings and hooks, and which difference
+  accounts for it is not known. a terminal that reports intermediate sizes
+  while its window is dragged is not modelled (the stand-in resizes in one
+  step).
+- main's resize sequence, 162x32 → 162x10 → 161x10 → 162x32 beside a visit
+  with fourteen sessions, then the keys to the list (`float_resize.py`, run
+  on both builds the same hour): today's build (`2c767664`) drew 17 of the
+  list's rows unlike a freshly opened browser's at that size (row 0 read
+  ` $  n04` where the view strip belongs); this build drew none unlike.
+- not clicked: the pull request row and `create pull request`. the rig has no
+  forge. what stands in for the run: a press on the sidebar moves no keys
+  whatever control is under it (the conf's rule is by column), and `click`'s
+  cases for those two controls are main's lines, unchanged.
+
 ## not known
 
-- the real conf's aliases, hooks and bindings with a float. the rig bound its
-  own.
-- the real browser painting under a live float.
-- whether `resize-pane` on the float unzooms a zoomed window. rule 4 avoids
-  the case.
 - real ghostty: tearing and its synchronized output. apple terminal and mosh.
-- one unexplained run in which a wheel binding left the float with the keys.
 - floating panes are one tmux release old. 3.7 called them "an early
   release"; resize, move and swap on them arrived in 3.8.
 

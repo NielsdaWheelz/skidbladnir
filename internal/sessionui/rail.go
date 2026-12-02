@@ -168,8 +168,8 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 }
 
 func (m *model) stageFits() bool {
-	s := m.rail.state
-	return terminal.ValidSize(compositor.StageSize(s.Columns, s.Rows))
+	_, width, height := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows)
+	return terminal.ValidSize(width, height)
 }
 
 // The command result is not a layout or input verdict. An acknowledged or
@@ -186,7 +186,11 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.touch = touch{}
 	} else if state.Focused != old.Focused {
 		// The click that focuses the terminal can be pressed before this read.
+		// Losing focus ends a press too: the browser hears no blur without the keys.
 		m.touch.hovered = pointerTarget{}
+		if !state.Focused {
+			m.touch.pressed = pointerTarget{}
+		}
 	}
 	m.rail.state = state
 	m.width, m.height = state.Columns, state.Rows
@@ -286,10 +290,13 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	var ended, action tea.Cmd
 	if m.rail.visit != nil {
 		ended = m.readRail(nil)
-		// The compositor sends the browser the table's option keys whoever has
-		// the keys. Other input it hears while the session has them was typed
-		// before a handoff or pressed over the list.
-		if m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys && !m.optionKey(message) {
+		// The compositor sends the browser the table's option keys and every
+		// press and release on its pane, whoever has the keys. While the session
+		// has them the browser takes those keys and the pointer on the sidebar;
+		// other input was typed before a handoff or pointed elsewhere on its pane.
+		mouse, pointer := message.(tea.MouseMsg)
+		if m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
+			!m.optionKey(message) && !(pointer && m.onSide(mouse.Mouse().X)) {
 			return ended
 		}
 	}
@@ -311,17 +318,14 @@ func (m *model) returnStageKeys(visitID string) tea.Cmd {
 	})
 }
 
+// paintGround has tmux quiet the session where the terminal's colours are
+// known; the browser draws its dividers and quiets its list itself.
 func (m *model) paintGround() tea.Cmd {
-	gold, quiet, dim := "brightyellow", "", m.ground.raise != nil
-	if dim {
-		hex := func(c color.Color) string {
-			rgb := color.NRGBAModel.Convert(c).(color.NRGBA)
-			return fmt.Sprintf("#%02x%02x%02x", rgb.R, rgb.G, rgb.B)
-		}
-		gold = hex(m.ground.pigments[goldRole])
-		quiet = hex(m.ground.pigments[quietRole])
+	if m.ground.raise == nil {
+		return nil
 	}
-	if err := m.rail.client.Paint(gold, quiet, dim); err != nil {
+	quiet := color.NRGBAModel.Convert(m.ground.pigments[quietRole]).(color.NRGBA)
+	if err := m.rail.client.Paint(fmt.Sprintf("#%02x%02x%02x", quiet.R, quiet.G, quiet.B)); err != nil {
 		m.rail.err = err
 		return tea.Quit
 	}

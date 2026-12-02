@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"runtime"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -22,24 +23,35 @@ type reviewHandoffMsg struct {
 	err    error
 }
 
-// listingChanged answers a click on a control that a newer frame moved or dropped.
-const listingChanged = "listing changed. click again."
+const (
+	// listingChanged answers a click on a control that a newer frame moved or dropped.
+	listingChanged = "listing changed. click again."
+	// A press on the sidebar this soon after the last one there does nothing.
+	repeatPress = 300 * time.Millisecond
+)
 
 // touch is the control pressed or hovered on the painted frame.
 type touch struct {
 	pressed, hovered pointerTarget
-	x, y             int  // the hovered cell
+	x, y             int  // the pressed or hovered cell
 	rested           bool // a tick has passed since the motion
 }
 
+// pointerInput serves the list and the sidebar. A release acts on the control
+// it was pressed on if the fresh frame still holds it there. A drag cancels a
+// press, except one on the sidebar dragged along its row.
 func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
-	pressed := m.touch.pressed
+	press := m.touch
 	m.touch = touch{}
 	mouse := message.Mouse()
-	if mouse.Mod != 0 || m.busy && m.fold.lost == nil {
+	if mouse.Mod != 0 {
 		return nil
 	}
 	if _, wheel := message.(tea.MouseWheelMsg); wheel {
+		// Only the list scrolls; beside a visit the wheel also reaches the dividers and the sidebar.
+		if m.busy && m.fold.lost == nil || mouse.X >= m.width {
+			return nil
+		}
 		delta := 1
 		if mouse.Button == tea.MouseWheelUp || mouse.Button == tea.MouseWheelLeft {
 			delta = -1
@@ -63,36 +75,69 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		}
 		return nil
 	}
-	if !m.admitsClick() {
-		return nil
-	}
 	if _, motion := message.(tea.MouseMotionMsg); motion {
+		switch {
 		// An unfocused terminal can spend the next click on taking focus.
-		if mouse.Button == tea.MouseNone && m.rail.state.Focused {
+		case mouse.Button == tea.MouseNone && m.rail.state.Focused && m.admitsClick():
 			// An identical picture can keep the old renderer callback, whose hit map
 			// can name a replaced control.
 			m.touch = touch{hovered: m.currentPointer(mouse.X, mouse.Y).target, x: mouse.X, y: mouse.Y}
+		case mouse.Button == tea.MouseLeft && press.pressed.kind != 0 &&
+			mouse.Y == press.y && m.onSide(press.x) && m.onSide(mouse.X):
+			m.touch = touch{pressed: press.pressed, x: press.x, y: press.y}
 		}
 		return nil
 	}
 	if mouse.Button != tea.MouseLeft {
 		return nil
 	}
-	target := painted.target
-	if target.kind == 0 {
+	side := m.onSide(mouse.X)
+	_, release := message.(tea.MouseReleaseMsg)
+	if side && !release {
+		last := m.side.pressedAt
+		m.side.pressedAt = m.now
+		if m.now.Sub(last) < repeatPress {
+			return nil
+		}
+	}
+	// While a fold or a write holds the list, a press on the sidebar still
+	// fills its control and its release acts on nothing.
+	if !m.admitsClick() {
+		if side && !release && painted.target.kind != 0 {
+			m.touch = touch{pressed: painted.target, x: mouse.X, y: mouse.Y}
+		}
 		return nil
 	}
-	_, release := message.(tea.MouseReleaseMsg)
-	if release && pressed != target {
+	// A release answers for a press on the sidebar. A newer frame that put
+	// another control where it was pressed, or took it from under a pointer
+	// that still sees it, asks for the click again. A control gone to blank,
+	// or a release off it, does nothing.
+	if release && press.pressed.kind != 0 && m.onSide(press.x) {
+		current := m.currentPointer(press.x, press.y).target
+		switch {
+		case current != press.pressed && (current.kind != 0 || painted.target == press.pressed):
+			m.answerSide(listingChanged)
+			return tea.ClearScreen
+		case current != press.pressed || m.currentPointer(mouse.X, mouse.Y).target != press.pressed:
+			return nil
+		}
+		return m.sideClick(press.pressed)
+	}
+	target := painted.target
+	if target.kind == 0 || release && press.pressed != target {
 		return nil
 	}
 	if m.currentPointer(mouse.X, mouse.Y).target != target {
-		m.fail(listingChanged)
+		if side {
+			m.answerSide(listingChanged)
+		} else {
+			m.fail(listingChanged)
+		}
 		// An identical picture can keep the old renderer callback. Repaint the hit map too.
 		return tea.ClearScreen
 	}
 	if !release {
-		m.touch.pressed = target
+		m.touch = touch{pressed: target, x: mouse.X, y: mouse.Y}
 		return nil
 	}
 	return m.click(target)

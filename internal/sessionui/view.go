@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
+	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -226,7 +227,11 @@ func (m *model) paint() paintedBrowser {
 	if f.hintLine {
 		lines = append(lines, margin(f.hints))
 	}
-	return paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
+	painted := paintedBrowser{lines: lines, width: m.width, rowWidth: f.rowWidth}
+	if m.rail.visit != nil {
+		return m.window(painted)
+	}
+	return painted
 }
 
 func (m *model) View() tea.View {
@@ -234,12 +239,20 @@ func (m *model) View() tea.View {
 		return m.managed.View()
 	}
 	painted := m.paint()
-	// A listing that moved under a still pointer underlines nothing. The ink role
-	// has no pigment, so no underline colour is written: Mosh misreads one.
-	if hit := painted.at(m.touch.x, m.touch.y); hit.target.kind != 0 && hit.target == m.touch.hovered {
+	// A listing that moved under a still pointer underlines and fills nothing.
+	// A cell with an underline of its own keeps it. The others take the ink
+	// role's, which has no pigment, so no underline colour is written: Mosh
+	// misreads one. A press on the sidebar fills its control until release.
+	hit := painted.at(m.touch.x, m.touch.y)
+	fill := hit.target == m.touch.pressed && m.onSide(m.touch.x)
+	if hit.target.kind != 0 && (fill || hit.target == m.touch.hovered) {
 		l := painted.lines[m.touch.y]
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
-			l[index].under = ansi.UnderlineSingle
+			if fill {
+				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
+			} else if l[index].under == ansi.UnderlineNone {
+				l[index].under = ansi.UnderlineSingle
+			}
 			cells -= ansi.StringWidth(l[index].text)
 		}
 	}
@@ -262,6 +275,57 @@ func (m *model) View() tea.View {
 		return nil
 	}
 	return view
+}
+
+// window lays the list's lines into the whole window beside a visit: each one
+// padded to the list's columns, a divider, the session's columns left blank
+// for its pane to cover, then where the window leaves room a divider and the
+// sidebar's line. Under SplitColumns the session covers the window.
+func (m *model) window(list paintedBrowser) paintedBrowser {
+	s := m.rail.state
+	left, width, _ := compositor.StageSize(s.Columns, s.Rows)
+	lines := make([]line, s.Rows)
+	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
+	if left == 0 {
+		return framed
+	}
+	// Once the colours are read the dividers say the session has the keys.
+	divider := span{text: "│"}
+	switch {
+	case m.ground.note == "":
+	case s.StageKeys:
+		divider.role = goldRole
+	case m.ground.raise != nil:
+		divider.role = quietRole
+	}
+	drawn := m.sideDrawn()
+	var side []line
+	if drawn {
+		side = m.sideLines()
+	}
+	// Where the terminal's colours are known, the session's keys quiet the
+	// list's default ink as tmux quiets the session's.
+	quiet := s.StageKeys && m.ground.raise != nil
+	for y := range lines {
+		var l line
+		if y < len(list.lines) {
+			for _, part := range list.lines[y] {
+				if quiet && part.role == inkRole {
+					part.role = quietRole
+				}
+				l = append(l, part)
+			}
+		}
+		l = append(l, span{text: strings.Repeat(" ", max(0, left-1-l.width()))}, divider, span{text: strings.Repeat(" ", width)})
+		if drawn {
+			l = append(l, divider)
+			if y < len(side) {
+				l = append(l, side[y]...)
+			}
+		}
+		lines[y] = l
+	}
+	return framed
 }
 
 // header draws the strip, or the search box in its place: its / over the signs
