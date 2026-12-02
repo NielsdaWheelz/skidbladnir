@@ -6,40 +6,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-// The fleet client resolves the active account and remembers its independent
-// readings across hosts. The browser only projects them at the current time.
-func (m *model) claudeUsageRow(profile api.Profile) usageRow {
-	for _, known := range m.claudeUsage {
-		if known.Key != profile.Key {
-			continue
-		}
-		if known.Reading == nil {
-			return usageRow{profile: profile, state: "unavailable"}
-		}
-		return usageRow{
-			profile: profile,
-			week:    claudeWindow(known.Reading.SevenDay, m.now),
-			fable:   claudeWindow(known.Reading.FableSevenDay, m.now),
-			five:    claudeWindow(known.Reading.FiveHour, m.now),
-		}
-	}
-	state := "checking"
-	for index, peer := range m.usagePeers {
-		for _, value := range peer.profiles {
-			if value.profile.Profile != profile {
-				continue
-			}
-			switch {
-			case peer.failure != nil || accessRejected(m.peers[index].Error) || value.profile.ReadState == "unavailable":
-				state = "unavailable"
-			case !value.receivedAt.IsZero():
-				return usageRow{profile: profile}
-			}
-		}
-	}
-	return usageRow{profile: profile, state: state}
-}
-
 // A claude window fades only once its reset has passed, never by age.
 func claudeWindow(window api.ClaudeWindow, now time.Time) *quotaWindow {
 	if window.Usage == nil && (window.Reset == nil || window.Reset.ResetsAt == nil) {

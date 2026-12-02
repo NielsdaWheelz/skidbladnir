@@ -108,5 +108,12 @@ func AccountScope(profile Profile) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(profile.Provider)+"\x00"+home))), nil
+	profile.Home = home
+	return ConfiguredAccountScope(profile), nil
+}
+
+// ConfiguredAccountScope identifies the canonical home already admitted in
+// profile. It does not establish that the home is still present.
+func ConfiguredAccountScope(profile Profile) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(profile.Provider)+"\x00"+profile.Home)))
 }

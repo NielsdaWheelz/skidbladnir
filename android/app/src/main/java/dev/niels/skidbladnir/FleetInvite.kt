@@ -27,7 +27,7 @@ internal fun isCanonicalBase64Url256(candidate: String): Boolean = try {
     val id: String, val projectId: String, val applicationId: String, val senderId: String, val apiKey: String,
 )
 /** What the phone reads from the hub's fleet view; the hub sends more and the phone ignores it. */
-@Serializable internal data class PublicFleet(val hub: String, val machines: List<FleetMachine>, val androidPush: AndroidPush? = null)
+@Serializable internal data class PublicFleet(val hub: String, val machines: List<FleetMachine>, val androidPush: AndroidPush? = null, val configRevision: Long = 0)
 /** Scanned text is human ingress and the only place fleet values are checked: null on any malformed or expired line. */
 internal fun parseFleetInvite(encoded: String): FleetInvite? = try {
     require(encoded.startsWith("skid://connect/") && encoded.length <= 8_192)

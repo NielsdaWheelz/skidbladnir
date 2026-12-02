@@ -29,7 +29,6 @@ type ExecutionContext struct {
 }
 type Session struct {
 	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
-	TerminalUsage    *api.TerminalUsage  `json:"terminalUsage,omitempty"`
 	TerminalFooter   *api.TerminalFooter `json:"terminalFooter,omitempty"`
 	ActivePaneID     string              `json:"activePaneId"`
 	Name             string              `json:"name"`
@@ -129,7 +128,7 @@ func clientSession(wire api.Session, machine string) (Session, bool) {
 	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalUsage: wire.TerminalUsage, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{TerminalStatus: wire.TerminalStatus, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if agent := wire.Agent; agent != nil {
 		if agent.Provider != "Codex" && agent.Provider != "Claude" {
 			return Session{}, false
@@ -182,11 +181,9 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return ObservedSession{Label: target.Label, Machine: target.Machine, ObservedAt: value.ObservedAt.Format(time.RFC3339Nano), Session: row}, true
-	case "usage_detail":
-		return decodeUsageDetail(encoded, target.Machine)
 	case "quota_redeem":
 		var value api.QuotaRedeemResult
-		if json.Unmarshal(encoded, &value) != nil || value.Message == "" {
+		if json.Unmarshal(encoded, &value) != nil || value.Version != api.QuotaProtocol {
 			return nil, false
 		}
 		switch value.Outcome {

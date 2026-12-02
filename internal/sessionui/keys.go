@@ -56,7 +56,7 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	pressed := message.String()
-	if m.quotaDetails.pending {
+	if m.quotaDetails.pending != nil {
 		return nil
 	}
 	if m.activationDisarmed && m.fold.kind == foldNone && (pressed == "enter" || !m.sessionSearch.typing && pressed == "y") {
@@ -345,7 +345,9 @@ func (m *model) visitKeys() []key {
 }
 
 func (m *model) refreshManually() tea.Cmd {
-	return tea.Batch(m.refresh(true), m.refreshUsage(true))
+	m.usageLane.trailing = true
+	m.quotaDetails.next = time.Time{}
+	return m.refresh(true)
 }
 
 func (m *model) usageKey(rank int) key {
@@ -367,6 +369,9 @@ func (m *model) usageKey(rank int) key {
 		act: func(m *model) tea.Cmd {
 			m.band = !m.band
 			m.revealGeneration++
+			if m.band {
+				m.usageLane.trailing = true
+			}
 			if m.band && m.ground.raise != nil {
 				m.reveal = m.now
 				return m.revealTick()

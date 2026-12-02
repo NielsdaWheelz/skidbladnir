@@ -639,7 +639,7 @@ partial answer.
 A row is `tmuxId, activePaneId, tmuxName, nameMode, identityToken,
 character{key,displayName}, attachedClients, terminalStatus, status` plus optional
 `launchProfile, agent{paneId,pid,startIdentity,provider,profile?,label?},
-connection{transport,id?}, objective, group, cwd, activeCommand, terminalUsage,
+connection{transport,id?}, objective, group, cwd, activeCommand,
 terminalFooter`. `status` is the host-rendered presentation
 ([status presentation](../internal/api/status.go)). A
 row describes the current window's active pane, so one session is one card;
@@ -979,12 +979,10 @@ The [wait predicates](../internal/fleetclient/wait.go) match the resulting statu
    ([status presentation](../internal/api/status.go)):
    the gateway sends it as each row's `status` and Go clients call it.
 6. a successful local sample can supply `terminalFooter` (1–1,024 bytes, no
-   `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a codex sample can also
-   supply `terminalUsage {fiveHour?, sevenDay?}`, with at least one window
-   carrying its displayed integer `usedPercent` (0–100, including zero).
-   each sample replaces these displayed facts. a failed or changed capture
-   withdraws them. display extraction is independent of status, composer,
-   rules and clipping. claude account usage travels on the profile-usage route.
+   `Cc`, `Cf`, `Zl` or `Zp`, no edge whitespace). a failed or changed
+   capture withdraws it. display extraction is independent of status,
+   composer and classification rules. account usage travels on the
+   profile-usage route.
    the [statusline parser](../internal/agentcontrol/statusline.go) specifies the
    admitted text. examples appear in the archived grammars
    ([Codex §8](https://github.com/NielsdaWheelz/skidbladnir/blob/d1733a890a3783776568f3561d495ecdda05c6d6/docs/terminal-observation-codex.md#8-displayed-statusline-items),
@@ -1202,28 +1200,22 @@ the restore algorithm and the failure vocabulary. The contract:
 
 ### Account quota and usage
 
-1. `GET /v1/quota/profiles` observes the configured provider profiles in order.
-   codex reads run concurrently over each profile’s existing app-server unix
-   socket. the host initializes the connection and brackets
-   `account/rateLimits/read` with native login observations. background
-   reads request the banked count and skip grant details. the five-second
-   observation budget covers the exchange. a settings change invalidates it.
-   frames are bounded at 4 mib. the gateway skips native server messages,
-   leaves login tokens alone and never starts a codex daemon. claude refresh
-   runs independently of returning the current cache.
-2. the reply contains the machine, observation time, profiles and bound claude
-   accounts. codex reports its native meters by id and duration. the compact
-   band uses the 300- and 10080-minute windows from the default snapshot.
-   the provider reports integer usage. duplicate compact windows or a malformed
-   compact amount or deadline invalidate the compact projection. an independent
-   named meter or banked count can still be displayed.
-   a verified seat identifies one provider user in one workspace across machines.
-   the opaque seat key and the profile’s home scope represent different facts.
-   incomplete identity leaves a profile-specific observation. an explicit
-   native null account reports `no_login`. a known switch away from the
-   verified login can report an unverified binding without quota facts. an
-   ordinary read failure reports `unavailable`. a supplied banked count is
-   authoritative even if the detailed list is partial.
+1. the hub's accepted configuration owns the ordered list of codex and
+   claude profile names. the one quota projection returns a row for each
+   name, even without a reading. two aliases retain two rows. distinct
+   verified accounts for one name yield one `account conflict` row with no
+   amounts or actions. machine names, home scopes, seat ids and transport
+   messages stay out of quota presentation.
+2. `GET /v1/quota/v2/profiles` reads the projection through any enrolled
+   gateway. foreground refresh can request detail for visible keys. the
+   answering gateway groups requests by verified seat. internal GET
+   `/v1/quota/v2/host/observe` reads locally, with an optional profile key for
+   detail. codex reads use the existing app-server unix socket, bracket the
+   native quota request with login observations, and cap the exchange at
+   five seconds and native frames at 4 mib. summaries skip grant detail.
+   the gateway leaves tokens alone and starts no codex daemon. cloud quota
+   belongs to the verified provider account. a codex seat is one provider
+   user and workspace. claude uses its verified native account id.
 3. for claude, the gateway reads `~/.claude.json` for the default profile and
    `<profile home>/.claude.json` for a named one. claude's nonempty
    `<profile home>/.config.json` takes precedence. if redirecting claude to
@@ -1240,32 +1232,36 @@ the restore algorithm and the failure vocabulary. The contract:
    leaves its last observation intact.
    [profile file location](https://code.claude.com/docs/en/claude-directory) ·
    [model-scoped usage rows](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport)
-4. `accountScope` is lowercase hex `sha256(provider NUL canonical home)`: local
-   configuration scope, not a verified account; omitted when the home cannot be
-   resolved.
-5. each running gateway reads the enrolled machines at startup and once a
-   minute using authenticated `GET /v1/quota/claude-accounts`. this route reads the
-   answering machine's configured claude caches and includes saved accounts
-   without a current profile. the plain profile route includes its bound accounts.
-   the passive route and `skid claude-usage` start no native process. the
-   helper reads the current login and the local saved record for the footer.
-6. a claude profile carries `readState=ok` and `claudeAccount` for a verified
-   login, `no_login` for a readable absent/null login, or `unavailable` for a
-   failed read. an account id is lowercase hex SHA-256 of `claude-account`,
-   a NUL byte and the native id. both routes carry its readings once in
-   `claudeAccounts` and keep each fact's original fetch time. an observed
-   reset carries `fetchedAt` and a required `resetsAt`, either an instant
-   or null. a window with no reset observation omits `reset`. each machine
-   retains account records and machine bindings under private `state/quota/claude/`.
-   sign-out clears that home's binding. unreadable data preserves a binding
-   only for the same profile key and home. the desktop chooses a verified
-   local login, then agreeing verified peers, then an unambiguous remembered
-   login. distinct accounts never merge.
+4. a home scope is `sha256(provider NUL canonical home)`. current
+   computer enrollments author bindings for their own profiles. the fleet
+   id and applied config revision must match the viewer's accepted fleet
+   and revision. verified switches replace bindings. sign-out and proven
+   incompatible identity clear them. incomplete reads leave their last
+   established identity intact within the same scope. a configuration
+   edit can leave a profile temporarily unknown while bindings resume.
+5. gateways exchange dated account facts and their own binding snapshots
+   at startup and once per minute through authenticated
+   `GET /v1/quota/v2/host/evidence`. passive exchange reads saved facts,
+   including facts previously observed on other computers. it starts no
+   provider process and calls no peer. a gateway can project a reading
+   after the original observer disconnects when it retained both binding
+   and facts. the claude formatter uses only local files and suppresses
+   amounts for a known configured profile in conflict.
+6. quota evidence retains each measurement's original time through reads,
+   saves and exchanges. claude amount and deadline fields merge by native
+   fetch time. codex retains coherent window pairs, per-meter values,
+   measured count and detail independently. codex orders measurements by
+   gateway utc time, with detail, then stable origin, then canonical
+   sample content breaking ties. ordinary host clock synchronization is
+   required. a newer count and the newest different count invalidate
+   older terms even after a delayed count change back. zero clears expiry.
+   positive balances need one complete matching detail for a known next
+   expiry. earlier incomplete or expired terms never establish it.
 7. a matching native cache under 60 s old with at least one admitted fact
    satisfies demand. otherwise a full usage read may start one attempt per account
    and host in configured home order. starts are at least one minute apart.
    failure or an unchanged measurement holds that account for five minutes
-   from completion. all retries require new desktop demand. one attempt has a
+   from completion. retries require new usage demand. one attempt has a
    separate 30 s process budget. its gateway owns cancellation, group cleanup
    and join. each process has a 1 mib output limit.
 8. the gateway resolves the native install under `~/.local/share/claude/versions`.
@@ -1284,28 +1280,27 @@ the restore algorithm and the failure vocabulary. The contract:
    unsupported control or stale cache takes the ordinary failure backoff.
    diagnostics contain no account content.
 
-10. `GET /v1/quota/profiles/{key}` reads one profile on the selected machine.
-    codex details include individually available, recognized, unexpired grants
-    with their provider terms. an explicitly non-expiring grant has a null
-    expiry. a count without eligible detail permits only a read. claude details
-    carry the bound account’s retained amounts and deadlines.
-11. `POST /v1/quota/profiles/{key}/redeem` accepts the home scope, verified
-    seat, exact grant terms and confirmation uuid. the host spends up to five
-    seconds checking the live login, profile settings and grant again. the total
-    request budget is thirteen seconds, inside the clients’ fifteen-second
-    deadline. it sends the exact credit id to
-    the same app-server socket once. the provider accepts no expected seat
-    parameter. an external login change after preflight remains possible.
-    the enrolled-device bearer conveys the existing single-owner authority.
-    the clients own human confirmation. a process with the bearer has the
-    same authority. [native reset parameters](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-protocol/schema/typescript/v2/ConsumeAccountRateLimitResetCreditParams.ts)
-12. a rejected preflight sends nothing. the provider may confirm redemption,
-    report previous completion, report no credit, or report no eligible
-    allowance. a possibly dispatched write with a missing or unintelligible
-    reply is unknown. clients refresh grants and meters separately from
-    reporting the outcome. refreshing, reconnecting and reopening only read.
-    all redemption verification uses synthetic grants in an isolated provider
-    fixture. development, qualification and release checks never spend a real grant.
+10. `GET /v1/quota/v2/profiles/{key}/prepare` selects a reachable
+    matching installation privately and returns its fresh direct count and
+    individually valid grants. replicated terms inform the display. the
+    fresh direct observation authorizes review. the client presents the
+    account and exact terms, defaults to cancel, and retains the private
+    machine, home, seat, measured count and detail order.
+11. `POST /v1/quota/v2/profiles/{key}/redeem` goes directly from the
+    confirming client to that gateway with the private pin and request uuid.
+    the gateway checks currently known binding, conflict, count history and
+    terms, then checks the native seat, count and grant on the same socket
+    used for the provider write. preflight takes up to five seconds, inside
+    a thirteen-second gateway and fifteen-second client budget. a conflict
+    still in transit or an external switch after native preflight can arrive
+    too late. [native reset parameters](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server-protocol/schema/typescript/v2/ConsumeAccountRateLimitResetCreditParams.ts)
+12. a definite refusal sends nothing. the client dispatches at most once.
+    a missing reply means `outcome unknown`. clients retire actionable
+    terms and keep the typed outcome under the reviewed profile and
+    account. reconnecting and refreshing only read. the entire quota
+    subtree cuts over together. previous-format peers contribute no
+    bindings or measurements, and previous clients cannot spend.
+    qualification uses only synthetic grants.
 
 ### Pressure
 
@@ -1461,7 +1456,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
 | `POST /v1/directory-listings`, `POST /v1/directory-searches` | [Directories](#directories) |
 | `POST /v1/sessions/{tmuxId}/checkout` | [Checkouts](#checkouts) |
 | `POST /v1/sessions/{tmuxId}/checkout/steps` | [Checkouts](#checkouts) |
-| `GET /v1/quota/profiles`, `GET /v1/quota/profiles/{key}`, `POST /v1/quota/profiles/{key}/redeem`, `GET /v1/quota/claude-accounts` | [account quota](#account-quota-and-usage) |
+| `/v1/quota/v2/*` | [account quota](#account-quota-and-usage) |
 | `GET /v1/pressure` | [Pressure](#pressure) |
 | `/v1/fleet*`, `/v1/local/*` | [Fleet](#fleet-interfaces) |
 | `/v1/notifications/*` | [Notifications](#notification-interfaces) |
@@ -1477,7 +1472,7 @@ own; `/v1/notifications/*` go to the hub's notifier.
    dispatched mutation is `unknown`.
 2. Each JSON document is declared once in Go: `internal/api` holds the inventory,
    session, terminal-operation, profile-usage and error documents and the vocabulary
-   they carry (terminal status, usage, footer, name mode, recovery, account quota)
+   they carry (terminal status, footer, name mode, recovery, account quota)
    with the host's status and recovery copy; pressure,
    directory, checkout, notification (`internal/attention`) and WebSocket
    (`internal/terminal`) documents belong to their producers. Kotlin declares its
@@ -2197,66 +2192,23 @@ band. it starts at the focused session's physical machine and profile when
 available. use the arrow keys to change profile or scroll, and escape to return.
 claude settings open on the viewing computer and the terminal shows the url.
 
-- one codex row represents one verified seat, the provider's user and workspace.
-  aliases share meters and balance. the first configured alias supplies the
-  name. colliding names have distinguishing labels even in the compact column.
-  measurements without a verified seat, including terminal estimates, belong
-  to their physical machine and profile. an `@` marks those rows. verified
-  accounts take priority when height is limited. the band and weekly footer
-  use these same rows and resolve selection by the session's physical target.
-  profiles without measurements are available in the details chooser.
-- codex ranks the native allowance-window pairs within a row. a report with a
-  reset still ahead beats one whose resets have passed. among reports with
-  future resets, fresh beats stale. client receipt time then decides, with
-  machine handle as the tie-breaker. remaining capacity is 100 minus the whole
-  part of the used percentage, stopping at zero. a `~` marks a terminal estimate.
-  the local session with the most known windows supplies the estimate, with
-  smaller numeric tmux id breaking ties. inventory supplies evidence every
-  five seconds. estimates carry no grant terms or refill deadline.
-- banked count is independently measured. zero is a value and `?` is unknown.
-  fresh counts win, then the latest measurement by host observation time on
-  one target and by desktop poll across machines. a later detail in the same
-  poll can establish the count. a missing count keeps the earlier age. native
-  readings use host observation time plus client elapsed time for age and
-  deadlines. a failed refresh makes the affected values stale and their age
-  remains visible in plain text. a changed home, account, sign-out, access
-  rejection, or successful inventory removal retires that target's evidence.
-- the desktop polls summaries once a minute and on `ctrl-r`. while the expiry
-  column is visible it reads one reachable target per visible verified seat,
-  preferring the previous successful source. an open details view requests
-  its selected target. opening either view also requests its facts. a target
-  shared by both views gets one read per poll. obsolete requests are canceled
-  and late replies discarded. failed reads wait for the next scheduled or
-  manual refresh. retained detail keeps its original age during refresh.
-- a complete positive-count grant list supplies the earliest finite expiry,
-  shown as a local date. `no expiry` requires explicit null deadlines on all
-  grants. changed counts retire older grant lists. a newly incomplete list
-  leaves the date unknown and still permits individual known terms in details.
-  zero clears the date. a passed deadline retires the date and prompts a
-  refresh. the provider supplies the count. details show each grant's local
-  date, time and zone, and name the source when an alias supplies the balance.
-- grant review belongs to fresh detail from the selected physical target.
-  confirmation pins machine, profile, home, seat and exact terms. any change
-  invalidates the review. polling never picks a replacement grant. cancel has
-  initial focus. the gateway performs fresh preflight and dispatches once.
-  a later read never turns a missing receipt into confirmation.
-- Claude remembers six independent facts per account. The amount and absolute
-  reset time for 5h, general 7d and Fable 7d each take their newest measured
-  value across machines, ordered by Claude's fetch timestamp. If fetch times
-  tie, a reset clear wins over a deadline. otherwise the larger percentage or
-  later deadline wins. a partial reading updates
-  only the supplied facts. An old cache, disconnect or restart keeps the last
-  reading. A newly measured zero is a value. Each reset counts down against the
-  desktop's wall clock, and only another measurement can change an amount or
-  supply a new reset. A Claude profile reads `unavailable` when its account is
-  unknown or conflicting, has no remembered reading, or, with no remembered
-  binding, its host's read failed, and `checking` before the first usage read lands.
-- A window fades when its reset has passed. A Codex window also fades when its
-  native report is stale (an hour old, or a failed host or profile read) or its
-  terminal evidence is an hour old. Claude windows never fade by age. A faded
-  window keeps its number, gauge cells and countdown, drawn quiet. A passed
-  reset draws no stem, and its countdown shows its age. A profile's name turns
-  quiet when its row has at least one window and all of them fade.
+- the collapsed weekly rule, expanded `u` band and `shift-u` details use
+  the same ordered profile projection. selecting a session selects its
+  configured profile. details arrows visit every name once, starting at the
+  first if no profile matches. the band clips rows after selection and
+  layout. colliding display labels use the configured keys.
+- opening either surface requests its facts. the footer requests detail
+  for visible codex rows when it can display expiry. one read per seat
+  serves shared demand. a passed deadline clears the date and requests a
+  refresh. prior measurements keep their original age.
+- details show grant terms and the reviewed account. cancel has initial
+  focus. a changed profile, conflict, count or expired review requires a
+  fresh review. a dispatched reset has a single receipt associated with
+  its original profile and account until the client exits.
+- a window fades when its reset passes. codex also fades by native
+  measurement age. claude's stale ages follow its original fetch times.
+  faded windows keep their values and draw them quietly. a passed reset
+  draws no stem. the profile name quiets when all its windows fade.
 - the base grid is 78 cells with the fable column and 69 without. positions below assume a full-width weekly gauge.
 
   | Column | x | Width | Align | Header |
@@ -3057,12 +3009,13 @@ keeps a terminal choice, the name, objective and group, closes browsing and
 drops a pending search. Creation from a remote pane's terminal opens the forge
 on that pane's own machine with a terminal launch and its group.
 
-**Usage and resets.** Selecting an agent profile in forge exposes the machine’s
-allowance and its details. the form keeps its launch draft while the owner
-reads meters, reviews an individual codex grant, or opens claude usage
-settings. a new machine/profile selection retires unsent confirmation and late
-reads. quota never gates create. a returned browser handoff requests a new
-observation and displays its source measurement time.
+**Usage and resets.** forge looks up allowance by profile key through a
+reachable enrolled gateway. the machine picker chooses the launch target.
+quota keeps its measurement time across launch-machine changes and cannot
+gate creation. the sheet keeps the draft while the owner reads allowance
+or reviews terms, and uses its own enrolled credential to confirm directly
+on the privately pinned route. an unconfirmed spend remains unknown when
+the view reopens.
 
 **Directory field.** Exact empty means home (`~`). A draft beginning `/` or
 `~` is a literal: the phone checks its grammar, the host its existence at
@@ -3890,6 +3843,5 @@ Beside the five constraints at the top, these hold across every section.
 3. Producers render copy. The host renders status, recovery notices and errors;
    clients add only what they alone know ([wire invariants](#gateway-wire-invariants)).
 4. Operational ages run on local monotonic time from receipt, and transmitted
-   instants are UTC. Claude quota facts
-   order by their original fetch instants. Clock skew can misorder close
+   instants are UTC. quota facts order by their original measurement instants. Clock skew can misorder close
    measurements ([quota](#account-quota-and-usage)).

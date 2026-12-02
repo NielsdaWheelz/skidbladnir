@@ -5,189 +5,77 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
+	"github.com/NielsdaWheelz/skidbladnir/internal/quota"
 )
 
-type ProfileUsagePeer struct {
-	Machine                string
-	Error                  *Failure
-	ObservedAt, ReceivedAt time.Time
-	Profiles               []api.ProfileUsage
-	ClaudeAccounts         []api.ClaudeUsage
-}
-
-// ProfileUsage reads every peer's usage, independently of inventories.
-func (client *Client) ProfileUsage(parent context.Context) []ProfileUsagePeer {
-	return client.readUsage(parent, api.ProfileUsagePath)
-}
-
-// RunClaudeUsage keeps local history current while both displays are closed.
-// It pulls every enrolled gateway at startup and once a minute until shutdown.
-func (client *Client) RunClaudeUsage(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		client.readUsage(ctx, api.ClaudeUsagePath)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (client *Client) readUsage(parent context.Context, path string) []ProfileUsagePeer {
+func (client *Client) ReadProfileUsage(parent context.Context, detailKeys []string) ([]api.QuotaProfileView, *Failure) {
 	ctx, cancel := context.WithTimeout(parent, Timeout)
 	defer cancel()
-	peers := client.peerSnapshot()
-	rows := make([]ProfileUsagePeer, len(peers))
-	var pending sync.WaitGroup
-	route := wireRoute{method: http.MethodGet, path: path, status: http.StatusOK}
-	for index, selected := range peers {
-		pending.Go(func() {
-			row := &rows[index]
-			row.Machine = selected.Machine
-			encoded, failure := client.exchange(ctx, selected, "usage", route, nil, MaximumInventoryBytes)
-			if failure != nil {
-				row.Error = failure
-			} else if !row.accept(encoded, time.Now()) {
-				row.Error = Failed("protocol_error", "not_sent").Error
-			} else {
-				client.rememberClaudePeer(ctx, *row)
-			}
-		})
+	query := make(url.Values)
+	for _, key := range detailKeys {
+		query.Add("detail", key)
 	}
-	pending.Wait()
-	return rows
+	path := api.QuotaProfilesPath
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	local := client.quotaConfiguration()
+	target := local.Target(local.Machine)
+	data, failure := client.exchange(ctx, peer{Target: target}, "quota_profiles", wireRoute{http.MethodGet, path, false, http.StatusOK}, nil, MaximumInventoryBytes)
+	if failure != nil {
+		return nil, failure
+	}
+	var result api.QuotaProfiles
+	local = client.quotaConfiguration()
+	if json.Unmarshal(data, &result) != nil || result.Version != api.QuotaProtocol || result.FleetID != local.FleetID || result.ConfigRevision != local.ConfigRevision || result.Profiles == nil {
+		return nil, Failed("protocol_error", "not_sent").Error
+	}
+	return result.Profiles, nil
 }
 
-// accept publishes the receipt time and summary fields only for a report from this machine.
-func (row *ProfileUsagePeer) accept(encoded []byte, receivedAt time.Time) bool {
-	var value api.ProfileUsageReport
-	if json.Unmarshal(encoded, &value) != nil || value.Machine.Handle != row.Machine || value.ObservedAt.IsZero() || value.Profiles == nil || value.ClaudeAccounts == nil {
-		return false
-	}
-	for i := range value.Profiles {
-		profile := &value.Profiles[i]
-		switch profile.Provider {
-		case "Codex":
-			if !validCodexUsage(*profile, value.ObservedAt) {
-				return false
-			}
-		case "Claude":
-			if profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" {
-				return false
-			}
-		default:
-			return false
-		}
-		// Only a detail read can supply hydrated account identity.
-		profile.AccountLabel, profile.WorkspaceLabel, profile.Plan = "", "", ""
-	}
-	row.ObservedAt, row.ReceivedAt = value.ObservedAt, receivedAt
-	row.Profiles, row.ClaudeAccounts = value.Profiles, value.ClaudeAccounts
-	return true
-}
-
-// UsageDetail observes exactly one configured profile on its requested machine.
-func (client *Client) UsageDetail(parent context.Context, machine, key string) (api.UsageDetail, *Failure) {
-	host, found := client.peerByMachine(machine)
-	if !found {
-		return api.UsageDetail{}, Failed("machine_unknown", "not_sent").Error
-	}
+func (client *Client) PrepareQuotaReset(parent context.Context, key string) (api.QuotaPreparation, *Failure) {
 	ctx, cancel := context.WithTimeout(parent, Timeout)
 	defer cancel()
-	result := client.call(ctx, host, "usage_detail", url.PathEscape(key), nil)
-	if !result.OK {
-		return api.UsageDetail{}, result.Error
+	local := client.quotaConfiguration()
+	target := local.Target(local.Machine)
+	path := api.QuotaProfilesPath + "/" + url.PathEscape(key) + "/prepare"
+	data, failure := client.exchange(ctx, peer{Target: target}, "quota_prepare", wireRoute{http.MethodGet, path, false, http.StatusOK}, nil, MaximumInventoryBytes)
+	if failure != nil {
+		return api.QuotaPreparation{}, failure
 	}
-	detail := result.Value.(api.UsageDetail)
-	if detail.Profile.Key != key {
-		return api.UsageDetail{}, Failed("protocol_error", "not_sent").Error
+	var result api.QuotaPreparation
+	local = client.quotaConfiguration()
+	if json.Unmarshal(data, &result) != nil || result.Version != api.QuotaProtocol || result.FleetID != local.FleetID || result.ConfigRevision != local.ConfigRevision || result.View.Key != key {
+		return api.QuotaPreparation{}, Failed("protocol_error", "not_sent").Error
 	}
-	return detail, nil
+	return result, nil
 }
 
-// Decode grant entries independently. A partial response can measure a count
-// and describe individual grants without establishing the account's next expiry.
-func decodeUsageDetail(encoded []byte, machine string) (api.UsageDetail, bool) {
-	var wire struct {
-		api.UsageDetail
-		Profile struct {
-			api.ProfileUsage
-			Report *struct {
-				api.QuotaReport
-				Grants json.RawMessage `json:"grants"`
-			} `json:"report"`
-		} `json:"profile"`
-	}
-	if json.Unmarshal(encoded, &wire) != nil || wire.Machine.Handle != machine || wire.ObservedAt.IsZero() {
-		return api.UsageDetail{}, false
-	}
-	profile := wire.Profile.ProfileUsage
-	if report := wire.Profile.Report; report != nil {
-		profile.Report = &report.QuotaReport
-		var entries []json.RawMessage
-		if json.Unmarshal(report.Grants, &entries) == nil && entries != nil {
-			ids := make(map[string]int, len(entries))
-			terms := make([]api.QuotaGrant, 0, len(entries))
-			for _, entry := range entries {
-				var identity struct{ ID string }
-				if json.Unmarshal(entry, &identity) == nil {
-					ids[identity.ID]++
-				}
-				var grant api.QuotaGrant
-				if strictjson.Decode(entry, &grant) == nil && strings.TrimSpace(grant.ID) != "" &&
-					grant.Type == "codexRateLimits" && !strings.ContainsFunc(grant.ID, displaytext.IsControl) &&
-					!strings.ContainsFunc(grant.Title, displaytext.IsControl) && !strings.ContainsFunc(grant.Description, displaytext.IsControl) {
-					terms = append(terms, grant)
-				}
-			}
-			for _, grant := range terms {
-				if ids[grant.ID] == 1 {
-					profile.Report.Grants = append(profile.Report.Grants, grant)
-				}
-			}
-		}
-	}
-	value := wire.UsageDetail
-	value.Profile = profile
-	switch profile.Provider {
-	case "Codex":
-		if value.ClaudeUsage != nil || !validCodexUsage(profile, value.ObservedAt) {
-			return api.UsageDetail{}, false
-		}
-	case "Claude":
-		if profile.Report != nil ||
-			profile.ReadState != "ok" && profile.ReadState != "unavailable" && profile.ReadState != "no_login" ||
-			(profile.ClaudeAccount != "") != (profile.ReadState == "ok") ||
-			value.ClaudeUsage != nil && (profile.ClaudeAccount == "" || value.ClaudeUsage.Account != profile.ClaudeAccount) {
-			return api.UsageDetail{}, false
-		}
-	default:
-		return api.UsageDetail{}, false
-	}
-	return value, true
+func (client *Client) quotaConfiguration() fleet.Local {
+	client.mu.RLock()
+	defer client.mu.RUnlock()
+	return client.quotaLocal
 }
 
-func validCodexUsage(profile api.ProfileUsage, observedAt time.Time) bool {
-	if profile.ClaudeAccount != "" {
-		return false
+// ReadHostQuota reads one gateway, with no recursion into its fleet projection.
+func (client *Client) ReadHostQuota(ctx context.Context, target fleet.Target, active bool, key string) (api.HostQuota, bool) {
+	path := api.QuotaEvidencePath
+	if active {
+		path = api.QuotaObservationPath
+		if key != "" {
+			path += "/" + url.PathEscape(key)
+		}
 	}
-	switch profile.ReadState {
-	case "ok":
-		return profile.Report != nil && !profile.Report.ReportedAt.IsZero() && !profile.Report.ReportedAt.After(observedAt)
-	case "unavailable", "no_login":
-		return profile.Report == nil
-	default:
-		return false
+	data, failure := client.exchange(ctx, peer{Target: target}, "host_quota", wireRoute{http.MethodGet, path, false, http.StatusOK}, nil, MaximumInventoryBytes)
+	var result api.HostQuota
+	if failure != nil || json.Unmarshal(data, &result) != nil || result.Version != api.QuotaProtocol || result.Evidence.Binding.Machine != target.Machine {
+		return api.HostQuota{}, false
 	}
+	return result, true
 }
 
 // RedeemQuota sends one confirmed request to its pinned machine and profile.
@@ -207,4 +95,21 @@ func (client *Client) RedeemQuota(parent context.Context, machine, key string, i
 		return api.QuotaRedeemResult{}, result.Error
 	}
 	return result.Value.(api.QuotaRedeemResult), nil
+}
+
+// RetainedProfileUsage projects the last adopted configuration and local evidence without network access.
+func (client *Client) RetainedProfileUsage() []api.QuotaProfileView {
+	local := client.quotaConfiguration()
+	if local.FleetID == "" {
+		return nil
+	}
+	bindings, _ := quota.LoadBindings(client.directory)
+	accounts, _ := quota.LoadAccounts(client.directory)
+	return quota.Project(local.QuotaProfiles, quota.CurrentBindings(local, bindings), accounts, time.Now())
+}
+
+// QuotaConfigRevision identifies the fleet's adopted quota declarations.
+func (client *Client) QuotaConfigRevision() (fleetID string, revision uint64) {
+	local := client.quotaConfiguration()
+	return local.FleetID, local.ConfigRevision
 }

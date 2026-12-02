@@ -113,7 +113,6 @@ func serveStandalone(stdout io.Writer) (result error) {
 	var workers sync.WaitGroup
 	workers.Go(func() { monitor.Run(ctx) })
 	workers.Go(func() { control.Run(ctx) })
-	workers.Go(func() { client.RunClaudeUsage(ctx) })
 	if observer != nil {
 		workers.Go(func() { observer.Run(ctx) })
 	}
@@ -141,6 +140,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 				return
 			}
 			client.Adopt(next)
+			gatewayHandler.AdoptQuotaSettings(next)
 			if observer != nil {
 				sender = fcmpush.Load(credentials, next.Push, sender)
 				observer.Configure(next.Members, next.Push, sender)

@@ -149,33 +149,19 @@ internal object GatewayClient {
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
 
-    suspend fun readProfileQuotas(credential: MachineCredential): GatewayResult<ProfileQuotaSummary> =
-        call(credential, "GET", profileQuotasPath, null, 200, {
-            productJson.decodeFromString<ProfileQuotaSummary>(it)
-        }).fromQuotaMachine(credential) { it.machine }
+    private val profileQuotasPath = listOf("v1", "quota", "v2", "profiles")
 
-    suspend fun readProfileQuota(credential: MachineCredential, key: ProfileKey): GatewayResult<ProfileQuotaDetail> =
-        call(credential, "GET", profileQuotasPath + key.encoded, null, 200, {
-            productJson.decodeFromString<ProfileQuotaDetail>(it)
-        }).fromQuotaMachine(credential) { it.machine }.let {
-            if (it is GatewayResult.Success && it.value.profile.key != key) GatewayResult.Failure(GatewayFailure.Transport)
-            else it
-        }
+    suspend fun readProfileQuotas(credential: MachineCredential): GatewayResult<ProfileQuotaSummary> =
+        call(credential, "GET", profileQuotasPath, null, 200, { productJson.decodeFromString<ProfileQuotaSummary>(it) })
+
+    suspend fun prepareProfileReset(credential: MachineCredential, key: ProfileKey): GatewayResult<ProfileQuotaDetail> =
+        call(credential, "GET", profileQuotasPath + listOf(key.encoded, "prepare"), null, 200, {
+            productJson.decodeFromString<ProfileQuotaDetail>(it).also { reply -> require(reply.view.key == key) }
+        })
 
     suspend fun redeemQuotaReset(credential: MachineCredential, reset: QuotaConfirmation): GatewayResult<QuotaRedemption> =
-        call(credential, "POST", profileQuotasPath + listOf(reset.target.profile.encoded, "redeem"),
+        call(credential, "POST", profileQuotasPath + listOf(reset.profile.encoded, "redeem"),
             reset.body(), 200, { productJson.decodeFromString<QuotaRedemption>(it) })
-
-    private val profileQuotasPath = listOf("v1", "quota", "profiles")
-
-    private fun <T> GatewayResult<T>.fromQuotaMachine(
-        credential: MachineCredential, answer: (T) -> MachineSummary,
-    ): GatewayResult<T> =
-        if (this is GatewayResult.Success && answer(value).handle != credential.machine.handle) {
-            GatewayResult.Failure(gatewayApiFailure(
-                "MachineIdentityMismatch", "The machine identity changed. Fleet reset is required.",
-            ))
-        } else this
 
     suspend fun listDirectory(credential: MachineCredential, directory: HomeDirectory): GatewayResult<DirectoryListing> = call(
         credential, "POST", listOf("v1", "directory-listings"),
