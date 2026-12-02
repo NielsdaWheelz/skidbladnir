@@ -186,6 +186,9 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 		return next.State != "claimed"
 	case "queued":
 		return next.State == "accepted" || next.State == "refused" || next.State == "unknown"
+	case "unknown":
+		return next.Target.Foreground.Provider == "Claude" && next.State == "steered" &&
+			next.ActualRoot != "" && next.AcceptedItem != ""
 	}
 	return false
 }
@@ -412,6 +415,10 @@ func (s *Store) Bindings(query api.ReviewBindingQuery) (out api.ReviewBindingRes
 			case "claimed", "queued", "accepted", "steered":
 				if r.AcceptedItem == "" {
 					pending = append(pending, BindingPending{Claim: claim, ObserveLive: sameAction || turns[r.ActualRoot]})
+				}
+			case "unknown":
+				if r.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" {
+					pending = append(pending, BindingPending{Claim: claim, ObserveLive: sameAction})
 				}
 			}
 			// The worker receipt may already be complete when a home settlement acknowledgement was lost.

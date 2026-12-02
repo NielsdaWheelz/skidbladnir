@@ -3,6 +3,7 @@ package sessionui
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -131,5 +132,67 @@ func TestDesktopReapplyPreservesOtherEditorTextAndChip(t *testing.T) {
 	if len(got) != 3 || got[0].Text == nil || *got[0].Text != b ||
 		got[1].Citation == nil || got[2].Text == nil || *got[2].Text != a {
 		t.Fatalf("reapplication should preserve the other editor's words and chip: %+v", got)
+	}
+}
+
+func TestDesktopDeferredEnterDoesNotFollowNewRoot(t *testing.T) {
+	text := "steer only the observed turn"
+	draft := []api.ReviewSegment{{Text: &text}}
+	target := api.ReviewTarget{Thread: "thread"}
+	editor := api.ReviewEditor{ID: newUUID(), Revision: 2, Segments: draft}
+	edit := &passageLocalEdit{Draft: draft}
+	view := &passageView{
+		journal: filepath.Join(t.TempDir(), "draft.json"),
+		editing: true,
+		local:   passageEditorState{Draft: draft, Dirty: true, Edit: edit, ID: editor.ID, Revision: 1},
+		latest: api.ReviewPage{Editor: &editor, Target: &target, Epoch: newUUID(), CurrentRoot: "before",
+			Modes: []string{"direct"}},
+	}
+	if cmd := view.submit("direct"); cmd != nil || view.sendAfterEdit == nil {
+		t.Fatal("enter did not wait for the outstanding edit")
+	}
+	view.latest.CurrentRoot = ""
+	cmd := view.settleEdit(passageEditResponse{view: view, edit: edit,
+		result: api.ReviewEditorResult{State: "applied", Editor: editor, AppliedRevision: 2}})
+	if cmd != nil || view.local.Delivery != nil || !strings.Contains(view.notice, "send again") {
+		t.Fatal("a deferred steer reached the new root")
+	}
+}
+
+func TestDesktopFollowUpCannotSubmitObsoleteBase(t *testing.T) {
+	old, next := "possibly delivered", "new words"
+	draft := []api.ReviewSegment{{Text: &old}}
+	editor := api.ReviewEditor{ID: newUUID(), Revision: 7, Segments: draft}
+	target := api.ReviewTarget{Thread: "thread"}
+	id := newUUID()
+	view := &passageView{
+		journal: filepath.Join(t.TempDir(), "draft.json"),
+		local: passageEditorState{
+			ID: editor.ID, Revision: editor.Revision, Draft: draft, Base: draft,
+			DeliveryID: id, Delivery: &api.ReviewDeliveryRequest{Scope: "main", EditorRevision: editor.Revision},
+		},
+		latest: api.ReviewPage{Target: &target, Editor: &editor, Epoch: newUUID(), Modes: []string{"direct"}},
+	}
+	view.settleDelivery(passageSendResponse{view: view, action: id,
+		delivery: api.ReviewDelivery{Receipt: &api.ReviewReceipt{State: "unknown"}}})
+	view.local.FollowUp = []api.ReviewSegment{{Text: &next}}
+	if cmd := view.submit("direct"); cmd != nil || view.local.Delivery != nil {
+		t.Fatal("following words submitted an older shared draft")
+	}
+}
+
+func TestDesktopCapacityRefusalPreservesQuestionForFreshChild(t *testing.T) {
+	text := "shorten these words"
+	old := newUUID()
+	draft := &passageChildDraft{AsideID: old, ActionID: newUUID(), Confirmed: true,
+		Segments: []api.ReviewSegment{{Text: &text}}}
+	view := &passageView{journal: filepath.Join(t.TempDir(), "draft.json"),
+		local: passageEditorState{Child: draft}, child: &passageChild{passageChildDraft: draft}}
+	result := api.ReviewAsideTurn{Result: &api.ReviewAsideResult{State: "failed", Reason: "capacity_refused"}}
+	if cmd := view.handleChild(passageChildResponse{view: view, child: view.child, turn: &result}); cmd != nil {
+		t.Fatal("capacity refusal triggered an automatic retry")
+	}
+	if draft.Confirmed || draft.ActionID != "" || draft.AsideID == old || *draft.Segments[0].Text != text {
+		t.Fatalf("fresh child lost or submitted the saved question: %+v", draft)
 	}
 }

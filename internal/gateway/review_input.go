@@ -149,7 +149,8 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt
 	needsBinding := (receipt.State == "accepted" || receipt.State == "steered") && receipt.AcceptedItem == ""
-	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued" && !needsBinding) {
+	canProveUnknown := receipt.State == "unknown" && receipt.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" && claim.Socket != ""
+	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued" && !needsBinding && !canProveUnknown) {
 		return receipt, err
 	}
 	if claim.Socket == "" {
@@ -169,7 +170,7 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	var out managedworker.Response
 	if errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity {
 		out, err = managedworker.DepartedReceipt(g.stateDir, claim.Socket, id, t.Thread)
-		if err == nil && needsBinding && out.AcceptedItem == "" {
+		if err == nil && (needsBinding || canProveUnknown) && out.AcceptedItem == "" {
 			// A resumed launch can prove the prior item's association from history.
 			// This observation has no dispatch authority.
 			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -181,7 +182,8 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 				resumed, observeErr := managedworker.Call(readCtx, claim.Socket, managedworker.Request{
 					Op: "review-receipt", ActionID: id, Thread: t.Thread,
 				})
-				if observeErr == nil && resumed.State == receipt.State && resumed.ActualRoot == receipt.ActualRoot {
+				if observeErr == nil && (resumed.State == receipt.State && resumed.ActualRoot == receipt.ActualRoot ||
+					canProveUnknown && resumed.State == "steered" && resumed.ActualRoot != "" && resumed.AcceptedItem != "") {
 					out = resumed
 				}
 			}

@@ -24,21 +24,21 @@ type passageChildProfile struct {
 }
 
 type passageChildDraft struct {
-	CapacityRefused bool                       `json:"capacityRefused,omitempty"`
-	AsideID         string                     `json:"asideId"`
-	ActionID        string                     `json:"actionId"`
-	Segments        []api.ReviewSegment        `json:"segments"`
-	Caret           int                        `json:"caret"`
-	Profile         passageChildProfile        `json:"profile"`
-	Model           string                     `json:"model"`
-	CWD             string                     `json:"cwd"`
-	Include         bool                       `json:"include"`
-	Start           *api.ReviewSource          `json:"start,omitempty"`
-	Manifest        *api.ReviewContextManifest `json:"manifest,omitempty"`
-	Confirmed       bool                       `json:"confirmed,omitempty"`
+	AsideID   string                     `json:"asideId"`
+	ActionID  string                     `json:"actionId"`
+	Segments  []api.ReviewSegment        `json:"segments"`
+	Caret     int                        `json:"caret"`
+	Profile   passageChildProfile        `json:"profile"`
+	Model     string                     `json:"model"`
+	CWD       string                     `json:"cwd"`
+	Include   bool                       `json:"include"`
+	Start     *api.ReviewSource          `json:"start,omitempty"`
+	Manifest  *api.ReviewContextManifest `json:"manifest,omitempty"`
+	Confirmed bool                       `json:"confirmed,omitempty"`
 }
 
 type passageChild struct {
+	resumeReady bool
 	*passageChildDraft
 	profiles   []passageChildProfile
 	models     []string
@@ -150,11 +150,15 @@ func (p *passageView) submitChild() tea.Cmd {
 		return nil
 	}
 	if child.Confirmed {
+		if child.resumeReady && child.Manifest != nil {
+			manifest, id := *child.Manifest, child.AsideID
+			child.pending = true
+			return func() tea.Msg {
+				turn, err := p.client.ResumeAside(p.ctx, manifest.Source.Machine, manifest.Source.Handle(), id, manifest.ActionID, manifest.SHA256)
+				return passageChildResponse{view: p, child: child, turn: &turn, err: err}
+			}
+		}
 		return p.inspectChild()
-	}
-	if child.CapacityRefused {
-		p.notice = "question exceeds this child's model limit · revised words saved here"
-		return nil
 	}
 	if child.Profile.Machine == "" || len(child.Segments) == 0 || child.CWD == "" {
 		p.notice = "choose a profile and enter a question"
@@ -272,10 +276,15 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 		return nil
 	}
 	if turn.Result != nil && turn.Result.Reason == "capacity_refused" {
-		child.Confirmed, child.CapacityRefused, child.preview = false, true, false
-		child.Manifest = nil
-		p.notice = "model refused the length · shorten the saved question"
+		child.Confirmed, child.preview, child.resumeReady = false, false, false
+		child.AsideID, child.ActionID, child.Manifest = newUUID(), "", nil
+		p.notice = "model refused the length · shorten the question to open a fresh child"
 		p.persist()
+		return nil
+	}
+	if turn.Receipt == nil && turn.Child != nil && turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "created" {
+		child.resumeReady = true
+		p.notice = "child opened · question not sent · enter to resume"
 		return nil
 	}
 	if turn.Child == nil || turn.LaunchReceipt == nil || child.Manifest == nil {

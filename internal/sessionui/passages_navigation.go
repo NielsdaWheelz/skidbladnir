@@ -152,6 +152,7 @@ func (p *passageView) acceptResolved(result passageSourceResolved) (tea.Model, t
 		p.notice = reviewError(result.err)
 		return p, nil
 	}
+	p.sendAfterEdit = nil
 	next := openPassageView(p.ctx, p.client, result.ref, result.session.Name)
 	next.width, next.height, next.leave, next.previous = p.width, p.height, p.leave, p
 	next.cwd, next.profile, next.parent = result.session.CWD, result.session.Agent.Profile, result.session.Parent

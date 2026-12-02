@@ -95,7 +95,7 @@ type passageView struct {
 	editGeneration   uint64
 	editing          bool
 	sending          bool
-	sendAfterEdit    string
+	sendAfterEdit    *passageSendIntent
 	child            *passageChild
 	width            int
 	height           int
@@ -510,6 +510,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.handleChild(event)
 	case passageOpened:
 		if event.from == p {
+			p.sendAfterEdit = nil
 			next := openPassageView(p.ctx, p.client, event.ref, event.name)
 			next.cwd, next.profile, next.parent = event.cwd, event.profile, event.parent
 			next.width, next.height, next.leave, next.previous = p.width, p.height, p.leave, p
@@ -545,6 +546,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.cancelPending()
 	case "alt+enter":
 		return p.retryPending()
+	case "alt+u":
+		return p.freshDraft()
 	case "alt+n":
 		if len(p.local.Note) != 0 {
 			p.note, p.child, p.focus = true, nil, passageEditor
@@ -566,11 +569,13 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch key.String() {
 	case "ctrl+]":
+		p.sendAfterEdit = nil
 		if p.previous != nil {
 			return func() tea.Msg { return passageBack{} }
 		}
 		return p.leave
 	case "esc":
+		p.sendAfterEdit = nil
 		if p.seekCancel != nil {
 			p.notice = ""
 			return p.cancelSeek()

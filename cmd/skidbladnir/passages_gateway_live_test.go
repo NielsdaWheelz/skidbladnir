@@ -531,8 +531,8 @@ func TestPassagesGatewayLive(t *testing.T) {
 	t.Logf("sealed second %s distinct from %s prefix sha256=%s; tty action %s -> %s; gateway reopened the durable binding", second.Source.Item, first.Source.Item, citation.Parts[0].PrefixDigest, accepted.ActionID, frozen.Receipt.AcceptedItem)
 	view = j.restartWorker(ctx, target, view, "codex", "gpt-6.2-sol")
 	j.seek(ctx, target, view, api.ReviewSeek{Parts: citation.Parts})
+	view = j.desktop(ctx, view, phrase, second.Source.Item)
 	view = j.independentNote(ctx, target, view, first, citation)
-	j.desktop(ctx, view, phrase, second.Source.Item)
 	if os.Getenv("SKID_PASSAGE_GATEWAY_SCOPE") == "desktop" {
 		return
 	}
@@ -749,14 +749,17 @@ func (j *passageJourney) crossProvider(ctx context.Context, source api.ReviewPag
 	if receipt.AcceptedItem == "" || receipt.AcceptedItem != acceptedItem {
 		j.t.Fatalf("child receipt is not bound to the one observed provider input: %+v", receipt)
 	}
-	var response api.ReviewBindingResponse
-	j.ok(ctx, http.MethodPost, "/v1/review-bindings", api.ReviewBindingQuery{Provider: page.Conversation.Provider, Account: page.Conversation.Account,
-		Thread: page.Conversation.Thread, Items: []api.ReviewBindingItem{{Turn: receipt.ActualRoot, Item: receipt.AcceptedItem}}}, &response, http.StatusOK)
-	bindings := response.Bindings
-	if len(bindings) != 1 || bindings[0].ActionID != action || len(bindings[0].Citations) != 1 || bindings[0].Citations[0].ID != citation.ID ||
+	query := api.ReviewBindingQuery{Provider: page.Conversation.Provider, Account: page.Conversation.Account,
+		Thread: page.Conversation.Thread, Items: []api.ReviewBindingItem{{Turn: receipt.ActualRoot, Item: receipt.AcceptedItem}}}
+	var route api.ReviewBindingResponse
+	j.ok(ctx, http.MethodPost, "/v1/review-bindings", query, &route, http.StatusOK)
+	bindings, err := j.client.ReviewBindings(ctx, page.Session.Machine, query)
+	if err != nil || len(bindings) != 1 || bindings[0].ActionID != action || len(bindings[0].Citations) != 1 || bindings[0].Citations[0].ID != citation.ID ||
 		len(bindings[0].Markers) != 1 || bindings[0].Markers[0] != bytes.Index(preview, []byte("\n[1]"))+1 {
-		j.t.Fatalf("child's durable marker does not link to its original source: %+v", bindings)
+		j.t.Fatalf("child marker missing after shipped receipt reconciliation: %+v, raw links=%d/routes=%d, err=%v",
+			bindings, len(route.Bindings), len(route.Asides), err)
 	}
+	j.t.Logf("sent marker restored through fleetclient: item=%s markerByte=%d lateHomeRoute=%t", receipt.AcceptedItem, bindings[0].Markers[0], len(route.Asides) != 0)
 	j.t.Logf("history=%t cross-provider child %s model %s consumed %d preview bytes sha256=%s once after lost %s ack action=%s item=%s", includeHistory,
 		recovered.Child.TmuxID, recovered.LaunchReceipt.EffectiveModel, manifest.Length, manifest.SHA256, lostBoundary, action, receipt.AcceptedItem)
 	return page
@@ -764,7 +767,7 @@ func (j *passageJourney) crossProvider(ctx context.Context, source api.ReviewPag
 
 // Exercise the shipped enter command and raw SGR mouse events in a separate
 // viewer tmux. This qualifies the software path, not a physical trackpad.
-func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phrase, sourceItem string) {
+func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phrase, sourceItem string) api.ReviewPage {
 	j.t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -834,21 +837,39 @@ func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phras
 		return ""
 	}
 	paint := awaitText(func(s string) bool { return strings.Contains(s, phrase) && strings.Contains(s, "restored draft") })
-	secondMatch := func(paint string) (int, int) {
+	ordinal, known := 0, false
+	for _, block := range page.Blocks {
+		for line := range strings.SplitSeq(block.VisibleText, "\n") {
+			if strings.TrimSuffix(strings.TrimSpace(line), ".") == phrase {
+				ordinal++
+				if block.Source.Item == sourceItem {
+					known = true
+					break
+				}
+			}
+		}
+		if known {
+			break
+		}
+	}
+	if !known {
+		j.t.Fatal("the fixture's original item is outside its gateway's latest page")
+	}
+	sourcePosition := func(paint string) (int, int) {
 		j.t.Helper()
 		seen := 0
 		for i, line := range strings.Split(paint, "\n") {
 			if strings.TrimSuffix(strings.TrimSpace(line), ".") == phrase {
 				seen++
-				if seen == 2 {
+				if seen == ordinal {
 					return strings.Index(line, phrase) + 1, i + 1
 				}
 			}
 		}
-		j.t.Fatalf("no second standalone reply row: %.1800s", paint)
+		j.t.Fatalf("no standalone reply at gateway ordinal %d: %.1800s", ordinal, paint)
 		return 0, 0
 	}
-	x, y := secondMatch(paint)
+	x, y := sourcePosition(paint)
 	raw := func(sequence string) {
 		args := []string{"send-keys", "-t", target, "-H"}
 		for _, b := range []byte(sequence) {
@@ -867,7 +888,7 @@ func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phras
 		return len(p.Editor.Segments) == 1 && p.Editor.Segments[0].Text != nil && strings.Contains(*p.Editor.Segments[0].Text, "Z")
 	})
 	paint = awaitText(func(s string) bool { return strings.Contains(s, "Z") && strings.Contains(s, phrase) })
-	x, y = secondMatch(paint)
+	x, y = sourcePosition(paint)
 	drag(8)
 	awaitText(func(s string) bool {
 		return strings.Contains(s, "q quote") && strings.Contains(s, "j jump")
@@ -882,4 +903,5 @@ func (j *passageJourney) desktop(ctx context.Context, page api.ReviewPage, phras
 		j.t.Fatal("desktop viewer resized the provider terminal")
 	}
 	j.t.Logf("desktop enter raw SGR copy preserved typing, option-drag quoted exact item %s at editor revision %d, provider terminal stayed %s", sourceItem, next.Editor.Revision, beforeSize)
+	return next
 }

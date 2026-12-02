@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
@@ -24,6 +25,7 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	WaitUnknown  bool                `json:"waitUnknown,omitempty"`
 	LastChild    *passageChildDraft  `json:"lastChild,omitempty"`
 	Base         []api.ReviewSegment `json:"base,omitempty"`
 	FollowUp     []api.ReviewSegment `json:"followUp,omitempty"`
@@ -44,6 +46,14 @@ type passageEditorState struct {
 	Delivery   *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
 }
 
+type passageSendIntent struct {
+	mode   string
+	target api.ReviewTarget
+	epoch  string
+	root   string
+	draft  []api.ReviewSegment
+}
+
 type passageEditResponse struct {
 	view   *passageView
 	edit   *passageLocalEdit
@@ -59,6 +69,7 @@ type passageFlush struct {
 type passageSendResponse struct {
 	view     *passageView
 	action   string
+	method   string
 	delivery api.ReviewDelivery
 	err      error
 }
@@ -256,7 +267,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		if editor.Revision <= p.local.WaitRevision {
 			return
 		}
-		p.local.WaitRevision = 0
+		p.local.WaitRevision, p.local.WaitUnknown = 0, false
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
 		p.local.Caret = passageDraftSize(editor.Segments) + p.local.FollowCaret
@@ -311,6 +322,10 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	}
 	if !p.note && current == &p.local.Draft {
 		p.local.Dirty = true
+		if p.sendAfterEdit != nil {
+			p.sendAfterEdit = nil
+			p.notice = "draft changed before sending · send again"
+		}
 	}
 	if !p.persist() {
 		*current, *caret, p.local.Dirty = saved, oldCaret, oldDirty
@@ -408,11 +423,11 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	case "conflict":
 		p.local.Conflict = true
-		p.sendAfterEdit = ""
+		p.sendAfterEdit = nil
 		p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
 	default:
 		p.notice = "draft edit refused · words saved here"
-		p.sendAfterEdit = ""
+		p.sendAfterEdit = nil
 		p.local.Conflict = true
 	}
 	p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
@@ -423,10 +438,15 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if p.local.Dirty {
 		return p.flushEditor()
 	}
-	if p.sendAfterEdit != "" {
-		mode := p.sendAfterEdit
-		p.sendAfterEdit = ""
-		return p.submit(mode)
+	if intent := p.sendAfterEdit; intent != nil {
+		p.sendAfterEdit = nil
+		if p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
+			p.latest.CurrentRoot != intent.root || p.child != nil || p.note ||
+			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+			p.notice = "conversation or draft changed before sending · send again"
+			return nil
+		}
+		return p.submit(intent.mode)
 	}
 	return nil
 }
@@ -446,6 +466,10 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		p.notice = "previous delivery pending · inspect before sending"
 		return p.inspectDelivery()
 	}
+	if !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
+		p.notice = "waiting for the session draft · new words saved here"
+		return nil
+	}
 	if p.latest.Target == nil || !slices.Contains(p.latest.Modes, mode) {
 		p.notice = "this session cannot send in that mode"
 		return nil
@@ -455,7 +479,8 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		return nil
 	}
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
-		p.sendAfterEdit = mode
+		p.sendAfterEdit = &passageSendIntent{mode: mode, epoch: p.latest.Epoch,
+			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft)}
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
@@ -488,7 +513,7 @@ func (p *passageView) callDelivery(method, action string, request any) tea.Cmd {
 	return func() tea.Msg {
 		var result api.ReviewDelivery
 		err := p.client.Review(p.ctx, p.ref.Machine, method, path, request, &result)
-		return passageSendResponse{p, action, result, err}
+		return passageSendResponse{p, action, method, result, err}
 	}
 }
 
@@ -498,7 +523,14 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 	p.sending = false
 	if msg.err != nil || msg.delivery.Receipt == nil {
-		p.notice = "delivery unknown · inspect " + p.name
+		var failure *fleetclient.Failure
+		if msg.method == http.MethodPut && errors.As(msg.err, &failure) && failure.Dispatch == "not_sent" {
+			p.local.DeliveryID, p.local.Delivery = "", nil
+			p.notice = reviewError(msg.err)
+			p.persist()
+		} else {
+			p.notice = "delivery unknown · inspect " + p.name
+		}
 		return
 	}
 	receipt := msg.delivery.Receipt
@@ -512,6 +544,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		}
 		if receipt.State == "queued" {
 			p.notice = "queued for next turn"
+		} else if receipt.Reason == "next_turn" {
+			p.notice = "sent as the next turn"
 		} else if receipt.AcceptedItem == "" {
 			p.notice = "sent · citation link pending"
 		} else {
@@ -524,9 +558,11 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		}
 	case "unknown":
 		if p.local.Delivery.Scope == "main" {
-			p.local.WaitRevision = p.local.Delivery.EditorRevision
+			p.local.WaitRevision, p.local.WaitUnknown = p.local.Delivery.EditorRevision, true
+			p.notice = "delivery unknown · inspect " + p.name + " · option+u starts a fresh draft"
+		} else {
+			p.notice = "delivery unknown · inspect " + p.name
 		}
-		p.notice = "delivery unknown · inspect " + p.name
 	case "claimed":
 		p.notice = "delivery pending"
 		return
@@ -578,4 +614,23 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (p *passageView) freshDraft() tea.Cmd {
+	editor := p.latest.Editor
+	local := &p.local
+	if p.note || !local.WaitUnknown || local.WaitRevision == 0 || local.Delivery != nil ||
+		editor == nil || editor.PendingClaimed || editor.Revision != local.WaitRevision || editor.ID != local.ID {
+		return nil
+	}
+	local.WaitUnknown, local.WaitRevision = false, 0
+	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
+	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
+	local.FollowUp, local.FollowCaret = nil, 0
+	local.Dirty = true
+	if !p.persist() {
+		return nil
+	}
+	p.notice = "fresh draft · send when ready"
+	return p.flushEditor()
 }

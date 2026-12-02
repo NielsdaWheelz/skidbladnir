@@ -1,6 +1,6 @@
 # passages in the live conversation
 
-desktop and android · implementation spec · design only
+desktop and android · implementation spec
 
 ## what the user does
 
@@ -77,7 +77,7 @@ keep the citation manifest with the durable home action and the home locator wit
 | --- | --- |
 | codex start or queued dispatch | persist the action-to-root marker before contact. bind the accepted root to its provider-designated initiating user item. |
 | codex steer | the accepted item id and its echoed action uuid. |
-| claude start, steer or queued dispatch | submit the action uuid as the user uuid. follow the recorded acceptance or queued-command source uuid to the concrete user item. |
+| claude start, steer or queued dispatch | submit the action uuid as the user uuid. follow the recorded acceptance or queued-command source uuid to the concrete user item. a steer can arrive as a new turn after native contact. bind its actual turn and item and show “sent as the next turn”. |
 
 accepted without a binding reads “sent · citation link pending”. recover by observation. text, time and a shared turn id cannot distinguish identical steers. an unprovable relation blocks release.
 
@@ -87,7 +87,7 @@ reuse the `N` form. default to the parent’s profile/model. allow another confi
 
 **include chat** starts unchecked. off sends the cited excerpts and question. on defaults to recorded history through the latest selected finished reply, including visible tools. a tool passage ends at its enclosing reply. preview destination, exact text, bytes, endpoints and any missing beginning. a missing endpoint disables history. a gap or capacity refusal requires an explicitly shorter complete range. retain disjoint excerpts beside the question. visible file contents can travel to another account.
 
-seal history as quoted background followed by the question. stream the exact utf-8 first input in 32 kib pages, reusing offsets and hashes in `review/aside.go` and `api/jobs.go`. decode once reassembled. preview and submission read identical bytes. the 16 mib answer limit is inapplicable. bound storage by available space. use provider capacity preflight where available, otherwise prove intact input or explicit refusal. byte counts alone cannot prove fit. after definitive refusal, a revised question can target the same child under a new action. unknown delivery permits inspection only.
+seal history as quoted background followed by the question. stream the exact utf-8 first input in 32 kib pages, reusing offsets and hashes in `review/aside.go` and `api/jobs.go`. decode once reassembled. preview and submission read identical bytes. the 16 mib answer limit is inapplicable. bound storage by available space. use provider capacity preflight where available, otherwise prove intact input or explicit refusal. byte counts alone cannot prove fit. after refusal before provider custody, a revised question can target the same child under a new action. after a provider capacity refusal with retained input, keep that child inspectable and open a fresh child under the same parent for a revised question. unknown delivery permits inspection only.
 
 ## api changes
 
@@ -119,6 +119,6 @@ remove `shift+r`, `shift+p`, `f6`, the full-screen reader, phone read entry, dur
 | --- | --- |
 | ordinary drag while typing. try saving a streaming rewrite with partial escape bytes and a finished reply. save the second repeated phrase across wraps. cross items and wide/combining glyphs. resize, page out, jump, scroll and return. repeat by touch. | normal copy retains focus. only finished replies enter the shelf. the exact original lights up on this viewer only. no clipboard change on save, no resize, original caret and follow restored. cold lookup stays responsive. a missing occurrence never jumps to its twin. |
 | start with `left▏right`. quote there. separately send or queue two excerpts and comments, then remove their shelf entries. submit a cited main message from the tty. edit on the phone with gboard composing, lose the connection and kill the app before acknowledgement. race an approval and restart. | exact submitted message, one effect, no unintended approval, recovered local words appear exactly once, including after a conflict. tty-sent citations reopen on the phone. native reports actual capabilities. |
-| accept duplicate-text starts, two identical steers on one root and a queued dispatch on each provider. reopen on the other device and after restart. | sent numbers stay fixed, each binds to its own accepted item and original range. unresolved sends never borrow a duplicate’s identity. |
-| ask in both provider directions, switch model, send with history off and on. include a tool call, a long result and a later excluded sentinel. interrupt a transfer over 128 kib, repeat a page, corrupt it and test model refusal. lose launch and first-input acknowledgements. | first/middle/last bytes and destination match preview, excluded words absent, one child and at most one first input. corrupt input never reaches the provider. a refused question remains editable. |
+| accept duplicate-text starts, repeated identical steers and a queued dispatch on each provider. force one claude steer across the turn boundary. reopen on the other device and after restart. | sent numbers stay fixed, each binds to its own accepted item and original range. codex steers stay on the observed root. claude reports delivery in the next turn when that occurs. unresolved sends never borrow a duplicate’s identity. |
+| ask in both provider directions, switch model, send with history off and on. include a tool call, a long result and a later excluded sentinel. interrupt a transfer over 128 kib, repeat a page, corrupt it and test model refusal. lose launch and first-input acknowledgements. | first/middle/last bytes and destination match preview, excluded words absent, one child and at most one first input. corrupt input never reaches the provider. a refused question remains editable. a revised question after a native capacity refusal opens one fresh child under the same parent. |
 | rotate with gboard open, return from a child, reopen after process death and worker restart. test all desktop widths, native copy and stale worker. upgrade an old offline phone and an unresolved legacy send. | touch and keyboard work. loose shelf expires on quit, sent citations persist. old pending action stays abandoned. mismatched components make zero writes. |

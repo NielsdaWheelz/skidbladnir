@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -149,14 +151,31 @@ func TestPassageChildCitationSurvivesAcrossHostsAndRestart(t *testing.T) {
 		remote.Asides[0].AsideID != aside || remote.Asides[0].Receipt != accepted {
 		t.Fatalf("wrong exact execution route: %+v", remote)
 	}
-	// A fresh reader recovers the home receipt without any authority to run the question again.
+	// A fresh real client recovers the home receipt without an input call.
 	source = New(Config{Machine: homeID, StateDir: homeDir})
-	request(source, http.MethodPut, turnPath+"/receipt", remote.Asides[0].Receipt, &turn)
-	var local answer
-	request(source, http.MethodPost, "/v1/review-bindings", query, &local)
-	if len(local.Bindings) != 1 || local.Bindings[0].Item != accepted.AcceptedItem ||
-		local.Bindings[0].ActionID != action || len(local.Bindings[0].Markers) != 1 ||
-		local.Bindings[0].Markers[0] != offset || local.Bindings[0].Citations[0].ID != citation.ID {
-		t.Fatalf("wrong binding after reopen: %+v", local)
+	serverFor := func(g *Gateway) *httptest.Server {
+		mux := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/v1/review-input/") {
+				t.Error("binding lookup reached provider-input authority")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			g.routes.ServeHTTP(&trackedResponseWriter{ResponseWriter: w, dispatch: "not_sent"}, r)
+		}))
+		t.Cleanup(mux.Close)
+		return mux
+	}
+	homeServer, execServer := serverFor(source), serverFor(destination)
+	client := fleetclient.New(t.TempDir(), fleet.Local{
+		Machine: "mh-33333333333333333333333333333333",
+		Machines: []fleet.Machine{
+			{Machine: home, Origin: homeServer.URL}, {Machine: exec, Origin: execServer.URL},
+		},
+	})
+	bindings, err := client.ReviewBindings(t.Context(), exec, query)
+	if err != nil || len(bindings) != 1 || bindings[0].Item != accepted.AcceptedItem ||
+		bindings[0].ActionID != action || len(bindings[0].Markers) != 1 ||
+		bindings[0].Markers[0] != offset || bindings[0].Citations[0].ID != citation.ID {
+		t.Fatalf("wrong binding after client reconciled the late home receipt: %+v (%v)", bindings, err)
 	}
 }

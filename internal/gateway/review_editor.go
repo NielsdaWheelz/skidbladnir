@@ -255,7 +255,7 @@ func (g *Gateway) reviewBindings(w http.ResponseWriter, r *http.Request) {
 				snapshot, _ = managedworker.BindingObservations(g.stateDir, claim.Socket)
 				snapshots[claim.Socket] = snapshot
 			}
-			if native, ok := snapshot[receipt.ActionID]; ok && native.Thread == receipt.Target.Thread {
+			if native, ok := snapshot[receipt.ActionID]; ok && native.Thread == receipt.Target.Thread && native.AcceptedItem != "" {
 				item := api.ReviewBindingItem{Turn: native.ActualRoot, Item: native.AcceptedItem}
 				if !slices.Contains(in.Items, item) && !slices.Contains(in.Actions, receipt.ActionID) {
 					continue
