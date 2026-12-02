@@ -140,11 +140,15 @@ func (m *model) paintSide() tea.Cmd {
 	}
 
 	var read tea.Cmd
-	if row := m.rowForReference(s.visit.ref); m.sideUnasked(row) != "" {
-		s.report, s.reason, s.lane.trailing = nil, "", true
+	row := m.rowForReference(s.visit.ref)
+	if reason := m.sideUnasked(row); reason != "" {
+		if s.reason != reason {
+			s.lane.fence()
+		}
+		s.report, s.reason, s.lane.trailing = nil, reason, true
 		if s.key != 0 {
 			s.key = 0
-			m.answerSide(m.sideUnasked(row))
+			m.answerSide(reason)
 		}
 	} else if (s.lane.trailing || s.key != 0 || m.now.Sub(s.readAt) >= time.Minute) && m.observing() {
 		client, ref := m.client, s.visit.ref

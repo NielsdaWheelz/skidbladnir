@@ -1,6 +1,12 @@
 package sessionui
 
 import (
+	"context"
+	"os"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"image/color"
 	"math"
 	"strings"
@@ -28,6 +34,53 @@ type ground struct {
 	ink, base    color.Color
 	raise, forge color.Color
 	pigments     [bronzeRole + 1]color.Color
+}
+
+func terminalGround(output *os.File) ground {
+	g := ground{pigments: plainPigments, noColor: os.Getenv("NO_COLOR") != ""}
+	if g.noColor {
+		g.profile, g.note = colorprofile.ASCII, "colours: plain; NO_COLOR requested."
+	} else {
+		g.profile = colorprofile.Detect(output, os.Environ())
+	}
+	return g
+}
+
+func (g *ground) probe() tea.Cmd {
+	if g != nil && g.note == "" {
+		return tea.Raw(groundQuery)
+	}
+	return nil
+}
+
+func (g *ground) observe(ctx context.Context, message tea.Msg) (settled bool, command tea.Cmd) {
+	if g == nil || g.note != "" {
+		return false, nil
+	}
+	switch msg := message.(type) {
+	case tea.RawMsg:
+		if msg.Msg == groundQuery {
+			return false, func() tea.Msg {
+				timer := time.NewTimer(time.Second)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					return groundExpired{}
+				case <-ctx.Done():
+					return nil
+				}
+			}
+		}
+	case tea.ForegroundColorMsg:
+		g.ink = msg.Color
+	case tea.BackgroundColorMsg:
+		g.base = msg.Color
+	case uv.PrimaryDeviceAttributesEvent, groundExpired:
+		_, answered := msg.(uv.PrimaryDeviceAttributesEvent)
+		g.settle(answered)
+		return true, nil
+	}
+	return false, nil
 }
 
 func (g *ground) settle(answered bool) {

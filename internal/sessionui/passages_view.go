@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 type passageFocus uint8
@@ -58,11 +60,25 @@ type passageChip struct {
 	citation    api.ReviewCitation
 }
 
+type passageCheckoutHit struct {
+	folder     string
+	generation uint64
+	file       api.ReviewFile // zero for the heading
+}
+
 type passageView struct {
 	windowGeneration uint64
 	checkout         *checkout.Report
 	diff             *checkoutDiff
-	gitReading       bool
+	ground           *ground
+	gitHit           *passageCheckoutHit
+	gitHeadingY      int
+	gitShelfWidth    int
+	gitError         string
+	gitReadAt        time.Time
+	gitLane          lane
+	gitReview        uint64
+	gitTargetMissing bool
 	gitFiles         map[int]api.ReviewFile
 	seekGeneration   uint64
 	journal          string
@@ -135,13 +151,15 @@ func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pane := openPassageView(ctx, client, ref, row.Name)
+	palette := terminalGround(output)
+	pane.ground = &palette
 	pane.cwd, pane.profile, pane.parent = row.CWD, row.Agent.Profile, row.Parent
-	_, err := tea.NewProgram(pane, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output)).Run()
+	_, err := tea.NewProgram(pane, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(palette.profile)).Run()
 	return err
 }
 
 func (p *passageView) Init() tea.Cmd {
-	return tea.Batch(p.read(passageLatest, "", nil), p.readCheckout())
+	return tea.Batch(p.ground.probe(), p.read(passageLatest, "", nil), p.readCheckout())
 }
 
 func (p *passageView) tick() tea.Cmd {
@@ -191,6 +209,11 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
 			switch failure.Code {
+			case "TerminalTargetChanged", "SessionNotFound", "SessionIdentityMismatch":
+				if r.kind == passageLatest {
+					p.checkoutTargetGone()
+				}
+				p.notice = "source offline"
 			case "ReviewPositionUnavailable":
 				p.notice = "original position unavailable"
 			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired":
@@ -210,7 +233,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			r.page.Editor.Revision < p.latest.Editor.Revision {
 			r.page.Editor, r.page.EditorRevision = p.latest.Editor, p.latest.EditorRevision
 		}
-		finished := p.latest.Activity == "working" && r.page.Activity == "idle"
+		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
 		p.observeEditor(r.page.Editor)
 		var bindings tea.Cmd
@@ -219,7 +242,8 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			bindings = p.readBindings()
 		}
 		var checkout tea.Cmd
-		if finished {
+		if finished || p.gitTargetMissing {
+			p.gitTargetMissing = false
 			checkout = p.readCheckout()
 		}
 		return tea.Batch(p.tick(), p.flushEditor(), bindings, checkout)
@@ -362,6 +386,8 @@ func absDelta(value int) int {
 }
 
 func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
+	hit := p.gitHit
+	p.gitHit = nil
 	m := msg.Mouse()
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
@@ -375,19 +401,29 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		if event.Button != tea.MouseLeft {
 			return nil
 		}
+		if hit != nil {
+			if hit.generation != p.gitReview || p.checkout == nil || p.checkout.Folder != hit.folder || p.checkout.Repository == nil {
+				return nil
+			}
+			repo := p.checkout.Repository
+			if hit.file.Path == "" && repo.Changed > 0 {
+				return p.checkoutReview(nil)
+			}
+			if slices.ContainsFunc(repo.Files, func(row checkout.SizedFile) bool { return row.File == hit.file }) {
+				return p.checkoutReview(&hit.file)
+			}
+			return nil
+		}
 		for _, chip := range p.chips {
 			if m.Y == chip.y && m.X >= chip.x && m.X < chip.x+chip.width {
 				return p.jump(chip.citation)
 			}
 		}
-		if p.parentY >= 0 && m.Y == p.parentY && m.X >= p.startX {
+		if p.parentY >= 0 && m.Y == p.parentY && m.X >= p.startX && m.X < p.startX+p.textW {
 			return p.returnParent()
 		}
 		if p.copy != "" && m.X >= p.startX && m.X < p.startX+4 && m.Y == p.copyY {
 			return p.copyText()
-		}
-		if file, exists := p.gitFiles[m.Y]; exists && m.X >= p.shelfX {
-			return p.gitDiff(file)
 		}
 		if p.shelfX >= 0 && m.X >= p.shelfX && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
 			p.row, p.focus = p.shelfFirst+m.Y-p.shelfY, passageShelf
@@ -464,6 +500,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch event := msg.(type) {
+	case tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
+		_, cmd := p.ground.observe(p.ctx, msg)
+		return p, cmd
 	case tea.WindowSizeMsg:
 		wasWide := p.width >= compositor.WideColumns
 		p.width, p.height = event.Width, event.Height
@@ -472,12 +511,16 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, p.readCheckout()
 		}
 	case passageCheckout:
-		p.acceptCheckout(event)
+		return p, p.acceptCheckout(event)
 	case passageRead:
 		return p, p.accept(event)
 	case passageTick:
 		if event.view == p {
-			return p, p.read(passageLatest, "", nil)
+			var checkout tea.Cmd
+			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
+				checkout = p.readCheckout()
+			}
+			return p, tea.Batch(p.read(passageLatest, "", nil), checkout)
 		}
 	case passageControlAnswer:
 		if event.view == p && event.err != nil {
@@ -512,6 +555,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.from == p {
 			p.sendAfterEdit = nil
 			next := openPassageView(p.ctx, p.client, event.ref, event.name)
+			p.retireCheckout()
+			next.ground = p.ground
 			next.cwd, next.profile, next.parent = event.cwd, event.profile, event.parent
 			next.width, next.height, next.leave, next.previous = p.width, p.height, p.leave, p
 			return next, next.Init()
@@ -519,6 +564,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageBack:
 		if p.previous != nil {
 			previous := p.previous
+			p.retireCheckout()
 			previous.width, previous.height = p.width, p.height
 			p.cancel()
 			return previous, previous.Init()

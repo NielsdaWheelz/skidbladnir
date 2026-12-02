@@ -98,8 +98,9 @@ func (fields *gitFields) Write(chunk []byte) (int, error) {
 
 type statusFile struct {
 	File
-	submodule bool
-	listed    int // position in Repository.Files, or -1
+	lineCountReason string
+	xy              string // Git's index and worktree status columns
+	listed          int    // position in Repository.Files, or -1
 }
 
 // statusStream retains one status record at a time for file admission. The
@@ -168,7 +169,7 @@ func (stream *statusStream) take(field string) bool {
 			return false
 		}
 		repository.Conflicts++
-		stream.add(statusFile{File: File{Code: "U", Path: fields[9]}})
+		stream.add(statusFile{File: File{Code: "U", Path: fields[9]}, lineCountReason: "conflict"})
 	case "1":
 		fields := strings.SplitN(rest, " ", 8)
 		if len(fields) != 8 || len(fields[0]) != 2 {
@@ -180,17 +181,36 @@ func (stream *statusStream) take(field string) bool {
 		} else if strings.Contains(fields[0], "A") {
 			code = "A"
 		}
-		stream.add(statusFile{File: File{Code: code, Path: fields[7]}, submodule: fields[1] != "N..."})
+		stream.add(statusFile{
+			File:            File{Code: code, Path: fields[7]},
+			lineCountReason: gitlinkReason(fields[2], fields[4]),
+			xy:              fields[0],
+		})
 	case "2":
 		fields := strings.SplitN(rest, " ", 9)
-		if len(fields) != 9 || fields[8] == "" {
+		if len(fields) != 9 || len(fields[0]) != 2 || fields[8] == "" {
 			return false
 		}
-		stream.renamed = statusFile{File: File{Code: "R", Path: fields[8]}, submodule: fields[1] != "N..."}
+		stream.renamed = statusFile{
+			File: File{Code: "R", Path: fields[8]}, xy: fields[0],
+			lineCountReason: gitlinkReason(fields[2], fields[4]),
+		}
 	default:
 		return false
 	}
 	return true
+}
+
+// Git counts a synthetic "Subproject commit" line when a gitlink changes.
+// A transition between a blob and a gitlink mixes that line with real text.
+func gitlinkReason(base, worktree string) string {
+	if base != "160000" && worktree != "160000" {
+		return ""
+	}
+	if (base == "160000" || base == "000000") && (worktree == "160000" || worktree == "000000") {
+		return "submodule"
+	}
+	return "unmeasured"
 }
 
 // add counts a record and lists it while the list has room. A path that is not

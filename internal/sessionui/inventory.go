@@ -68,7 +68,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if !landed {
 		return nil
 	}
-	var usage tea.Cmd
+	var usage, checkout tea.Cmd
 	if current && m.observing() {
 		machine := m.peers[index].Machine
 		owner.settled = true
@@ -103,6 +103,9 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			}
 			m.forgetContext(index)
 		}
+		if p := m.managed; p != nil {
+			checkout = p.observeCheckoutTarget(m.peers[index])
+		}
 		owner.ready = nil
 		m.afterInventory(machine)
 	}
@@ -110,7 +113,7 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 	if owner.trailing {
 		trailing = m.refreshInventory(index, false)
 	}
-	return tea.Batch(usage, trailing, m.readContext(index))
+	return tea.Batch(usage, checkout, trailing, m.readContext(index))
 }
 
 func (m *model) rebuildFromPeers() {

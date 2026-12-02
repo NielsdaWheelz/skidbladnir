@@ -149,6 +149,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 			p = openPassageView(m.ctx, m.client, ref, row.Session.Name)
 			m.managedViews[ref] = p
 		}
+		p.ground, p.gitTargetMissing = &m.ground, false
 		p.width, p.height = m.rail.state.Columns, m.rail.state.Rows
 		p.leave = func() tea.Msg { return passageLeave{} }
 		p.cwd, p.profile, p.parent = row.Session.CWD, row.Session.Agent.Profile, row.Session.Parent
@@ -274,8 +275,7 @@ func (m *model) returnStageKeys(visitID string) tea.Cmd {
 	})
 }
 
-func (m *model) settleGround(answered bool) tea.Cmd {
-	m.ground.settle(answered)
+func (m *model) paintGround() tea.Cmd {
 	gold, quiet, dim := "brightyellow", "", m.ground.raise != nil
 	if dim {
 		hex := func(c color.Color) string {

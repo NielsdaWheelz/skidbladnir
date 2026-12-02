@@ -1372,10 +1372,14 @@ status can run the repository's clean filters.
 - `changed` counts status records and `conflicts` counts unmerged records
   across the whole stream. `files` retains up to 32 records and 8 KiB of paths
   in Git order. The row identity is `{code, path, from?}`. Line sizes are
-  optional `added` and `removed` values alongside it. Git supplies tracked
-  sizes against HEAD, and regular untracked files up to 1 MiB are counted
-  directly. The sizes read has the remainder of the checkout budget. Totals
-  describe the full status stream when available.
+  optional `added` and `removed` pairs alongside it. One tracked numstat
+  compares the status commit, or the empty tree, with the worktree. Bounded
+  Git reads measure untracked regular files up to 1 MiB and untracked symlinks.
+  `lineCountReason` records binary, submodule, special, conflict or unmeasured
+  rows. Repository `lineCountCoverage` is complete, partial or unavailable.
+  The repository pair appears only when every change is accounted for,
+  including records omitted from `files`. Measurements completed within the
+  checkout budget survive a later file read running out of time.
 - `upstream` carries `name`, `ahead` and `behind`. `remoteGone` marks a
   configured upstream whose ref disappeared. `committed` and `pushed` carry
   counts and up to 20 aligned subjects and object IDs. The first walk is HEAD
@@ -1909,7 +1913,10 @@ reach the active program when it asked for mouse input.
 second divider. the title is the branch or detached commit, or the folder
 outside git. the folder block names the checkout, linked worktree and sharers.
 nonempty `uncommitted`, `committed` and `pushed` sections rise from the
-bottom, with their files, subjects and counts together. the remote fact belongs
+bottom, with their files, subjects and counts together. the uncommitted heading
+shows the whole checkout’s line counts or names the coverage gap. file rows use
+the same aligned count columns. the wide managed shelf shares that display.
+the remote fact belongs
 under the committed section. the main line sits on the penultimate row. the
 bottom row holds the checkout action on the left and push at the right edge.
 both can be offered at once. a pending action owns its slot and disables

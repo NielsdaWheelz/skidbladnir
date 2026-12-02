@@ -39,7 +39,7 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 		if err != nil {
 			return nil, false, err
 		}
-		if err := service.readPatch(ctx, worktree, &out, "diff", false, "--ignore-submodules=dirty", "-M", base, "--"); err != nil {
+		if err := service.runDiff(ctx, worktree, &out, "diff", false, "--ignore-submodules=dirty", "-M", base, "--"); err != nil {
 			return nil, false, err
 		}
 		for _, file := range files {
@@ -59,7 +59,7 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 			if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 				continue
 			}
-			if err := service.readPatch(ctx, worktree, &out, "diff", true, "--no-index", "--", "/dev/null", file.Path); err != nil {
+			if err := service.runDiff(ctx, worktree, &out, "diff", true, "--no-index", "--", "/dev/null", noIndexPath(file.Path)); err != nil {
 				return nil, false, err
 			}
 		}
@@ -100,7 +100,7 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 				args = append(args, "^"+oid)
 			}
 		}
-		if err := service.readPatch(ctx, worktree, &out, "log", false, append(args, "--")...); err != nil {
+		if err := service.runDiff(ctx, worktree, &out, "log", false, append(args, "--")...); err != nil {
 			return nil, false, err
 		}
 	}
