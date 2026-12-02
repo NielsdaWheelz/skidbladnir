@@ -7,7 +7,21 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
+
+func TestNativeChoiceSurvivesAProfileChange(t *testing.T) {
+	host := fleetclient.Machine{Handle: "mac"}
+	m := &model{
+		peers: []fleetclient.Peer{{Machine: host.Handle, OK: true, Profiles: []api.Profile{{Key: "personal", Managed: true}, {Key: "work", Managed: true}}}},
+		form:  createDraft{machine: host, launch: launchChoice{kind: fleetclient.LaunchAgent, profile: "personal"}, agentInterface: api.InterfaceNative},
+		field: formLaunch,
+	}
+	m.chooseForm(1)
+	if m.form.launch.profile != "work" || m.form.agentInterface != api.InterfaceNative {
+		t.Fatalf("changing profile lost the explicit native choice: %+v", m.form)
+	}
+}
 
 func TestChildUsesSessionDestinationFields(t *testing.T) {
 	a := passageChildProfile{Machine: "mac", Host: "macbook", Profile: api.Profile{Key: "work", Label: "Work"}}
