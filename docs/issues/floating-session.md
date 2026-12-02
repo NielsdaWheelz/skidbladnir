@@ -1,9 +1,13 @@
 # floating session: the browser draws every cell that is not a session
 
 status: the owner approved this on 2026-11-30 as the way to draw the
-[tab bar](tabs.md) ("lgtm on all four"). nothing is built. he has given no
-order to build. written against main at `964aac47`, after the
-[right sidebar](right-sidebar.md) merged in #478.
+[tab bar](tabs.md) ("lgtm on all four") and ordered the build on 2026-12-01.
+nothing of it is built yet. written against main at `964aac47`; the branch now
+sits on `c438f907` (#479), which removed F6, its mailbox and the reader's
+popup, bound option with the primary button, and opens a managed session as a
+view the browser draws over the whole window with no visit. the sentences
+below that #479 touched are brought up to it; line numbers are as of
+`964aac47` and have moved, the quoted words still find their lines.
 
 ## problem
 
@@ -72,8 +76,10 @@ rules:
    pane's size.
 6. the browser may paint any cell. tmux clips what the session's pane covers.
 7. a visit is unchanged: one at a time, its id, its three ends (`rail`,
-   `narrow`, `exit`), its outcome file, the F6 key, the keys and the returns
-   counter.
+   `narrow`, `exit`), its outcome file, the keys and the returns counter.
+8. a managed session's view is not a visit and uses no pane. it is on screen
+   only with no visit live, so the browser's pane is zoomed under it as under
+   the table (rule 5) and the session's pane is hidden.
 
 `skid-place` as it ran, with the four numbers written out. in the conf they
 come from `launch.go`'s substitutions (`SPLIT_COLUMNS`, `WIDE_COLUMNS`,
@@ -116,6 +122,11 @@ pane for everything the browser draws, the rule is:
   target is on the bar or the sidebar while the session has the keys. it
   still drops everything else then.
 - the wheel reaches only the pane with the keys, as today.
+- option with the primary button (press, drag, release) never moves the keys.
+  it reaches the pane under the pointer if that pane has the keys and asked
+  for the mouse, as #479 bound it: the browser's pane with no visit live (a
+  managed session's view saves a selection so), the session's program in a
+  visit. those four bindings stay as they are.
 
 the sidebar's five behaviours (architecture 1684–1689) move into the
 browser's pointer code and stay:
@@ -242,7 +253,11 @@ proof:
   visit; narrowing under 110 with the list's keys ends it and with the
   session's keys does not; `ctrl-d`; `x` on the session on screen; the
   session's own exit and its notice; a failed attach from the table and from
-  another session; F6 and the reader over the whole window; a click on the
+  another session; the checkout's diff (`d`, and a click on a changed file)
+  over the whole window; a managed session's view opened from the table and
+  from the list beside a visit (the visit ends, the view has the whole
+  window, the session's pane hidden) and left again with `ctrl-]`; an option
+  drag in that view still saves a selection; a click on the
   session and on the list each move the keys; a click on a divider moves
   none; the wheel moves none; a drag that leaves the session; Home and End;
   losing the terminal's focus ends the underline; a resize with nothing on
@@ -274,7 +289,8 @@ repository). the rig used the real conf's options with its own bindings.
   the pane under the pointer, exact at all four edges, whichever pane has the
   keys.
 - with the session's pane's input off, a press on it still fires the root
-  binding and names `%1`. the F6 binding sees `%1` when it has the keys.
+  binding and names `%1`. (the F6 binding, since removed by #479, saw `%1`
+  when it had the keys.)
 - `respawn-pane -k` on the float keeps its id and its place. placed first in
   the same command list, the new program starts at the placed size with no
   size change.

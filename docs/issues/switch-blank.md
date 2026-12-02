@@ -7,6 +7,11 @@ from the kill until the new session's first output.
 impact: every switch flashes. [tabs](tabs.md) and its `` ` `` key make switching
 more frequent. to another machine the blank lasts most of the wait.
 
+this record is about visits: sessions shown in the session's pane. since #479
+(`c438f907`) a managed session opens as a view the browser draws, with no
+pane and no attach; a switch to or from one is the browser's own repaint and
+is outside this record.
+
 ## evidence
 
 macbook, 2026-11-30, loopback, a private gateway and private tmux servers;
@@ -43,12 +48,12 @@ outside this repository.
 - **typing during the wait** must not reach the session he is leaving. it is
   dropped until the new one is on screen, as during a handoff today
   (`sessionui/rail.go:113-114`).
-- **one visit.** the death hook, F6, the "unrequested visit" check and the
-  right sidebar each assume one visit (`compositor.conf:97-110`,
+- **one visit.** the death hook, the "unrequested visit" check and the right
+  sidebar each assume one visit (`compositor.conf:97-110`,
   `sessionui/rail.go:186-190`). a visit that is starting must be told apart
-  from the one on screen: which the list marks, which F6 reads, whose death
-  ends what, what a second switch during the wait does, and when an attach
-  that never draws is given up.
+  from the one on screen: which the list marks, whose death ends what, what
+  a second switch during the wait does, and when an attach that never draws
+  is given up.
 - a failed attach leaves him in the session he was in. today it has already
   destroyed it.
 

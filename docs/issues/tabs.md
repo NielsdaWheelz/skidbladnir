@@ -1,31 +1,18 @@
 # tabs: a number for the few sessions he steers, and a bar to show them
 
-status: the owner approved this design on 2026-11-30 ("lgtm on all four").
-step 1, the keys and the numbers in the list, is built in branch `feat/tabs`,
-its contract in architecture, the design language and the codebase map. its
-walk passes in the scratch rig (private gateways and tmux, a fake agent for
-`0`) at 130 and at 90 columns, except what needs the list beside a session,
-which exists only from 110 and ran at 130 alone: a digit from that list, a
-digit for the session on screen, `t` at 28 columns, `ctrl-d` and the list
-picture. step 2, the option keys from inside a session, is built in the same
-branch before his check, as its own change above step 1's commit `34df8dce`,
-its contract in architecture and the codebase map; the design language draws
-no option key and is unchanged. it ships only once his check passes, in its
-own pull request, so step 1 can ship without it. its walk passes in the rig at
-130 and at 90 columns, what needs the list beside a session at 130 alone.
-review found two costs it adds, recorded below and not guarded: an escape and
-a digit joined into a tab key while the terminal leaves a question of tmux's
-unanswered, and a key typed right behind an option stroke reaching the
-session being left. his check is not done: his one logged run, in ghostty
-(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc, ctrl-c
-and ctrl-z, and no option key or shift+enter; apple terminal has no log.
-still open: his check, steps 1 and 2 in his real ghostty and apple terminal,
-and steps 3 and 4. written against main at `964aac47`. main has since moved
-to `c438f907` (#479), which removes F6 and its mailbox, the stage's `F6 read`
-hint and the passage reader's popup, opens a managed session's passages in
-the browser rather than in a visit, and binds option with the primary button.
-both steps rebase onto it before their pull requests; step 2's F6 and popup
-clauses, here and in architecture, then change, and both walks run again.
+status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
+ordered the build on 2026-12-01. steps 1 and 2 are built in branch `feat/tabs`,
+each its own commit, rebased onto main at `c438f907` (#479). #479 landed during
+the build: a managed session now opens as a view the browser draws over the
+whole window, not as a visit in the session's pane. this record was written
+before it. "a managed session's view" below is the builder's reading of the
+approved design on that ground, not his ruling: his to overturn. step 2 was
+built before his check and reverts alone if the check fails. his check is not
+done: his one logged run, in ghostty (`spike/keys-pointer/owner-ghostty.log`),
+pressed letters, arrows, esc, ctrl-c and ctrl-z, and no option key or
+shift+enter; apple terminal has no log. still open: his check, his look in
+real ghostty and apple terminal, steps 3 and 4. line numbers below are as of
+`964aac47` and have moved; the quoted words still find their lines.
 
 step 3 needs [floating-session](floating-session.md). the blank pane on every
 switch is [switch-blank](switch-blank.md), separate work.
@@ -70,20 +57,23 @@ a tab is a number, 1 to 9, given to one session. the rules:
 3. tabs change only by `t`, by shift+enter, and when the session is gone from
    every machine. `enter`, a click on a name, a digit, `` ` ``, `0`, a creation
    and `ctrl-d` never add, remove or renumber one.
-4. a tab that is not on screen holds no connection. a tab key starts a visit
-   exactly as `enter` does, so a session still counts as seen only once it
-   draws on his screen (`terminalclient/terminal.go:114-143`).
+4. a tab that is not on screen holds no connection. a tab key opens its
+   session exactly as `enter` does, so a session in a visit still counts as
+   seen only once it draws on his screen
+   (`terminalclient/terminal.go:114-143`).
 5. every tab key is a key in the table and in the 28-column list alike. from
-   inside a session a digit, `` ` `` or `0` is that key with option held, and
-   any tab key is `ctrl-]` and then the key.
+   inside a session, in a visit or in a managed session's view, a digit,
+   `` ` `` or `0` is that key with option held, and any tab key is `ctrl-]` and
+   then the key.
 6. tabs live in the browser's memory. nothing is written to a host or to
    disk.
 
 the browser also remembers two sessions: the one it showed most recently and
 the one it showed before that. they change when the compositor starts a visit
-(`rail.go:180-185`), also one whose session then fails to connect. a visit of
-the most recent session again changes neither. a start tmux refuses changes
-neither.
+(`rail.go:180-185`), also one whose session then fails to connect, and when a
+managed session's view comes on screen, by `enter`, by a tab key or from
+inside another view (a child, its parent, a jump). showing the most recent
+session again changes neither. a start tmux refuses changes neither.
 
 ## the keys
 
@@ -106,7 +96,7 @@ refusal. the right sidebar's click on a session already has its steps
 - if the view does not list the row: for a child while the view is
   `needs input`, change the view to `all`; then `selectVisit` and `rebuild`.
 - then `attach` (`keys.go:415`). so a digit for the session on screen hands it
-  the keys.
+  the keys. a managed session opens as its view, as `enter` opens it.
 - the sidebar passes its own last row for the refusal; the tab keys pass the
   list's notice.
 
@@ -139,6 +129,37 @@ machine lists its lifetime any more (the tree `buildTree` makes,
 rebuilt on every view change. an unreachable machine keeps its sessions and
 so its tabs. a machine removed from the roster takes them.
 
+## a managed session's view
+
+since #479 `enter` on a managed session opens a view the browser draws over
+the whole window (`sessionui/passages_*.go`). no visit starts, a live one
+ends, and no list is drawn beside it. the view owns every key and every
+click; `ctrl-]` leaves it for the table. for tabs it is a session on screen
+like any other:
+
+1. `t`, the number column and the lifetime rule do not care how a session is
+   shown.
+2. a digit, `` ` ``, `0` and shift+enter open a managed session's view where
+   `enter` would, with `enter`'s refusals.
+3. inside the view, option with a digit, `` ` `` or `0` reaches the browser's
+   key table and nothing else changes for the view's keys: the view closes and
+   the tab's session opens, in a visit or in its own view. the view's plain
+   digits and letters stay its own.
+4. option+digit for the session whose view is on screen changes nothing.
+5. a refusal from inside the view (`tab 7 is empty; nothing was opened.`, an
+   unreachable machine) leaves the view on screen and is written on the
+   view's notice line, its last row. shift+enter's `no tab was added.` is
+   written there too.
+6. the session on screen is the view's own: a child's or a parent's once he
+   moved there inside the view.
+7. step 3's bar is the window's first line over a view, at every width, in
+   windows of 9 rows or more (a view needs 8). the view starts on line 2 and
+   is one row shorter. its tab wears `▐` in gold: a view always has the keys.
+
+not changed here, and main's own: a view never marks its session seen; a
+managed row is refused by the session pane's size rule though it uses no
+pane; what the view does with its other keys.
+
 ## what he sees
 
 **in the list.** a session with a tab shows its number, quiet, in a column of
@@ -166,6 +187,7 @@ where it fits, which is the table. the 28-column list keeps today's hints. the
 - beside a session it is line 1, right of the divider, level with the groups.
   the session's pane starts on line 2.
 - under 110 columns, with a session on screen, it is the window's first line.
+  over a managed session's view it is the window's first line at every width.
 - it is drawn over a session only in windows of 6 rows or more; a session's
   pane needs 5.
 - in the table with nothing on screen it is line 2, under the groups, with the
@@ -242,6 +264,9 @@ signs and screens are invented; this record's rules are the authority.
   list's view from its cursor, both unseen from there.
 - a notification's click opens its own window (`skid enter`); the tabs of a
   running browser do not learn of it.
+- no list is drawn beside a managed session's view (main's choice in #479), so
+  there the tab numbers are seen only on the bar.
+- a managed session's view under the bar is one row shorter.
 - the four entries make the `?` map four lines longer. it now also takes the
   lines below the list's last row, so beside a short list it shows more than
   before. beside a list that fills the body, three columns show every key
@@ -297,8 +322,13 @@ each step is one pull request and ships alone.
      session, as every visit does. option+digit for the session on screen
      changes nothing: no cursor move, no handoff.
    - the contract: "The server binds `ctrl-]`, Home, End, the primary button
-     and the plain wheel" (architecture 1719–1720) gains these and F6, which
-     it already omits.
+     and the plain wheel" (architecture 1719–1720) gains these. #479 removed
+     F6 and the reader's popup and bound option with the primary button; the
+     sentence says what the conf binds now.
+   - inside a managed session's view the browser's `Update` hands the table's
+     option keys to the key table and every other key to the view; `enter`
+     clears the view where it starts a visit; a refusal goes to the view's
+     notice line.
    - never bound: shift, ctrl or alt with enter. claude code and codex use
      them.
 3. **the tab bar.** after [floating-session](floating-session.md).
@@ -313,6 +343,9 @@ each step is one pull request and ships alone.
    - `chrome` (`layout.go:50`) gives the table its bar line: no visit live,
      the groups drawn, 13 rows.
    - each tab is a pointer target that acts as its digit.
+   - over a managed session's view the browser draws the bar as line 1 and
+     the view below it: the view is given the window's height less one, and
+     pointer events their row less one; a press on the bar is the browser's.
    - the contract. architecture: a **bar** paragraph beside **strip**
      (1916–1922) with its place, order, squeeze, cut and pointer; "the view
      strip sits above it" (1857); the arrival heights (1864–1865); "under 110
@@ -355,6 +388,13 @@ proof:
   option held, at 130 and at 90; the bytes a program in the session receives
   for shift+enter, ctrl+enter, alt+enter and option+digit, before and after:
   the first three unchanged, the last now nothing.
+- **a managed session's view,** with a stand-in worker in the rig: `t` on a
+  managed row; a digit, `` ` `` and shift+enter open its view; option+digit
+  from inside the view to a session in a visit, to another managed session,
+  to itself and to an empty number; `` ` `` across a view and a visit, both
+  ways; from inside a visit, option+digit to a managed tab ends the visit and
+  opens the view; the view's own keys, typed text and option+letter keys
+  unchanged.
 - **step 3.** the bar by its rules at 170, 130 and 90 columns with three and
   with nine tabs; a session on screen with no tab marks none; the bar in the
   table from 13 rows; no bar over a session in a 5-row window; a click on a
@@ -395,9 +435,8 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
 - switching sessions today takes 67.5 ms at the median on loopback.
 - 2026-12-01, the scratch rig (`suite/`): a root binding's `send-keys -t %0`
   reaches the browser while the session's pane has the keys, so step 2 needs
-  no mailbox like F6's. the conf turns input off only on the session's pane,
-  never on `%0`, and bubble tea reads the key as `alt+1`. in the passage
-  reader's popup the option keys stay with the reader.
+  no mailbox. the conf turns input off only on the session's pane, never on
+  `%0`, and bubble tea reads the key as `alt+1`.
 - the same day, a program in the session, at `34df8dce` and with step 2:
   shift+enter, ctrl+enter and alt+enter arrive unchanged under extended keys
   off, under `on` asked as claude asks and under `csi-u` asked as codex asks.
