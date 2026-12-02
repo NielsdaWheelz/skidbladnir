@@ -37,6 +37,8 @@ internal const val MANAGED_SESSION_PROTOCOL = "managed-session/2"
             "workflow" -> id == runId && selected.parentId == null
             "workflow-definition" -> id == runId && id.startsWith("workflow-file/") &&
                 selected.parentId == null && work.size == 1
+            "step", "question" -> runId.startsWith("host-workflow/") && selected.parentId == runId &&
+                id.startsWith("$runId/$kind/") && work.size == 1 && script == null && result == null && error == null && logs.isEmpty()
             "phase" -> selected.parentId == runId && id.startsWith("$runId/phase/") &&
                 script == null && result == null && error == null && logs.isEmpty()
             else -> false
@@ -247,7 +249,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                     }
                     if (active != null && page?.work?.count { it.id == active.id } == 1) {
                         TextButton(enabled = !busy && !page.epoch.isNullOrBlank(), onClick = { openOutput(active.id, page) }) {
-                            Text(if (active.kind in setOf("workflow", "workflow-definition", "phase")) "Inspect work" else "View work output")
+                            Text(if (active.kind in setOf("workflow", "workflow-definition", "phase", "step", "question")) "Inspect work" else "View work output")
                         }
                         reader.changes(activePane, active.id)?.let { pick ->
                             TextButton(onClick = { openChanges(pick) }) { Text("View work edits") }

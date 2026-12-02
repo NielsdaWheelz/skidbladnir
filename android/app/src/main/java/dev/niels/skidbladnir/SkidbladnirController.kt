@@ -216,6 +216,34 @@ internal class SkidbladnirController(
         openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
     }
 
+    suspend fun switchProvider(parent: SessionTarget, profile: ProfileChoice?) {
+        val old = drafts(parent)
+        val (attempt, receipt) = old.switchProvider(profile)
+        val result = receipt.target
+        if (receipt.state != "created" || result == null) throw ReviewCallFailure(null, "Switch pending · check provider again")
+        val tmux = result.word("tmuxId") ?: throw ReviewCallFailure(null, "Receiving session unavailable")
+        val identity = result.word("identityToken") ?: throw ReviewCallFailure(null, "Receiving session changed")
+        val id = result.word("paneId") ?: throw ReviewCallFailure(null, "Receiving pane unavailable")
+        val lifetime = SessionLifetime(parent.machineHandle, tmux, identity)
+        val next = PaneRef(lifetime, id)
+        val session = awaitSession(lifetime)
+        val expected = ReviewConversation(requireNotNull(attempt.profile.provider).name, requireNotNull(attempt.profile.accountScope), receipt.thread)
+        val reader = reader(next)
+        reader.poll(expected, fullPage = true)
+        val newPage = reader.latest
+        if (next == parent.pane || session?.activePaneId != id || !session.managed || !reader.workCurrent ||
+            newPage?.conversation != expected || newPage.target?.word("profile") != attempt.profile.key.encoded) {
+            throw ReviewCallFailure(null, "Receiving session changed · check again")
+        }
+        val newDraft = drafts(next)
+        newDraft.observe(newPage)
+        newDraft.receiveSwitch(attempt, old)
+        old.switched(attempt.id)
+        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane == parent.pane) {
+            openTerminal(SessionTarget(parent.machineHandle, session))
+        }
+    }
+
     suspend fun openSideChat(parent: SessionTarget, receipt: SideChatReceipt) {
         val source = requireNotNull(receipt.sideChatFrom)
         val child = requireNotNull(receipt.child)

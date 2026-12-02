@@ -545,7 +545,7 @@ class CodexWorker:
 
     def qualification_settings(self) -> dict[str, object]:
         native = self.effective
-        settings: dict[str, object] = {}
+        settings: dict[str, object] = {"goal_readable": self._goals_available}
         profile = native.get("activePermissionProfile")
         if "activePermissionProfile" in native and (
             profile is None or isinstance(profile, dict) and isinstance(profile.get("id"), str)

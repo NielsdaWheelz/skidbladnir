@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,7 +44,9 @@ func scheduleOffers(target api.ReviewTarget, tasks []automation.Task) ([]api.Rev
 		}
 		work = append(work, api.ReviewWork{ID: t.ID, Kind: "schedule", State: t.Status(), Label: t.Title, Schedule: &summary})
 		reason := ""
-		if t.LastState == "running" {
+		if t.LastState == "held" {
+			reason = t.LastError
+		} else if t.LastState == "running" {
 			reason = "a scheduled run is being submitted"
 		}
 		toggle := "Enable"
@@ -57,6 +60,21 @@ func scheduleOffers(target api.ReviewTarget, tasks []automation.Task) ([]api.Rev
 			api.ReviewAvailableAction{Operation: "schedule.delete", Target: t.ID, Label: "Delete schedule", Scope: "schedule", Reason: reason, Forms: []api.ReviewActionForm{{}}})
 	}
 	return work, actions
+}
+
+func (g *Gateway) scheduledTasks(ctx context.Context, actor api.ReviewTarget) ([]automation.Task, uint64, error) {
+	tasks, revision, err := g.schedules.Tasks(actor.Thread)
+	scope := scheduleScope(actor)
+	if err != nil || !slices.ContainsFunc(tasks, func(t automation.Task) bool { return !t.Scope.Matches(scope) }) {
+		return tasks, revision, err
+	}
+	// A switch preserves the application thread and its schedules. Only the
+	// committed current native owner may inspect work from its prior generation.
+	current, e := g.sessions.CurrentConversation(ctx, actor.Thread)
+	if e == nil && current.Provider == scope.Provider && current.Profile == scope.Profile && current.Account == scope.Account {
+		return tasks, revision, nil
+	}
+	return slices.DeleteFunc(tasks, func(t automation.Task) bool { return !t.Scope.Matches(scope) }), revision, nil
 }
 
 // A delta includes both transcript and host task changes. Native source and
@@ -74,7 +92,7 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 		return v, nil, err
 	}
 	actor.Thread = v.Thread
-	tasks, rev, err := g.schedules.Tasks(scheduleScope(actor))
+	tasks, rev, err := g.scheduledTasks(ctx, actor)
 	if err != nil {
 		return v, nil, err
 	}

@@ -27,6 +27,8 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
+	Switch         *passageSwitch                  `json:"switch,omitempty"`
 	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
 	SideChat       *passageSideChat                `json:"sideChat,omitempty"`
 	AnswerAttempts map[string]passageAnswerAttempt `json:"answerAttempts,omitempty"`
@@ -563,7 +565,7 @@ func (p *passageView) deliveryHints() string {
 	if !p.workCurrent {
 		return ""
 	}
-	var hints []string
+	hints := []string{"ctrl+g actions"}
 	if !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability) {
 		hints = append(hints, "ctrl+r history")
 	}
@@ -776,7 +778,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		} else if receipt.AcceptedItem == "" {
 			p.notice = "sent · citation link pending"
 		} else {
-			p.notice = "sent"
+			p.notice = ""
 		}
 	case "refused", "failed", "interrupted", "invalid", "conflict":
 		if receipt.State == "interrupted" && receipt.Reason == "queue_removed" {

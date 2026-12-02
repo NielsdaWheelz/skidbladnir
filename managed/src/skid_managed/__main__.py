@@ -1,0 +1,23 @@
+"""Check the installed protocol without loading the agent session or its SDK."""
+import sys
+
+from ._protocol import EXECUTION_BACKEND, PASSAGE_PROTOCOL, SESSION_PROTOCOL
+
+
+def main() -> None:
+    if len(sys.argv) == 2:
+        protocol = {
+            "--managed-execution": EXECUTION_BACKEND,
+            "--passage-protocol": PASSAGE_PROTOCOL,
+            "--session-protocol": SESSION_PROTOCOL,
+        }.get(sys.argv[1])
+        if protocol is not None:
+            print(protocol)
+            return
+    from .worker import main as run_worker
+
+    run_worker()
+
+
+if __name__ == "__main__":
+    main()

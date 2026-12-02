@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -24,10 +25,43 @@ def _uuid(value: object) -> bool:
 
 def _records(results: Path, environment: str) -> list[dict[str, Any]]:
     records = []
+    sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for path in sorted(results.glob("managed-*.identity.json")):
         row = json.loads(path.read_bytes())
-        if row["environment"] == environment:
-            records.append(row)
+        if row["environment"] != environment:
+            continue
+        records.append(row)
+        if row["side"]:
+            sides.setdefault(row["thread"], []).append((path, row))
+    for thread, generations in sides.items():
+        if any(row["userAt"] is not None for _, row in generations):
+            continue
+        # An old pane may have closed before the app changed provider.
+        path, current = max(generations, key=lambda entry: entry[1]["updated"])
+        if len(generations) > 1 and (transfer := handoff(results, environment, thread)):
+            if transfer["phase"] not in ("committed", "failed", "blocked"):
+                continue
+            active = transfer["destination" if transfer["phase"] == "committed" else "source"]
+            if current["native"] != active["native"] or current["account"] != active["account"]:
+                continue
+        marker = path.with_name(path.name.removesuffix(".identity.json") + ".closed")
+        try:
+            if not marker.exists() or marker.read_text() != thread:
+                continue
+            for source, _ in generations:
+                journal = json.loads(source.with_suffix("").with_suffix(".json").read_bytes())
+                if any(
+                    entry.get("input_mode") and entry["state"] not in ("refused", "invalid")
+                    for entry in journal["entries"].values()
+                ):
+                    break
+            else:
+                if not AppHistory.has_local_work(results, thread):
+                    for _, row in generations:
+                        row["closedUnused"] = True
+        except (OSError, ValueError, KeyError, sqlite3.Error):
+            # Missing evidence keeps this one side chat available.
+            continue
     return records
 
 
@@ -60,6 +94,7 @@ def find_conversation(
     account: str,
     cwd: str | None = None,
     by_native: bool = False,
+    include_closed: bool = False,
 ) -> dict[str, Any] | None:
     key = "native" if by_native else "thread"
     matches = [row for row in _records(results, environment) if row[key] == thread]
@@ -68,6 +103,8 @@ def find_conversation(
     ]
     if not matches:
         return None
+    if not include_closed and any(row.get("closedUnused") for row in matches):
+        raise ValueError("this unused side chat was closed")
     keys = {(row["native"], row["thread"], row["cwd"]) for row in matches}
     if len(keys) != 1 or cwd and matches[0]["cwd"] != cwd:
         raise ValueError("saved conversation scope changed")
@@ -155,6 +192,14 @@ class ConversationBinding:
             self.public, self.expected = self.switch, resume
         elif self.path.exists():
             self.row = json.loads(self.path.read_bytes())
+            if self.row["side"] and self.row["userAt"] is None:
+                find_conversation(
+                    self.results,
+                    self.environment,
+                    self.row["thread"],
+                    provider=self.scope["provider"],
+                    account=self.scope["account"],
+                )
             if any(self.row.get(k) != v for k, v in self.scope.items()):
                 raise ValueError("saved conversation scope changed")
             self.public, self.expected = self.row["thread"], self.row["native"]
@@ -301,7 +346,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
 
         request = query["history"]
         rows = [row for row in _records(results, environment) if row["thread"] == request["thread"]]
-        if not rows:
+        if not rows or any(row.get("closedUnused") for row in rows):
             raise ValueError("unknown app conversation")
         row = max(rows, key=lambda r: r["updated"])
         return {
@@ -319,7 +364,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not _uuid(thread):
             raise ValueError("invalid conversation")
         rows = [row for row in _records(results, environment) if row["thread"] == thread]
-        if not rows:
+        if not rows or any(row.get("closedUnused") for row in rows):
             raise ValueError("unknown app conversation")
         keys = ("provider", "profile", "account", "cwd", "thread", "native")
         transition = handoff(results, environment, thread)
@@ -395,6 +440,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         row
         for row in latest.values()
         if not row.get("archived")
+        and not row.get("closedUnused")
         and (not row["side"] or source and row["parent"] == source and row["userAt"] is not None)
     ]
     if query.get("inventory"):

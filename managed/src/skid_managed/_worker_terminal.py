@@ -198,7 +198,7 @@ class WorkerTerminal:
     def attach(self, editor: ReviewInputs) -> None:
         self._editor = editor
         self._later = editor.data.get("ttyLater", "")
-        self._caret = len(self._units())
+        self._caret = min(editor.editor.get("caret", len(self._units())), len(self._units()))
         self.changed()
 
     def _units(self) -> list[str | dict[str, Any]]:

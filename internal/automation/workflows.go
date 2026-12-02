@@ -53,6 +53,9 @@ func (w *Workflows) Settings() (WorkflowSettings, error) {
 	return c, err
 }
 func (w *Workflows) Installed() bool {
+	if !filepath.IsAbs(w.bin) {
+		return false
+	}
 	for _, name := range []string{"skid-workflow-node", "skid-workflow.mjs"} {
 		info, err := os.Stat(filepath.Join(w.bin, name))
 		if err != nil || !info.Mode().IsRegular() || name == "skid-workflow-node" && info.Mode()&0111 == 0 {
@@ -96,11 +99,13 @@ func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) er
 	}
 	if !enabled {
 		if w.engine != nil {
-			_, err = w.engine.call(ctx, "enable", map[string]any{"enabled": false})
+			stop, cancel := context.WithTimeout(ctx, time.Second)
+			_, _ = w.engine.call(stop, "enable", map[string]any{"enabled": false})
+			cancel()
 			w.engine.close()
 			w.engine = nil
 		}
-		return err
+		return nil
 	}
 	_, err = w.open(ctx)
 	return err
@@ -133,7 +138,9 @@ func (w *Workflows) open(ctx context.Context) (*engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = entry.call(ctx, "enable", map[string]bool{"enabled": true}); err != nil {
+	start, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err = entry.call(start, "enable", map[string]bool{"enabled": true}); err != nil {
 		entry.close()
 		return nil, err
 	}
@@ -149,6 +156,40 @@ func (w *Workflows) Call(ctx context.Context, op string, args any) (json.RawMess
 		return nil, err
 	}
 	return e.call(ctx, op, args)
+}
+
+// Transcripts never wait for an authored module to load. A healthy engine
+// supplies its menu; a slow or failed engine can always be disabled independently.
+func (w *Workflows) Snapshot(ctx context.Context) (json.RawMessage, error) {
+	if !w.mu.TryLock() {
+		return nil, errors.New("workflow engine is changing state")
+	}
+	e := w.engine
+	w.mu.Unlock()
+	if e == nil {
+		return nil, errors.New("workflow engine is unavailable")
+	}
+	read, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	return e.call(read, "snapshot", nil)
+}
+
+func (w *Workflows) Receipt(ctx context.Context, operation, action, run string) (bool, string) {
+	if !w.Installed() {
+		return false, ""
+	}
+	read, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(read, filepath.Join(w.bin, "skid-workflow-node"), filepath.Join(w.bin, "skid-workflow.mjs"), "--receipt", w.root, operation, action, run)
+	out, err := cmd.Output()
+	var proof struct {
+		Confirmed bool
+		Run       string
+	}
+	if err != nil || json.Unmarshal(out, &proof) != nil || operation == "start" && proof.Run == "" {
+		return false, ""
+	}
+	return proof.Confirmed, proof.Run
 }
 
 // Supervise recovers enabled durable runs after a restart or an engine exit.
@@ -279,6 +320,10 @@ func (e *engine) read(ctx context.Context, f frame) {
 			stop()
 		}
 	case api.ValidUUID(f.Agent) && (f.Op == "start" || f.Op == "result" || f.Op == "interrupt"):
+		if e.steps[f.Agent] != nil {
+			e.mu.Unlock()
+			return
+		}
 		stepCtx, cancel := context.WithCancel(ctx)
 		e.steps[f.Agent] = cancel
 		e.mu.Unlock()
@@ -307,7 +352,13 @@ func (e *engine) send(f frame) error {
 	if err := e.socket.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return err
 	}
-	return json.NewEncoder(e.socket).Encode(f)
+	err := json.NewEncoder(e.socket).Encode(f)
+	if err != nil {
+		// A deadline may leave a partial frame. The next command belongs on a
+		// new connection. Never complete or replay the interrupted write here.
+		e.socket.Close()
+	}
+	return err
 }
 func (e *engine) call(ctx context.Context, op string, args any) (json.RawMessage, error) {
 	id := api.NewUUID()

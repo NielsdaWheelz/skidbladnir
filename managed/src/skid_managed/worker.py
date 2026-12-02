@@ -42,6 +42,9 @@ from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
 from ._input_history import InputBindings, TimedInput, read_admissions, read_history
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
+from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
+from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
+from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
@@ -81,9 +84,7 @@ LAUNCH_ENVIRONMENT = (
     "SKID_MANAGED_ENVIRONMENT",
     "SKID_MANAGED_PROFILE",
 )
-_PASSAGE_PROTOCOL = "1"
-_SESSION_PROTOCOL = "managed-session/2"
-_EXECUTION_BACKEND = "skid/native-1"
+
 
 
 class Attention(TypedDict):
@@ -273,6 +274,7 @@ class Worker:
                 self.inputs.editor.update(
                     segments=draft.get("segments", []),
                     caret=draft.get("caret", 0),
+                    threadReferences=draft.get("threadReferences", []),
                     revision=self.inputs.editor["revision"] + 1,
                 )
                 self.inputs.data["received_switch"] = switch_id
@@ -1699,8 +1701,11 @@ class Worker:
                 raise SessionMismatch("The cursor belongs to another child")
             work_id = child
         if not work_id:
+            history = self.conversation.history
+            if history is not None and history.has_handoffs():
+                return history.timeline(cursor, direction)
             page = await self.provider.page(cursor, direction)
-            if history := self.conversation.history:
+            if history is not None:
                 page = {**page, "blocks": [history.display(row) for row in page["blocks"]]}
             return page
         page = await self.provider.page(cursor, direction, work_id=work_id)
@@ -2280,7 +2285,7 @@ class Worker:
                     and _valid_uuid(edit_id)
                     and _valid_uuid(epoch)
                 ):
-                    if thread != self.provider.thread_id:
+                    if thread != self.provider.thread_id or self.retiring:
                         response = {"state": "changed"}
                     else:
                         try:

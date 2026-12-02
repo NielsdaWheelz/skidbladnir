@@ -69,7 +69,7 @@ func (s *Store) RecalledNotes(socket string, target api.ReviewTarget, epoch stri
 
 // StageRecalledAttachment copies a verified earlier part into ordinary staging
 // under the new action. No original input is replayed or changed.
-func (s *Store) StageRecalledAttachment(socket, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
+func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
 	source, attachment := stage.Source, stage.Attachment
 	if source == nil || !api.ValidUUID(source.Action) || source.Action == action || source.Index < 0 ||
 		!api.ValidUUID(action) || !api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine ||
@@ -83,8 +83,10 @@ func (s *Store) StageRecalledAttachment(socket, action string, index int, stage 
 	err = s.read(func(d *document) error {
 		claim := d.Inputs[source.Action]
 		r := claim.Receipt
-		if claim.Socket != socket || claim.Home != stage.Target.Session.Handle() || r.ActionID != source.Action ||
-			r.State != "interrupted" || r.Reason != "queue_recalled" || r.Target != stage.Target || r.Epoch != stage.Epoch {
+		if claim.Socket != originalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != source.Action ||
+			r.State != "interrupted" || r.Reason != "queue_recalled" || r.Target.Thread != stage.Target.Thread ||
+			r.Target.Session.Machine != stage.Target.Session.Machine ||
+			(originalSocket == socket && (r.Target != stage.Target || r.Epoch != stage.Epoch)) {
 			return ErrStale
 		}
 		home, err := d.collection(claim.Home)
@@ -99,12 +101,17 @@ func (s *Store) StageRecalledAttachment(socket, action string, index int, stage 
 		}
 
 		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: attachment}
-		from := filepath.Join(dir, source.Action, strconv.Itoa(source.Index))
+		sourceDir, err := s.attachmentDir(originalSocket)
+		if err != nil {
+			return err
+		}
+		from := filepath.Join(sourceDir, source.Action, strconv.Itoa(source.Index))
 		original, err := readAttachment(from + ".json")
 		if err != nil {
 			return err
 		}
-		if !original.Sealed || original.Manifest != want {
+		prior := api.ReviewAttachmentManifest{Target: r.Target, Epoch: r.Epoch, Attachment: attachment}
+		if !original.Sealed || original.Manifest != prior {
 			return ErrStale
 		}
 		to := filepath.Join(dir, action, strconv.Itoa(index))
@@ -141,6 +148,7 @@ func (s *Store) StageRecalledAttachment(socket, action string, index int, stage 
 		if err != nil {
 			return err
 		}
+		original.Manifest = want
 		if err := saveAttachment(to+".json", original); err != nil {
 			return err
 		}

@@ -178,6 +178,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			next.book, next.window, next.focus, next.follow = position.book, position.window, position.focus, position.follow
 			return m.resumeReader(next), true
 		}
+	case passageSwitchResult:
+		return m.finishSwitch(event), true
 	case passageSideChatResult:
 		return event.view.settleSideChat(event), true
 	case passageOpened:

@@ -78,6 +78,11 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.managedResult(ctx, request)
 	}
 	timeout := Timeout
+	if request.Operation == "switch" {
+		// One switch first rechecks both native profiles, then waits for the
+		// old writer to exit before observing a separately reserved birth.
+		timeout = 45 * time.Second
+	}
 	if request.Operation == "workspace-trust" && request.TrustVerb == "grant" {
 		timeout = workspaceTrustGrantTimeout
 	}

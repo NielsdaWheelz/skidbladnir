@@ -128,6 +128,7 @@ type ReviewSource struct {
 	Provider     string `json:"provider,omitempty"`
 	Thread       string `json:"thread,omitempty"`
 	NativeThread string `json:"nativeThread,omitempty"`
+	OriginThread string `json:"originThread,omitempty"` // Original native root of a retained provider visit.
 	Account      string `json:"account,omitempty"`
 	Projection   int    `json:"projection,omitempty"`
 	Turn         string `json:"turn,omitempty"`
@@ -190,7 +191,7 @@ func (b ReviewBlock) Continues(previous ReviewBlock) bool {
 		return s == p && b.ID == previous.ID && b.WorkID == previous.WorkID
 	}
 	return s.Kind == "item" && p.Kind == "item" && s.Provider == p.Provider && s.Thread == p.Thread &&
-		s.NativeThread == p.NativeThread && s.Account == p.Account && s.Projection == p.Projection &&
+		s.NativeThread == p.NativeThread && s.OriginThread == p.OriginThread && s.Account == p.Account && s.Projection == p.Projection &&
 		s.Turn == p.Turn && s.Item == p.Item && s.ItemKind == p.ItemKind
 }
 
@@ -226,6 +227,9 @@ func (w ReviewWorkInspection) Matches(scope string) bool {
 		return false
 	}
 	switch w.Kind {
+	case "step", "question":
+		return strings.HasPrefix(w.RunID, "host-workflow/") && root.ParentID == w.RunID && strings.HasPrefix(scope, w.RunID+"/"+w.Kind+"/") &&
+			len(w.Work) == 1 && w.Script == "" && w.Result == "" && w.Error == "" && len(w.Logs) == 0
 	case "workflow-definition":
 		return scope == w.RunID && strings.HasPrefix(scope, "workflow-file/") && root.ParentID == "" && len(w.Work) == 1
 	case "workflow":

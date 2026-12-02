@@ -135,6 +135,8 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
 
 /** The private journal: everything this device has not seen acknowledged, in one atomic file per pane. */
 @Serializable internal data class DraftJournal(
+    val providerSwitch: ProviderSwitch? = null,
+    val receivedSwitch: String? = null,
     val epoch: String? = null,
     val target: JsonObject? = null, // the actor that owned [base], so a revived draft can flush before its first read
     val base: ReviewEditor? = null,
@@ -247,6 +249,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val mainPending get() = journal.mainSend != null
     val notePending get() = journal.noteSend != null
     val sideChatPending get() = journal.sideChat != null
+    val providerSwitch get() = journal.providerSwitch
     var workPending by mutableStateOf(journal.work)
         private set
     var workNotice by mutableStateOf<String?>(null)
@@ -379,6 +382,75 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
         checkReviewPayload(text)
         return SideChatCommand(note, field.segments, text, refs)
+    }
+
+    suspend fun switchProvider(profile: ProfileChoice?): Pair<ProviderSwitch, ProviderSwitchReceipt> {
+        val existing = journal.providerSwitch
+        val attempt = existing ?: run {
+            val current = page ?: throw ReviewCallFailure(null, "Conversation unavailable")
+            val target = current.target ?: throw ReviewCallFailure(null, "Conversation changed")
+            if (profile?.accountScope == null || current.epoch.isNullOrBlank() ||
+                mainPending || notePending || sideChatPending || readingAttachment || flushing ||
+                main.composition != null || journal.edit != null || journal.target != target) {
+                throw ReviewCallFailure(null, "Finish the pending edit or delivery before switching")
+            }
+            flush()
+            if (journal.edit != null || journal.base?.segments != main.segments || page?.target != target ||
+                page?.epoch != current.epoch) throw ReviewCallFailure(null, "Draft changed · check before switching")
+            ProviderSwitch(reviewId(), target, current.epoch, profile).also { persist { copy(providerSwitch = it) } }
+        }
+        val path = listOf("agent-sessions", attempt.id, "switch")
+        val body = buildJsonObject {
+            put("from", attempt.source)
+            put("epoch", attempt.epoch)
+            put("profile", attempt.profile.key.encoded)
+            put("expectedAccount", attempt.profile.accountScope)
+            put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+        }
+        val receipt = api.read<ProviderSwitchReceipt>(pane.lifetime.machine, "PUT", path, body)
+        if (receipt.id != attempt.id || receipt.thread != attempt.source.word("thread") || receipt.request != body) {
+            throw ReviewCallFailure(null, "Switch receipt changed · check again")
+        }
+        if (receipt.state == "refused") {
+            persist { copy(providerSwitch = null) }
+            throw ReviewCallFailure(null, "Could not switch · " + receipt.reason.orEmpty())
+        }
+        return attempt to receipt
+    }
+
+    fun receiveSwitch(attempt: ProviderSwitch, source: SessionDrafts) {
+        if (journal.receivedSwitch == attempt.id) return
+        val current = requireNotNull(page)
+        val actor = requireNotNull(current.target)
+        if (current.conversation?.thread != attempt.source.word("thread") ||
+            actor.word("profile") != attempt.profile.key.encoded || current.conversation?.account != attempt.profile.accountScope) {
+            throw ReviewCallFailure(null, "Receiving session changed")
+        }
+        if (journal.edit != null || note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
+            journal.noteAttachments.isNotEmpty()) throw ReviewCallFailure(null, "Existing local drafts kept in both sessions")
+        val previous = source.journal
+        for (part in (previous.mainAttachments + previous.noteAttachments).filter { it.source == null }.distinctBy { it.id }) {
+            val original = File(source.attachmentDir, part.id)
+            val target = File(attachmentDir, part.id)
+            if (original.length() != part.descriptor.length.toLong() || !original.isFile) throw IOException("original attachment unavailable")
+            java.nio.file.Files.createDirectories(attachmentDir.toPath())
+            if (!target.exists()) {
+                // These device-private snapshots are immutable. A second link
+                // keeps the bytes after either pane's draft is removed.
+                java.nio.file.Files.createLink(target.toPath(), original.toPath())
+            }
+            if (!java.nio.file.Files.isSameFile(target.toPath(), original.toPath())) throw IOException("attachment changed")
+        }
+        note.restore(source.note.saved(), null)
+        val refs = previous.noteThreadReferences?.copy(
+            target = actor, epoch = requireNotNull(current.epoch), environmentId = current.environmentId, recalledFrom = null,
+        )
+        persist { copy(receivedSwitch = attempt.id, mainThreadReferences = source.threadReferences(false),
+            noteThreadReferences = refs, mainAttachments = previous.mainAttachments, noteAttachments = previous.noteAttachments) }
+    }
+
+    fun switched(id: String) {
+        if (journal.providerSwitch?.id == id) persist { copy(providerSwitch = null) }
     }
 
     suspend fun sideChat(source: SideChatSource?, command: SideChatCommand? = null): SideChatReceipt {

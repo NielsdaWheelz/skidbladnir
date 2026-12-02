@@ -20,7 +20,7 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 		input = out.Request
 		if out.ID != request.ID || !managedTargetMatches(ref, input.From) || !api.ValidUUID(input.Epoch) ||
 			request.Epoch != "" && request.Epoch != input.Epoch || request.ReviewTarget != nil && *request.ReviewTarget != input.From ||
-			!request.Observe && (input.Profile != request.Profile || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
+			!request.Observe && (input.Profile != request.Profile || input.ExpectedAccount != request.ExpectedAccount || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
 			return Failed("AgentLaunchConflict", "not_sent")
 		}
 	} else if request.Observe || !asideFailure(err, "AgentSwitchNotFound") {
@@ -40,7 +40,7 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 		if from == nil || !managedTargetMatches(ref, *from) || !api.ValidUUID(epoch) {
 			return Failed("target_changed", "not_sent")
 		}
-		input = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: *from, Epoch: epoch, Profile: request.Profile, Model: request.Model, Effort: request.Effort}
+		input = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: *from, Epoch: epoch, Profile: request.Profile, ExpectedAccount: request.ExpectedAccount, Model: request.Model, Effort: request.Effort}
 	}
 	if !request.Observe && (err != nil || out.Phase == "closing" || out.Phase == "released") {
 		err = client.Review(ctx, ref.Machine, http.MethodPut, path, input, &out)

@@ -6,6 +6,7 @@ type AgentSwitchRequest struct {
 	From            ReviewTarget `json:"from"`
 	Epoch           string       `json:"epoch"`
 	Profile         string       `json:"profile"`
+	ExpectedAccount string       `json:"expectedAccount,omitempty"`
 	Model           *string      `json:"model,omitempty"`
 	Effort          *string      `json:"effort,omitempty"`
 }

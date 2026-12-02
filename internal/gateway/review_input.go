@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -234,6 +235,18 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 		if effect, ok, err := g.schedules.Receipt(id); err != nil {
 			return receipt, err
 		} else if ok && effect.Digest == receipt.Digest {
+			if effect.State == "unknown" && (effect.Operation == "start" || effect.Operation == "cancel" || effect.Operation == "answer") {
+				confirmed, run := g.workflows.Receipt(ctx, effect.Operation, id, strings.TrimPrefix(effect.Target, runPrefix))
+				if confirmed {
+					effect.NativeID, effect.State, effect.Reason = effect.Target, "applied", ""
+					if effect.Operation == "start" {
+						effect.NativeID = runPrefix + run
+					}
+					if err := g.schedules.Record(id, effect); err != nil {
+						return receipt, err
+					}
+				}
+			}
 			receipt.State, receipt.Reason, receipt.NativeID = effect.State, effect.Reason, effect.NativeID
 			return g.reviews.FinishInput(receipt)
 		}

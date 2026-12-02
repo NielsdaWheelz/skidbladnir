@@ -1475,6 +1475,8 @@ def _remember[K, V](cache: OrderedDict[K, V], key: K, value: V, bound: int) -> N
 
 
 def _scope(block: dict[str, Any], account: str) -> dict[str, Any]:
+    if "originThread" in block["source"]:
+        return block
     return {**block, "source": {**block["source"], "account": account}}
 
 
@@ -1568,7 +1570,14 @@ def _valid_parts(
             or source.get("kind") != "item"
             or source.get("projection")
             != item_projection_version(source.get("provider"), source.get("itemKind"))
-            or source.get("account") != account
+            or (
+                source.get("account") != account
+                and not (
+                    isinstance(source.get("originThread"), str)
+                    and isinstance(source.get("account"), str)
+                    and len(source["account"]) == 64
+                )
+            )
             or source.get("thread") != thread
             or any(
                 not isinstance(source.get(key), str) or not source[key]

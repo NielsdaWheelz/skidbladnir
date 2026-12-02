@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
@@ -285,25 +286,46 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 			k := scope{b.Profile, b.Account}
 			groups[k] = append(groups[k], b.Native)
 		}
-		eligible := []string{}
+		// Profiles have independent native runtimes and account scopes. A slow
+		// provider must not put every other profile behind its startup.
+		type verifiedGroup struct {
+			ids []string
+			err error
+		}
+		verified := make(chan verifiedGroup, len(groups))
+		var readers sync.WaitGroup
 		for key, ids := range groups {
 			profile, ok := manager.Profile(agentruntime.ProfileKey(key.profile))
 			if !ok {
 				continue
 			}
-			for chunk := range slices.Chunk(ids, 60) {
-				selected, _ := json.Marshal(chunk)
-				var page api.AgentConversationPage
-				if err := manager.retainedCommand(ctx, profile, "", key.account, []string{"--reference-ids", string(selected)}, &page); err != nil || page.Conversations == nil || page.Truncated {
-					return api.HostThreadReferences{}, ErrRetainedUnavailable
-				}
-				for _, row := range page.Conversations {
-					b, ok := result.Bindings[row.Conversation.Thread]
-					if ok && !row.Archived && b.Account == key.account && b.Profile == key.profile && b.CWD == row.CWD {
-						eligible = append(eligible, row.Conversation.Thread)
+			readers.Go(func() {
+				found := verifiedGroup{}
+				for chunk := range slices.Chunk(ids, 60) {
+					selected, _ := json.Marshal(chunk)
+					var page api.AgentConversationPage
+					if err := manager.retainedCommand(ctx, profile, "", key.account, []string{"--reference-ids", string(selected)}, &page); err != nil || page.Conversations == nil || page.Truncated {
+						found.err = ErrRetainedUnavailable
+						break
+					}
+					for _, row := range page.Conversations {
+						b, ok := result.Bindings[row.Conversation.Thread]
+						if ok && !row.Archived && b.Account == key.account && b.Profile == key.profile && b.CWD == row.CWD {
+							found.ids = append(found.ids, row.Conversation.Thread)
+						}
 					}
 				}
+				verified <- found
+			})
+		}
+		readers.Wait()
+		close(verified)
+		eligible := []string{}
+		for group := range verified {
+			if group.err != nil {
+				return api.HostThreadReferences{}, group.err
 			}
+			eligible = append(eligible, group.ids...)
 		}
 		data, _ := json.Marshal(struct {
 			api.HostThreadReferenceQuery
@@ -331,22 +353,22 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 		if !ok {
 			return api.HostThreadReferences{}, ErrRetainedUnavailable
 		}
-		eligible := func() bool {
-			page, err := manager.readAgentConversations(ctx, profile, binding.CWD, "", ref.ThreadID)
-			return err == nil && len(page.Conversations) == 1 && !page.Truncated && !page.Conversations[0].Archived &&
-				page.Conversations[0].Conversation.Thread == ref.ThreadID && page.Conversations[0].Conversation.Account == binding.Account
-		}
-		if !eligible() {
-			return api.HostThreadReferences{}, ErrRetainedUnavailable
-		}
 		if query.Read {
+			// The retained page operation checks current native membership and
+			// folder in the same provider read that authorizes its saved text.
 			var page api.ThreadReferencePage
 			args := []string{"--cwd", binding.CWD, "--thread", ref.ThreadID, "--reference-page", "--after", query.After}
-			if err := manager.retainedCommand(ctx, profile, "", binding.Account, args, &page); err != nil || page.Messages == nil || !eligible() {
+			if err := manager.retainedCommand(ctx, profile, "", binding.Account, args, &page); err != nil || page.Messages == nil {
 				return api.HostThreadReferences{}, ErrRetainedUnavailable
 			}
 			page.Thread = ref
 			result.Page = &page
+		} else {
+			page, err := manager.readAgentConversations(ctx, profile, binding.CWD, "", ref.ThreadID)
+			if err != nil || len(page.Conversations) != 1 || page.Truncated || page.Conversations[0].Archived ||
+				page.Conversations[0].Conversation.Thread != ref.ThreadID || page.Conversations[0].Conversation.Account != binding.Account {
+				return api.HostThreadReferences{}, ErrRetainedUnavailable
+			}
 		}
 	}
 	return result.HostThreadReferences, nil

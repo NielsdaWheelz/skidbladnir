@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from time import time_ns
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from wcwidth import iter_graphemes
 
@@ -165,7 +165,14 @@ class ReviewInputs:
             )
         return editor
 
-    def replace(self, start: int, end: int, segments: list[dict[str, Any]], caret: int) -> int:
+    def replace(
+        self,
+        start: int,
+        end: int,
+        segments: list[dict[str, Any]],
+        caret: int,
+        references: list[dict[str, str]] | None = None,
+    ) -> int:
         before = segment_units(self.editor["segments"])
         inserted = segment_units(segments)
         if not 0 <= start <= end <= len(before):
@@ -175,8 +182,41 @@ class ReviewInputs:
             raise ValueError("invalid editor caret")
         if len(_encode(parts)) > 60 * 1024:
             raise ValueError("editor exceeds the request limit")
-        if parts != self.editor["segments"]:
+        # Keep the immutable selected record only while its link remains in
+        # the composed text. A pasted URI carries no record or read permission.
+        text = "".join(segment.get("text", "") for segment in parts)
+        old = self.editor.get("threadReferences", [])
+        refs = {
+            r["contextId"]: r
+            for r in old
+            if f"](skid-context://v1/thread/{r['contextId']})" in text
+        }
+        for ref in references or ():
+            if (
+                not isinstance(ref, dict)
+                or set(ref) != {"contextId", "title", "environmentId", "threadId"}
+                or not all(isinstance(v, str) and v for v in ref.values())
+            ):
+                raise ValueError("invalid conversation reference")
+            ident = ref["contextId"]
+            if (
+                str(UUID(ident)) != ident
+                or str(UUID(ref["threadId"])) != ref["threadId"]
+                or f"](skid-context://v1/thread/{ident})" not in text
+                or (ident in refs and refs[ident] != ref)
+            ):
+                raise ValueError("conversation reference changed")
+            refs[ident] = ref
+        if len(refs) > 64:
+            raise ValueError("too many conversation references")
+        selected = list(refs.values())
+        self.editor["caret"] = caret
+        if parts != self.editor["segments"] or selected != old:
             self.editor.update(revision=self.editor["revision"] + 1, segments=parts)
+            if selected:
+                self.editor["threadReferences"] = selected
+            else:
+                self.editor.pop("threadReferences", None)
             self.editor.pop("unknownAction", None)
             if start == 0 and end == len(before) and before:
                 self.editor.pop("recalledInput", None)
@@ -205,7 +245,11 @@ class ReviewInputs:
         ):
             return {"state": "pending", "editor": self.snapshot()}
         caret = self.replace(
-            request["start"], request["end"], request["segments"], request["caret"]
+            request["start"],
+            request["end"],
+            request["segments"],
+            request["caret"],
+            request.get("threadReferences"),
         )
         outcome = {"state": "applied", "caret": caret, "applied_revision": self.editor["revision"]}
         edits[edit_id] = {"digest": fingerprint, **outcome}
@@ -480,7 +524,13 @@ class ReviewInputs:
         self.editor.update(revision=self.editor["revision"] + 1, segments=segments)
         self.editor.pop("recalledInput", None)
         entry = self.entries[action]
-        if entry.get("home") and entry.get("thread_references"):
+        self.editor["caret"] = len(segment_units(segments))
+        refs = entry.get("thread_references", [])
+        if refs:
+            self.editor["threadReferences"] = refs
+        else:
+            self.editor.pop("threadReferences", None)
+        if entry.get("home") and refs:
             self.editor["recalledInput"] = {"actionId": action}
 
     def settle(
@@ -546,7 +596,8 @@ class ReviewInputs:
             state in ("accepted", "steered", "queued", "unknown")
             and self.editor["revision"] == pending["revision"]
         ):
-            self.editor.update(revision=self.editor["revision"] + 1, segments=[])
+            self.editor.update(revision=self.editor["revision"] + 1, segments=[], caret=0)
+            self.editor.pop("threadReferences", None)
             self.editor.pop("recalledInput", None)
         self.editor.pop("pending")
         if state == "unknown":

@@ -1,0 +1,115 @@
+package dev.niels.skidbladnir
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+
+@Composable
+internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(enabled = enabled, onClick = { open = true }) { Text("Dictate") }
+    if (!open) return
+
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val available = remember { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+    var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var finishing by remember { mutableStateOf(false) }
+    var words by rememberSaveable { mutableStateOf("") }
+    var status by remember { mutableStateOf(if (available) "Speech stays on this phone." else "On-device speech is unavailable on this phone.") }
+
+    fun stop() {
+        val active = recognizer
+        recognizer = null
+        active?.cancel()
+        active?.destroy()
+        finishing = false
+    }
+    fun start() {
+        if (!available || !open || !enabled || recognizer != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        try {
+            val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            recognizer = active
+            active.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { if (recognizer === active) status = "Listening on this phone…" }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { if (recognizer === active) { finishing = true; status = "Transcribing on this phone…" } }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onResults(results: Bundle?) {
+                    if (recognizer !== active) return
+                    words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                    status = if (words.isEmpty()) "No speech recognized." else "Review before inserting."
+                    stop()
+                }
+                override fun onError(error: Int) {
+                    if (recognizer !== active) return
+                    status = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech recognized."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed to dictate."
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "The on-device speech model for this language is unavailable."
+                        else -> "On-device dictation stopped. You can try again."
+                    }
+                    stop()
+                }
+            })
+            active.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            })
+            status = "Starting microphone…"
+        } catch (_: RuntimeException) {
+            stop()
+            status = "Could not start on-device speech."
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) start() else status = "Microphone permission is needed to dictate."
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && recognizer != null) {
+                stop()
+                status = "Recording stopped when you left the app."
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); stop() }
+    }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("Dictate on this phone") },
+        text = { Text(if (words.isEmpty()) status else words) },
+        confirmButton = {
+            when {
+                words.isNotEmpty() -> TextButton(enabled = enabled, onClick = { insert(words); open = false }) { Text("Insert at caret") }
+                recognizer != null -> TextButton(enabled = !finishing, onClick = {
+                    finishing = true
+                    status = "Transcribing on this phone…"
+                    recognizer?.stopListening()
+                }) { Text("Finish") }
+                available -> TextButton(enabled = enabled, onClick = {
+                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
+                    else permission.launch(Manifest.permission.RECORD_AUDIO)
+                }) { Text("Start recording") }
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+    )
+}

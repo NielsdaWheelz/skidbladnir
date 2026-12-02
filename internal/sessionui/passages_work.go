@@ -545,7 +545,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			stage(reserve, displaytext.SingleLine(label))
 		}
 		detail := "d output"
-		if workAt >= 0 && slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal"}, rows[workAt].work.Kind) {
+		if workAt >= 0 && slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal", "step", "question"}, rows[workAt].work.Kind) {
 			detail = "d inspect"
 		}
 		help := "↑↓ work · " + detail + " · i request"

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 )
 
@@ -83,6 +84,17 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
+		// An acknowledgment retires the seal. Let its originating clock
+		// observe the independently verified result before it disappears.
+		if p, err := g.reviews.InputResult(receipt, 0); err == nil && p.Binding != nil {
+			if err := g.schedules.RecordOutcome(id, p.State, p.Reason); err != nil {
+				if errors.Is(err, automation.ErrChanged) {
+					err = review.ErrResultPending
+				}
+				reviewError(w, err)
+				return
+			}
+		}
 		if err := g.reviews.AckInputResult(receipt, ack.ReviewAsideResult); err != nil {
 			reviewError(w, err)
 			return

@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 func workflowID(kind, key string) string {
@@ -43,35 +46,70 @@ func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMes
 		if json.Unmarshal(data, &v) != nil || !api.ValidUUID(v.TurnID) || v.Environment != "" && v.Environment != g.machine.String() {
 			return nil, review.ErrInvalid
 		}
-		r, err := g.currentReviewInput(ctx, v.TurnID, false)
-		if err != nil || r.Target.Thread != v.ThreadID {
-			return nil, review.ErrStale
-		}
-		if r.State == "refused" || r.State == "failed" || r.State == "interrupted" {
-			return "ended", nil
-		}
-		if r.ActualRoot == "" {
-			return nil, errors.New("the workflow input is still queued")
-		}
-		if _, err = g.reviews.InputResult(r, 0); err == nil {
+		return g.interruptWorkflowAgent(ctx, v)
+
+	}
+	return nil, review.ErrInvalid
+}
+
+// Stop only the input this step submitted. Reopening the same app can change
+// the worker epoch, but cannot transfer this action's native binding.
+func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (string, error) {
+	r, err := g.currentReviewInput(ctx, turn.TurnID, false)
+	if err != nil || r.Target.Thread != turn.ThreadID {
+		return "", review.ErrStale
+	}
+	switch r.State {
+	case "refused", "failed", "interrupted", "invalid", "conflict":
+		return "ended", nil
+	}
+	if r.ActualRoot != "" {
+		_, err = g.reviews.InputResult(r, 0)
+		if err == nil || errors.Is(err, review.ErrResultAcknowledged) {
 			return "ended", nil
 		}
 		if !errors.Is(err, review.ErrResultPending) {
-			return nil, err
+			return "", err
 		}
-		stop, err := g.submitReviewInput(ctx, workflowID("stop", v.TurnID), api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Epoch: r.Epoch, Target: r.Target, Action: &api.ReviewAction{Operation: "work.stop", TargetID: r.ActualRoot}})
-		if err != nil {
-			return nil, err
-		}
-		if stop.State == "applied" {
-			return "stopped", nil
-		}
-		if _, err := g.reviews.InputResult(r, 0); err == nil {
+	}
+	owner, e := g.sessions.CurrentConversation(ctx, turn.ThreadID)
+	if e != nil || owner.Provider != r.Target.Foreground.Provider || owner.Profile != r.Target.Profile || owner.Account != r.Target.Account {
+		return "", review.ErrStale
+	}
+	target, c, e := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(r.Target), ThreadMode: "continue", LaunchID: workflowID("stop-visit", turn.TurnID)})
+	if e != nil {
+		return "", e
+	}
+	op, what := "work.stop", r.ActualRoot
+	if what == "" && r.State == "queued" {
+		op, what = "queue.remove", turn.TurnID
+	}
+	if what == "" || !slices.ContainsFunc(c.AvailableActions, func(a api.ReviewAvailableAction) bool { return a.Operation == op && a.Target == what && a.Reason == "" }) {
+		return "", errors.New("the exact native input cannot currently be stopped")
+	}
+	session, _, e := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID})
+	if e != nil || session.Agent == nil {
+		return "", review.ErrStale
+	}
+	proof, e := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-receipt", ActionID: turn.TurnID, Thread: target.Thread})
+	if e != nil || proof.Digest != r.Digest || proof.ActionID != turn.TurnID || proof.Thread != target.Thread || proof.ActualRoot != r.ActualRoot || proof.AcceptedItem != r.AcceptedItem {
+		return "", review.ErrStale
+	}
+	key := workflowID("stop", turn.TurnID+"/"+c.Epoch+"/"+op)
+	stopped, e := g.submitReviewInput(ctx, key, api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Epoch: c.Epoch, Target: target, Action: &api.ReviewAction{Operation: op, TargetID: what}})
+	if e != nil {
+		return "", e
+	}
+	if stopped.State == "applied" {
+		return "stopped", nil
+	}
+	if r.ActualRoot != "" {
+		_, e = g.reviews.InputResult(r, 0)
+		if e == nil || errors.Is(e, review.ErrResultAcknowledged) {
 			return "ended", nil
 		}
-		return nil, errors.New("the addressed native turn could not be confirmed stopped")
 	}
-	return nil, review.ErrInvalid
+	return "", errors.New("the addressed workflow input could not be confirmed stopped")
 }
 func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) (any, error) {
 	var in struct {

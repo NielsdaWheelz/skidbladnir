@@ -80,6 +80,17 @@ class AppHistory:
                 "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
             ).fetchone()[0]
 
+    @staticmethod
+    def has_local_work(results: Path, thread: str) -> bool:
+        with closing(sqlite3.connect(_path(results, thread).as_uri() + "?mode=ro", uri=True)) as db:
+            return (
+                db.execute(
+                    """SELECT EXISTS(SELECT 1 FROM authored)
+                       OR EXISTS(SELECT 1 FROM messages WHERE origin='live' AND role='assistant')"""
+                ).fetchone()[0]
+                == 1
+            )
+
     def retain_detail(self, row: dict[str, Any], text: str) -> None:
         revision = hashlib.sha256(text.encode()).hexdigest()
         item = row["source"]["item"]
@@ -91,13 +102,18 @@ class AppHistory:
             )
 
     def item_detail(self, selection: dict[str, Any]) -> dict[str, Any] | None:
-        if selection.get("sourceThreadId") != self.native:
-            return None
         found = self.db.execute(
-            "SELECT block FROM details WHERE session=? AND item=? AND revision=?",
-            (self.session, selection["sourceItemId"], selection["revision"]),
-        ).fetchone()
-        return json.loads(found[0]) if found else None
+            """SELECT d.block,s.id,s.account,s.native FROM details d JOIN sessions s ON s.id=d.session
+               WHERE s.native=? AND d.item=? AND d.revision=? LIMIT 2""",
+            (selection["sourceThreadId"], selection["sourceItemId"], selection["revision"]),
+        ).fetchall()
+        if len(found) != 1:
+            return None
+        raw, session, account, native = found[0]
+        row = json.loads(raw)
+        if session != self.session:
+            row["source"].update(thread=self.native, originThread=native, account=account)
+        return row
 
     def admit(self, action: str, turn: str, item: str, body: str) -> bool:
         """A native admission binds the app-authored words to the actual user item."""
@@ -139,8 +155,60 @@ class AppHistory:
             )
         )
 
+    def has_handoffs(self) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM handoffs WHERE destination IS NOT NULL LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+
+    def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
+        """Read the single app chronology after more than one provider visit."""
+        if direction not in ("asc", "desc"):
+            raise ValueError("invalid app history direction")
+        ascending = direction == "asc"
+        if cursor:
+            tag, order, key = cursor.split(":")
+            if tag != "app" or order != direction or not key.isdigit():
+                raise ValueError("invalid app history position")
+            after = int(key)
+        else:
+            after = 0 if ascending else 2**63 - 1
+        compare, order = (">", "ASC") if ascending else ("<", "DESC")
+        found = self.db.execute(
+            f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),
+                   (SELECT d.block FROM details d WHERE d.session=m.session AND d.item=m.item
+                    ORDER BY d.rowid DESC LIMIT 1)
+                FROM messages m JOIN sessions s ON s.id=m.session
+                LEFT JOIN authored a ON m.role='user' AND a.session=m.session
+                    AND a.turn=m.turn AND a.item=m.item
+                WHERE m.sequence {compare} ? ORDER BY m.sequence {order} LIMIT 17""",
+            (after,),
+        ).fetchall()
+        blocks = []
+        for _, session, account, native, source_json, body, detail in found[:16]:
+            source = json.loads(source_json)
+            if session != self.session:
+                source.update(thread=self.native, originThread=native, account=account)
+                # App admission can precede the provider's sealed user echo.
+                source.setdefault("cutoff", "app:" + hashlib.sha256(body.encode()).hexdigest())
+            row = {
+                "id": source["item"],
+                "source": source,
+                "sealed": bool(source.get("cutoff")),
+                "visibleText": body,
+            }
+            if detail:
+                row["detail"] = json.loads(detail)["detail"]
+            blocks.append(row)
+        next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
+        return {"blocks": blocks, "next_cursor": next_cursor}
+
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:
-        contents = _json({k: editor[k] for k in ("segments", "caret") if k in editor})
+        contents = _json(
+            {k: editor[k] for k in ("segments", "caret", "threadReferences") if k in editor}
+        )
         with self.db:
             through = self.db.execute("SELECT coalesce(max(sequence),0) FROM messages").fetchone()[
                 0

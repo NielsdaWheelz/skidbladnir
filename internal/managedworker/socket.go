@@ -292,7 +292,8 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 			}
 			block := result.Blocks[0]
 			if block.Detail == nil || *block.Detail != *selection || block.Source.Kind != "item" ||
-				!strings.EqualFold(block.Source.Provider, provider) ||
+				(!strings.EqualFold(block.Source.Provider, provider) && !savedAppSource(block.Source)) ||
+				(block.Source.OriginThread != "" && block.Source.OriginThread != selection.SourceThreadID) ||
 				block.Source.Thread != thread || block.Source.Item != selection.SourceItemID {
 				return View{}, ErrReviewViewIncompatible
 			}
@@ -356,7 +357,16 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	}
 }
 
+func savedAppSource(source api.ReviewSource) bool {
+	return api.ValidUUID(source.OriginThread) && api.ValidSHA256(source.Account) &&
+		(source.Provider == "claude" || source.Provider == "codex") && source.Kind == "item" &&
+		source.NativeThread == "" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind)
+}
+
 func codexPublicSource(source api.ReviewSource) bool {
+	if source.OriginThread != "" {
+		return savedAppSource(source)
+	}
 	return strings.EqualFold(source.Provider, "codex") &&
 		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind))
 }

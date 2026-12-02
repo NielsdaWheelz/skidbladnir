@@ -23,10 +23,6 @@ import sender from "./t3/migrations/117_WorkflowMailSender.ts";
 import pools from "./t3/migrations/118_WorkflowPools.ts";
 import subjects from "./t3/migrations/119_WorkflowRunSubject.ts";
 
-if (process.argv.length === 3 && process.argv[2] === "--version") {
-  console.log("skid-workflows/1");
-  process.exit(0);
-}
 const root = process.argv[2];
 if (!root || process.argv.length !== 3) throw new Error("workflow state directory required");
 const wire = new Socket({ fd: 3, readable: true, writable: true });
@@ -97,7 +93,15 @@ const program = Effect.gen(function*() {
         case "snapshot": {
           const files = yield* defs.read;
           const list = yield* service.list();
-          const questions = yield* service.questions;
+          const visible = yield* service.questions;
+          const waits = yield* sql<{run_id:string;name:string;token:string;opened_at:string}>`
+            SELECT run_id,name,token,opened_at FROM workflow_waits
+            WHERE request_json IS NOT NULL AND signalled_at IS NULL`;
+          const tokens = new Map(waits.map(w => [JSON.stringify([w.run_id,w.name,w.opened_at]),w.token]));
+          const questions = visible.flatMap(q => {
+            const token=tokens.get(JSON.stringify([q.runId,q.name,q.askedAt]));
+            return token===undefined ? [] : [{...q,token}];
+          });
           return {
             files: files.files.map(({name, workflows, problems}) => ({name,workflows,problems})),
             problems: files.problems,
@@ -118,9 +122,21 @@ const program = Effect.gen(function*() {
           ...(args.version === undefined ? {} : {version: Schema.decodeUnknownSync(Schema.Int)(args.version)}),
         });
         case "get": return yield* service.get(string(args.run));
-        case "answer": yield* service.answer(string(args.run), string(args.question), Schema.decodeUnknownSync(Schema.Json)(args.value)); return {};
+        case "answer": {
+          yield* service.answer(string(args.run), string(args.question), Schema.decodeUnknownSync(Schema.Json)(args.value), undefined, {
+            token:string(args.token), action:string(args.action),
+          });
+          return {};
+        }
         case "resume": yield* service.resume(string(args.run)); return {};
-        case "cancel": yield* service.cancel(string(args.run)); return {};
+        case "cancel": {
+          const target=string(args.run);
+          const reason="cancelled by skid action "+string(args.action);
+          yield* service.cancel(target,reason);
+          const confirmed=yield* sql`SELECT 1 FROM workflow_runs WHERE run_id=${target} AND status='cancelled' AND detail=${reason}`;
+          if(confirmed.length!==1) throw new Error("the run had already ended");
+          return {};
+        }
         default: throw new Error("unknown workflow command");
       }
     });

@@ -559,15 +559,19 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             account=account,
             cwd=options.cwd or None,
             by_native=native,
+            include_closed=True,
         )
 
     selected = (binding(thread) or binding(thread, native=True)) if thread else None
     if selected:
+        if selected.get("closedUnused"):
+            raise ArchiveError("unavailable")
         thread = selected["native"]
 
     def project(page: dict[str, Any]) -> dict[str, Any]:
         from ._scratch import registration
 
+        visible = []
         for row in page["conversations"]:
             if marker := registration(options.results, Path(row["cwd"])):
                 row["project"] = (
@@ -575,12 +579,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 )
             identity = row["conversation"]
             if known := binding(identity["thread"], native=True):
+                if known.get("closedUnused"):
+                    continue
                 if known["cwd"] != row["cwd"]:
                     raise ArchiveError("source_conflict")
                 identity["thread"] = known["thread"]
                 if not row.get("name"):
                     row["name"] = known["title"]
-        return page
+            visible.append(row)
+        return {**page, "conversations": visible}
 
     included = set(json.loads(options.reference_ids)) if options.reference_ids else None
     if included is not None and (

@@ -334,6 +334,8 @@ def qualification_checker(
         ):
             operations |= {"send", "steer", "queue", "work.stop"}
             if provider == "codex":
+                if settings.get("goals") == "true" and settings.get("goal_readable") is True:
+                    operations |= {"goal.set", "goal.clear"}
                 operations |= {
                     "thread.fork",
                     "request.answer.command.root",
@@ -344,6 +346,10 @@ def qualification_checker(
                     "request.answer.question.child",
                 }
             else:
+                if settings.get("goal_builtin") is True:
+                    operations |= {"goal.set", "goal.inspect", "goal.clear"}
+                if settings.get("interrupt_receipts") is True:
+                    operations |= {"session.interrupt"}
                 operations |= {
                     "fork_conversation",
                     "request.answer.bash.root",

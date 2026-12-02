@@ -99,7 +99,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		}
 		if c := inspected.Review; err == nil && c != nil && c.SessionProtocol == api.ManagedSessionProtocol && api.ValidUUID(c.Epoch) && c.Target.Thread != "" {
 			var tasks []automation.Task
-			tasks, _, err = gateway.schedules.Tasks(scheduleScope(c.Target))
+			tasks, _, err = gateway.scheduledTasks(ctx, c.Target)
 			if err == nil {
 				work, actions := scheduleOffers(c.Target, tasks)
 				c.Work = append(c.Work, work...)

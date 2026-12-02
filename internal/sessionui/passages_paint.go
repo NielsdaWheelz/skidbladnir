@@ -65,7 +65,7 @@ func (p *passageView) paint() string {
 	case p.width >= compositor.WideColumns:
 		rail = compositor.SideColumns
 		p.shelfX = p.width - rail + 1
-	case p.width >= compositor.SplitColumns:
+	case p.width >= compositor.SplitColumns && len(p.shelf) > 0:
 		rail = compositor.RailColumns
 		p.startX += rail
 		p.shelfX = 1
@@ -94,6 +94,9 @@ func (p *passageView) paint() string {
 	bold := ansi.Style{}.Bold()
 	dim := ansi.Style{}.Faint()
 	title := p.name
+	if p.latest.Conversation != nil {
+		title = p.latest.Conversation.Provider + " · " + title
+	}
 	if inspection := p.window.WorkInspection; inspection != nil {
 		title += " · " + inspection.Kind + " inspection"
 	} else if p.window.WorkID != "" {
@@ -241,6 +244,21 @@ func (p *passageView) paint() string {
 		stage(p.height-2, hints)
 		return strings.Join(lines, "\n")
 	}
+	if len(p.switchChoices) != 0 {
+		stage(2, bold.Styled("switch provider"))
+		stage(3, "keep this conversation and draft")
+		room := max(1, p.height-7)
+		first := max(0, p.switchRow-room+1)
+		for i, profile := range p.switchChoices[first:min(len(p.switchChoices), first+room)] {
+			label := displaytext.SingleLine(profile.Label + " · " + profile.Key)
+			if first+i == p.switchRow {
+				label = "› " + label
+			}
+			stage(5+i, label)
+		}
+		stage(p.height-1, "↑↓ profile · enter switch · esc cancel")
+		return strings.Join(lines, "\n")
+	}
 	if p.detail != nil {
 		p.paintDetail(stage)
 		return strings.Join(lines, "\n")
@@ -269,12 +287,24 @@ func (p *passageView) paint() string {
 		p.paintTranscript(stage)
 		return strings.Join(lines, "\n")
 	}
-	caption := "message to " + p.name
+	if p.shortcutsOpen {
+		stage(2, bold.Styled("conversation actions"))
+		choices := p.shortcuts()
+		for i, choice := range choices {
+			stage(4+i, string(choice.key)+"   "+choice.label)
+		}
+		if p.workCurrent && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
+			stage(5+len(choices), "type /side in the composer to start a side chat")
+		}
+		stage(p.height-2, "press a letter to select · esc returns")
+		return strings.Join(lines, "\n")
+	}
+	caption := "message"
 	if p.note {
 		caption = "main draft kept · send or queue this note to the agent"
 	} else if editor := p.latest.Editor; editor != nil && editor.PendingClaimed || p.local.WaitRevision != 0 ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" {
-		caption = "next message to " + p.name
+		caption = "next message"
 	}
 	if p.child != nil && p.focus == passageEditor {
 		stage(2, bold.Styled("new session"))
@@ -307,45 +337,6 @@ func (p *passageView) paint() string {
 			stage(p.startY, dim.Styled(displaytext.SingleLine(p.cwd)))
 			p.startY++
 		}
-		var tools []string
-		if p.hasWorkPanel() {
-			tools = append(tools, "option+w work")
-		}
-		if p.canReadDiff("workspace-diff") {
-			tools = append(tools, "option+d changes")
-		}
-		if p.canReferenceThreads() {
-			tools = append(tools, "option+k threads")
-			if !p.note {
-				tools = append(tools, "option+n note")
-			}
-		}
-		if p.canReferenceWorkspace() {
-			tools = append(tools, "option+p workspace")
-		}
-		if _, ok := p.transcriptScope(); ok {
-			tools = append(tools, "option+t transcript")
-		}
-		if p.workCurrent && slices.Contains(p.latest.Capabilities, api.ReviewSideChatCapability) {
-			tools = append(tools, "/side side chat")
-		}
-		// Wrap between shortcuts so both the key and its purpose stay visible.
-		row := ""
-		for _, tool := range tools {
-			if row != "" && ansi.StringWidth(row)+3+ansi.StringWidth(tool) > p.textW {
-				stage(p.startY, dim.Styled(row))
-				p.startY++
-				row = ""
-			}
-			if row != "" {
-				row += " · "
-			}
-			row += tool
-		}
-		if row != "" {
-			stage(p.startY, dim.Styled(ansi.Truncate(row, p.textW, "…")))
-			p.startY++
-		}
 		if p.window.OmittedBefore {
 			stage(p.startY, "unavailable text before this window")
 			p.startY++
@@ -367,7 +358,7 @@ func (p *passageView) paint() string {
 				stage(p.startY+i, line)
 			}
 		} else if len(p.book.page.Blocks) > 0 && height > 0 {
-			window := p.book.window(p.textW, p.book.top, height-1)
+			window := p.book.window(p.textW-p.speakerWidth(), p.book.top, height-1)
 			top := window.rowOf(p.book.top)
 			if p.follow {
 				top = max(0, len(window)-height)
@@ -377,7 +368,22 @@ func (p *passageView) paint() string {
 				p.readPainted = p.window.ReadRevision
 			}
 			for row, span := range p.rows {
-				stage(p.startY+row, p.line(span, p.startY+row))
+				y := p.startY + row
+				gutter := p.speakerWidth()
+				if gutter > 0 && span.start == 0 {
+					source := p.book.page.Blocks[span.block].Source
+					label := ""
+					switch {
+					case source.IsPrompt():
+						label = "you"
+					case source.IsReply():
+						label = strings.ToLower(source.Provider)
+					case source.ItemKind == "warning" || source.ItemKind == "error":
+						label = source.ItemKind
+					}
+					place(p.startX, y, gutter-1, dim.Styled(label))
+				}
+				place(p.startX+gutter, y, p.textW-gutter, p.line(span, y))
 			}
 		}
 	}
@@ -436,6 +442,9 @@ func (p *passageView) paint() string {
 			}
 			header = p.drawCheckoutShelf(width, bottom, place)
 		}
+		if len(p.shelf) == 0 {
+			return strings.Join(lines, "\n")
+		}
 		shelfLine(header, bold.Styled("selections"))
 		p.shelfY = header + 2
 		p.shelfRows = min(len(p.shelf), max(0, bottom-p.shelfY))
@@ -453,6 +462,13 @@ func (p *passageView) paint() string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (p *passageView) speakerWidth() int {
+	if p.textW < 32 {
+		return 0
+	}
+	return 8
 }
 
 func (p *passageView) line(row blockSpan, y int) string {
@@ -483,7 +499,7 @@ func (p *passageView) line(row blockSpan, y int) string {
 				if start >= relative && start < relative+len(label) && relative+len(label) <= len(block.VisibleText) &&
 					block.VisibleText[relative:relative+len(label)] == label {
 					shown = ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled(shown)
-					p.chips = append(p.chips, passageChip{p.startX + column, y, width, binding.Citations[i]})
+					p.chips = append(p.chips, passageChip{p.startX + p.speakerWidth() + column, y, width, binding.Citations[i]})
 					break
 				}
 			}

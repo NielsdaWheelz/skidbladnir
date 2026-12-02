@@ -193,7 +193,7 @@ def build(source, platform, output):
         build_workflows(project, platform, cache, scratch, root)
         launcher = root / "bin/skid-managed-worker"
         launcher.write_text('#!/bin/sh\nbin=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
-                            'exec "$bin/python3.12" -I -B -m skid_managed.worker "$@"\n')
+                            'exec "$bin/python3.12" -I -B -m skid_managed "$@"\n')
         for path in root.rglob("*"):
             execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
                                                 root / "lib/workflow/node")

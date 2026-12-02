@@ -679,7 +679,7 @@ class ClaudeWorker:
         return str(self.cwd) if self.workspace_confirmed else None
 
     def qualification_settings(self) -> dict[str, object]:
-        return {
+        settings: dict[str, object] = {
             name: value
             for name, value in (
                 ("model", self.model),
@@ -690,6 +690,9 @@ class ClaudeWorker:
             )
             if isinstance(value, str) and value
         }
+        settings["goal_builtin"] = self.commands.get("goal", {}).get("builtin") is True
+        settings["interrupt_receipts"] = self.interrupt_receipts
+        return settings
 
     async def _model_choices(self) -> dict[str, str]:
         info = await self.client.get_server_info()
@@ -1787,6 +1790,12 @@ class ClaudeWorker:
             return
         status = (message.get("patch") or {}).get("status") or message.get("status")
         description = message.get("summary") or message.get("description")
+        if not owner and subtype == "status" and status == "requesting" and not description:
+            # A completed turn must not leave a transient status in the transcript.
+            if view.history and turn and isinstance(item, str) and not message.get("isReplay"):
+                row = review_block("claude", self.thread_id, turn, item, "status", None, status)
+                view.history.observe(row)
+            return
         if subtype == "compact_boundary":
             if not message.get("isReplay"):
                 row = compaction_block(self.thread_id, item)

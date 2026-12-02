@@ -1,0 +1,32 @@
+package sessionui
+
+type passageShortcut struct {
+	key   rune
+	label string
+}
+
+func (p *passageView) shortcuts() []passageShortcut {
+	var choices []passageShortcut
+	if len(p.switchOptions()) > 0 || p.local.Switch != nil {
+		choices = append(choices, passageShortcut{'v', "switch provider"})
+	}
+	if p.hasWorkPanel() {
+		choices = append(choices, passageShortcut{'w', "work and approvals"})
+	}
+	if p.canReadDiff("workspace-diff") {
+		choices = append(choices, passageShortcut{'d', "file changes"})
+	}
+	if p.canReferenceThreads() {
+		choices = append(choices, passageShortcut{'k', "link a conversation"})
+		if !p.note {
+			choices = append(choices, passageShortcut{'n', "write a separate note"})
+		}
+	}
+	if p.canReferenceWorkspace() {
+		choices = append(choices, passageShortcut{'p', "cite a file"})
+	}
+	if _, ok := p.transcriptScope(); ok {
+		choices = append(choices, passageShortcut{'t', "search transcript"})
+	}
+	return choices
+}

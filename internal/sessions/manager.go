@@ -221,6 +221,9 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return manager.refused(ctx, input.TmuxID)
 	}
 	confirmed = server
+	if err := manager.recordClosedWriters(input); err != nil {
+		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "closed_conversation", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+	}
 	if err := manager.sweepPaneWindows(ctx, server); err != nil {
 		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "retained_window_cleanup", err, api.RecoveryCauseIO), api.RecoveryDelayed)
 	}

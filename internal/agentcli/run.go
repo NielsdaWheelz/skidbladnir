@@ -292,7 +292,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"reference-read", `skid reference-read --machine-id HOST --id ACTION --context-id CONTEXT [--cursor CURSOR] --json
   read the conversation attached to that message. pass the returned next cursor to continue.
 `},
-	{"switch", `skid switch HANDLE --id UUID --profile PROFILE [--model MODEL] [--effort EFFORT] [--epoch UUID --review-target JSON] [--json]
+	{"switch", `skid switch HANDLE --id UUID --profile PROFILE [--expected-account SHA256] [--model MODEL] [--effort EFFORT] [--epoch UUID --review-target JSON] [--json]
 skid switch --ref REF --id UUID --observe --json
   keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
 `},
@@ -770,7 +770,7 @@ func parse(args []string) (command, error) {
 	}
 	request.ExpectedAccount = values["--expected-account"]
 	request.ResumeFrom = values["--resume-from"]
-	if request.ExpectedAccount != "" && (operation != "start" || request.ID == "" ||
+	if request.ExpectedAccount != "" && (operation != "start" && operation != "switch" || request.ID == "" ||
 		request.Observe || values.has("--terminal") || !api.ValidSHA256(request.ExpectedAccount)) {
 		return result, invalid
 	}

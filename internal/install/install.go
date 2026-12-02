@@ -487,20 +487,33 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err != nil || !router.Mode().IsRegular() || router.Mode().Perm() != 0755 {
 		return manifest, errors.New("release provider launcher is missing or not executable")
 	}
-	check, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	output, err = exec.CommandContext(check, filepath.Join(payload, "managed", "bin", "skid-managed-worker"), "--managed-execution").Output()
-	if err != nil || string(output) != managedworker.ExecutionBackend+"\n" {
-		return manifest, errors.New("release managed worker identity check failed")
+	worker := filepath.Join(payload, "managed", "bin", "skid-managed-worker")
+	if err := runtimeIdentity(ctx, worker, managedworker.ExecutionBackend, "--managed-execution"); err != nil {
+		return manifest, fmt.Errorf("release managed worker identity check failed: %w", err)
 	}
 	workflows := filepath.Join(payload, "managed", "libexec")
-	identity := exec.CommandContext(check, filepath.Join(workflows, "skid-workflow-node"), filepath.Join(workflows, "skid-workflow.mjs"), "--version")
-	identity.Env = []string{"PATH=/usr/bin:/bin"}
-	output, err = identity.Output()
-	if err != nil || string(output) != "skid-workflows/1\n" {
-		return manifest, errors.New("release workflow engine identity check failed")
+	if err := runtimeIdentity(ctx, filepath.Join(workflows, "skid-workflow-node"), "skid-workflows/1", filepath.Join(workflows, "skid-workflow.mjs"), "--version"); err != nil {
+		return manifest, fmt.Errorf("release workflow engine identity check failed: %w", err)
 	}
 	return manifest, nil
+}
+
+func runtimeIdentity(ctx context.Context, executable, expected string, args ...string) error {
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(check, executable, args...)
+	command.Env = []string{"PATH=/usr/bin:/bin"}
+	output, err := command.Output()
+	if check.Err() != nil {
+		return check.Err()
+	}
+	if err != nil {
+		return err
+	}
+	if string(output) != expected+"\n" {
+		return errors.New("unexpected execution protocol")
+	}
+	return nil
 }
 
 func (i *installer) uninstall(ctx context.Context) (result error) {

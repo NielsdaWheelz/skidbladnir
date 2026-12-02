@@ -65,15 +65,15 @@ type Task struct {
 	ID, Title, Prompt, ThreadMode           string
 	Scope                                   Scope
 	Timing                                  Timing
-	Enabled                                 bool
-	NextAt, LastAt                          time.Time
+	Enabled, AwaitingOutcome                bool
+	NextAt, LastAt, RetryAt                 time.Time
 	LastState, LastError, InputID, LaunchID string
 	LastThread                              string
 	PendingInputs                           []string
 	Count                                   int
 }
 
-type Receipt struct{ Digest, NativeID, InputID, State, Reason string }
+type Receipt struct{ Digest, NativeID, InputID, State, Reason, Operation, Target string }
 type document struct {
 	Tasks    map[string]Task
 	Effects  map[string]Receipt
@@ -116,7 +116,7 @@ func (s *Store) write(d document) error {
 	s.changed = make(chan struct{})
 	return nil
 }
-func (s *Store) Tasks(scope Scope) ([]Task, uint64, error) {
+func (s *Store) Tasks(thread string) ([]Task, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.read()
@@ -125,7 +125,7 @@ func (s *Store) Tasks(scope Scope) ([]Task, uint64, error) {
 	}
 	out := []Task{}
 	for _, t := range d.Tasks {
-		if t.Scope.Matches(scope) {
+		if t.Scope.Thread == thread {
 			out = append(out, t)
 		}
 	}
@@ -150,10 +150,12 @@ func (s *Store) Record(action string, r Receipt) error {
 		return err
 	}
 	if old, ok := d.Effects[action]; ok {
-		if old != r {
+		if old == r {
+			return nil
+		}
+		if old.Digest != r.Digest || old.Operation != r.Operation || old.Target != r.Target || old.State != "unknown" {
 			return ErrChanged
 		}
-		return nil
 	}
 	d.Effects[action] = r
 	return s.write(d)
@@ -224,21 +226,23 @@ func change(t *Task, args api.ReviewArguments, create bool, now time.Time) error
 		timing.TimeOfDay = clock.Format("15:04")
 	}
 	if a.Weekdays != nil {
-		if timing.TimeOfDay == "" || len(*a.Weekdays) == 0 {
+		if timing.TimeOfDay == "" {
 			return ErrInvalid
 		}
 		days := slices.Clone(*a.Weekdays)
 		slices.Sort(days)
 		days = slices.Compact(days)
-		if days[0] < 0 || days[len(days)-1] > 6 {
+		if len(days) > 0 && (days[0] < 0 || days[len(days)-1] > 6) {
 			return ErrInvalid
 		}
-		timing.Weekdays = days
+		if len(days) != 7 {
+			timing.Weekdays = days
+		}
 	}
 	if a.RunAt != nil {
 		count++
 		v, err := time.Parse(time.RFC3339Nano, *a.RunAt)
-		if err != nil || !v.After(now) {
+		if err != nil {
 			return ErrInvalid
 		}
 		timing.RunAt = v
@@ -268,7 +272,7 @@ func change(t *Task, args api.ReviewArguments, create bool, now time.Time) error
 
 // Apply binds one caller action to one durable schedule mutation. A run request
 // commits its input ID before dispatch, making recovery observation-only.
-func (s *Store) Apply(scope Scope, id, digest string, action api.ReviewAction, now time.Time) (Receipt, *Task, error) {
+func (s *Store) Apply(scope Scope, ownsCurrent bool, id, digest string, action api.ReviewAction, now time.Time) (Receipt, *Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.read()
@@ -288,7 +292,7 @@ func (s *Store) Apply(scope Scope, id, digest string, action api.ReviewAction, n
 			return Receipt{}, nil, ErrChanged
 		}
 		t = Task{ID: id, Scope: scope, Enabled: true, ThreadMode: "continue"}
-	} else if !exists || !t.Scope.Matches(scope) || t.LastState == "running" {
+	} else if !exists || !t.Scope.Matches(scope) && !(ownsCurrent && scope.Thread == t.Scope.Thread) || t.LastState == "running" || t.LastState == "held" {
 		return Receipt{}, nil, ErrChanged
 	}
 	switch action.Operation {
@@ -330,6 +334,7 @@ func (s *Store) Apply(scope Scope, id, digest string, action api.ReviewAction, n
 }
 func (t *Task) start(now time.Time) {
 	t.LastState = "running"
+	t.AwaitingOutcome = false
 	t.LastError = ""
 	t.LastAt = now
 	t.InputID = api.NewUUID()
@@ -348,17 +353,18 @@ func (s *Store) Next(now time.Time) (*Task, time.Duration, <-chan struct{}, erro
 	}
 	var next *Task
 	for _, t := range d.Tasks {
-		if !t.Enabled || t.LastState == "running" || t.NextAt.IsZero() {
+		when := t.dueAt()
+		if when.IsZero() {
 			continue
 		}
-		if next == nil || t.NextAt.Before(next.NextAt) || t.NextAt.Equal(next.NextAt) && t.ID < next.ID {
+		if next == nil || when.Before(next.dueAt()) || when.Equal(next.dueAt()) && t.ID < next.ID {
 			next = &t
 		}
 	}
 	if next == nil {
 		return nil, 24 * time.Hour, s.changed, nil
 	}
-	if delay := next.NextAt.Sub(now); delay > 0 {
+	if delay := next.dueAt().Sub(now); delay > 0 {
 		return nil, delay, s.changed, nil
 	}
 	return next, 0, s.changed, nil
@@ -373,8 +379,13 @@ func (s *Store) BeginDue(old Task, now time.Time, pending []string) (*Task, erro
 		return nil, err
 	}
 	t, ok := d.Tasks[old.ID]
-	if !ok || !t.Enabled || t.LastState == "running" || t.InputID != old.InputID || !t.NextAt.Equal(old.NextAt) || now.Before(t.NextAt) {
+	if !ok || t.InputID != old.InputID || t.dueAt().IsZero() || !t.dueAt().Equal(old.dueAt()) || now.Before(t.dueAt()) {
 		return nil, nil
+	}
+	if t.LastState == "held" {
+		t.LastState, t.LastError, t.RetryAt = "running", "", time.Time{}
+		d.Tasks[t.ID] = t
+		return &t, s.write(d)
 	}
 	t.PendingInputs = pending
 	switch {
@@ -391,6 +402,34 @@ func (s *Store) BeginDue(old Task, now time.Time, pending []string) (*Task, erro
 	d.Tasks[t.ID] = t
 	return nil, s.write(d)
 }
+func (t Task) dueAt() time.Time {
+	if t.LastState == "held" {
+		return t.RetryAt
+	}
+	if !t.Enabled || t.LastState == "running" {
+		return time.Time{}
+	}
+	return t.NextAt
+}
+
+// A provider switch is a proven pre-contact hold. The same occurrence, launch and
+// input are retried after the current app generation commits. No other error retries.
+func (s *Store) Hold(task Task, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	t, known := d.Tasks[task.ID]
+	if !known || t.LastState != "running" || t.InputID != task.InputID {
+		return ErrChanged
+	}
+	t.LastState, t.LastError, t.RetryAt = "held", "waiting for the conversation to finish switching providers", now.Add(3*time.Second)
+	d.Tasks[t.ID] = t
+	return s.write(d)
+}
+
 func (s *Store) Running() ([]Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -418,6 +457,7 @@ func (s *Store) Finish(t Task, state, reason, thread string, pending bool, now t
 		return ErrChanged
 	}
 	current.LastState = state
+	current.AwaitingOutcome = state == "succeeded" || state == "unknown"
 	current.LastError = reason
 	current.LastThread = thread
 	if pending {
@@ -447,6 +487,70 @@ func (s *Store) Finish(t Task, state, reason, thread string, pending bool, now t
 	}
 	return s.write(d)
 }
+
+// Acknowledged delivery and a completed turn are separate facts. After a restart
+// the clock observes the last occurrence for up to the same day as the native scheduler.
+func (s *Store) PendingOutcomes(now time.Time) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, task := range d.Tasks {
+		if task.AwaitingOutcome && now.Before(task.LastAt.Add(24*time.Hour)) {
+			ids = append(ids, task.InputID)
+		}
+	}
+	return ids, nil
+}
+
+// RecordOutcome applies only to the matching latest occurrence. The thread and
+// its result remain independently addressable after a completed one-shot is removed.
+func (s *Store) RecordOutcome(input string, state api.ReviewResultState, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	for id, t := range d.Tasks {
+		if input != t.InputID {
+			continue
+		}
+		if t.LastState == "running" {
+			// The native result may finish before Finish records its admission.
+			// Keep the result until the clock can settle that exact occurrence.
+			return ErrChanged
+		}
+		if !t.AwaitingOutcome {
+			return nil
+		}
+		t.AwaitingOutcome = false
+		switch state {
+		case api.ReviewResultAnswered:
+			t.LastState, t.LastError = "succeeded", ""
+			if !t.Timing.RunAt.IsZero() && t.NextAt.IsZero() && !t.LastAt.Before(t.Timing.RunAt) {
+				delete(d.Tasks, id)
+				return s.write(d)
+			}
+		case api.ReviewResultInterrupted, api.ReviewResultFailed:
+			t.LastState, t.LastError = "failed", reason
+			if reason == "" {
+				t.LastError = "the scheduled turn " + string(state)
+			}
+		case api.ReviewResultUnknown:
+			t.LastState, t.LastError = "unknown", reason
+		default:
+			return ErrInvalid
+		}
+		d.Tasks[id] = t
+		return s.write(d)
+	}
+	return nil
+}
+
 func (t Task) Status() string {
 	parts := []string{"enabled"}
 	if !t.Enabled {

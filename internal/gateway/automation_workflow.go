@@ -91,8 +91,9 @@ func (g *Gateway) inspectWorkflow(ctx context.Context, socket string, in api.Rev
 			selected.Logs = append(selected.Logs, problem.Message)
 		}
 	} else {
-		run := strings.TrimPrefix(id, runPrefix)
-		if run == "" || strings.Contains(run, "/") {
+		run, member, hasMember := strings.Cut(strings.TrimPrefix(id, runPrefix), "/")
+		runID := runPrefix + run
+		if run == "" || hasMember && !(strings.HasPrefix(member, "step/") || strings.HasPrefix(member, "question/")) {
 			return v, managedworker.ErrReviewWorkUnavailable
 		}
 		raw, e := g.workflows.Call(ctx, "get", map[string]string{"run": run})
@@ -104,8 +105,9 @@ func (g *Gateway) inspectWorkflow(ctx context.Context, socket string, in api.Rev
 		if e != nil || json.Unmarshal(raw, &data) != nil || data.Run.RunID != run {
 			return v, managedworker.ErrReviewWorkUnavailable
 		}
+		selected.RunID = runID
 		selected.Kind, selected.Result = "workflow", workflowText(data.Run.Result)
-		selected.Work = []api.ReviewInspectedWork{{ReviewWork: api.ReviewWork{ID: id, Kind: "workflow", Label: data.Run.Title, State: data.Run.Status}, NativeID: run, Detail: data.Run.Detail}}
+		selected.Work = []api.ReviewInspectedWork{{ReviewWork: api.ReviewWork{ID: runID, Kind: "workflow", Label: data.Run.Title, State: data.Run.Status}, NativeID: run, Detail: data.Run.Detail}}
 		for _, item := range data.Steps {
 			detail := fmt.Sprintf("%s · %d attempts", item.Kind, item.Attempts)
 			if item.Detail != "" {
@@ -124,13 +126,37 @@ func (g *Gateway) inspectWorkflow(ctx context.Context, socket string, in api.Rev
 				}
 				output += item.Said
 			}
-			selected.Work = append(selected.Work, api.ReviewInspectedWork{ReviewWork: api.ReviewWork{ID: workflowMember(run, "step", item.Name), ParentID: id, Kind: "step", Label: item.Name, State: item.Status}, NativeID: item.Name, Detail: detail, Output: output})
+			selected.Work = append(selected.Work, api.ReviewInspectedWork{ReviewWork: api.ReviewWork{ID: workflowMember(run, "step", item.Name), ParentID: runID, Kind: "step", Label: item.Name, State: item.Status}, NativeID: item.Name, Detail: detail, Output: output})
 		}
 		if len(data.References) > 0 {
 			detail := &selected.Work[0].Detail
 			for _, ref := range data.References {
 				*detail += "\nreference " + workflowText(ref)
 			}
+		}
+		if hasMember {
+			if strings.HasPrefix(member, "question/") {
+				raw, e := g.workflows.Snapshot(ctx)
+				var snapshot workflowSnapshot
+				if e != nil || json.Unmarshal(raw, &snapshot) != nil {
+					return v, managedworker.ErrReviewWorkUnavailable
+				}
+				for _, q := range snapshot.Questions {
+					if q.RunID == run && q.id() == id {
+						var req struct{ Title string }
+						if json.Unmarshal(q.Request, &req) != nil {
+							return v, managedworker.ErrReviewWorkUnavailable
+						}
+						selected.Work = append(selected.Work, api.ReviewInspectedWork{ReviewWork: api.ReviewWork{ID: id, Kind: "question", ParentID: runID, State: "waiting", Label: req.Title}, NativeID: q.Name, Detail: string(q.Request)})
+					}
+				}
+			}
+			memberAt := slices.IndexFunc(selected.Work, func(w api.ReviewInspectedWork) bool { return w.ID == id })
+			if memberAt < 0 {
+				return v, managedworker.ErrReviewWorkUnavailable
+			}
+			row := selected.Work[memberAt]
+			selected = api.ReviewWorkInspection{ID: id, RunID: runID, Kind: row.Kind, Work: []api.ReviewInspectedWork{row}}
 		}
 	}
 	if !selected.Matches(id) {
@@ -139,14 +165,21 @@ func (g *Gateway) inspectWorkflow(ctx context.Context, socket string, in api.Rev
 	return managedworker.View{Thread: c.Thread, Epoch: c.Epoch, WorkID: id, WorkInspection: &selected, Blocks: []api.ReviewBlock{}}, nil
 }
 
+type workflowQuestion struct {
+	RunID   string          `json:"runId"`
+	Name    string          `json:"name"`
+	Token   string          `json:"token"`
+	Request json.RawMessage `json:"request"`
+}
+
+func (q workflowQuestion) id() string {
+	return fmt.Sprintf("%s%s/question/%x", runPrefix, q.RunID, sha256.Sum256([]byte(q.Token)))
+}
+
 type workflowSnapshot struct {
-	Files     []workflowFile `json:"files"`
-	Runs      []workflowRun  `json:"runs"`
-	Questions []struct {
-		RunID   string          `json:"runId"`
-		Name    string          `json:"name"`
-		Request json.RawMessage `json:"request"`
-	} `json:"questions"`
+	Files     []workflowFile     `json:"files"`
+	Runs      []workflowRun      `json:"runs"`
+	Questions []workflowQuestion `json:"questions"`
 }
 
 func workflowOperation(op string) bool {
@@ -164,7 +197,7 @@ type workflowMenu struct {
 	work      []api.ReviewWork
 	actions   []api.ReviewAvailableAction
 	revision  string
-	questions map[string]string
+	questions map[string]workflowQuestion
 }
 
 func workflowMember(run, kind, name string) string {
@@ -191,7 +224,7 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 		return workflowMenu{actions: []api.ReviewAvailableAction{a}, revision: "off"}
 	}
 	actions := []api.ReviewAvailableAction{workflowOffer("disable", target.Thread, "Pause workflows on this machine")}
-	raw, err := g.workflows.Call(ctx, "snapshot", nil)
+	raw, err := g.workflows.Snapshot(ctx)
 	var state workflowSnapshot
 	if err != nil || json.Unmarshal(raw, &state) != nil {
 		return workflowMenu{actions: actions, revision: "unavailable"}
@@ -205,7 +238,7 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 		fid := definitionPrefix + f.Name
 		state := "loaded"
 		if len(f.Problems) > 0 {
-			state = f.Problems[0].Message
+			state = "invalid"
 		}
 		work = append(work, api.ReviewWork{ID: fid, Kind: "workflow-definition", Label: f.Name, State: state})
 		actions = append(actions, workflowOffer("remove", fid, "Remove definition"))
@@ -226,7 +259,7 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 			actions = append(actions, workflowOffer("cancel", id, "Cancel workflow"))
 		}
 	}
-	questions := map[string]string{}
+	questions := map[string]workflowQuestion{}
 	for _, q := range state.Questions {
 		var prompt struct {
 			Title   string
@@ -235,8 +268,11 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 		if json.Unmarshal(q.Request, &prompt) != nil || len(prompt.Choices) == 0 {
 			continue
 		}
-		id := workflowMember(q.RunID, "question", q.Name)
-		questions[id] = q.Name
+		if q.Token == "" {
+			continue
+		}
+		id := q.id()
+		questions[id] = q
 		work = append(work, api.ReviewWork{ID: id, Kind: "question", ParentID: runPrefix + q.RunID, State: "waiting", Label: prompt.Title})
 		a := workflowOffer("answer", id, prompt.Title,
 			api.ReviewActionField{Key: "choice", Label: "Answer", Kind: "choice", Choices: prompt.Choices, Required: true},
@@ -282,7 +318,7 @@ func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.Re
 		if len(action.Arguments) != 0 {
 			return invalid()
 		}
-		err = g.workflows.Enable(ctx, op == "enable", scope)
+
 	case "save":
 		if len(action.Arguments) != 2 || json.Unmarshal(action.Arguments["file"], &fname) != nil || json.Unmarshal(action.Arguments["source"], &src) != nil || src == "" || len(src) > api.ReviewTextLimit || !filepath.IsLocal(fname) || filepath.Base(fname) != fname {
 			return invalid()
@@ -326,20 +362,26 @@ func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.Re
 			value["reason"] = why
 		}
 		run, _, _ := strings.Cut(strings.TrimPrefix(id, runPrefix), "/question/")
-		name, known := menu.questions[id]
+		question, known := menu.questions[id]
 		if !known {
 			return invalid()
 		}
-		args = map[string]any{"run": run, "question": name, "value": value}
+		args = map[string]any{"run": run, "question": question.Name, "token": question.Token, "value": value, "action": r.ActionID}
 	case "resume", "cancel":
 		if len(action.Arguments) != 0 {
 			return invalid()
 		}
-		args["run"] = strings.TrimPrefix(id, runPrefix)
+		args["run"], args["action"] = strings.TrimPrefix(id, runPrefix), r.ActionID
 	default:
 		return invalid()
 	}
-	if op != "enable" && op != "disable" {
+	effect := automation.Receipt{Digest: r.Digest, Operation: op, Target: id, State: "unknown", Reason: "workflow outcome unconfirmed"}
+	if err = g.schedules.Record(r.ActionID, effect); err != nil {
+		return r, err
+	}
+	if op == "enable" || op == "disable" {
+		err = g.workflows.Enable(ctx, op == "enable", scope)
+	} else {
 		raw, err = g.workflows.Call(ctx, op, args)
 	}
 	if err != nil {
@@ -378,7 +420,8 @@ func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.Re
 		id = runPrefix + result.RunID
 	}
 	r.State, r.NativeID = "applied", id
-	if err = g.schedules.Record(r.ActionID, automation.Receipt{Digest: r.Digest, NativeID: id, State: "applied"}); err != nil {
+	effect.NativeID, effect.State, effect.Reason = id, "applied", ""
+	if err = g.schedules.Record(r.ActionID, effect); err != nil {
 		return r, errors.Join(review.ErrDeliveryUnknown, err)
 	}
 	return g.reviews.FinishInput(r)

@@ -40,7 +40,13 @@ func (g *Gateway) applySchedule(ctx context.Context, socket string, input api.Re
 	}
 	scope := scheduleScope(input.Target)
 	scope.CWD, scope.Model, scope.Effort = controls.Workspace, controls.Model, controls.Effort
-	effect, run, err := g.schedules.Apply(scope, receipt.ActionID, receipt.Digest, *input.Action, time.Now())
+	ownsCurrent := false
+	if input.Action.Operation != "schedule.create" {
+		if current, e := g.sessions.CurrentConversation(ctx, scope.Thread); e == nil {
+			ownsCurrent = current.Provider == scope.Provider && current.Profile == scope.Profile && current.Account == scope.Account && current.CWD == scope.CWD
+		}
+	}
+	effect, run, err := g.schedules.Apply(scope, ownsCurrent, receipt.ActionID, receipt.Digest, *input.Action, time.Now())
 	switch {
 	case errors.Is(err, automation.ErrInvalid):
 		receipt.State, receipt.Reason = "invalid", "invalid schedule settings"
@@ -127,6 +133,9 @@ func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) e
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	target, controls, err := g.scheduleDestination(ctx, task)
+	if errors.Is(err, sessions.ErrConversationTransition) && task.ThreadMode == "continue" {
+		return g.schedules.Hold(task, time.Now())
+	}
 	if err != nil {
 		return g.schedules.Finish(task, "failed", "the requested conversation could not be opened", "", false, time.Now())
 	}
@@ -153,6 +162,27 @@ func (g *Gateway) finishSchedule(task automation.Task, r api.ReviewReceipt, err 
 		}
 	}
 	return g.schedules.Finish(task, state, reason, thread, r.State == "queued" || state == "unknown", time.Now())
+}
+
+func (g *Gateway) observeSchedule(ctx context.Context, id string) error {
+	r, err := g.currentReviewInput(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	switch r.State {
+	case "accepted", "steered":
+		p, err := g.reviews.InputResult(r, 0)
+		if err != nil || p.Binding == nil {
+			if errors.Is(err, review.ErrResultPending) || errors.Is(err, review.ErrResultAcknowledged) {
+				return nil
+			}
+			return err
+		}
+		return g.schedules.RecordOutcome(id, p.State, p.Reason)
+	case "refused", "failed", "interrupted", "invalid", "conflict":
+		return g.schedules.RecordOutcome(id, api.ReviewResultFailed, r.Reason)
+	}
+	return nil
 }
 
 func (g *Gateway) runSchedules(ctx context.Context, old []automation.Task) {
@@ -185,6 +215,15 @@ func (g *Gateway) runSchedules(ctx context.Context, old []automation.Task) {
 		}
 		if err != nil {
 			g.logger.Warn("Schedule.RunFailed", "error", err)
+		}
+		watching, e := g.schedules.PendingOutcomes(time.Now())
+		if e == nil && len(watching) != 0 {
+			for _, id := range watching {
+				if err := g.observeSchedule(ctx, id); err != nil && ctx.Err() == nil {
+					g.logger.Warn("Schedule.OutcomeUnconfirmed", "error", err)
+				}
+			}
+			delay = min(delay, 2*time.Second)
 		}
 		select {
 		case <-ctx.Done():

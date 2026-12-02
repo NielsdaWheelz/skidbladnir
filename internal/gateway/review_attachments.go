@@ -54,7 +54,14 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 	} else if offset != 0 || req.Page != "" {
 		err = review.ErrInvalid
 	} else {
-		out, err = g.reviews.StageRecalledAttachment(socket, id, index, req)
+		original, _, readErr := g.reviews.Input(req.Source.Action, false)
+		if readErr != nil {
+			err = readErr
+		} else if original.Socket != socket && !g.sessions.TransferredDraft(r.Context(), original.Receipt.Target, original.Receipt.Epoch, original.Socket, req.Target) {
+			err = review.ErrStale
+		} else {
+			out, err = g.reviews.StageRecalledAttachment(socket, original.Socket, id, index, req)
+		}
 	}
 	if errors.Is(err, review.ErrContextChecksum) {
 		writeError(w, apiError{api.Error{Code: "ReviewAttachmentChecksum", Message: "attachment bytes changed. restart upload at offset zero."}, http.StatusConflict})

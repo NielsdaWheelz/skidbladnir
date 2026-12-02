@@ -72,6 +72,7 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	shortcutsOpen     bool
 	rootPainted       bool
 	readPainted       string
 	readAttempted     string
@@ -82,6 +83,9 @@ type passageView struct {
 	workCurrent       bool
 	workBusy          bool
 	sideChatBusy      bool
+	switchBusy        bool
+	switchChoices     []api.Profile
+	switchRow         int
 	workNotice        string
 	windowGeneration  uint64
 	checkout          *checkout.Report
@@ -547,7 +551,7 @@ func (p *passageView) scroll(delta int) tea.Cmd {
 	if len(p.book.page.Blocks) == 0 || p.drag {
 		return nil
 	}
-	area := p.book.window(p.textW, p.book.top, max(1, min(p.height, absDelta(delta))))
+	area := p.book.window(p.textW-p.speakerWidth(), p.book.top, max(1, min(p.height, absDelta(delta))))
 	at := area.rowOf(p.book.top)
 	next := at + delta
 	if !p.reading {
@@ -655,12 +659,12 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.focus = passageEditor
 			return nil
 		}
-		if m.Y < p.startY || m.Y >= p.startY+len(p.rows) || m.X < p.startX || m.X >= p.startX+p.textW {
+		if m.Y < p.startY || m.Y >= p.startY+len(p.rows) || m.X < p.startX+p.speakerWidth() || m.X >= p.startX+p.textW {
 			return nil
 		}
 		p.drag = true
 		p.save = m.Mod&tea.ModAlt != 0
-		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX)
+		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX-p.speakerWidth())
 		p.book.caret = p.book.anchor
 		if p.selectedDetail() != nil || p.selectedForkTurn() != "" {
 			p.focus, p.follow = passageConversation, false
@@ -670,7 +674,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	case tea.MouseMotionMsg:
 		if p.drag && len(p.rows) != 0 {
 			row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-			p.book.caret = p.book.atX(row, max(0, m.X-p.startX))
+			p.book.caret = p.book.atX(row, max(0, m.X-p.startX-p.speakerWidth()))
 		}
 	case tea.MouseReleaseMsg:
 		if pressed := p.familyShelf.press; pressed.target.kind != 0 {
@@ -689,7 +693,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.drag = false
 			if len(p.rows) != 0 {
 				row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
-				p.book.caret = p.book.atX(row, max(0, m.X-p.startX))
+				p.book.caret = p.book.atX(row, max(0, m.X-p.startX-p.speakerWidth()))
 			}
 			if p.save {
 				return p.saveSelection()
@@ -940,6 +944,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.shortcutsOpen {
+		p.shortcutsOpen = false
+		for _, choice := range p.shortcuts() {
+			if key.String() == string(choice.key) {
+				return p.key(tea.KeyPressMsg{Code: choice.key, Mod: tea.ModAlt})
+			}
+		}
+		return nil
+	}
 	if detail := p.detail; detail != nil {
 		switch key.String() {
 		case "esc", "ctrl+]":
@@ -956,6 +969,13 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		if key.String() != "ctrl+]" {
 			return nil
 		}
+	}
+	if p.local.Switch != nil && key.String() != "ctrl+]" && key.String() != "alt+v" && key.String() != "ctrl+g" {
+		p.notice = "provider switch pending · option+v checks it"
+		return nil
+	}
+	if len(p.switchChoices) > 0 && key.String() != "ctrl+]" {
+		return p.switchKey(key.String())
 	}
 	if p.threadPicker != nil && key.String() != "ctrl+]" {
 		return p.threadPickerKey(key)
@@ -982,9 +1002,14 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.treeKey(key.String())
 	}
 	switch key.String() {
+	case "ctrl+g":
+		p.shortcutsOpen = true
+		return nil
 	case "ctrl+c":
 		p.openWork()
 		return nil
+	case "alt+v":
+		return p.openSwitch()
 	case "alt+w":
 		if p.answer == nil {
 			p.openWork()
@@ -1172,7 +1197,7 @@ func (p *passageView) moveCaret(key string) {
 	caret := p.book.caret
 	plain := strings.TrimPrefix(key, "shift+")
 	if plain == "up" || plain == "down" {
-		rows := p.book.window(p.textW, caret, 1)
+		rows := p.book.window(p.textW-p.speakerWidth(), caret, 1)
 		at := rows.rowOf(caret)
 		step := -1
 		if plain == "down" {

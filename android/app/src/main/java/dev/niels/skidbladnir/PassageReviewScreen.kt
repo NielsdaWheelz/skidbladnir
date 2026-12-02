@@ -75,6 +75,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     var workShown by rememberSaveable { mutableStateOf(false) }
     var composer by rememberSaveable { mutableStateOf(reader.composer) }
     var question by remember(target.lifetime) { mutableStateOf<ChildQuestion?>(null) }
+    var showProviders by remember(drafts) { mutableStateOf(false) }
     var workspacePick by remember(drafts) { mutableStateOf<WorkspaceReferencePick?>(null) }
     var threadPick by remember(drafts) { mutableStateOf<ThreadReferencePick?>(null) }
     var inputHistory by remember(drafts) { mutableStateOf<InputHistoryPick?>(null) }
@@ -217,6 +218,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
     }
 
+    val providerOptions = controller.childProfiles().filter { it.machine == target.machineHandle &&
+        it.profile.key != target.session.agent?.profile }.map { it.profile }
+    if (showProviders) ProviderSwitchDialog(providerOptions, { showProviders = false }) { profile ->
+        showProviders = false
+        act { controller.switchProvider(target, profile) }
+    }
+
     val rootChanges = reader.changes(target.pane)
     val readerChanges = if (page?.workId == null) rootChanges else reader.changes(target.pane, page.workId)
     val workAvailable = reader.latest.hasWork() || drafts.workPending != null || drafts.fork != null || rootChanges != null
@@ -229,6 +237,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             DraftRecoveryEntry(controller.draftRecovery)
+            if (drafts.providerSwitch != null || reader.workCurrent && providerOptions.isNotEmpty()) {
+                TextButton(enabled = !busy, onClick = {
+                    if (drafts.providerSwitch != null) act { controller.switchProvider(target, null) }
+                    else showProviders = true
+                }) { Text(if (drafts.providerSwitch == null) "Provider" else "Check switch") }
+            }
             if (workAvailable) TextButton(onClick = { workShown = true }) { Text("Work") }
             if (readerChanges != null) TextButton(onClick = { changes = readerChanges }) { Text("Changes") }
             if (page != null && positioned) {
@@ -659,7 +673,6 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val density = LocalDensity.current
     val imeHeight = WindowInsets.ime.getBottom(density)
     val compact = imeHeight > 0 && LocalWindowInfo.current.containerSize.height - imeHeight < with(density) { 600.dp.roundToPx() }
-    val hasMore = onHistory != null || onWorkspacePick != null || onThreadPick != null || onSideChat != null
     var showMore by remember(compact) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(RaisedSurface).padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -673,7 +686,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
             FilterChip(selected = note, onClick = { onComposer(Composer.Note) },
                 modifier = Modifier.semantics { contentDescription = "note to $name$status" }, label = { Text("note$status") })
-            if (compact && hasMore) {
+            if (compact) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showMore = !showMore }) { Text(if (showMore) "Fewer actions" else "More") }
             }
@@ -768,11 +781,21 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Text("message controls unavailable", Modifier.padding(12.dp), color = Muted)
             }
         }
-        if (hasMore && (!compact || showMore)) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        if (!compact || showMore) Row(Modifier.horizontalScroll(rememberScrollState())) {
             if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("History") }
             if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Cite file") }
             if (onThreadPick != null) TextButton(enabled = !busy, onClick = onThreadPick) {
                 Text("Link thread")
+            }
+            key(drafts, composer, page?.epoch) {
+                ComposerDictation(!busy && !unsettled) { words ->
+                    val value = field.value
+                    val start = value.selection.min
+                    val text = value.text.replaceRange(start, value.selection.max, words)
+                    val next = TextFieldValue(text, TextRange(start + words.length))
+                    try { if (note) drafts.editNote(next) else drafts.editMain(next) }
+                    catch (_: IOException) { outcome = "private draft could not be saved" }
+                }
             }
             if (onSideChat != null) TextButton(enabled = !busy, onClick = { act { onSideChat(null) } }) {
                 Text(if (drafts.sideChatPending) "Check side chat" else "Side chat")

@@ -274,6 +274,7 @@ export class WorkflowStore extends Context.Service<
       name: string,
       woke: Schema.Json,
       signalId?: string,
+      expectedToken?: string,
     ) => Effect.Effect<boolean>;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
@@ -991,11 +992,12 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId) {
+      function* (runId, name, woke, signalId, expectedToken) {
         const at = yield* now;
         const taken = yield* sql`
           UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
           WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+            AND (${expectedToken ?? null} IS NULL OR token = ${expectedToken ?? null})
           RETURNING name
         `;
         if (taken.length > 0 && signalId !== undefined) {

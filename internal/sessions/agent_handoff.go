@@ -22,6 +22,7 @@ import (
 
 type conversationHandoff struct {
 	ID          string                 `json:"id"`
+	Previous    string                 `json:"previous,omitempty"`
 	Digest      string                 `json:"digest"`
 	Environment string                 `json:"environment"`
 	Phase       string                 `json:"phase"`
@@ -128,6 +129,26 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		if h.Digest != stored.Digest {
 			return h, ErrAgentLaunchConflict
 		}
+		if stored.Phase == "closing" {
+			current, err := m.threadHandoff(from.Thread)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return h, err
+			}
+			if current.ID != stored.ID {
+				// The process may have exited between storing this immutable
+				// intent and installing its app pointer, before any native call.
+				if current.ID != stored.Previous {
+					return h, ErrConversationTransition
+				}
+				status, err := managedworker.Call(ctx, stored.Owner.Socket, managedworker.Request{Op: "session-protocol"})
+				if err != nil || status.Thread != from.Thread || status.Epoch != request.Epoch || status.Workspace != stored.Source.CWD {
+					return h, ErrConversationTransition
+				}
+				if err = privatefile.WriteFile(filepath.Join(m.handoffDirectory(), "conversation-"+from.Thread+".handoff"), []byte(id+"\n")); err != nil {
+					return h, err
+				}
+			}
+		}
 		return stored, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -147,6 +168,9 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 	account, err := agentruntime.AccountScope(profile)
 	if err != nil {
 		return h, err
+	}
+	if request.ExpectedAccount != "" && request.ExpectedAccount != account {
+		return h, errors.New("the selected destination account changed")
 	}
 	h.Destination = ConversationDescriptor{Thread: from.Thread, Provider: profile.Provider.String(), Profile: request.Profile, Account: account, CWD: h.Source.CWD}
 	h.Destination.Native, err = m.previousProviderVisit(ctx, h.Destination)
@@ -180,6 +204,11 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 			return h, errors.New("the destination has a conflicting writer")
 		}
 	}
+	previous, err := m.threadHandoff(from.Thread)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return h, err
+	}
+	h.Previous = previous.ID
 	if err = m.saveHandoff(h); err != nil {
 		return h, err
 	}
@@ -225,6 +254,40 @@ func (m *Manager) releaseHandoff(ctx context.Context, h *conversationHandoff) er
 	}
 	h.Phase, h.Reason = "released", ""
 	return m.saveHandoff(*h)
+}
+
+// TransferredDraft verifies that this exact prior writer released the same app
+// conversation now held by the receiver. It grants no access to another app.
+func (m *Manager) TransferredDraft(ctx context.Context, source api.ReviewTarget, epoch, socket string, destination api.ReviewTarget) bool {
+	if source.Thread != destination.Thread || source.Session.Machine != destination.Session.Machine ||
+		source.Session.Machine != m.recovery.machine.String() || !api.ValidUUID(epoch) {
+		return false
+	}
+	current, err := m.CurrentConversation(ctx, destination.Thread)
+	if err != nil || current.Profile != destination.Profile || current.Provider != destination.Foreground.Provider ||
+		current.Account != destination.Account {
+		return false
+	}
+	paths, err := os.ReadDir(m.handoffDirectory())
+	if err != nil {
+		return false
+	}
+	for _, path := range paths {
+		name := path.Name()
+		if !strings.HasPrefix(name, "handoff-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(name, "handoff-"), ".json")
+		if !api.ValidUUID(id) {
+			continue
+		}
+		record, err := m.handoffByID(id)
+		if err == nil && record.Phase == "committed" && record.Source.Thread == destination.Thread &&
+			record.Request.From == source && record.Request.Epoch == epoch && record.Owner.Socket == socket {
+			return true
+		}
+	}
+	return false
 }
 
 // SwitchAgent has one irreversible boundary: the previous generation releases its writer

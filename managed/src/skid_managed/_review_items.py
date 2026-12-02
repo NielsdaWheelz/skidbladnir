@@ -66,6 +66,17 @@ def item_position(row: dict[str, Any], *, allow_legacy: bool = False) -> tuple[s
         if not isinstance(value, str) or not value:
             return None
         parts.append(value)
+    if "originThread" in source:
+        origin, account = source["originThread"], source.get("account")
+        if (
+            not isinstance(origin, str)
+            or not origin
+            or not isinstance(account, str)
+            or not account
+            or "nativeThread" in source
+        ):
+            return None
+        parts.extend((origin, account))
     if "nativeThread" in source:
         child = source["nativeThread"]
         if not isinstance(child, str) or not child or child == parts[1] or parts[0] != "codex":

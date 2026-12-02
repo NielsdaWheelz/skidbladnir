@@ -1031,6 +1031,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     value: Parameters<Workflows["Service"]["signal"]>[1],
     options: Parameters<Workflows["Service"]["signal"]>[2],
     grant = false,
+    expectedToken?: string,
   ): Effect.fn.Return<"delivered" | "buffered", WorkflowInputError> {
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "delivered" as const;
@@ -1047,6 +1048,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
+      if (expectedToken !== undefined && (wait?.token !== expectedToken || wait.request_json === null)) {
+        return yield* new WorkflowInputError({problem:"The selected question has already ended."});
+      }
       if (wait === undefined) break;
       // Looked at on the wait itself: a queue step is written before its wait opens, so one
       // that opened since the sender was checked is still seen here.
@@ -1064,7 +1068,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
         });
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
+      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id, expectedToken)) {
         yield* wake(wait, answered ?? woke);
         return "delivered" as const;
       }
@@ -1117,7 +1121,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     },
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, answeredBy, claim) {
+      if (claim !== undefined) {
+        yield* signalWait({ runId, wait:name }, value, {id:"skid-answer/"+claim.action}, false, claim.token);
+        return;
+      }
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
