@@ -1,8 +1,6 @@
 # live passage workflow
 
-desktop currently asks the user to open a second view and select the words again. its citation shows retained lines. the android review screen has the same limitation. the native historical fork also ties a side question to the source settings.
-
-the [implementation spec](../terminal-passages.md) replaces that path. ordinary mac drag keeps copy and focus. option-drag saves from a finished reply. both clients get real conversation jumps and a choice of model for child questions.
+the [implementation spec](../terminal-passages.md) puts passage actions inside the managed conversation. ordinary mac drag keeps copy and focus. option-drag saves from a finished reply. both clients get exact conversation jumps and a choice of model for child questions.
 
 | precedent | equivalent after the skid cutover |
 | --- | --- |
@@ -11,4 +9,4 @@ the [implementation spec](../terminal-passages.md) replaces that path. ordinary 
 | vs code can start a side chat with history through the selected reply. [side questions](https://code.visualstudio.com/docs/agents/run/sessions/manage-sessions#ask-side-questions) | press `a`, choose the agent and model, check **include chat**, inspect the range, then enter on your question. |
 | herdr collects several annotated passages into one message. [plugin guide](https://github.com/plannotator/herdr-annotate#annotate-terminal-text) | press `n` on the first passage, type, escape, then `n` on the next. send both comments together. |
 
-close after the spec’s mac and physical android journeys, exact provider bindings, verified context transfer and hard-cut checks pass. at the cut, abandon legacy passage state, drafts and unfinished review sends. implementation is under test. see [fleet cutover](passage-collection-cutover.md), [claude steering](claude-conditional-steer.md) and [capacity refusal](terminal-passages-capacity.md).
+close after the spec’s physical mac and android journeys and the fleet cutover pass. detached mac tests exercised exact provider bindings and context transfer in both directions. claude steering was observed both in the original turn and in the next turn, with each action recorded once. see [fleet cutover](passage-collection-cutover.md), [android acceptance](android-passages.md) and [capacity refusal](terminal-passages-capacity.md).

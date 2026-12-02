@@ -391,4 +391,40 @@ class PassageJourneyTest {
         assertEquals("sent as next turn · citation link pending", receiptLabel(receipt, "agent"))
         assertEquals("sent as next turn", receiptLabel(receipt.copy(acceptedItem = "next-user-item"), "agent"))
     }
+
+    @Test fun reopenedChildChecksExecutionAndKeepsTheQuestionAfterCapacityRefusal() = runBlocking {
+        val aside = reviewId()
+        val action = reviewId()
+        val input = buildJsonObject { put("scope", "child") }
+        val claimed = buildJsonObject { put("state", "unknown") }
+        val accepted = buildJsonObject { put("state", "accepted"); put("actualRoot", action); put("acceptedItem", action) }
+        fun turn(receipt: JsonObject) = buildJsonObject {
+            put("asideId", aside); put("actionId", action); put("input", input); put("receipt", receipt)
+            put("launch", buildJsonObject { put("setup", buildJsonObject { put("machine", machine.encoded) }) })
+            put("launchReceipt", buildJsonObject { put("state", "created") })
+        }.toString()
+        val requests = mutableListOf<Pair<String, String>>()
+        val transport = ReviewTransport { _, method, path, body, _, _ ->
+            requests += method to path.first()
+            when {
+                method == "GET" && path.first() == "reviews" -> turn(claimed)
+                method == "GET" && path == listOf("review-input", action) -> accepted.toString()
+                method == "PUT" && path.last() == "receipt" -> {
+                    assertEquals(accepted.toString(), body)
+                    turn(accepted)
+                }
+                method == "GET" && path.last() == "result" ->
+                    """{"job_id":"$action","state":"failed","actualRoot":"$action","reason":"capacity_refused"}"""
+                else -> error("unexpected $method $path")
+            }
+        }
+        val question = LocalText(listOf(ReviewSegment(text = "what changed?")), 13)
+        var saved: ChildDraft? = null
+        val child = ChildQuestion(ReviewGateway(transport), pane, ChildDraft(question, aside, action, confirmed = true), null) { saved = it }
+        child.checkResult { null }
+        assertEquals(listOf("GET" to "reviews", "GET" to "review-input", "PUT" to "reviews", "GET" to "review-input"), requests)
+        assertEquals(question, saved?.question)
+        assertEquals(false, saved?.confirmed)
+        assertTrue(saved?.aside != aside && saved?.action != action)
+    }
 }

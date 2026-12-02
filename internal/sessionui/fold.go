@@ -341,6 +341,22 @@ func (m *model) groupCandidate(draft string, selection *groupSelection, width in
 	return "no choice selected", quietRole
 }
 
+func sessionFormField(name, value string, width int, focused, choice, keepTail bool) line {
+	value = cmp.Or(displaytext.SingleLine(value), "—")
+	room := width - 11
+	label, role := fmt.Sprintf("%-9s  ", name), inkRole
+	if choice {
+		// Leave the same room for the value whether or not its arrows show.
+		value = ansi.Truncate(value, room-2, "…")
+		if focused {
+			label, value, role = fmt.Sprintf("%-9s", name), "‹ "+value+" ›", goldRole
+		}
+	} else if keepTail {
+		value = trimField(value, room, true)
+	}
+	return line{{text: label, role: quietRole}, {text: value, role: role, bold: focused}}
+}
+
 func (m *model) draftLines(capacity, width int) []line {
 	var title []line
 	if !m.fold.seeded {
@@ -370,15 +386,7 @@ func (m *model) draftLines(capacity, width int) []line {
 	for field, name := range names {
 		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
 		focused := m.field == field
-		label, role := fmt.Sprintf("%-9s  ", name), inkRole
 		switch field {
-		case formMachine, formLaunch:
-			// Focus hangs ‹ in the label's gutter and › in room the value always
-			// leaves, so focus neither moves nor cuts the value.
-			value = ansi.Truncate(value, room-2, "…")
-			if focused {
-				label, value, role = fmt.Sprintf("%-9s", name), "‹ "+value+" ›", goldRole
-			}
 		case formName:
 			if focused && m.form.name == "" {
 				note = "—: follows the title"
@@ -426,11 +434,7 @@ func (m *model) draftLines(capacity, width int) []line {
 				}
 			}
 		}
-		// Typed text and paths keep their tail, focused or not.
-		if field >= formName {
-			value = trimField(value, room, true)
-		}
-		lines = append(lines, line{{text: label, role: quietRole}, {text: value, role: role, bold: focused}})
+		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formLaunch, field >= formName))
 	}
 	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
 	switch {

@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -74,98 +75,134 @@ import kotlinx.coroutines.launch
     val lastSelected = blocks.indexOfLast { it.source in candidates }
     val starts = if (lastSelected >= 0) blocks.take(lastSelected + 1).distinctBy { it.source } else emptyList()
     var pickingStart by remember { mutableStateOf(false) }
+    val preview = q.preview
+    val validDirectory = setup?.cwd?.let(WorkingDirectoryPath::parse)?.encoded?.startsWith('/') == true
+    val hasQuestion = q.question.segments.any { !it.text.isNullOrBlank() }
+    val hosts = profiles.distinctBy { it.machine }
+    val host = hosts.find { it.machine == setup?.machine }
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, shape = NidavellirShapes.Sheet) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).imePadding(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("ask with", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                profiles.forEach { option ->
-                    val profile = option.profile
-                    FilterChip(selected = setup?.profile == profile.key.encoded && setup.machine == option.machine, enabled = editable,
-                        onClick = {
-                            val model = setup?.takeIf { it.provider == profile.provider?.name && it.machine == option.machine &&
-                                it.profile == profile.key.encoded }?.model.orEmpty()
-                            choose(option, model, setup?.cwd ?: parent.session.cwd.orEmpty())
-                        },
-                        label = { Text("${profile.label} · ${option.host}") })
+        Box(Modifier.fillMaxWidth().imePadding()) {
+            SheetForm(actions = {
+                if (preview == null) {
+                    Button(
+                        enabled = !busy && setup != null && origin != null && validDirectory && hasQuestion,
+                        onClick = { act { if (q.hasPreparation) q.showPage(0) else q.prepare(requireNotNull(origin)) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Preview question") }
+                } else {
+                    Button(enabled = !busy && (!q.confirmed || q.canResume), onClick = { act {
+                        q.open(controller::awaitSession)
+                        val child = q.child
+                        if (child != null && q.status == null) {
+                            controller.openTerminal(child)
+                            onDismiss()
+                        }
+                    } }, modifier = Modifier.fillMaxWidth()) { Text(if (q.confirmed) "Resume opening" else "Open child") }
                 }
-            }
-            OutlinedTextField(setup?.model.orEmpty(), { model -> setup?.let { q.setup = it.copy(model = model); draftChanged() } },
-                Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true,
-                label = { Text("model · blank uses the profile default") })
-            if (models.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = ""); draftChanged() }) { Text("Profile default") }
-                models.forEach { model ->
-                    TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = model); draftChanged() }) { Text(model) }
-                }
-            }
-            OutlinedTextField(setup?.cwd.orEmpty(), { cwd -> setup?.let { q.setup = it.copy(cwd = cwd); draftChanged() } },
-                Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true, label = { Text("working directory") })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(q.includeChat, { q.includeChat = it; draftChanged() }, enabled = candidates.isNotEmpty() && editable)
-                Text(if (candidates.isNotEmpty()) "include chat through the last selected reply" else "include chat · needs a finished reply",
-                    color = if (candidates.isNotEmpty()) Bone else Muted)
-            }
-            if (q.includeChat && (starts.isNotEmpty() || q.start != null)) {
-                Box {
-                    TextButton(enabled = editable, onClick = { pickingStart = true }) {
-                        Text(if (q.start == null) "Shorten history" else "Change history start")
+            }) { suggestionsHeight ->
+                SheetTitle("Ask in a new session")
+                SessionChoiceField("Machine", hosts.map { SessionFormChoice(it.machine, it.host, editable) }, setup?.machine) { machine ->
+                    if (machine != setup?.machine) {
+                        profiles.firstOrNull { it.machine == machine }?.let { option -> choose(option, "", "") }
                     }
-                    DropdownMenu(expanded = pickingStart, onDismissRequest = { pickingStart = false }) {
-                        DropdownMenuItem(text = { Text("First available item") }, onClick = {
-                            pickingStart = false; q.start = null; draftChanged()
-                        })
-                        starts.forEach { block ->
-                            DropdownMenuItem(text = { Text(block.visibleText.lineSequence().first().take(70)) }, onClick = {
-                                pickingStart = false; q.start = block.source; draftChanged()
+                }
+                SessionChoiceField(
+                    host?.let { "Launch on ${it.host}" } ?: "Launch",
+                    profiles.filter { it.machine == setup?.machine }.map { SessionFormChoice(it.profile.key.encoded, it.profile.label, editable) },
+                    setup?.profile,
+                ) { profile ->
+                    profiles.firstOrNull { it.machine == setup?.machine && it.profile.key.encoded == profile }?.let { option ->
+                        if (setup != null && setup.profile != profile) choose(option, "", setup.cwd)
+                    }
+                }
+                OutlinedTextField(setup?.model.orEmpty(), { model -> setup?.let { q.setup = it.copy(model = model); draftChanged() } },
+                    Modifier.fillMaxWidth(), enabled = setup != null && editable, singleLine = true,
+                    label = { Text("model · blank uses the profile default") })
+                if (models.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = ""); draftChanged() }) { Text("Profile default") }
+                    models.forEach { model ->
+                        TextButton(enabled = editable, onClick = { q.setup = setup?.copy(model = model); draftChanged() }) { Text(model) }
+                    }
+                }
+                var directoryExpanded by remember(setup?.machine) { mutableStateOf(false) }
+                val parentDirectory = parent.session.cwd?.takeIf { setup?.machine == parent.machineHandle && it.startsWith('/') }
+                SuggestionField(
+                    text = setup?.cwd.orEmpty(), label = host?.let { "directory on ${it.host}" } ?: "directory",
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = NidavellirType.Data, textDirection = TextDirection.Ltr),
+                    enabled = setup != null && editable, expanded = directoryExpanded && parentDirectory != null,
+                    onExpandedChange = { directoryExpanded = it },
+                    onChange = { cwd -> setup?.let { q.setup = it.copy(cwd = cwd); draftChanged() } },
+                    literal = setup?.cwd?.takeIf { validDirectory },
+                    onAccept = { cwd ->
+                        if (setup != null && cwd.startsWith('/') && WorkingDirectoryPath.parse(cwd) != null) {
+                            if (cwd != setup.cwd) { q.setup = setup.copy(cwd = cwd); draftChanged() }
+                            true
+                        } else false
+                    },
+                    onNext = {}, onFocus = {}, maxSuggestionsHeight = suggestionsHeight,
+                    message = if (!validDirectory) "enter an absolute directory on the destination machine." else null,
+                    invalid = !validDirectory && !setup?.cwd.isNullOrEmpty(), modifier = Modifier,
+                ) { chooseDirectory ->
+                    parentDirectory?.let { path ->
+                        item { SuggestionChoice({ chooseDirectory(path) }) { WorkingDirectoryPathLine(path, Modifier.fillMaxWidth()) } }
+                    }
+                }
+                Text("parent  ${parent.session.tmuxName}", color = Muted)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(q.includeChat, { q.includeChat = it; draftChanged() }, enabled = candidates.isNotEmpty() && editable)
+                    Text(if (candidates.isNotEmpty()) "include chat through the last selected reply" else "include chat · needs a finished reply",
+                        color = if (candidates.isNotEmpty()) Bone else Muted)
+                }
+                if (q.includeChat && (starts.isNotEmpty() || q.start != null)) {
+                    Box {
+                        TextButton(enabled = editable, onClick = { pickingStart = true }) {
+                            Text(if (q.start == null) "Shorten history" else "Change history start")
+                        }
+                        DropdownMenu(expanded = pickingStart, onDismissRequest = { pickingStart = false }) {
+                            DropdownMenuItem(text = { Text("First available item") }, onClick = {
+                                pickingStart = false; q.start = null; draftChanged()
                             })
+                            starts.forEach { block ->
+                                DropdownMenuItem(text = { Text(block.visibleText.lineSequence().first().take(70)) }, onClick = {
+                                    pickingStart = false; q.start = block.source; draftChanged()
+                                })
+                            }
                         }
                     }
                 }
-            }
-            SegmentField(q.question, "question · the cited excerpts travel with it", onChange = {
-                q.question.edit(it)
-                draftChanged()
-            }, onCitation = {}, enabled = editable)
-            TextButton(enabled = !busy && setup != null && origin != null && q.question.segments.any { !it.text.isNullOrBlank() }, onClick = {
-                act { if (q.hasPreparation) q.showPage(0) else q.prepare(requireNotNull(origin)) }
-            }) { Text("Preview") }
-            q.preview?.let { preview ->
-                val host = profiles.find { it.machine == setup?.machine }?.host
-                Text("to ${host.orEmpty()} · ${setup?.provider} · ${setup?.profile}${setup?.model?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
-                    color = Gold, style = MaterialTheme.typography.labelMedium)
-                Text("${preview.length} bytes" + if (preview.missingBefore) " · the beginning of the chat is missing" else "", color = Muted,
-                    style = MaterialTheme.typography.labelMedium)
-                preview.manifest.objectAt("bounds")?.let { bounds ->
-                    val from = bounds.objectAt("first")?.word("itemKind") ?: "first available item"
-                    val through = bounds.objectAt("last")?.word("itemKind") ?: "selected reply"
-                    Text("$from through $through", color = Muted, style = MaterialTheme.typography.labelMedium)
-                }
-                Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                    Text(preview.text, color = Bone, fontFamily = NidavellirType.Data)
-                }
-                if (preview.length > CONTEXT_PAGE_BYTES) Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy && preview.offset > 0, onClick = { act { q.showPage(preview.offset - CONTEXT_PAGE_BYTES) } }) { Text("Earlier bytes") }
-                    Text("${preview.offset + 1}–${minOf(preview.offset + CONTEXT_PAGE_BYTES, preview.length)}", color = Muted)
-                    TextButton(enabled = !busy && preview.offset + CONTEXT_PAGE_BYTES < preview.length,
-                        onClick = { act { q.showPage(preview.offset + CONTEXT_PAGE_BYTES) } }) { Text("Later bytes") }
-                }
-                Button(enabled = !busy && (!q.confirmed || q.canResume), onClick = { act {
-                    q.open(controller::awaitSession)
-                    val child = q.child
-                    if (child != null && q.status == null) {
-                        controller.openTerminal(child)
-                        onDismiss()
+                SegmentField(q.question, "question · the cited excerpts travel with it", onChange = {
+                    q.question.edit(it)
+                    draftChanged()
+                }, onCitation = {}, enabled = editable)
+                preview?.let { preview ->
+                    Text("to ${host?.host.orEmpty()} · ${setup?.provider} · ${setup?.profile}${setup?.model?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                        color = Gold, style = MaterialTheme.typography.labelMedium)
+                    Text("${preview.length} bytes" + if (preview.missingBefore) " · the beginning of the chat is missing" else "", color = Muted,
+                        style = MaterialTheme.typography.labelMedium)
+                    preview.manifest.objectAt("bounds")?.let { bounds ->
+                        val from = bounds.objectAt("first")?.word("itemKind") ?: "first available item"
+                        val through = bounds.objectAt("last")?.word("itemKind") ?: "selected reply"
+                        Text("$from through $through", color = Muted, style = MaterialTheme.typography.labelMedium)
                     }
-                } }) { Text(if (q.confirmed) "Resume opening" else "Open child") }
-            }
-            if (q.confirmed) {
-                TextButton(enabled = !busy, onClick = { act { q.checkResult(controller::awaitSession) } }) { Text("Check child") }
-                if (q.canFinish) TextButton(enabled = !busy, onClick = { act { q.finish(); onDismiss() } }) { Text("Done") }
-            }
-            q.status?.let { status ->
-                Text(status, color = Gold)
-                q.child?.let { child -> TextButton(onClick = { controller.openTerminal(child); onDismiss() }) { Text("Open ${child.session.tmuxName}") } }
+                    Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                        Text(preview.text, color = Bone, fontFamily = NidavellirType.Data)
+                    }
+                    if (preview.length > CONTEXT_PAGE_BYTES) Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = !busy && preview.offset > 0, onClick = { act { q.showPage(preview.offset - CONTEXT_PAGE_BYTES) } }) { Text("Earlier bytes") }
+                        Text("${preview.offset + 1}–${minOf(preview.offset + CONTEXT_PAGE_BYTES, preview.length)}", color = Muted)
+                        TextButton(enabled = !busy && preview.offset + CONTEXT_PAGE_BYTES < preview.length,
+                            onClick = { act { q.showPage(preview.offset + CONTEXT_PAGE_BYTES) } }) { Text("Later bytes") }
+                    }
+                }
+                if (q.confirmed) {
+                    TextButton(enabled = !busy, onClick = { act { q.checkResult(controller::awaitSession) } }) { Text("Check child") }
+                    if (q.canFinish) TextButton(enabled = !busy, onClick = { act { q.finish(); onDismiss() } }) { Text("Done") }
+                }
+                q.status?.let { status ->
+                    Text(status, color = Gold)
+                    q.child?.let { child -> TextButton(onClick = { controller.openTerminal(child); onDismiss() }) { Text("Open ${child.session.tmuxName}") } }
+                }
             }
         }
     }

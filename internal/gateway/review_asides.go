@@ -16,7 +16,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
-	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
@@ -206,60 +205,6 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 		}
 	}
 	return child, nil
-}
-
-func (g *Gateway) reviewAsideStop(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
-	if !ok {
-		return
-	}
-	t, err := g.reviews.AsideTurn(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"))
-	if err == nil && (req.ExpectedRoot == "" || t.Receipt == nil || req.ExpectedRoot != t.Receipt.ActualRoot || t.Result != nil) {
-		err = review.ErrStale
-	}
-	reviewResult(w, t.Receipt, err)
-}
-
-func (g *Gateway) reviewInputStop(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeJSON[api.ReviewAsideStop](w, r)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	id := r.PathValue("a")
-	receipt, err := g.currentReviewInput(ctx, id, false)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
-	if req.ExpectedRoot == "" || req.ExpectedRoot != receipt.ActualRoot {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	claim, _, err := g.reviews.Input(id, false)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
-	t := receipt.Target
-	actor, err := process.Observe(process.PID(t.Foreground.PID))
-	if err != nil && !errors.Is(err, process.ErrProcessAbsent) {
-		reviewError(w, err)
-		return
-	}
-	if claim.Socket == "" || err != nil || string(actor.StartIdentity) != t.Foreground.StartIdentity {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	// This action belongs to the accepting worker even if the user has since
-	// selected another pane. The worker guards the interrupt against rollover.
-	resp, err := managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-stop", ActionID: id, Thread: t.Thread, ObservedRoot: req.ExpectedRoot})
-	result := api.ReviewAsideStopped{State: "unknown", Reason: "stop unknown. inspect the child."}
-	if err == nil && (resp.State == "stopped" || resp.State == "refused" || resp.State == "unknown") {
-		result.State, result.Reason = resp.State, resp.Reason
-	}
-	reviewResult(w, result, nil)
 }
 
 func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {

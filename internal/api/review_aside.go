@@ -68,14 +68,6 @@ type ReviewAsideTurn struct {
 	Result           *ReviewAsideResult     `json:"result,omitempty"`
 }
 
-type ReviewAsideStop struct {
-	ExpectedRoot string `json:"expectedRoot"`
-}
-type ReviewAsideStopped struct {
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
-}
-
 type ReviewAsideResult struct {
 	ActualRoot string   `json:"actualRoot"`
 	State      JobState `json:"state"`

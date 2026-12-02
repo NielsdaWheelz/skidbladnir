@@ -149,7 +149,8 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt
 	needsBinding := (receipt.State == "accepted" || receipt.State == "steered") && receipt.AcceptedItem == ""
-	canProveUnknown := receipt.State == "unknown" && receipt.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" && claim.Socket != ""
+	claudeDirect := receipt.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" && claim.Socket != ""
+	canProveUnknown := receipt.State == "unknown" && claudeDirect
 	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued" && !needsBinding && !canProveUnknown) {
 		return receipt, err
 	}
@@ -170,7 +171,8 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	var out managedworker.Response
 	if errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity {
 		out, err = managedworker.DepartedReceipt(g.stateDir, claim.Socket, id, t.Thread)
-		if err == nil && (needsBinding || canProveUnknown) && out.AcceptedItem == "" {
+		recoverClaude := out.State == "unknown" && claudeDirect
+		if err == nil && (needsBinding || recoverClaude) && out.AcceptedItem == "" {
 			// A resumed launch can prove the prior item's association from history.
 			// This observation has no dispatch authority.
 			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -183,7 +185,8 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 					Op: "review-receipt", ActionID: id, Thread: t.Thread,
 				})
 				if observeErr == nil && (resumed.State == receipt.State && resumed.ActualRoot == receipt.ActualRoot ||
-					canProveUnknown && resumed.State == "steered" && resumed.ActualRoot != "" && resumed.AcceptedItem != "") {
+					recoverClaude && (resumed.State == "steered" || resumed.State == "accepted") &&
+						resumed.ActualRoot != "" && resumed.AcceptedItem != "") {
 					out = resumed
 				}
 			}

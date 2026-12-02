@@ -187,8 +187,8 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 	case "queued":
 		return next.State == "accepted" || next.State == "refused" || next.State == "unknown"
 	case "unknown":
-		return next.Target.Foreground.Provider == "Claude" && next.State == "steered" &&
-			next.ActualRoot != "" && next.AcceptedItem != ""
+		return next.Target.Foreground.Provider == "Claude" && next.AcceptedItem != "" &&
+			(next.State == "steered" && next.ActualRoot != "" || next.State == "accepted" && next.ActualRoot == next.ActionID)
 	}
 	return false
 }

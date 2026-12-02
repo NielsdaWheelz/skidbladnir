@@ -122,12 +122,8 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 	var cursor string
 	var previous api.ReviewBlock
 	started := r.Start == nil
-	targets := r.Candidates
-	if len(targets) == 0 {
-		targets = []api.ReviewSource{r.Through}
-	}
-	pending := make(map[api.ReviewSource]bool, len(targets))
-	for _, target := range targets {
+	pending := make(map[api.ReviewSource]bool, len(r.Candidates))
+	for _, target := range r.Candidates {
 		pending[target] = true
 	}
 	type boundary struct{ turn, cutoff string }
@@ -191,7 +187,7 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 				bounds.MissingBefore = false
 			}
 			if !block.Sealed || item.Cutoff == "" || item.Kind != "item" ||
-				item.Thread != r.Target.Thread || item.Provider != targets[0].Provider || item.Projection != targets[0].Projection {
+				item.Thread != r.Target.Thread || item.Provider != r.Candidates[0].Provider || item.Projection != r.Candidates[0].Projection {
 				return bounds, errContextEndpoint
 			}
 			if block.StartByte != 0 && !block.Continues(previous) {

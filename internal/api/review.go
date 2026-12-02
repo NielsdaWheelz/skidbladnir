@@ -80,8 +80,3 @@ type ReviewDelivery struct {
 	Input     ReviewInput      `json:"input"`
 	Receipt   *ReviewReceipt   `json:"receipt,omitempty"`
 }
-
-type ReviewAsideTurnRef struct {
-	AsideID  string `json:"asideId"`
-	ActionID string `json:"actionId"`
-}

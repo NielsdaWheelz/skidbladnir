@@ -526,7 +526,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		if p.focus == passageEditor && (p.child == nil || p.child.field == 4 && !p.child.preview) {
+		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.insertText(event.Content)
 		}
 	case tea.KeyPressMsg:

@@ -2,12 +2,12 @@ package api
 
 // ReviewContextRange names an inclusive range of finished public history.
 // The absent start means the earliest available item, with an explicit report
-// if the provider retained only a suffix.
+// if the provider retained only a suffix. The source resolves the last reply
+// from the selected candidates in provider order.
 type ReviewContextRange struct {
 	Target     ReviewTarget   `json:"target"`
 	Start      *ReviewSource  `json:"start,omitempty"`
-	Through    ReviewSource   `json:"through,omitzero"`
-	Candidates []ReviewSource `json:"candidates,omitempty"`
+	Candidates []ReviewSource `json:"candidates"`
 }
 
 func (s ReviewSource) IsReply() bool {

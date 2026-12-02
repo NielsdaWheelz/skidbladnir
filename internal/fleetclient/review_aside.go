@@ -61,7 +61,8 @@ func (client *Client) reconcileAside(ctx context.Context, home, handle, id, acti
 		}
 	}
 	inputPath := "/v1/review-input/" + url.PathEscape(t.ActionID)
-	if t.Receipt == nil || t.Receipt.State == "claimed" || t.Receipt.State == "queued" {
+	if t.Receipt == nil || t.Receipt.State == "claimed" || t.Receipt.State == "unknown" ||
+		t.Receipt.State == "queued" || t.Receipt.State == "accepted" && t.Receipt.AcceptedItem == "" {
 		var r api.ReviewReceipt
 		err := client.Review(ctx, host, http.MethodGet, inputPath, nil, &r)
 		if asideFailure(err, "ReviewNotFound") {
@@ -255,14 +256,4 @@ func (client *Client) bindAside(ctx context.Context, home, path string, t api.Re
 			return bind()
 		}
 	}
-}
-func (client *Client) StopAside(ctx context.Context, home, handle, id, action, expectedRoot string) (out api.ReviewAsideStopped, err error) {
-	req := api.ReviewAsideStop{ExpectedRoot: expectedRoot}
-	var receipt api.ReviewReceipt
-	err = client.Review(ctx, home, http.MethodPost, asideTurnPath(handle, id, action)+"/stop", req, &receipt)
-	if err != nil {
-		return
-	}
-	err = client.Review(ctx, receipt.Target.Session.Machine, http.MethodPost, "/v1/review-input/"+url.PathEscape(action)+"/stop", req, &out)
-	return
 }

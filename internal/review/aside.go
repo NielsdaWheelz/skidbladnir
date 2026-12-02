@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -31,7 +30,6 @@ type asideTurn struct {
 	Citations     *api.ReviewCitationManifest `json:",omitempty"`
 	ID            string
 	RequestDigest string
-	Sequence      uint64
 	Context       api.ReviewContextManifest
 	Receipt       *api.ReviewReceipt
 	Transfer      *api.ReviewAsideResult
@@ -54,51 +52,6 @@ func (a *homeAside) turn(id string) *asideTurn {
 		}
 	}
 	return nil
-}
-
-func (c *collection) asideRefs() []api.ReviewAsideTurnRef {
-	type entry struct {
-		seq uint64
-		ref api.ReviewAsideTurnRef
-	}
-	var entries []entry
-	for id, a := range c.Asides {
-		for _, t := range a.Turns {
-			entries = append(entries, entry{t.Sequence, api.ReviewAsideTurnRef{AsideID: id, ActionID: t.ID}})
-		}
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
-	refs := make([]api.ReviewAsideTurnRef, len(entries))
-	for i, e := range entries {
-		refs[i] = e.ref
-	}
-	return refs
-}
-
-func (c *collection) retireAsides(retired map[string]string) error {
-	for id, a := range c.Asides {
-		if a.AdmissionPending {
-			return ErrStale
-		}
-		launchReleased := a.Receipt != nil && (a.Receipt.State == "refused" || a.Receipt.State == "unknown")
-		retired[id] = ""
-		for _, t := range a.Turns {
-			needsAnswer := t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown"
-			if !launchReleased && needsAnswer && (!t.Sealed || !t.Acknowledged) {
-				return ErrStale
-			}
-			retired[t.ID] = ""
-		}
-	}
-	return nil
-}
-
-func (s *Store) removeAsideResults(handle string) error {
-	// Store.Delete admits only handles from the private document or a valid handle path.
-	if !api.ValidSessionHandle(handle) {
-		return ErrInvalid
-	}
-	return os.RemoveAll(filepath.Join(filepath.Dir(s.path), "review-results", handle))
 }
 
 func (t *asideTurn) result() *api.ReviewAsideResult {
@@ -285,7 +238,7 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 			}
 		}
 		d.changed(c)
-		t := asideTurn{ID: action, RequestDigest: key, Context: manifest, Citations: r.CitationManifest, Sequence: c.Revision}
+		t := asideTurn{ID: action, RequestDigest: key, Context: manifest, Citations: r.CitationManifest}
 		a.Turns = append(a.Turns, t)
 		out = a.view(id, &t, c.Revision)
 		return nil

@@ -89,8 +89,6 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}", putAsideTurn(g.reviews.ReserveAside))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/binding", putAsideTurn(g.reviews.BindAside))
 	handle("PUT /v1/reviews/{r}/asides/{s}/turns/{a}/receipt", putAsideTurn(g.reviews.AsideReceipt))
-	handle("POST /v1/reviews/{r}/asides/{s}/turns/{a}/stop", g.reviewAsideStop)
-	handle("POST /v1/review-input/{a}/stop", g.reviewInputStop)
 	query("GET /v1/review-input/{a}/result", g.reviewInputResult)
 	handle("DELETE /v1/review-input/{a}/result", g.reviewInputResult)
 	query("GET /v1/reviews/{r}/asides/{s}/turns/{a}/result", g.reviewAsideResult)

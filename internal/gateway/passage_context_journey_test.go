@@ -110,7 +110,7 @@ func TestPassageContextStopsWithinTurn(t *testing.T) {
 	later := block("later", "user", "EXCLUDED SAME-TURN STEER", 0)
 	var buf bytes.Buffer
 	scope := api.ReviewTarget{Account: "scope", Thread: "thread"}
-	_, err := writeHistoryRange(&buf, api.ReviewContextRange{Target: scope, Through: first.Source}, func(cursor string) (managedworker.Page, error) {
+	_, err := writeHistoryRange(&buf, api.ReviewContextRange{Target: scope, Candidates: []api.ReviewSource{first.Source}}, func(cursor string) (managedworker.Page, error) {
 		if cursor == "" {
 			return managedworker.Page{Blocks: []api.ReviewBlock{tool, first}, NextCursor: "next"}, nil
 		}

@@ -206,6 +206,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             launched == null -> turn.objectAt("launchReceipt")?.word("reason") ?: "child not opened · ${turn.objectAt("launchReceipt")?.word("state") ?: "launching"}"
             child == null -> "child opened · waiting for inventory"
             receipt in setOf("accepted", "steered", "queued") -> null
+            receipt == "claimed" -> "child opened · checking delivery"
             receipt == "unknown" -> "child opened · delivery unknown · inspect the child"
             else -> "child opened · question not sent"
         }
@@ -213,7 +214,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
 
     suspend fun checkResult(observed: suspend (SessionLifetime) -> TmuxSession?) {
         if (!confirmed) return
-        val turn = try {
+        val retained = try {
             api.read<JsonObject>(home.machine, "GET", turnPath)
         } catch (failure: ReviewCallFailure) {
             if (!failure.missing) throw failure
@@ -221,9 +222,10 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             status = "no reservation · resume to open this child"
             return
         }
-        if (turn.word("asideId") != aside || turn.word("actionId") != action) throw ReviewCallFailure(null, "child question changed")
+        if (retained.word("asideId") != aside || retained.word("actionId") != action) throw ReviewCallFailure(null, "child question changed")
+        val host = retained.objectAt("launch")?.objectAt("setup")?.word("machine")?.let(::MachineHandle) ?: return
+        val turn = reconcileInput(retained, host, null)
         val target = turn.objectAt("launchReceipt")?.objectAt("child")
-        val host = turn.objectAt("launch")?.objectAt("setup")?.word("machine")?.let(::MachineHandle) ?: return
         child = target?.let { ref -> observed(SessionLifetime(host, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
             ?.let { SessionTarget(host, it) }
         if (!capacityRefused(turn, host)) {
@@ -232,6 +234,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
             canResume = receipt == null && launch !in setOf("unknown", "refused")
             canFinish = receipt?.word("state") in setOf("accepted", "steered", "queued")
             status = when {
+                receipt?.word("state") == "claimed" -> "child opened · checking delivery"
                 receipt?.word("state") == "unknown" -> "child opened · delivery unknown · inspect the child"
                 receipt?.word("state") == "refused" -> "child opened · question not sent"
                 target != null -> "child opened"
@@ -278,20 +281,24 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         if (turn.objectAt("input") == null) {
             if (turn.objectAt("receipt")?.word("state") == "refused") return turn
             turn = bind(turn, manifest, setup, host)
-            if (turn.objectAt("input") == null) return turn
         }
+        return reconcileInput(turn, host, manifest)
+    }
+
+    private suspend fun reconcileInput(turn: JsonObject, host: MachineHandle, submit: JsonObject?): JsonObject {
+        val input = turn.objectAt("input") ?: return turn
         val receipt = turn.objectAt("receipt")
-        if (receipt == null || receipt.word("state") in setOf("claimed", "queued")) {
-            val inputPath = listOf("review-input", action)
-            val observed = try { api.read<JsonObject>(host, "GET", inputPath) } catch (e: ReviewCallFailure) {
-                if (!e.missing) throw e
-                if (receipt != null) return turn
-                stage(manifest)
-                api.read<JsonObject>(host, "PUT", inputPath, turn.getValue("input").jsonObject)
-            }
-            if (observed != receipt) turn = api.read(home.machine, "PUT", turnPath + "receipt", observed)
+        val state = receipt?.word("state")
+        if (state != null && state !in setOf("claimed", "queued", "unknown") &&
+            (state != "accepted" || !receipt.word("acceptedItem").isNullOrEmpty())) return turn
+        val inputPath = listOf("review-input", action)
+        val observed = try { api.read<JsonObject>(host, "GET", inputPath) } catch (failure: ReviewCallFailure) {
+            if (!failure.missing) throw failure
+            if (submit == null || receipt != null) return turn
+            stage(submit)
+            api.read<JsonObject>(host, "PUT", inputPath, input)
         }
-        return turn
+        return if (observed == receipt) turn else api.read(home.machine, "PUT", turnPath + "receipt", observed)
     }
 
     private suspend fun bind(turn: JsonObject, manifest: JsonObject, setup: JsonObject, host: MachineHandle): JsonObject {

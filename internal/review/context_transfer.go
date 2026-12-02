@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,20 +68,16 @@ func validContextRange(source api.SessionRef, r *api.ReviewContextRange) bool {
 	if r == nil {
 		return true
 	}
-	if !validTarget(r.Target) || source != r.Target.Session || r.Target.Thread == "" ||
-		(r.Through == (api.ReviewSource{})) == (len(r.Candidates) == 0) {
+	if !validTarget(r.Target) || source != r.Target.Session || r.Target.Thread == "" || len(r.Candidates) == 0 {
 		return false
 	}
-	items := r.Candidates
-	if len(items) == 0 {
-		items = []api.ReviewSource{r.Through}
-	}
-	for _, item := range items {
-		if !validContextItem(item, r.Target, items[0].Projection) {
+	projection := r.Candidates[0].Projection
+	for _, item := range r.Candidates {
+		if !validContextItem(item, r.Target, projection) {
 			return false
 		}
 	}
-	return r.Start == nil || validContextItem(*r.Start, r.Target, items[0].Projection)
+	return r.Start == nil || validContextItem(*r.Start, r.Target, projection)
 }
 
 func validContextItem(item api.ReviewSource, target api.ReviewTarget, projection int) bool {
@@ -102,16 +99,16 @@ func ValidContextManifest(m api.ReviewContextManifest) bool {
 	if bounds == nil || m.MissingBefore != bounds.MissingBefore {
 		return false
 	}
-	through := rangeSpec.Through
-	projection := through.Projection
-	if len(rangeSpec.Candidates) > 0 {
-		projection = rangeSpec.Candidates[0].Projection
-	}
+	projection := rangeSpec.Candidates[0].Projection
 	return validContextItem(bounds.First, rangeSpec.Target, projection) &&
 		validContextItem(bounds.Last, rangeSpec.Target, projection) && bounds.Last.IsReply() &&
 		(rangeSpec.Start == nil || bounds.First == *rangeSpec.Start && !bounds.MissingBefore) &&
-		(through.Item == "" || through.IsReply() && bounds.Last == through ||
-			!through.IsReply() && bounds.Last.Turn == through.Turn && bounds.Last.Cutoff == through.Cutoff)
+		slices.ContainsFunc(rangeSpec.Candidates, func(item api.ReviewSource) bool {
+			if item.IsReply() {
+				return item == bounds.Last
+			}
+			return bounds.Last.Turn == item.Turn && bounds.Last.Cutoff == item.Cutoff
+		})
 }
 
 func ValidSealedInput(input api.ReviewInput) bool {
