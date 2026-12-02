@@ -1719,9 +1719,34 @@ checkout. the browser presents facts from those observations.
 - The right sidebar publishes the revision of its controls with each frame.
   A press fills its row and a release acts on the same control if its cells and
   operand still match. Repainting the fill or other ink preserves the revision.
-  Dragging off the row cancels. The sidebar keeps the current key focus and
-  writes action feedback on its last row. A sharer click reveals the session
-  in the rail before attaching when necessary.
+  Dragging off the row cancels. The sidebar writes action feedback on its last
+  row. Session links confirm the shown session, relation and exact destination
+  pane before selecting a rail row or guest and opening that destination.
+
+### Session family
+
+The tree settles parent edges from the child host's inventory before applying
+any view or disclosure. Current lifetimes take precedence over former aliases.
+A former lifetime resolves when one session on its machine claims it. The
+tree suppresses disputed edges and cycles. The shelf shows the direct family of
+the session on screen. Its checkout report supplies the independent sharer list.
+
+A partial inventory identifies the rows it observed and marks retained rows as
+last seen. A family without observed children spends no row when coverage is
+complete and shows a quiet inventory indication when coverage is incomplete.
+A branch reveal selects and unfolds that branch in the existing rail and
+gives it the keys. It preserves the stage and acknowledges no session. Group
+views keep the reveal when the branch fits. Search and needs input reveal
+through all.
+
+The managed reader keeps a visit back beside the conversation and structural
+up in the wide checkout shelf. The shelf's temporary tree uses the same rows
+and leaves the conversation width in place. Escape restores the shelf. The
+browser owns embedded visits. Direct managed entry runs the same inventory
+and lends the tty to the terminal client for a native visit. An exact native
+visit's end restores the originating reader. An onward browser visit supersedes
+that return. One reader owns drafts and pending replies for each open pane.
+History owns the saved reading position and focus for each return.
 
 ### Desktop interfaces
 

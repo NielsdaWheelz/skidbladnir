@@ -7,6 +7,8 @@ the mockup and rollout below record the original one-button design. the
 checkout footer now offers `commit` on the left and `push` on the right.
 push publishes existing commits while the worktree has edits. the current
 checkout contract and sidebar layout live in [architecture](../architecture.md#checkouts).
+The [session family plan](session-family-sidebar.md) records direct navigation
+from the shown session.
 
 ## problem
 

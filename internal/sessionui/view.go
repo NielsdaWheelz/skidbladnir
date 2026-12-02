@@ -41,11 +41,15 @@ const (
 	pointerCheckoutSteps
 	pointerVisitReview
 	pointerCopyReview
+	pointerFamilyParent
+	pointerFamilyChild
+	pointerFamilyReveal
+	pointerPassageBack
 )
 
 type pointerTarget struct {
 	kind                   pointerKind
-	ref                    fleetclient.Reference
+	ref, source            fleetclient.Reference
 	parent                 api.SessionRef
 	view                   selectedView
 	file                   checkout.File
