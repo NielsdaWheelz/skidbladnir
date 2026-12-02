@@ -39,7 +39,8 @@ func (m *model) sideLines() []line {
 	}
 
 	title, rule := line{{text: " "}, {text: "—", role: quietRole}}, sideRule("", "—")
-	var folder, worktree, shared, remote, button line
+	var folder, worktree, shared, remote line
+	var pushFact string
 	var sharers []line
 	var sections [3]sideSection
 	var files []checkout.SizedFile
@@ -159,10 +160,18 @@ func (m *model) sideLines() []line {
 				fact = fmt.Sprintf("%d old copies on origin", repository.OldCopies)
 			case repository.Upstream != nil && repository.Upstream.Behind > 0:
 				fact = fmt.Sprintf("%d to pull", repository.Upstream.Behind)
-			case repository.Upstream == nil && repository.Branch != "" && (repository.Changed > 0 || sections[1].total > 0):
-				fact = "no remote branch"
+			case repository.Upstream == nil && (report.Push != nil && report.Push.Ready || sections[1].total > 0):
+				fact = "no upstream"
 			}
-			if fact != "" {
+			if push := report.Push; push != nil {
+				switch {
+				case !push.Ready:
+					pushFact = push.Reason
+				case repository.Upstream == nil || repository.RemoteGone:
+					pushFact = fact
+				}
+			}
+			if fact != "" && fact != pushFact {
 				remote = sideRight(nil, fact, quietRole, false, panelEdge)
 				if repository.Upstream != nil && repository.Upstream.Behind > 0 && repository.OldCopies == 0 && !repository.RemoteGone {
 					remote = sideControl(remote, pointerTarget{kind: pointerCheckoutDiff, ref: report.ref, folder: report.Folder, section: "behind"})
@@ -179,7 +188,13 @@ func (m *model) sideLines() []line {
 			}
 		}
 	}
-	button = m.sideButton(report)
+	button := m.sideFooter(report)
+	notice, committed := m.sideReceipt(report)
+	hasSubject := false
+	if committed && report.Repository != nil && len(sections[1].rows) > 0 {
+		repo := report.Repository
+		hasSubject = len(repo.Committed.OIDs) > 0 && repo.Head != "" && strings.HasPrefix(repo.Committed.OIDs[0], repo.Head)
+	}
 	shown := [3]int{min(len(files), 12), len(sections[1].rows), len(sections[2].rows)}
 	separateTop, separateSections, folded := true, true, false
 	for {
@@ -233,11 +248,38 @@ func (m *model) sideLines() []line {
 				pile = append(pile, remote)
 			}
 		}
-		if air := height - len(head) - len(pile) - 2; air >= 0 {
+		var notes []line
+		receipt := notice
+		if committed && (!hasSubject || shown[1] == 0) {
+			receipt = "committed"
+		}
+		base := rule
+		if pushFact != "" {
+			if height == 3 || height == 4 && receipt != "" {
+				base = sideRule("", pushFact)
+			} else {
+				notes = append(notes, sideWords(pushFact, quietRole))
+			}
+		}
+		if receipt != "" {
+			note := sideWords(receipt, quietRole)
+			switch {
+			case height > 3:
+				if committed && hasSubject {
+					note = sections[1].rows[0]
+				}
+				notes = append(notes, note)
+			case pushFact != "":
+				head[0] = note
+			default:
+				base = sideRule("", receipt)
+			}
+		}
+		if air := height - len(head) - len(pile) - len(notes) - 2; air >= 0 {
 			if shown[0] > 0 {
 				copy(pile[1:], sideFiles(report, files[:shown[0]]))
 			}
-			return slices.Concat(head, make([]line, air), pile, []line{rule, button})
+			return slices.Concat(head, make([]line, air), pile, notes, []line{base, button})
 		}
 		switch {
 		case len(sharers) > 0:
@@ -268,6 +310,8 @@ func (m *model) sideLines() []line {
 			shared = nil
 		case sections[2].heading != nil:
 			sections[2].heading = nil
+		case committed && hasSubject && sections[1].heading != nil && sections[0].heading != nil:
+			sections[0].heading = nil
 		case sections[1].heading != nil:
 			sections[1].heading = nil
 		default:

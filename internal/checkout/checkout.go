@@ -30,6 +30,7 @@ type Report struct {
 	Folder      string       `json:"folder"`               // absolute
 	Repository  *Repository  `json:"repository,omitempty"` // absent: not in git
 	Next        []string     `json:"next,omitempty"`
+	Push        *PushOffer   `json:"push,omitempty"`
 	Running     *Running     `json:"running,omitempty"`
 	Last        *Last        `json:"last,omitempty"`
 	PullRequest *PullRequest `json:"pullRequest,omitempty"`
@@ -122,6 +123,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 	if err := service.readHistory(ctx, top, repository); err != nil {
 		return Report{}, err
 	}
+	report.Push = service.readPush(ctx, top, repository)
 
 	fetchHeads := []string{filepath.Join(common, "FETCH_HEAD")}
 	worktrees, err := os.ReadDir(filepath.Join(common, "worktrees"))

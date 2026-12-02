@@ -1386,18 +1386,29 @@ status can run the repository's clean filters.
   read revalidates the caller's session. Up to eight candidate sessions are
   considered, with one root lookup per distinct descendant folder. The result
   excludes nested checkouts.
-- `next` names the host's next allowed steps. To start them, send
-  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps}`.
-  The host resolves the target and rereads Git before accepting the named
-  worktree, branch and exact step list.
+- `next` is absent or a singleton for the left footer action. The optional
+  `push` object governs the right action. It carries `ready` and, when
+  blocked, a `reason`. The host derives outgoing work from the branch's push
+  destination and local Git refs independently of the `committed` list.
+  To start an offered write, send
+  `POST /v1/sessions/{tmuxId}/checkout/steps {identityToken, paneId, worktree, branch, steps}`
+  with the selected verb as the sole member of `steps`. The host resolves the
+  target and rereads Git before accepting that verb for the worktree and branch.
   A concurrent run on the same worktree yields `CheckoutBusy`. A changed
-  worktree, branch or step list yields `CheckoutChanged`. Acceptance is 204,
+  worktree, branch or action offer yields `CheckoutChanged`. Acceptance is 204,
   before Git finishes. The report then shows `running{step,since}` or `last{at,steps,failed?{step,line}}`.
-  Results live in the host process. A lost answer calls for another read, and
-  the client never dispatches the steps again by itself.
-- Git pulls with `--ff-only`. A first push sets upstream on `origin`. A
-  model-backed commit prepares its message from a scratch index, the staged
-  change and the previous ten messages, then stages on the real index and
+  Results live in the host process. A receipt at or after the Git observation
+  requires a fresh read before the controls rearm. A lost answer also calls
+  for a read. Each write requires a user gesture. Upgrade the desktop and
+  checkout gateways together for this contract.
+- Git pulls with `--ff-only`. Push sends the current branch to one checked
+  destination without force. Edits in the index and worktree stay in place
+  while the branch publishes. Tracking refs use Git's remote configuration.
+  Distinct repositories use distinct remote names. A push with several
+  destinations or an ambiguous target is blocked. The first push of an
+  untracked branch sets its upstream on `origin`. A model-backed commit
+  prepares its message from a scratch index, the staged change and the
+  previous ten messages, then stages on the real index and
   commits with hooks enabled. A commit includes what is on disk at staging,
   including changes by sharers while the message was written. The steps have
   independent time limits and kill their process groups on timeout. Resolve
@@ -1896,10 +1907,14 @@ second divider. the title is the branch or detached commit, or the folder
 outside git. the folder block names the checkout, linked worktree and sharers.
 nonempty `uncommitted`, `committed` and `pushed` sections rise from the
 bottom, with their files, subjects and counts together. the remote fact belongs
-under the committed section. the main line sits on the penultimate row and the
-single action or its outcome on the bottom row. a failed or inapplicable read
-uses the main line to name the reason. a short pane gives up detail before it
-gives up section headings and the last two rows.
+under the committed section. the main line sits on the penultimate row. the
+bottom row holds the checkout action on the left and push at the right edge.
+both can be offered at once. a pending action owns its slot and disables
+both controls. a completed commit appears as a clickable subject in
+`committed` when that comparison is available. receipts and push blockers
+appear above the main line. a failed or inapplicable read uses the main line
+to name the reason. a short pane gives up detail before it gives up section
+headings and the last two rows.
 
 the browser reads the shown visit when the sidebar appears, the active pane
 changes, work ends, the user presses `ctrl-r` or the report turns a minute
@@ -1907,9 +1922,9 @@ old. while a checkout step is running the sidebar reads once a second. a read
 failure clears the active report. `e` opens a local folder in the configured
 editor and `d` opens the first visible kind of change. both can ask for a
 checkout in a narrow visit. the folder, sharers, file rows, branch, section
-headings, subjects, incoming range and button each act across the whole row
-where available. the branch copies its full name. git reads freeze into the
-existing passage reader. a section heading opens its patch and a subject its
+headings, subjects and incoming range act across their marked rows. the
+footer has disjoint targets for the two verbs. the branch copies its full
+name. git reads freeze into the existing passage reader. a section heading opens its patch and a subject its
 commit. the checkout host checks the worktree and the selected section or file
 again before capturing it. the popup preserves the stage's dimensions.
 
