@@ -82,7 +82,6 @@ type passageOpened struct {
 	ref     fleetclient.Reference
 	name    string
 	cwd     string
-	parent  *api.SessionRef
 }
 
 func (p *passageView) ask(citation api.ReviewCitation) tea.Cmd {
@@ -326,7 +325,7 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	p.local.Child, p.child = nil, nil
 	p.persist()
 	return func() tea.Msg {
-		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: destination.Profile, cwd: destination.CWD, parent: &destination.Supervisor}
+		return passageOpened{from: p, profile: destination.Profile, ref: ref, name: destination.Profile, cwd: destination.CWD}
 	}
 }
 

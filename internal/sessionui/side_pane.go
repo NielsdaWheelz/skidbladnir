@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -100,27 +102,7 @@ func (m *model) sideLines() []line {
 			if repository.WorktreeOf != "" {
 				worktree = sideWords("worktree of "+displaytext.SingleLine(repository.WorktreeOf), quietRole)
 			}
-			if n := len(repository.SharedWith); n > 0 {
-				shared = sideWords(fmt.Sprintf("shared with %d sessions", n), quietRole)
-				if n <= 3 {
-					for _, ref := range repository.SharedWith {
-						node := m.tree[ref]
-						if node == nil {
-							sharers = nil
-							break
-						}
-						row := node.row
-						status := m.statusView(row)
-						sign := signSpan(status.Sign)
-						if status.WorkContinues {
-							sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
-						}
-						name := cutName(displaytext.SingleLine(row.Session.Name), row.Session.NameMode, sideText)
-						sharers = append(sharers, sideControl(line{{text: " "}, sign, {text: " "}, {text: name}},
-							pointerTarget{kind: pointerAttach, ref: row.Session.Ref.Reference}))
-					}
-				}
-			}
+			shared, sharers = m.sharedLines(repository.SharedWith, current.ref)
 
 			if repository.Changed > 0 {
 				sections[0] = sideSection{heading: line{}, total: repository.Changed}
@@ -169,21 +151,41 @@ func (m *model) sideLines() []line {
 		repo := report.Repository
 		hasSubject = len(repo.Committed.OIDs) > 0 && repo.Head != "" && strings.HasPrefix(repo.Committed.OIDs[0], repo.Head)
 	}
+	parent, children, childSummary := m.familyLines(current.ref)
+	separateFamily := true
 	shown := [3]int{min(len(files), 12), len(sections[1].rows), len(sections[2].rows)}
 	separateTop, separateSections, folded := true, true, false
 	for {
-		head := []line{title}
+		var head []line
+		if parent != nil {
+			head = append(head, parent)
+			if separateFamily {
+				head = append(head, nil)
+			}
+		}
+		head = append(head, title)
 		if separateTop && (folder != nil || worktree != nil || shared != nil) {
 			head = append(head, nil)
 		}
-		for _, part := range []line{folder, worktree, shared} {
+		for _, part := range []line{folder, worktree} {
 			if part != nil {
 				head = append(head, part)
 			}
 		}
 		if len(sharers) > 0 {
-			head[len(head)-1] = sideWords("shared with", quietRole)
 			head = append(head, sharers...)
+		} else if shared != nil {
+			head = append(head, shared)
+		}
+		if len(children) > 0 || childSummary != nil {
+			if separateFamily && (folder != nil || worktree != nil || shared != nil) {
+				head = append(head, nil)
+			}
+			if len(children) > 0 {
+				head = append(head, children...)
+			} else {
+				head = append(head, childSummary)
+			}
 		}
 
 		var pile []line
@@ -269,6 +271,10 @@ func (m *model) sideLines() []line {
 			return slices.Concat(head, make([]line, air), pile, notes, []line{base, button})
 		}
 		switch {
+		case separateFamily && (parent != nil || childSummary != nil):
+			separateFamily = false
+		case len(children) > 0:
+			children = nil
 		case len(sharers) > 0:
 			sharers = nil
 		case worktree != nil:
@@ -295,6 +301,10 @@ func (m *model) sideLines() []line {
 			folded = true
 		case shared != nil:
 			shared = nil
+		case childSummary != nil:
+			childSummary = nil
+		case parent != nil:
+			parent = nil
 		case sections[2].heading != nil:
 			sections[2].heading = nil
 		case committed && hasSubject && sections[1].heading != nil && sections[0].heading != nil:
@@ -305,6 +315,113 @@ func (m *model) sideLines() []line {
 			sections[0].heading = nil
 		}
 	}
+}
+
+// Family navigation belongs to the shown session. A failed checkout cannot
+// remove it. Both desktop surfaces draw these same spans and exact controls.
+func (m *model) familyLines(source fleetclient.Reference) (parent line, children []line, summary line) {
+	family := m.family(source)
+	if family.parent != nil {
+		parent = m.sessionLink(*family.parent, pointerTarget{kind: pointerFamilyParent, source: source, ref: family.parent.Session.Ref.Reference})
+	} else if family.parentNotice != "" {
+		parent = sideWords(family.parentNotice, quietRole)
+	}
+	n := len(family.children)
+	if n == 0 {
+		if family.incomplete {
+			summary = sideWords("inventory incomplete", quietRole)
+		}
+		return parent, nil, summary
+	}
+
+	label := "children"
+	if n == 1 {
+		label = "child"
+	}
+	if family.incomplete {
+		label = "observed " + label
+	}
+	heading := sideWords(label, quietRole)
+	count := fmt.Sprintf("%d %s", n, label)
+	if family.canReveal {
+		switch {
+		case n == 1:
+			count = "see " + label
+		case family.incomplete:
+			count = "see " + count
+		default:
+			count = "see all " + count
+		}
+		summary = sideControl(sideWords(count, quietRole), pointerTarget{kind: pointerFamilyReveal, source: source, ref: source})
+	} else {
+		summary = sideWords(count, quietRole)
+	}
+	if n > 3 {
+		heading = summary
+	}
+	children = []line{heading}
+	for _, child := range family.children[:min(3, n)] {
+		children = append(children, m.sessionLink(child, pointerTarget{kind: pointerFamilyChild, source: source, ref: child.Session.Ref.Reference}))
+	}
+	return parent, children, summary
+}
+
+func (m *model) sharedLines(refs []api.SessionRef, source fleetclient.Reference) (summary line, expanded []line) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	noun := "sessions"
+	if len(refs) == 1 {
+		noun = "session"
+	}
+	summary = sideWords(fmt.Sprintf("shared with %d %s", len(refs), noun), quietRole)
+	if len(refs) > 3 {
+		return summary, nil
+	}
+	expanded = []line{sideWords("shared with", quietRole)}
+	for _, ref := range refs {
+		node := m.tree[ref]
+		if node == nil {
+			return summary, nil
+		}
+		expanded = append(expanded, m.sessionLink(node.row, pointerTarget{kind: pointerAttach, source: source, ref: node.row.Session.Ref.Reference}))
+	}
+	return summary, expanded
+}
+
+func (m *model) sessionLink(row fleetclient.Row, target pointerTarget) line {
+	l := line{{text: " "}}
+	if target.kind == pointerFamilyParent {
+		l = append(l, span{text: "↑ parent  ", role: quietRole})
+	} else {
+		status := m.statusView(row)
+		sign := signSpan(status.Sign)
+		if status.WorkContinues {
+			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
+		}
+		l = append(l, sign, span{text: " "})
+	}
+	room := compositor.SideColumns - 1 - l.width()
+	suffix := ""
+	nameRole := inkRole
+	stale := target.kind == pointerFamilyChild && !row.Available
+	if stale {
+		suffix = "  last seen"
+		nameRole = quietRole
+	}
+	if row.Machine != target.source.Machine {
+		hostRoom := room - ansi.StringWidth(suffix) - 4 // separation plus two name cells
+		suffix = "  " + ansi.Truncate(displaytext.SingleLine(row.Label), hostRoom, "…") + suffix
+	}
+	name := cutName(displaytext.SingleLine(row.Session.Name), row.Session.NameMode, room-ansi.StringWidth(suffix))
+	l = append(l, span{text: name, role: nameRole})
+	if suffix != "" {
+		l = append(l, span{text: suffix, role: quietRole})
+	}
+	if stale {
+		return l
+	}
+	return sideControl(l, target)
 }
 
 func sideWords(text string, ink role) line {

@@ -283,29 +283,54 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 	// The rail may not draw the session named. Unfold to it, or show it as a
 	// guest where the view leaves it out; needs input has no place for a child.
 	// One that cannot be attached to is refused with the rail as it was.
-	if target.kind == pointerAttach {
-		if row := m.rowForReference(target.ref); row == nil || row.Session.Ref.Reference != target.ref {
-			m.answerSide(listingChanged)
+	switch target.kind {
+	case pointerFamilyReveal:
+		if m.busy || m.fold.lost != nil {
 			return nil
-		} else if !m.busy {
-			if refusal := m.attachGuard(*row); refusal != "" {
-				m.answerSide(refusal)
-				return nil
-			}
 		}
-	}
-	if target.kind == pointerAttach && m.rowIndex(target.ref) < 0 {
-		row := m.rowForReference(target.ref)
-		if m.fold.lost != nil {
-			m.parkLostDraft()
+		return m.revealFamily(target.source)
+	case pointerAttach, pointerFamilyParent, pointerFamilyChild:
+		if m.busy {
+			return nil
 		}
-		if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
-			m.chooseView(selectedView{})
+		row, reason := m.sessionLinkRow(target)
+		if reason == "" {
+			reason = m.attachGuard(*row)
 		}
-		m.selectVisit(target.ref)
-		m.rebuild()
+		if reason != "" {
+			m.answerSide(reason)
+			return nil
+		}
+		m.selectLinkedRow(row)
+		target.kind = pointerAttach
 	}
 	return m.click(target)
+}
+
+// A session link can outlive a fleet update or a reader's keyboard selection.
+// Revalidate its exact pane and the structural edge before changing focus.
+// A sharer's membership comes from the freshly painted checkout report.
+func (m *model) sessionLinkRow(target pointerTarget) (*fleetclient.Row, string) {
+	row := m.rowForReference(target.ref)
+	if row == nil || row.Session.Ref.Reference != target.ref {
+		return nil, listingChanged
+	}
+	switch target.kind {
+	case pointerFamilyParent:
+		parent := m.family(target.source).parent
+		if parent == nil || parent.Session.Ref.Reference != target.ref {
+			return nil, listingChanged
+		}
+	case pointerFamilyChild:
+		children := m.family(target.source).children
+		if !slices.ContainsFunc(children, func(child fleetclient.Row) bool { return child.Session.Ref.Reference == target.ref }) {
+			return nil, listingChanged
+		}
+	}
+	if !m.rowAttachable(*row) || target.kind == pointerFamilyChild && !row.Available {
+		return nil, m.rowRefusal(*row, "attach")
+	}
+	return row, ""
 }
 
 // openEditor starts the editor command once and waits for it. The folder is

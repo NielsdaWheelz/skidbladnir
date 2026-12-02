@@ -595,9 +595,19 @@ the wide managed shelf uses the same count columns. the editor folder and the bo
 raises the whole row until release. the sidebar keeps its ink while the stage
 has the keys. under `NO_COLOR` position and signs carry the same layout.
 
+a quiet `↑ parent` and a name in ink sit above the branch when the shown
+session has a reachable parent. direct children follow checkout sharing.
+each child's name and status sign align with the sharers. a remote relative's
+quiet host label survives a clipped name. an unavailable child reads
+`last seen`. partial coverage qualifies the heading with `observed`.
+up to three names fit the expanded list. the count reveals the branch
+in the session tree while the shown session stays in place. in the wide
+managed reader, `←` returns to the preceding reader and `↑` opens the parent.
+
 empty sections leave no heading. the main line and the action occupy the last
 two rows. blank space goes between the folder block and the sections that
-rise from the main line. smaller panes compress sharing and give up working
+rise from the main line. smaller panes fold children to a single row, compress
+sharing and give up working
 detail before losing the folder, headings or action. the bottom row also
 carries the action's progress and outcome.
 

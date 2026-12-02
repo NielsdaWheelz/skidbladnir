@@ -76,13 +76,13 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 		if message.result.OK {
 			received := message.result.Value.(fleetclient.Peer)
 			received.Label = m.peers[index].Label
-			if m.reconcileUsageProfiles(index, received) {
+			if m.rail.client != nil && m.reconcileUsageProfiles(index, received) {
 				usage = m.refreshUsage(false)
 			}
 			previous := m.peers[index]
 			for i := range received.Sessions {
 				session := &received.Sessions[i]
-				if session.Connection == nil {
+				if m.rail.client == nil || session.Connection == nil {
 					continue
 				}
 				owner.contextRead.trailing = true
@@ -98,12 +98,12 @@ func (m *model) acceptInventory(message inventoryMsg) tea.Cmd {
 			m.peers[index] = received
 		} else {
 			m.peers[index].OK, m.peers[index].Error = false, message.result.Error
-			if accessRejected(message.result.Error) {
+			if m.rail.client != nil && accessRejected(message.result.Error) {
 				m.forgetQuotaMachine(machine)
 			}
 			m.forgetContext(index)
 		}
-		if p := m.managed; p != nil {
+		if p := m.managed; p != nil && !m.terminalLent {
 			checkout = p.observeCheckoutTarget(m.peers[index])
 		}
 		owner.ready = nil

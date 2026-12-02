@@ -101,21 +101,22 @@ type model struct {
 	rail                  rail
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
+	readerTTY             *readerTerminal
+	terminalLent          bool
 	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
 	usageLane             lane
-	tree                  map[api.SessionRef]*treeNode
-	extent                columnExtent
-	former                map[api.SessionRef]*treeNode
-	expanded              map[api.SessionRef]bool
-	usagePeers            []usagePeer
-	claudeUsage           []fleetclient.ClaudeProfile
-	usageNext             time.Time
-	usagePoll             uint64
-	bankReads             map[quotaTarget]*bankRead
-	quotaDetails          quotaDetails
-	quotaReceipts         map[quotaTarget]quotaReceipt
+	sessionLineage
+	extent        columnExtent
+	expanded      map[api.SessionRef]bool
+	usagePeers    []usagePeer
+	claudeUsage   []fleetclient.ClaudeProfile
+	usageNext     time.Time
+	usagePoll     uint64
+	bankReads     map[quotaTarget]*bankRead
+	quotaDetails  quotaDetails
+	quotaReceipts map[quotaTarget]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
 	sessionSearch struct {
@@ -146,17 +147,25 @@ func Run(ctx context.Context, client *fleetclient.Client, input, output *os.File
 		cursor: -1, width: state.Columns, height: state.Rows, now: time.Now(),
 	}
 	m.claudeUsage = client.KnownClaudeUsage()
-	for _, machine := range client.Machines() {
+	m.initRoster()
+	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
+	cancel()
+	m.rail.mutations.Wait()
+	m.closeReaders()
+	return errors.Join(err, m.rail.err)
+}
+func (m *model) initRoster() {
+	for _, machine := range m.client.Machines() {
 		m.peers = append(m.peers, fleetclient.Peer{Label: machine.Label, Machine: machine.Handle})
 		m.inventoryLanes = append(m.inventoryLanes, &inventoryLane{})
 		m.usagePeers = append(m.usagePeers, usagePeer{machine: machine})
 	}
-	_, err = tea.NewProgram(m, tea.WithContext(browserContext), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile)).Run()
-	cancel()
-	m.rail.mutations.Wait()
-	return errors.Join(err, m.rail.err)
 }
+
 func (m *model) Init() tea.Cmd {
+	if m.readerTTY != nil {
+		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
+	}
 	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(false), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
@@ -198,18 +207,15 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	if managed := m.managed; managed != nil {
+	if command, handled := m.updateReader(message); handled {
+		return m, command
+	}
+	if m.readerTTY != nil {
 		switch message.(type) {
-		case tea.WindowSizeMsg, tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg,
-			passageRead, passageTick, passageClipboardError, passageEditResponse, passageSendResponse, passageChildResponse, passageOpened, passageBack, passageFlush, passageBindings, passageSourceResolved, passageControlAnswer, passageCheckout, checkoutMore:
-			updated, command := managed.Update(message)
-			m.managed = updated.(*passageView)
-			return m, command
-		case passageLeave:
-			managed.retireCheckout()
-			m.managed = nil
-			m.selectVisit(managed.ref)
-			return m, m.refresh(false)
+		case fleetMsg, inventoryMsg, notificationMsg, tickMsg,
+			tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
+		default:
+			return m, nil
 		}
 	}
 	painted := m.paintedPointer
@@ -223,7 +229,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
 		var settled bool
 		settled, command = m.ground.observe(m.ctx, message)
-		if settled {
+		if settled && m.rail.client != nil {
 			command = m.paintGround()
 		}
 	case tea.WindowSizeMsg:
@@ -249,6 +255,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		m.blurred = false
 	case tickMsg:
+		if m.rail.client == nil {
+			return m, tea.Batch(m.refresh(false), tick())
+		}
 		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
 			m.feedback = actionCaption{}
 		}
@@ -339,6 +348,9 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		command = m.browserInput(message, painted)
 	}
+	if m.rail.client == nil {
+		return m, command
+	}
 	selectedQuota := m.reconcileQuotaBindings()
 	frame := m.viewport()
 	m.top = frame.top
@@ -350,7 +362,10 @@ func (m *model) onFleet() tea.Cmd {
 	if !m.reconcileFleet() {
 		return nil
 	}
-	commands := []tea.Cmd{m.refreshUsage(false)}
+	var commands []tea.Cmd
+	if m.rail.client != nil {
+		commands = append(commands, m.refreshUsage(false))
+	}
 	for index, lane := range m.inventoryLanes {
 		if !lane.settled {
 			commands = append(commands, m.refreshInventory(index, false))

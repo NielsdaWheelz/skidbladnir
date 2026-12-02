@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 type passageFocus uint8
@@ -45,8 +43,11 @@ type passageRead struct {
 }
 
 type passageTick struct{ view *passageView }
-type passageLeave struct{}
-type passageBack struct{}
+type passageLeave struct{ from *passageView }
+type passageBack struct {
+	from    *passageView
+	history *passageHistory
+}
 
 type passageReturn struct {
 	book   reading
@@ -93,7 +94,8 @@ type passageView struct {
 	shelfFirst       int
 	shelfRows        int
 	composerY        int
-	parentY          int
+	browser          *model
+	familyShelf      passageFamilyShelf
 	ctx              context.Context
 	cancel           context.CancelFunc
 	client           *fleetclient.Client
@@ -101,8 +103,7 @@ type passageView struct {
 	name             string
 	profile          string
 	cwd              string
-	parent           *api.SessionRef
-	previous         *passageView
+	previous         *passageHistory
 	leave            func() tea.Msg
 	stateDir         string
 	local            passageEditorState
@@ -134,6 +135,7 @@ type passageView struct {
 	save             bool
 	copy             string
 	reading          bool
+	latestReading    bool
 	reveal           *passageReturn
 	seekCancel       context.CancelFunc
 	seekID           *api.ReviewSeek
@@ -147,19 +149,8 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 	return p
 }
 
-func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row fleetclient.Session, input, output *os.File) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	pane := openPassageView(ctx, client, ref, row.Name)
-	palette := terminalGround(output)
-	pane.ground = &palette
-	pane.cwd, pane.profile, pane.parent = row.CWD, row.Agent.Profile, row.Parent
-	_, err := tea.NewProgram(pane, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output), tea.WithColorProfile(palette.profile)).Run()
-	return err
-}
-
 func (p *passageView) Init() tea.Cmd {
-	return tea.Batch(p.ground.probe(), p.read(passageLatest, "", nil), p.readCheckout())
+	return tea.Batch(p.read(passageLatest, "", nil), p.readCheckout())
 }
 
 func (p *passageView) tick() tea.Cmd {
@@ -171,6 +162,10 @@ func (p *passageView) read(kind passageReadKind, cursor string, seek *api.Review
 	request.Conversation = p.latest.Conversation
 	ctx := p.ctx
 	if kind == passageLatest {
+		if p.latestReading {
+			return nil
+		}
+		p.latestReading = true
 		request.Latest = true
 		request.Since = p.latest.Revision
 	} else if seek != nil {
@@ -191,6 +186,9 @@ func (p *passageView) read(kind passageReadKind, cursor string, seek *api.Review
 func (p *passageView) accept(r passageRead) tea.Cmd {
 	if r.view != p {
 		return nil
+	}
+	if r.kind == passageLatest {
+		p.latestReading = false
 	}
 	if r.kind == passageOlder || r.kind == passageNewer {
 		p.reading = false
@@ -237,12 +235,12 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.latest = r.page
 		p.observeEditor(r.page.Editor)
 		var bindings tea.Cmd
-		if p.follow && !p.drag && !r.page.Unchanged {
+		if p.browser.managed == p && !p.browser.terminalLent && p.follow && !p.drag && !r.page.Unchanged {
 			p.showPage(r.page, true)
 			bindings = p.readBindings()
 		}
 		var checkout tea.Cmd
-		if finished || p.gitTargetMissing {
+		if (finished || p.gitTargetMissing) && p.browser.managed == p && !p.browser.terminalLent {
 			p.gitTargetMissing = false
 			checkout = p.readCheckout()
 		}
@@ -345,6 +343,7 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 	if len(citation.Parts) == 0 {
 		return nil
 	}
+	p.sendAfterEdit = nil
 	cancel := p.cancelSeek()
 	p.windowGeneration++
 	source := citation.Parts[0].Source
@@ -389,8 +388,19 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	hit := p.gitHit
 	p.gitHit = nil
 	m := msg.Mouse()
+	painted := p.familyShelf.painted
+	p.familyShelf.painted = passageHit{}
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
+		if p.familyShelf.tree != nil && p.onShelf(m.X) {
+			if event.Button == tea.MouseWheelDown {
+				return p.treeKey("down")
+			}
+			if event.Button == tea.MouseWheelUp {
+				return p.treeKey("up")
+			}
+			return nil
+		}
 		if event.Button == tea.MouseWheelUp {
 			return p.scroll(-3)
 		}
@@ -398,19 +408,35 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			return p.scroll(3)
 		}
 	case tea.MouseClickMsg:
+		p.familyShelf.press = passageHit{}
+		p.familyShelf.pressChanged = false
 		if event.Button != tea.MouseLeft {
 			return nil
 		}
+		if hit := hitFamily(p.familyShelf.hits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
+			if hit != painted {
+				p.notice = listingChanged
+				return nil
+			}
+			p.familyShelf.press = painted
+			return nil
+		}
+		if p.familyShelf.tree != nil {
+			if !p.onShelf(m.X) {
+				p.familyShelf.tree = nil
+			}
+			return nil
+		}
 		if hit != nil {
-			if hit.generation != p.gitReview || p.checkout == nil || p.checkout.Folder != hit.folder || p.checkout.Repository == nil {
+			if hit.generation != p.gitReview || p.checkout == nil || p.checkout.Folder != hit.folder || p.checkout.Repository == nil || !p.onShelf(m.X) {
 				return nil
 			}
 			repo := p.checkout.Repository
-			if hit.file.Path == "" && repo.Changed > 0 {
+			if hit.file.Path == "" && m.Y == p.gitHeadingY && repo.Changed > 0 {
 				return p.checkoutReview(nil)
 			}
-			if slices.ContainsFunc(repo.Files, func(row checkout.SizedFile) bool { return row.File == hit.file }) {
-				return p.checkoutReview(&hit.file)
+			if file, ok := p.gitFiles[m.Y]; ok && file == hit.file && slices.ContainsFunc(repo.Files, func(row checkout.SizedFile) bool { return row.File == file }) {
+				return p.checkoutReview(&file)
 			}
 			return nil
 		}
@@ -419,20 +445,21 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				return p.jump(chip.citation)
 			}
 		}
-		if p.parentY >= 0 && m.Y == p.parentY && m.X >= p.startX && m.X < p.startX+p.textW {
-			return p.returnParent()
-		}
 		if p.copy != "" && m.X >= p.startX && m.X < p.startX+4 && m.Y == p.copyY {
 			return p.copyText()
 		}
-		if p.shelfX >= 0 && m.X >= p.shelfX && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
+		if p.onShelf(m.X) && m.Y >= p.shelfY && m.Y < p.shelfY+p.shelfRows {
 			p.row, p.focus = p.shelfFirst+m.Y-p.shelfY, passageShelf
+			p.familyShelf.selected = pointerTarget{}
 			if m.X < p.shelfX+3 {
 				return p.jump(p.shelf[p.row])
 			}
 			return nil
 		}
-		if m.X >= p.startX && m.Y >= p.composerY && p.composerY >= 0 {
+		if p.onShelf(m.X) {
+			return nil
+		}
+		if m.X >= p.startX && m.X < p.startX+p.textW && m.Y >= p.composerY && p.composerY >= 0 {
 			p.focus = passageEditor
 			return nil
 		}
@@ -450,6 +477,18 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.book.caret = p.book.atX(row, max(0, m.X-p.startX))
 		}
 	case tea.MouseReleaseMsg:
+		if pressed := p.familyShelf.press; pressed.target.kind != 0 {
+			p.familyShelf.press = passageHit{}
+			if event.Button != tea.MouseLeft || !pressed.contains(m.X, m.Y) {
+				return nil
+			}
+			p.paint()
+			if p.familyShelf.pressChanged || pressed != painted || pressed != hitFamily(p.familyShelf.hits, m.X, m.Y) {
+				p.notice = listingChanged
+				return nil
+			}
+			return p.activateFamily(pressed.target)
+		}
 		if p.drag && event.Button == tea.MouseLeft {
 			p.drag = false
 			if len(p.rows) != 0 {
@@ -500,12 +539,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch event := msg.(type) {
-	case tea.RawMsg, tea.ForegroundColorMsg, tea.BackgroundColorMsg, uv.PrimaryDeviceAttributesEvent, groundExpired:
-		_, cmd := p.ground.observe(p.ctx, msg)
-		return p, cmd
 	case tea.WindowSizeMsg:
 		wasWide := p.width >= compositor.WideColumns
 		p.width, p.height = event.Width, event.Height
+		if p.width < compositor.WideColumns {
+			p.familyShelf.tree = nil
+			p.familyShelf.selected = pointerTarget{}
+			if p.focus == passageShelf && len(p.shelf) == 0 {
+				p.focus = passageEditor
+			}
+		}
+		p.familyShelf.press = passageHit{}
 		p.drag = false
 		if !wasWide && p.width >= compositor.WideColumns {
 			return p, p.readCheckout()
@@ -526,8 +570,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.view == p && event.err != nil {
 			p.notice = reviewError(event.err)
 		}
-	case passageSourceResolved:
-		return p.acceptResolved(event)
 	case passageBindings:
 		if event.view == p && p.window.Conversation != nil && *p.window.Conversation == event.scope {
 			if p.bindings == nil {
@@ -551,28 +593,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.settleDelivery(event)
 	case passageChildResponse:
 		return p, p.handleChild(event)
-	case passageOpened:
-		if event.from == p {
-			p.sendAfterEdit = nil
-			next := openPassageView(p.ctx, p.client, event.ref, event.name)
-			p.retireCheckout()
-			next.ground = p.ground
-			next.cwd, next.profile, next.parent = event.cwd, event.profile, event.parent
-			next.width, next.height, next.leave, next.previous = p.width, p.height, p.leave, p
-			return next, next.Init()
-		}
-	case passageBack:
-		if p.previous != nil {
-			previous := p.previous
-			p.retireCheckout()
-			previous.width, previous.height = p.width, p.height
-			p.cancel()
-			return previous, previous.Init()
-		}
 	case tea.MouseMsg:
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		if p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+		if p.familyShelf.tree == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.insertText(event.Content)
 		}
 	case tea.KeyPressMsg:
@@ -582,6 +606,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.familyShelf.tree != nil {
+		return p.treeKey(key.String())
+	}
 	switch key.String() {
 	case "ctrl+c":
 		return p.interrupt()
@@ -617,7 +644,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+]":
 		p.sendAfterEdit = nil
 		if p.previous != nil {
-			return func() tea.Msg { return passageBack{} }
+			return p.back()
 		}
 		return p.leave
 	case "esc":
@@ -627,7 +654,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			return p.cancelSeek()
 		}
 		if p.jumpBack {
-			return func() tea.Msg { return passageBack{} }
+			return p.back()
 		}
 		if back := p.reveal; back != nil {
 			p.book, p.window, p.focus, p.follow = back.book, back.window, back.focus, back.follow
@@ -640,7 +667,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 				return nil
 			}
 			if p.previous != nil {
-				return func() tea.Msg { return passageBack{} }
+				return p.back()
 			}
 			return p.leave
 		}
@@ -650,9 +677,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		p.focus = passageConversation
 		return nil
 	case "ctrl+right":
-		if len(p.shelf) != 0 {
-			p.focus = passageShelf
-		}
+		p.focusShelf()
 		return nil
 	case "pgup":
 		return p.scroll(-max(1, len(p.rows)-1))
@@ -661,6 +686,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch p.focus {
 	case passageShelf:
+		if handled, cmd := p.familyKey(key.String()); handled {
+			return cmd
+		}
 		if len(p.shelf) == 0 {
 			return nil
 		}
@@ -672,7 +700,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		case "x":
 			p.shelf = append(p.shelf[:p.row], p.shelf[p.row+1:]...)
 			p.row = max(0, min(len(p.shelf)-1, p.row))
-		case "j":
+		case "j", "enter":
 			return p.jump(p.shelf[p.row])
 		case "q", "n":
 			p.child = nil

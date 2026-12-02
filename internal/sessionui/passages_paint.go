@@ -7,7 +7,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/charmbracelet/x/ansi"
@@ -18,32 +17,41 @@ func (p *passageView) View() tea.View {
 	if p.diff != nil {
 		return p.diff.View()
 	}
-	view := tea.NewView(p.paint())
+	content := p.paint()
+	if h := p.familyShelf.press; h.target.kind != 0 && hitFamily(p.familyShelf.hits, h.x, h.y) != h {
+		p.familyShelf.pressChanged = true
+	}
+	if p.browser != nil && p.browser.ground.noColor {
+		content = ansi.Strip(content)
+	}
+	view := tea.NewView(content)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
-	if p.gitShelfWidth > 0 {
-		// The terminal can still show this frame while a newer layout is pending.
-		// paint allocates a new row map each time, so these operands stay frozen.
-		x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
-		folder, generation := p.checkout.Folder, p.gitReview
-		view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
-			p.gitHit = nil
-			click, ok := msg.(tea.MouseClickMsg)
-			if !ok || click.Button != tea.MouseLeft || click.X < x || click.X >= x+width {
-				return nil
-			}
-			file, listed := files[click.Y]
-			if listed || click.Y == heading {
+	// The terminal may still show this frame while a later layout is pending.
+	hits := p.familyShelf.hits
+	x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
+	folder, generation := "", p.gitReview
+	if p.checkout != nil {
+		folder = p.checkout.Folder
+	}
+	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+		mouse := msg.Mouse()
+		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
+		p.gitHit = nil
+		click, ok := msg.(tea.MouseClickMsg)
+		if ok && click.Button == tea.MouseLeft && click.X >= x && click.X < x+width {
+			if file, listed := files[click.Y]; listed || click.Y == heading {
 				p.gitHit = &passageCheckoutHit{folder: folder, generation: generation, file: file}
 			}
-			return nil
 		}
+		return nil
 	}
 	return view
 }
 
 func (p *passageView) paint() string {
-	p.shelfX, p.copyY, p.composerY, p.parentY = -1, -1, -1, -1
+	p.shelfX, p.copyY, p.composerY = -1, -1, -1
+	p.familyShelf.hits = nil // the last flushed view retains its own hit map
 	p.rows, p.chips, p.shelfRows = nil, nil, 0
 	p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, -1, 0
 	p.startX, p.startY = 1, 2
@@ -86,11 +94,14 @@ func (p *passageView) paint() string {
 	}
 	stage(0, bold.Styled(displaytext.SingleLine(title)))
 	if p.previous != nil {
-		p.parentY = 1
-		stage(1, dim.Styled("← "+displaytext.SingleLine(p.previous.name)))
-	} else if p.parent != nil {
-		p.parentY = 1
-		stage(1, dim.Styled("← parent"))
+		label := "← " + displaytext.SingleLine(p.previous.reader.name)
+		stage(1, dim.Styled(label))
+		p.familyShelf.hits = append(p.familyShelf.hits, passageHit{p.startX, 1, min(p.textW, ansi.StringWidth(label)), pointerTarget{kind: pointerPassageBack, ref: p.previous.reader.ref, source: p.ref}, p.previous})
+	} else if rail != compositor.SideColumns && p.browser != nil {
+		parent, _, _ := p.browser.familyLines(p.ref)
+		if len(parent) > 0 {
+			p.drawFamily(p.startX, 1, p.textW, parent, place, false)
+		}
 	}
 	if p.answer != nil {
 		stage(3, bold.Styled(displaytext.SingleLine(p.answer.Message)))
@@ -151,7 +162,7 @@ func (p *passageView) paint() string {
 	if p.copy != "" {
 		p.copyY = p.height - 2
 		stage(p.copyY, ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy"))
-	} else if p.focus == passageShelf && len(p.shelf) > 0 {
+	} else if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
 		stage(p.height-2, dim.Styled("q quote  n note  a ask  j jump  x remove"))
 	} else if p.focus == passageEditor && p.child == nil {
 		hints := []string{}
@@ -182,62 +193,28 @@ func (p *passageView) paint() string {
 		}
 	}
 	if p.shelfX >= 0 {
-		width := min(compositor.SideColumns-2, p.width-p.shelfX)
+		width := p.shelfWidth()
 		shelfLine := func(y int, text string) { place(p.shelfX, y, width, ansi.Truncate(text, width, "…")) }
-		header := 1
+		header, bottom := 1, labelY
 		if rail == compositor.SideColumns {
-			folder, title := p.cwd, p.profile
-			var repo *checkout.Repository
-			if report := p.checkout; report != nil {
-				folder = sideFolder(report.Folder, report.Home, "", false)
-				repo = report.Repository
-				if repo != nil {
-					title = defaultLabel(repo.Branch, repo.Head)
-				}
+			bottom = p.height
+			if p.familyShelf.tree != nil && p.drawFamilyTree(width, place) {
+				return strings.Join(lines, "\n")
 			}
-			// Keep the selections heading and, when present, one citation in reach.
-			available := max(0, labelY-1)
-			if len(p.shelf) != 0 {
-				available = max(0, labelY-3)
-			}
-			dirty := repo != nil && repo.Changed > 0
-			header = min(3, available)
-			if dirty || p.gitError != "" {
-				header = min(header, max(0, available-1))
-			}
-			if header > 0 {
-				shelfLine(0, bold.Styled(displaytext.SingleLine(title)))
-			}
-			if header > 1 {
-				shelfLine(1, dim.Styled(displaytext.SingleLine(folder)))
-			}
-			if dirty && header < available {
-				files := checkoutFiles(repo)
-				count := min(len(files), 3, max(0, available-header-2))
-				rows := uncommittedRows(repo, files[:count], width, false)
-				p.gitHeadingY, p.gitShelfWidth = header, width
-				p.gitFiles = make(map[int]api.ReviewFile, count)
-				for i, row := range rows {
-					shelfLine(header+i, p.ground.renderLine(row))
-					if i > 0 {
-						p.gitFiles[header+i] = files[i-1].File
-					}
-				}
-				header = min(available, header+len(rows)+1)
-			} else if p.gitError != "" && header < available {
-				shelfLine(header, dim.Styled(displaytext.SingleLine(p.gitError)))
-				header = min(available, header+2)
-			}
+			header = p.drawCheckoutShelf(width, bottom, place)
 		}
 		shelfLine(header, bold.Styled("selections"))
 		p.shelfY = header + 2
-		p.shelfRows = min(len(p.shelf), max(0, labelY-p.shelfY))
+		p.shelfRows = min(len(p.shelf), max(0, bottom-p.shelfY))
 		p.shelfFirst = max(0, p.row-p.shelfRows+1)
 		for i := range p.shelfRows {
 			index := p.shelfFirst + i
 			label := fmt.Sprintf("%d  %s", index+1, displaytext.SingleLine(p.shelf[index].Text))
-			if index == p.row && p.focus == passageShelf {
+			if index == p.row && p.focus == passageShelf && p.familyShelf.selected.kind == 0 {
 				label = ansi.Style{}.Reverse(true).Styled(label)
+				if p.browser != nil && p.browser.ground.noColor {
+					place(p.shelfX-1, p.shelfY+i, 1, "▌")
+				}
 			}
 			shelfLine(p.shelfY+i, label)
 		}
