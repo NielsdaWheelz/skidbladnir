@@ -46,7 +46,7 @@ func (service *Service) commit(report Report, profile agentruntime.Profile, prog
 	progress("commit")
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if err := service.requireBranch(ctx, report, true); err != nil {
+	if err := service.requireBranch(ctx, report); err != nil {
 		return err
 	}
 	if err := service.runGit(ctx, report.Folder, nil, "add", "-A"); err != nil {

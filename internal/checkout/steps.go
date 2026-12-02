@@ -61,54 +61,62 @@ func (actions *Actions) Read(ctx context.Context, service *Service, report *Repo
 	actions.mu.Lock()
 	current := actions.runs[repo.gitDir]
 	actions.mu.Unlock()
+	report.Running, report.Last = current.running, current.last
+	if current.last != nil && !current.last.At.Before(report.ObservedAt) {
+		report.BlockActions("checking checkout")
+		return
+	}
 	var pr *PullRequest
 	var offerPR bool
 	if current.running == nil {
 		pr, offerPR = service.readPullRequest(ctx, report, supportsMessage(profile))
 	}
 	report.PullRequest = pr
-	report.Next = nextSteps(repo, profile, offerPR)
-	report.Running, report.Last = current.running, current.last
+	report.Next = nil
+	if step := nextStep(repo, profile, offerPR); step != "" {
+		report.Next = []string{step}
+	}
 }
 
-func nextSteps(repo *Repository, profile agentruntime.Profile, offerPR bool) []string {
+// BlockActions keeps publication visible while preventing checkout actions.
+func (report *Report) BlockActions(reason string) {
+	report.Next = nil
+	if report.Push != nil {
+		report.Push = &PushOffer{Reason: reason}
+	}
+}
+
+func nextStep(repo *Repository, profile agentruntime.Profile, offerPR bool) string {
 	if repo.Conflicts > 0 {
 		if profile.Key != "" {
-			return []string{"resolve"}
+			return "resolve"
 		}
-		return nil
+		return ""
 	}
 	if repo.Branch == "" || repo.Operation != "" {
-		return nil
+		return ""
 	}
-	ahead := repo.Committed != nil && repo.Committed.Count > 0
-	behind := 0
+	ahead, behind := 0, 0
 	if repo.Upstream != nil {
-		ahead = repo.Upstream.Ahead > 0 || repo.RemoteGone && ahead
-		behind = repo.Upstream.Behind
+		ahead, behind = repo.Upstream.Ahead, repo.Upstream.Behind
 	}
 	switch {
-	case ahead && behind > 0, repo.OldCopies > 0:
+	case ahead > 0 && behind > 0, repo.OldCopies > 0:
 	case repo.Changed == 0 && behind > 0:
-		return []string{"pull"}
+		return "pull"
 	case repo.Changed > 0:
 		if supportsMessage(profile) {
-			if behind > 0 {
-				return []string{"commit"}
-			}
-			return []string{"commit", "push"}
+			return "commit"
 		}
-	case ahead:
-		return []string{"push"}
 	case offerPR:
-		return []string{"pr"}
+		return "pr"
 	}
-	return nil
+	return ""
 }
 
-// Start admits exactly the steps in a freshly read report and returns before
+// Start admits one offered action from a freshly read report and returns before
 // doing the work. The report must come from Actions.Read on this host.
-func (actions *Actions) Start(ctx context.Context, service *Service, report Report, profile agentruntime.Profile, steps []string) error {
+func (actions *Actions) Start(ctx context.Context, service *Service, report Report, profile agentruntime.Profile, step string) error {
 	if report.Repository == nil {
 		return ErrChanged
 	}
@@ -119,85 +127,75 @@ func (actions *Actions) Start(ctx context.Context, service *Service, report Repo
 	if current.running != nil {
 		return ErrBusy
 	}
-	if len(steps) == 0 || steps[0] == "resolve" || !slices.Equal(steps, report.Next) ||
-		current.last != nil && !current.last.At.Before(report.ObservedAt) {
+	allowed := len(report.Next) == 1 && report.Next[0] == step && step != "resolve"
+	if step == "push" {
+		allowed = report.Push != nil && report.Push.Ready
+	}
+	if !allowed || current.last != nil && !current.last.At.Before(report.ObservedAt) {
 		return ErrChanged
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	first := steps[0]
-	if first == "commit" {
-		first = "message"
+	phase := step
+	if step == "commit" {
+		phase = "message"
 	}
 	if actions.runs == nil {
 		actions.runs = make(map[string]run)
 	}
-	actions.runs[key] = run{running: &Running{Step: first, Since: time.Now().UTC()}, last: current.last}
-	go actions.run(service, report, profile, slices.Clone(steps))
+	actions.runs[key] = run{running: &Running{Step: phase, Since: time.Now().UTC()}, last: current.last}
+	go actions.run(service, report, profile, step)
 	return nil
 }
 
-func (actions *Actions) run(service *Service, report Report, profile agentruntime.Profile, steps []string) {
-	repo := report.Repository
-	progress := func(step string) {
-		actions.mu.Lock()
-		current := actions.runs[repo.gitDir]
-		if current.running.Step != step {
-			current.running = &Running{Step: step, Since: time.Now().UTC()}
-			actions.runs[repo.gitDir] = current
-		}
-		actions.mu.Unlock()
-	}
-	result := &Last{Steps: steps}
-	for _, step := range steps {
-		progressStep := step
-		if step == "commit" {
-			progressStep = "message"
-		}
-		progress(progressStep)
-		var err error
-		switch step {
-		case "commit":
-			err = service.commit(report, profile, progress)
-		case "push", "pull":
+func (actions *Actions) run(service *Service, report Report, profile agentruntime.Profile, step string) {
+	key := report.Repository.gitDir
+	var err error
+	switch step {
+	case "commit":
+		err = service.commit(report, profile, func(phase string) {
+			actions.mu.Lock()
+			current := actions.runs[key]
+			current.running = &Running{Step: phase, Since: time.Now().UTC()}
+			actions.runs[key] = current
+			actions.mu.Unlock()
+		})
+	case "push", "pull":
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err = service.requireBranch(ctx, report)
+		if err == nil {
 			args := []string{"pull", "--ff-only"}
 			if step == "push" {
-				args = []string{"push"}
-				if repo.Upstream == nil {
-					args = append(args, "-u", "origin", repo.Branch)
+				args = []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no"}
+				if report.Repository.Upstream == nil {
+					args = append(args, "-u")
 				}
+				args = append(args, "--", report.Push.remote, "refs/heads/"+report.Repository.Branch+":"+report.Push.ref)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			// A paired commit changes HEAD itself. Every step still belongs
-			// to the original worktree and branch, even across hooks.
-			err = service.requireBranch(ctx, report, step == steps[0])
-			if err == nil {
-				err = service.runGit(ctx, report.Folder, nil, args...)
-			}
-			cancel()
-		case "pr":
-			err = service.createPullRequest(report, profile)
+			err = service.runGit(ctx, report.Folder, nil, args...)
 		}
-		if err != nil {
-			result.Failed = &Failure{Step: step, Line: err.Error()}
-			break
-		}
+		cancel()
+	case "pr":
+		err = service.createPullRequest(report, profile)
+	}
+	result := &Last{At: time.Now().UTC(), Steps: []string{step}}
+	if err != nil {
+		result.Failed = &Failure{Step: step, Line: err.Error()}
 	}
 	actions.mu.Lock()
-	result.At = time.Now().UTC()
-	actions.runs[repo.gitDir] = run{last: result}
+	actions.runs[key] = run{last: result}
 	actions.mu.Unlock()
 }
 
-func (service *Service) requireBranch(ctx context.Context, report Report, sameHead bool) error {
+func (service *Service) requireBranch(ctx context.Context, report Report) error {
 	fresh, _, err := service.status(ctx, report.Folder, nil)
 	if err != nil {
 		return err
 	}
 	initial, current := report.Repository, fresh.Repository
 	if current == nil || current.gitDir != initial.gitDir || current.Branch != initial.Branch ||
-		sameHead && current.baseOID != initial.baseOID || current.Conflicts != 0 || current.Operation != "" {
+		current.baseOID != initial.baseOID || current.Conflicts != 0 || current.Operation != "" {
 		return ErrChanged
 	}
 	return nil
@@ -206,7 +204,25 @@ func (service *Service) requireBranch(ctx context.Context, report Report, sameHe
 func (service *Service) runGit(ctx context.Context, folder string, extraEnv []string, args ...string) error {
 	command := service.gitCommand(ctx, folder, args...)
 	command.Env = slices.Concat(command.Env, []string{"GIT_SSH_COMMAND=ssh -o BatchMode=yes"}, extraEnv)
-	return runCommand(ctx, command)
+	if args[0] != "push" {
+		return runCommand(ctx, command)
+	}
+	var status outputTail
+	command.Stdout = &status
+	err := runCommand(ctx, command)
+	if err != nil && ctx.Err() == nil {
+		// Porcelain gives the rejected ref's reason separately from the
+		// generic command failure and hints on stderr.
+		for _, line := range strings.Split(strings.ToValidUTF8(string(status.bytes), "�"), "\n") {
+			if fields := strings.SplitN(line, "\t", 3); len(fields) == 3 && fields[0] == "!" {
+				if _, reason, ok := strings.Cut(fields[2], " ("); ok && strings.HasSuffix(reason, ")") {
+					return errors.New(strings.TrimSuffix(reason, ")"))
+				}
+				return errors.New(fields[2])
+			}
+		}
+	}
+	return err
 }
 
 func runCommand(ctx context.Context, command *exec.Cmd) error {
