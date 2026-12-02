@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from ._app_history import AppHistory
 from ._worker_review import replace_file
 
 
@@ -28,6 +29,26 @@ def _records(results: Path, environment: str) -> list[dict[str, Any]]:
         if row["environment"] == environment:
             records.append(row)
     return records
+
+
+def handoff(results: Path, environment: str, thread: str) -> dict[str, Any] | None:
+    if not _uuid(thread):
+        raise ValueError("invalid handoff app thread")
+    try:
+        ident = (results / f"conversation-{thread}.handoff").read_text().strip()
+    except FileNotFoundError:
+        return None
+    if not _uuid(ident):
+        raise ValueError("invalid saved handoff id")
+    row = json.loads((results / f"handoff-{ident}.json").read_bytes())
+    if (
+        row["id"] != ident
+        or row["environment"] != environment
+        or row["source"]["thread"] != thread
+        or row["destination"]["thread"] != thread
+    ):
+        raise ValueError("handoff belongs to a different app conversation")
+    return row
 
 
 def find_conversation(
@@ -83,8 +104,11 @@ class ConversationBinding:
         )
         self.launch_id = launch_id
         self.row: dict[str, Any] = {}
+        self.history: AppHistory | None = None
         self.expected: str | None = None
         self.public = launch_id
+        self.switch = os.environ.get("SKID_SWITCH_APP", "")
+        self.inherited: dict[str, Any] = {}
         self.parent = os.environ.get("SKID_FORK_PARENT", "")
         self.through = os.environ.get("SKID_FORK_TURN", "")
         self.side = os.environ.get("SKID_FORK_MODE") == "side"
@@ -98,7 +122,38 @@ class ConversationBinding:
             raise ValueError("invalid saved fork identity")
 
     def resolve(self, resume: str | None) -> str | None:
-        if self.path.exists():
+        if self.switch:
+            transition = handoff(self.results, self.environment, self.switch)
+            if (
+                transition is None
+                or transition["id"] != self.launch_id
+                or transition["phase"] != "starting"
+            ):
+                raise ValueError("provider handoff is no longer pending")
+            end = transition["destination"]
+            if (end["provider"].lower(), end["profile"], end["account"], end["cwd"]) != (
+                self.scope["provider"],
+                self.scope["profile"],
+                self.scope["account"],
+                self.scope["cwd"],
+            ) or (end.get("native") or None) != resume:
+                raise ValueError("different receiving provider session")
+            start = transition["source"]
+            prior = find_conversation(
+                self.results,
+                self.environment,
+                self.switch,
+                provider=start["provider"],
+                account=start["account"],
+                cwd=start["cwd"],
+            )
+            if not prior or prior["native"] != start["native"]:
+                raise ValueError("previous native conversation changed")
+            self.inherited = {
+                k: prior[k] for k in ("title", "updated", "userAt", "parent", "through", "side")
+            }
+            self.public, self.expected = self.switch, resume
+        elif self.path.exists():
             self.row = json.loads(self.path.read_bytes())
             if any(self.row.get(k) != v for k, v in self.scope.items()):
                 raise ValueError("saved conversation scope changed")
@@ -151,8 +206,10 @@ class ConversationBinding:
                 "title": "side chat" if self.side else "new conversation",
                 "updated": time.time(),
                 "userAt": None,
+                **self.inherited,
             }
         self._save()
+        self.history = AppHistory(self.results, self.row)
         self.expected = native_thread
         return self.public
 
@@ -239,6 +296,24 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
 
     if query["environment"] != environment:
         raise ValueError("different reference host")
+    if "history" in query:
+        from ._app_history import reference_page
+
+        request = query["history"]
+        rows = [row for row in _records(results, environment) if row["thread"] == request["thread"]]
+        if not rows:
+            raise ValueError("unknown app conversation")
+        row = max(rows, key=lambda r: r["updated"])
+        return {
+            **reference_page(
+                results, row, request.get("after", ""), request.get("item", ""), with_activity=True
+            ),
+            "thread": {
+                "environmentId": environment,
+                "threadId": row["thread"],
+                "title": row["title"],
+            },
+        }
     if "current" in query:
         thread = query["current"]
         if not _uuid(thread):
@@ -247,9 +322,35 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not rows:
             raise ValueError("unknown app conversation")
         keys = ("provider", "profile", "account", "cwd", "thread", "native")
-        if len({tuple(row[k] for k in keys) for row in rows}) != 1:
+        transition = handoff(results, environment, thread)
+        if transition:
+            state = transition["phase"]
+            if state in ("closing", "released", "starting"):
+                return {"transition": transition["id"]}
+            if state == "failed":
+                raise ValueError("provider handoff needs attention")
+            target = transition["destination" if state == "committed" else "source"]
+            rows = [
+                row
+                for row in rows
+                if all(
+                    row[k] == (target[k].lower() if k == "provider" else target[k]) for k in keys
+                )
+            ]
+        if not rows or len({tuple(row[k] for k in keys) for row in rows}) != 1:
             raise ValueError("ambiguous current conversation")
         return {k: rows[0][k] for k in keys}
+    if "visit" in query:
+        target = query["visit"]
+        row = find_conversation(
+            results,
+            environment,
+            target["thread"],
+            provider=target["provider"],
+            account=target["account"],
+            cwd=target["cwd"],
+        )
+        return {"native": row["native"] if row else ""}
     if "resolve" in query:
         target = query["resolve"]
         thread = target["thread"]
@@ -276,6 +377,13 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         thread = row["thread"]
         if thread == source or selected and thread not in selected:
             continue
+        transfer = handoff(results, environment, thread)
+        if transfer:
+            desired = transfer["destination" if transfer["phase"] == "committed" else "source"]
+            if row["provider"] != desired["provider"].lower() or any(
+                row[k] != desired[k] for k in ("account", "native", "profile", "cwd")
+            ):
+                continue
         previous = latest.get(thread)
         if previous is not None and any(
             previous[key] != row[key] for key in ("native", "account", "provider", "cwd")

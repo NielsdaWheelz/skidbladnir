@@ -191,6 +191,7 @@ type View struct {
 	ExecutionBackend string `json:"execution_backend"`
 	EnvironmentID    string `json:"environment_id"`
 	WorkView
+	QueuedMessage  *api.ReviewQueuedMessage  `json:"queued_message"`
 	WorkInspection *api.ReviewWorkInspection `json:"work_inspection"`
 	WorkID         string                    `json:"work_id"`
 	Blocks         []api.ReviewBlock         `json:"blocks"`
@@ -305,6 +306,10 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 					return View{}, ErrReviewWorkUnavailable
 				}
 			}
+		}
+		if queued := result.QueuedMessage; queued != nil && (!request.Latest || request.WorkID == "" || !api.ValidSHA256(queued.Digest) ||
+			len(queued.Text) > api.ReviewTextLimit || len(result.Blocks) != 0 || result.WorkInspection != nil) {
+			return View{}, ErrReviewViewIncompatible
 		}
 		if inspection := result.WorkInspection; inspection != nil &&
 			(!strings.EqualFold(provider, "claude") || request.WorkID == "" || !request.Latest ||

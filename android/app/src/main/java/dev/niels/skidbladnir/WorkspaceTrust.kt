@@ -20,6 +20,7 @@ internal data class WorkspaceTrustSelection(
     val account: String,
     val cwd: String,
     val launchId: String,
+    val scratch: Boolean = false,
 )
 
 @Serializable

@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 from wcwidth import grapheme_boundary_before, iter_graphemes
 
+from ._app_history import AppHistory
 from ._review_items import (
     PANE_OUTPUT,
     in_conversation,
@@ -563,6 +564,7 @@ def _prefer_archived(
 
 class ReviewView:
     def __init__(self) -> None:
+        self.history: AppHistory | None = None
         self.cursors: OrderedDict[str, Cursor | Forward] = OrderedDict()
         self.items: OrderedDict[tuple[str, ...], str] = OrderedDict()
         self.previous: OrderedDict[str, tuple[str, str | None]] = OrderedDict()
@@ -671,6 +673,15 @@ class ReviewView:
         if position is None or row.get("startByte", 0) or row.get("moreInItem"):
             self.note_gap("provider_projection_unverified")
             return
+        if self.history is not None and not archival:
+            row = self.history.display(row)
+            if (
+                rendered
+                or row["sealed"]
+                or row.get("detail")
+                or row["source"]["itemKind"] in ("user", "userMessage")
+            ):
+                self.history.observe(row)
         window = self._observe_window(position, retain)
         if window is None:
             return

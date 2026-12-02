@@ -51,7 +51,7 @@ import kotlinx.serialization.json.*
 )
 
 internal class ActionFormState private constructor(private val offer: ReviewAvailableAction, saved: SavedActionForm) {
-    constructor(offer: ReviewAvailableAction) : this(offer, SavedActionForm(0, emptyMap(), emptyMap()))
+    constructor(offer: ReviewAvailableAction, initial: Map<String, String> = emptyMap()) : this(offer, SavedActionForm(0, initial, emptyMap()))
 
     var variant by mutableIntStateOf(saved.variant)
         private set

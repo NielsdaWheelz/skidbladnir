@@ -259,7 +259,7 @@ func (p *passageView) readChildTrust(child *passageChild, grant bool) tea.Cmd {
 	if child.Trust == nil {
 		child.pending, p.notice = true, "checking the selected workspace…"
 		return func() tea.Msg {
-			trust, problem := inspectWorkspace(ctx, client, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false)
+			trust, problem := inspectWorkspace(ctx, client, host, cp.Profile.Key, cp.Profile.AccountScope, cwd, launchID, false, false)
 			return passageChildResponse{view: p, child: child, trust: trust, trustProblem: problem}
 		}
 	}

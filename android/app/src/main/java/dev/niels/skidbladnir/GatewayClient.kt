@@ -130,6 +130,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
     val expectedAccount: String? = null,
     val restoreArchive: Boolean = false,
     val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
     val selectedRetained: Boolean = false,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
@@ -145,10 +146,10 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         expectedAccount = draft.expectedAccount ?: selected?.conversation?.account,
         additionalDirectories = draft.additionalDirectories,
         trustAdditionalDirs = draft.trustAdditionalDirs,
-        restoreArchive = selected?.archived == true, selectedRetained = selected != null && fork == null, newWorktree = draft.newWorktree,
+        restoreArchive = selected?.archived == true, selectedRetained = selected != null && fork == null, newWorktree = draft.newWorktree, scratch = draft.scratch,
     ))
 }
-@Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String)
+@Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String, val scratch: Boolean = false)
 
 @Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?)
 @Serializable internal data class AgentLaunchReceipt(
@@ -363,7 +364,7 @@ internal object GatewayClient {
         credential: MachineCredential, selection: WorkspaceTrustSelection, exactCwd: Boolean,
     ): GatewayResult<WorkspaceTrustDecision> {
         check(credential.machine.handle == selection.machine)
-        val input = WorkspaceTrustInspect(selection.profile, selection.cwd, selection.launchId)
+        val input = WorkspaceTrustInspect(selection.profile, selection.cwd, selection.launchId, selection.scratch)
         return call(credential, "POST", workspaceTrustPath, productJson.encodeToString(input), 200, { encoded ->
             val reply = productJson.parseToJsonElement(encoded).jsonObject
             require("id" !in reply)

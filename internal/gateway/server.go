@@ -66,6 +66,11 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	}
 	maintenance.Go(func() { gateway.runSchedules(ctx, pendingSchedules) })
 	maintenance.Go(func() {
+		gateway.workflows.Supervise(ctx, func(err error) {
+			gateway.logger.Warn("Workflow.StartFailed", "error", err)
+		})
+	})
+	maintenance.Go(func() {
 		ticks := time.NewTicker(time.Minute)
 		defer ticks.Stop()
 		for {

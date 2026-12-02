@@ -39,7 +39,8 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.ResumeFrom != "" && !input.ValidExactResume(id) ||
-		input.ResumeFrom == "" && (input.Profile == "" || input.CWD == "") || (input.Parent == nil) != (input.Admission == "") ||
+		input.ResumeFrom == "" && (input.Profile == "" || (input.CWD == "") != input.Scratch) ||
+		input.Scratch && (input.Conversation != nil || input.ForkFrom != nil || input.NewWorktree || input.SelectedRetained || input.RestoreArchive) || (input.Parent == nil) != (input.Admission == "") ||
 		input.Parent != nil && (!sessions.ValidSessionRef(*input.Parent) || !sessions.ValidBranchID(input.Admission)) {
 		writeError(w, errorInvalidRequest)
 		return

@@ -226,6 +226,8 @@ func (w ReviewWorkInspection) Matches(scope string) bool {
 		return false
 	}
 	switch w.Kind {
+	case "workflow-definition":
+		return scope == w.RunID && strings.HasPrefix(scope, "workflow-file/") && root.ParentID == "" && len(w.Work) == 1
 	case "workflow":
 		if scope != w.RunID || root.ParentID != "" {
 			return false
@@ -244,6 +246,10 @@ func (w ReviewWorkInspection) Matches(scope string) bool {
 			return false
 		}
 		switch row.Kind {
+		case "step":
+			if w.Kind != "workflow" || !strings.HasPrefix(scope, "host-workflow/") || row.ParentID != scope || !strings.HasPrefix(row.ID, scope+"/step/") {
+				return false
+			}
 		case "phase":
 			if w.Kind != "workflow" || row.ParentID != scope || !strings.HasPrefix(row.ID, w.RunID+"/phase/") {
 				return false
@@ -261,7 +267,14 @@ func (w ReviewWorkInspection) Matches(scope string) bool {
 	return true
 }
 
+// ReviewQueuedMessage is returned only when opening the selected waiting input.
+type ReviewQueuedMessage struct {
+	Text   string `json:"text"`
+	Digest string `json:"digest"`
+}
+
 type ReviewPage struct {
+	QueuedMessage       *ReviewQueuedMessage    `json:"queuedMessage,omitempty"`
 	EnvironmentID       string                  `json:"environmentId,omitempty"`
 	WorkInspection      *ReviewWorkInspection   `json:"workInspection,omitempty"`
 	ReadRevision        string                  `json:"readRevision,omitempty"`

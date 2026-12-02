@@ -1,0 +1,373 @@
+"""Durable app-visible messages with their original provider and item addresses."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sqlite3
+from collections import deque
+from collections.abc import Awaitable, Callable
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid5
+
+from ._review_items import block, item_position
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS app(environment TEXT NOT NULL, thread TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  id INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, native TEXT NOT NULL,
+  imported INTEGER, omitted INTEGER, UNIQUE(provider,account,native));
+CREATE TABLE IF NOT EXISTS messages(
+  sequence INTEGER PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
+  kind TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
+  origin TEXT NOT NULL, UNIQUE(session,turn,item,kind));
+CREATE TABLE IF NOT EXISTS details(
+  session INTEGER NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, block TEXT NOT NULL,
+  PRIMARY KEY(session,item,revision));
+CREATE TABLE IF NOT EXISTS authored(
+  action TEXT PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
+  body TEXT NOT NULL, UNIQUE(session,turn,item));
+CREATE TABLE IF NOT EXISTS handoffs(
+  id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
+  editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+def _path(results: Path, thread: str) -> Path:
+    if str(UUID(thread)) != thread:
+        raise ValueError("invalid app conversation")
+    return results / f"conversation-{thread}.sqlite3"
+
+
+def _role(kind: str) -> str:
+    if kind in {"userMessage", "user"}:
+        return "user"
+    if kind in {"agentMessage", "assistant", "plan"}:
+        return "assistant"
+    return "activity"
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+class AppHistory:
+    def __init__(self, results: Path, binding: dict[str, Any]) -> None:
+        self.thread, self.native, self.provider = (
+            binding["thread"],
+            binding["native"],
+            binding["provider"],
+        )
+        path = _path(results, self.thread)
+        path.touch(mode=0o600, exist_ok=True)
+        self.db = sqlite3.connect(path)
+        self.db.executescript(_SCHEMA)
+        with self.db:
+            saved = self.db.execute("SELECT environment,thread FROM app").fetchall()
+            owner = binding["environment"], self.thread
+            if not saved:
+                self.db.execute("INSERT INTO app VALUES (?,?)", owner)
+            elif saved != [owner]:
+                raise ValueError("app history changed scope")
+            address = binding["provider"], binding["account"], self.native
+            self.db.execute(
+                "INSERT OR IGNORE INTO sessions(provider,account,native) VALUES (?,?,?)", address
+            )
+            self.session = self.db.execute(
+                "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
+            ).fetchone()[0]
+
+    def retain_detail(self, row: dict[str, Any], text: str) -> None:
+        revision = hashlib.sha256(text.encode()).hexdigest()
+        item = row["source"]["item"]
+        row["detail"] = {"sourceThreadId": self.native, "sourceItemId": item, "revision": revision}
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO details VALUES (?,?,?,?)",
+                (self.session, item, revision, _json({**row, "visibleText": text})),
+            )
+
+    def item_detail(self, selection: dict[str, Any]) -> dict[str, Any] | None:
+        if selection.get("sourceThreadId") != self.native:
+            return None
+        found = self.db.execute(
+            "SELECT block FROM details WHERE session=? AND item=? AND revision=?",
+            (self.session, selection["sourceItemId"], selection["revision"]),
+        ).fetchone()
+        return json.loads(found[0]) if found else None
+
+    def admit(self, action: str, turn: str, item: str, body: str) -> bool:
+        """A native admission binds the app-authored words to the actual user item."""
+        args = action, self.session, turn, item, body
+        with self.db:
+            inserted = self.db.execute("INSERT OR IGNORE INTO authored VALUES (?,?,?,?,?)", args)
+            if inserted.rowcount:
+                if body:
+                    kind = "userMessage" if self.provider == "codex" else "user"
+                    source = block(self.provider, self.native, turn, item, kind, None, body)[
+                        "source"
+                    ]
+                    self.db.execute(
+                        """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
+                           VALUES (?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
+                           DO UPDATE SET body=excluded.body""",
+                        (self.session, turn, item, kind, body, _json(source)),
+                    )
+                return True
+            same = self.db.execute(
+                "SELECT 1 FROM authored WHERE action=? AND session=? AND turn=? AND item=? AND body=?",
+                args,
+            ).fetchone()
+            if not same:
+                raise ValueError("app message admission changed")
+            return False
+
+    def _root(self, row: dict[str, Any]) -> bool:
+        source = row["source"]
+        # Codex work scopes every root message to its own native turn.
+        return (
+            item_position(row) is not None
+            and source["thread"] == self.native
+            and not source.get("nativeThread")
+            and (
+                not row.get("workId")
+                or self.provider == "codex"
+                and row["workId"] == source["turn"]
+            )
+        )
+
+    def freeze(self, ident: str, editor: dict[str, Any]) -> None:
+        contents = _json({k: editor[k] for k in ("segments", "caret") if k in editor})
+        with self.db:
+            through = self.db.execute("SELECT coalesce(max(sequence),0) FROM messages").fetchone()[
+                0
+            ]
+            self.db.execute(
+                "INSERT OR IGNORE INTO handoffs(id,source,through,editor) VALUES (?,?,?,?)",
+                (ident, self.session, through, contents),
+            )
+            if self.db.execute(
+                "SELECT source,through,editor FROM handoffs WHERE id=?", (ident,)
+            ).fetchone() != (self.session, through, contents):
+                raise ValueError("stopped conversation changed")
+
+    def receive(self, ident: str) -> dict[str, Any]:
+        with self.db:
+            row = self.db.execute(
+                "SELECT editor,destination FROM handoffs WHERE id=?", (ident,)
+            ).fetchone()
+            if not row or row[1] not in (None, self.session):
+                raise ValueError("unconfirmed provider handoff")
+            self.db.execute("UPDATE handoffs SET destination=? WHERE id=?", (self.session, ident))
+            return json.loads(row[0])
+
+    def display(self, row: dict[str, Any]) -> dict[str, Any]:
+        source = row["source"]
+        if _role(source.get("itemKind", "")) != "user" or not self._root(row):
+            return row
+        match = self.db.execute(
+            "SELECT body FROM authored WHERE session=? AND turn=? AND item=?",
+            (self.session, source["turn"], source["item"]),
+        ).fetchone()
+        return {**row, "visibleText": match[0]} if match else row
+
+    def observe(self, row: dict[str, Any], *, origin: str = "live") -> None:
+        if not self._root(row):
+            return
+        source = row["source"]
+        kind = source["itemKind"]
+        with self.db:
+            self.db.execute(
+                """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
+                   VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
+                   DO UPDATE SET body=excluded.body,source=excluded.source
+                   WHERE messages.body<>excluded.body OR messages.source<>excluded.source""",
+                (
+                    self.session,
+                    source["turn"],
+                    source["item"],
+                    kind,
+                    _role(kind),
+                    row["visibleText"],
+                    _json(source),
+                    origin,
+                ),
+            )
+
+    async def import_native(
+        self, read: Callable[[str, str], Awaitable[dict[str, Any]]], *, adopted: bool
+    ) -> None:
+        """Adoption keeps the first user request and most recent visible messages."""
+        imported = self.db.execute(
+            "SELECT imported FROM sessions WHERE id=?", (self.session,)
+        ).fetchone()[0]
+        if imported is not None:
+            return
+        count = 0
+        first = None
+        recent: deque[dict[str, Any]] = deque(maxlen=200)
+        if adopted:
+            cursor = ""
+            seen = set()
+            total = 0
+            while True:
+                page = await read(cursor, "asc")
+                for row in page["blocks"]:
+                    source = row["source"]
+                    if not self._root(row):
+                        continue
+                    role = _role(source["itemKind"])
+                    if role == "activity" or not row["visibleText"]:
+                        continue
+                    total += len(row["visibleText"].encode())
+                    if total > 32 << 20:
+                        raise ValueError("native conversation exceeds the visible import limit")
+                    count += 1
+                    if first is None and role == "user":
+                        first = row
+                    recent.append(row)
+                cursor = page.get("next_cursor", "")
+                if not cursor:
+                    break
+                if cursor in seen:
+                    raise ValueError("native import cursor repeated")
+                seen.add(cursor)
+        if first is not None and first not in recent:
+            if len(recent) == 200:
+                recent.popleft()
+            recent.appendleft(first)
+        # One transaction prevents a partially imported prefix from becoming visible.
+        with self.db:
+            for row in recent:
+                source = row["source"]
+                self.db.execute(
+                    """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
+                       VALUES (?,?,?,?,?,?,?,'imported')""",
+                    (
+                        self.session,
+                        source["turn"],
+                        source["item"],
+                        source["itemKind"],
+                        _role(source["itemKind"]),
+                        row["visibleText"],
+                        _json(source),
+                    ),
+                )
+            self.db.execute(
+                "UPDATE sessions SET imported=?,omitted=? WHERE id=?",
+                (len(recent), count - len(recent), self.session),
+            )
+
+
+def message_id(
+    app: str, action: str | None, provider: str, account: str, native: str, turn: str, item: str
+) -> str:
+    return action or str(uuid5(UUID(app), _json([provider, account, native, turn, item])))
+
+
+def reference_page(
+    results: Path,
+    binding: dict[str, Any],
+    cursor: str,
+    selected: str = "",
+    *,
+    with_activity: bool = False,
+) -> dict[str, Any]:
+    """Read only saved visible text. The caller owns the independent visibility check."""
+    app = binding["thread"]
+    scope_key = selected or ("history" if with_activity else "messages")
+    path = _path(results, app)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("SELECT environment,thread FROM app").fetchall() != [
+            (binding["environment"], app)
+        ]:
+            raise ValueError("wrong app history")
+        seq, offset, digest = 0, 0, ""
+        if cursor:
+            owner, scope, seq, offset, digest = json.loads(
+                base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+            )
+            if (
+                owner != app
+                or scope != scope_key
+                or type(seq) is not int
+                or seq < 1
+                or type(offset) is not int
+                or offset < 0
+            ):
+                raise ValueError("invalid app history cursor")
+        messages = db.execute(
+            """SELECT m.sequence,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,
+                      s.native,m.turn,m.item,m.origin
+               FROM messages m JOIN sessions s ON s.id=m.session
+               LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
+               WHERE m.sequence>=? AND (? OR m.role IN ('user','assistant')) ORDER BY m.sequence""",
+            (seq, with_activity or bool(selected)),
+        )
+        rows: list[dict] = []
+        left, following = 20000, ""
+        for number, role, text, action, provider, account, native, turn, item, origin in messages:
+            public_id = message_id(app, action, provider, account, native, turn, item)
+            if selected and public_id != selected:
+                continue
+            if offset and (
+                number != seq
+                or hashlib.sha256(text.encode()).hexdigest() != digest
+                or offset >= len(text)
+            ):
+                raise ValueError("saved message changed")
+            if not left or len(rows) >= 48:
+                following = _cursor(app, scope_key, number, 0, "")
+                break
+            part = text[offset : offset + left]
+            rows.append(
+                {
+                    "id": public_id,
+                    "role": role,
+                    "text": part,
+                    "provider": provider,
+                    "account": account,
+                    "nativeThreadId": native,
+                    "nativeTurnId": turn,
+                    "nativeItemId": item,
+                    "origin": "app" if action else origin,
+                    **({"actionId": action} if action else {}),
+                }
+            )
+            if offset + len(part) < len(text):
+                following = _cursor(
+                    app,
+                    scope_key,
+                    number,
+                    offset + len(part),
+                    hashlib.sha256(text.encode()).hexdigest(),
+                )
+                break
+            left -= len(part)
+            offset = 0
+            if selected:
+                break
+        if (selected or offset) and not rows:
+            raise ValueError("saved message unavailable")
+        imports = db.execute(
+            "SELECT coalesce(sum(imported),0),coalesce(sum(omitted),0) FROM sessions"
+        ).fetchone()
+        return {
+            "messages": rows,
+            "next": following,
+            "caughtUp": not following,
+            "importedMessages": imports[0],
+            "omittedMessages": imports[1],
+            "source": "app",
+        }
+
+
+def _cursor(app: str, selected: str, seq: int, offset: int, digest: str) -> str:
+    return (
+        base64.urlsafe_b64encode(_json([app, selected, seq, offset, digest]).encode())
+        .decode()
+        .rstrip("=")
+    )

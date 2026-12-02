@@ -21,6 +21,7 @@ import (
 )
 
 var (
+	ErrConversationTransition   = errors.New("the conversation is changing providers")
 	ErrRetainedUnavailable      = errors.New("the selected profile's retained conversations are unavailable")
 	errAccountCommandNotStarted = fmt.Errorf("%w: account control did not start", ErrRetainedUnavailable)
 	errRetainedChanged          = errors.New("the saved conversation changed or is unavailable. choose it again")
@@ -215,7 +216,12 @@ func (manager *Manager) readConversationCatalog(ctx context.Context, data []byte
 
 // ConversationDescriptor is the native destination currently bound to one app thread.
 type ConversationDescriptor struct {
-	Thread, Native, Provider, Profile, Account, CWD string
+	Thread   string `json:"thread"`
+	Native   string `json:"native"`
+	Provider string `json:"provider"`
+	Profile  string `json:"profile"`
+	Account  string `json:"account"`
+	CWD      string `json:"cwd"`
 }
 
 func (manager *Manager) CurrentConversation(ctx context.Context, thread string) (ConversationDescriptor, error) {
@@ -223,8 +229,19 @@ func (manager *Manager) CurrentConversation(ctx context.Context, thread string) 
 	if !api.ValidUUID(thread) {
 		return result, ErrRetainedUnavailable
 	}
+	var response struct {
+		ConversationDescriptor
+		Transition string `json:"transition"`
+	}
 	data, err := json.Marshal(map[string]string{"environment": manager.recovery.machine.String(), "current": thread})
-	if err != nil || manager.readConversationCatalog(ctx, data, &result) != nil || result.Thread != thread ||
+	if err != nil || manager.readConversationCatalog(ctx, data, &response) != nil {
+		return result, ErrRetainedUnavailable
+	}
+	if api.ValidUUID(response.Transition) {
+		return result, ErrConversationTransition
+	}
+	result = response.ConversationDescriptor
+	if result.Thread != thread ||
 		!api.ValidUUID(result.Native) || !api.ValidSHA256(result.Account) || !validWorkspacePath(result.CWD) {
 		return ConversationDescriptor{}, ErrRetainedUnavailable
 	}

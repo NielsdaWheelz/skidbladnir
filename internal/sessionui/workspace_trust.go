@@ -33,9 +33,9 @@ func (a workspaceApproval) matches(profile, account, cwd, launchID string) bool 
 		(t.Scope == "project" && t.LaunchID == "" || t.Scope == "session" && t.LaunchID == launchID)
 }
 
-func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host machine.Handle, profile, account, cwd, launchID string, retained bool) (*workspaceApproval, string) {
+func inspectWorkspace(ctx context.Context, client *fleetclient.Client, host machine.Handle, profile, account, cwd, launchID string, retained, scratch bool) (*workspaceApproval, string) {
 	result := client.Execute(ctx, fleetclient.Request{
-		Operation: "workspace-trust", TrustVerb: "inspect", MachineID: host, Profile: profile, CWD: cwd, TrustLaunchID: launchID,
+		Operation: "workspace-trust", TrustVerb: "inspect", Scratch: scratch, MachineID: host, Profile: profile, CWD: cwd, TrustLaunchID: launchID,
 	})
 	if !result.OK {
 		return nil, "could not verify workspace trust on the selected host · " + displaytext.SingleLine(result.Error.Code)
@@ -147,7 +147,7 @@ func (m *model) inspectCreateWorkspace(request fleetclient.Request, account stri
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, account, request.CWD, request.ID, request.Conversation != nil)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, account, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }
@@ -226,7 +226,10 @@ func (m *model) createTrustKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				request := attempt.request
-				request.CWD, request.ExpectedAccount = view.Target.CWD, view.Target.Account
+				request.ExpectedAccount = view.Target.Account
+				if !request.Scratch {
+					request.CWD = view.Target.CWD
+				}
 				m.form.agentLaunch, m.form.trust = &request, nil
 				return m.execute(request, m.form.machine.Label)
 			}})

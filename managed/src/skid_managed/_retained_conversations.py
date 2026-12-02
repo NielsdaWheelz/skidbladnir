@@ -466,11 +466,20 @@ def claude_rows(
 
 
 async def _reference_page(
-    home: ArchiveHome, native: str, cursor: str, page: dict[str, Any]
+    home: ArchiveHome,
+    native: str,
+    cursor: str,
+    page: dict[str, Any],
+    results: Path,
+    binding: dict[str, Any] | None,
 ) -> dict[str, Any]:
     rows = page["conversations"]
     if len(rows) != 1 or rows[0]["archived"] or rows[0]["conversation"]["thread"] != native:
         raise ArchiveError("source_conflict")
+    if binding is not None:
+        from ._app_history import reference_page
+
+        return reference_page(results, binding, cursor)
     after = checkpoint = None
     offset, digest = 0, ""
     if cursor:
@@ -552,11 +561,18 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             by_native=native,
         )
 
-    if thread and (selected := binding(thread)):
+    selected = (binding(thread) or binding(thread, native=True)) if thread else None
+    if selected:
         thread = selected["native"]
 
     def project(page: dict[str, Any]) -> dict[str, Any]:
+        from ._scratch import registration
+
         for row in page["conversations"]:
+            if marker := registration(options.results, Path(row["cwd"])):
+                row["project"] = (
+                    json.loads(marker.read_bytes())["title"] if marker.exists() else "No project"
+                )
             identity = row["conversation"]
             if known := binding(identity["thread"], native=True):
                 if known["cwd"] != row["cwd"]:
@@ -590,7 +606,9 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             os.environ["CLAUDE_CONFIG_DIR"] = str(home)
         page = claude_rows(home, account, options.cwd, query, thread, included_threads=included)
         if options.reference_page:
-            return await _reference_page(ArchiveHome("claude", home), thread, options.after, page)
+            return await _reference_page(
+                ArchiveHome("claude", home), thread, options.after, page, options.results, selected
+            )
         return project(page)
     environment = {
         key: os.environ[key]
@@ -625,7 +643,12 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         )
         if options.reference_page:
             return await _reference_page(
-                ArchiveHome("codex", home, endpoint), thread, options.after, page
+                ArchiveHome("codex", home, endpoint),
+                thread,
+                options.after,
+                page,
+                options.results,
+                selected,
             )
         return project(page)
 

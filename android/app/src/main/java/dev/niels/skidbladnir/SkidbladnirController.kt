@@ -1265,11 +1265,11 @@ internal class SkidbladnirController(
                 return
             }
             if (shownTrust == null || shownTrust.phase == WorkspaceTrustPhase.Refused) {
-                val selection = WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, reviewId())
+                val selection = WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, reviewId(), draft.scratch)
                 requestForgeWorkspace(forge, handle, null) { GatewayClient.inspectWorkspaceTrust(it, selection, draft.retained != null) }
                 return
             }
-            if (shownTrust.selection != WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, shownTrust.selection.launchId)) {
+            if (shownTrust.selection != WorkspaceTrustSelection(handle, profile.key.encoded, account, draft.cwd, shownTrust.selection.launchId, draft.scratch)) {
                 updateForge { it.copy(workspaceTrust = null,
                     failure = ForgeFailure.Unresolved("The selected Claude profile account or directory changed. Inspect again.")) }
                 return
@@ -1283,7 +1283,7 @@ internal class SkidbladnirController(
         }
         val launchId = forge.launchId ?: shownTrust?.selection?.launchId ?: if (agent != null) reviewId() else null
         val submission = when {
-            shownTrust != null -> draft.copy(cwd = shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
+            shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
             draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
             else -> draft
         }

@@ -32,6 +32,7 @@ const (
 	passageSeal
 	passageJump
 	passageWorkLatest
+	passageQueueEdit
 )
 
 type passageRendered struct{ view *passageView }
@@ -229,7 +230,7 @@ func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.
 		request.Latest = true
 		request.Since = p.latest.Revision
 		request.Delta = request.Since != "" && p.candidatePage()
-	} else if kind == passageWorkLatest {
+	} else if kind == passageWorkLatest || kind == passageQueueEdit {
 		request.Latest = true
 	} else if seek != nil {
 		request.Seek = seek
@@ -263,7 +264,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	if r.kind == passageOlder || r.kind == passageNewer {
 		p.reading = false
 	}
-	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest) && r.window != p.windowGeneration {
+	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest || r.kind == passageQueueEdit) && r.window != p.windowGeneration {
 		return nil
 	}
 	if r.req.Seek != nil {
@@ -274,9 +275,25 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.seekRequest, p.seekCancel = nil, nil
 	}
 	if r.err == nil && (!p.matchesWorkPage(r.page, r.req) ||
-		r.kind == passageWorkLatest && (p.latest.Epoch != r.req.Epoch || p.latest.Conversation == nil ||
+		(r.kind == passageWorkLatest || r.kind == passageQueueEdit) && (p.latest.Epoch != r.req.Epoch || p.latest.Conversation == nil ||
 			r.req.Conversation == nil || *p.latest.Conversation != *r.req.Conversation)) {
 		r.err = &fleetclient.Failure{Code: "ReviewWorkScopeUnavailable", Message: "work output identity changed"}
+	}
+	if r.kind == passageQueueEdit {
+		if p.work == nil || p.work.confirm == nil || p.work.confirm.offer.Target != r.req.WorkID {
+			return nil
+		}
+		row := r.page.QueuedMessage
+		if r.err != nil || row == nil {
+			p.work.confirm = nil
+			p.workNotice = "queued message changed · choose it again"
+			return nil
+		}
+		confirm := p.work.confirm
+		confirm.queueBase = row.Digest
+		confirm.form.values = map[string]string{"text": row.Text}
+		confirm.form.caret = len(row.Text)
+		return nil
 	}
 	if r.kind == passageLatest {
 		p.latestFailure = ""

@@ -149,7 +149,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		writeError(w, errorTerminalTargetChanged)
 		return
 	}
-	view, scheduledWork, err := g.managedViewWithSchedules(ctx, session.Agent.WorkerSocket, actor, in)
+	view, automationWork, err := g.managedViewWithAutomation(ctx, session.Agent.WorkerSocket, actor, in)
 	switch {
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
@@ -207,7 +207,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	out := api.ReviewPage{
 		Session: actor.Session, WorkID: view.WorkID, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
-		Capabilities: []string{"copy", "quote", "jump"}, WorkInspection: view.WorkInspection,
+		Capabilities: []string{"copy", "quote", "jump"}, WorkInspection: view.WorkInspection, QueuedMessage: view.QueuedMessage,
 		Conversation: &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: view.Thread},
 		Blocks:       view.Blocks, OlderCursor: view.OlderCursor, NewerCursor: view.NewerCursor,
 		ClippedBefore: view.OlderCursor != "", OmittedBefore: view.OmittedBefore, ClippedAfter: view.NewerCursor != "",
@@ -215,7 +215,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		BaseRevision: view.BaseRevision, RetainBlocks: view.RetainBlocks, Gaps: view.Gaps,
 		SeekState: view.SeekState, Continuation: view.Continuation, Citation: view.Citation,
 	}
-	if out.WorkInspection != nil {
+	if out.WorkInspection != nil || out.QueuedMessage != nil {
 		out.Capabilities = []string{}
 	}
 	if in.Detail != nil {
@@ -261,7 +261,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		out.EditorRevision, out.Editor = view.EditorRevision, view.Editor
 		out.Modes, out.UnavailableModes = view.Modes, view.UnavailableModes
 		out.Interaction, out.PendingInteractions = view.PublicInteractions()
-		out.Work = append(view.PublicWork(), scheduledWork...)
+		out.Work = append(view.PublicWork(), automationWork...)
 		if view.SessionProtocol == api.ManagedSessionProtocol {
 			socket := session.Agent.WorkerSocket
 			if in.Latest || out.Editor != nil && out.Editor.RecalledInput != nil {

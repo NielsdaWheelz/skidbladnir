@@ -15,8 +15,15 @@ import kotlinx.serialization.json.put
 
 internal const val MANAGED_SESSION_PROTOCOL = "managed-session/2"
 
+@Serializable internal data class ReviewSchedule(
+    val enabled: Boolean, val threadMode: String, val timing: String, val count: Int,
+    val nextAt: String? = null, val lastState: String? = null, val lastError: String? = null,
+    val inputId: String? = null, val thread: String? = null,
+)
+
 @Serializable internal data class ReviewWork(
     val id: String, val kind: String, val state: String, val parentId: String? = null, val label: String? = null,
+    val schedule: ReviewSchedule? = null,
 )
 @Serializable internal data class ReviewWorkInspection(
     val id: String, val runId: String, val kind: String, val work: List<ReviewInspectedWork>,
@@ -28,6 +35,8 @@ internal const val MANAGED_SESSION_PROTOCOL = "managed-session/2"
         if (scope != id || selected.id != id || selected.kind != kind) return false
         return when (kind) {
             "workflow" -> id == runId && selected.parentId == null
+            "workflow-definition" -> id == runId && id.startsWith("workflow-file/") &&
+                selected.parentId == null && work.size == 1
             "phase" -> selected.parentId == runId && id.startsWith("$runId/phase/") &&
                 script == null && result == null && error == null && logs.isEmpty()
             else -> false
@@ -122,7 +131,7 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 }
 
 @Serializable internal data class WorkControl(
-    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null,
+    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null, val queuedMessage: QueuedMessage? = null,
 ) {
     fun body() = buildJsonObject {
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
@@ -131,7 +140,12 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
         put("action", buildJsonObject {
             put("operation", offer.operation)
             offer.target?.let { put("targetId", it) }
-            arguments?.takeIf { it.isNotEmpty() }?.let { put("arguments", it) }
+            arguments?.takeIf { it.isNotEmpty() }?.let { fields ->
+                put("arguments", buildJsonObject {
+                    fields.forEach { (key, value) -> put(key, value) }
+                    queuedMessage?.let { put("base_sha256", it.digest) }
+                })
+            }
         })
     }
 
@@ -156,7 +170,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
         confirmingWire?.let { productJson.decodeFromString(WorkControl.serializer(), it) }
     }
     val form = confirming?.let { action ->
-        rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer) }
+        rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer, action.queuedMessage?.let { mapOf("text" to it.text) }.orEmpty()) }
     }
     val active = rows.firstOrNull { it.work.id == selected }?.work
     val pending = drafts.workPending
@@ -168,7 +182,17 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
     fun open(offer: ReviewAvailableAction) {
         val target = page?.target ?: return
         val epoch = page.epoch?.takeIf(String::isNotBlank) ?: return
-        confirmingWire = productJson.encodeToString(WorkControl.serializer(), WorkControl(reviewId(), target, epoch, offer))
+        val control = WorkControl(reviewId(), target, epoch, offer)
+        if (offer.operation == "queue.edit" && offer.target != null) {
+            act {
+                val row = reader.queuedMessage(offer.target, page)
+                if (control.stillOffered(reader.latest, reader.pane)) {
+                    confirmingWire = productJson.encodeToString(WorkControl.serializer(), control.copy(queuedMessage = row))
+                }
+            }
+        } else {
+            confirmingWire = productJson.encodeToString(WorkControl.serializer(), control)
+        }
     }
 
     AlertDialog(
@@ -209,7 +233,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                     }
                     for ((work, depth) in rows) {
                         val name = work.label?.takeIf { it.isNotBlank() } ?: work.kind
-                        val label = listOf(name, work.id, work.state).filter(String::isNotEmpty).joinToString(" · ")
+                        val label = listOfNotNull(work.state, name, work.id.takeUnless { work.kind == "queued input" }).filter(String::isNotEmpty).joinToString(" · ")
                         TextButton(modifier = Modifier.padding(start = (depth.coerceAtMost(5) * 12).dp), onClick = {
                             selected = work.id
                             confirmingWire = null
@@ -223,7 +247,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                     }
                     if (active != null && page?.work?.count { it.id == active.id } == 1) {
                         TextButton(enabled = !busy && !page.epoch.isNullOrBlank(), onClick = { openOutput(active.id, page) }) {
-                            Text(if (active.kind == "workflow" || active.kind == "phase") "Inspect work" else "View work output")
+                            Text(if (active.kind in setOf("workflow", "workflow-definition", "phase")) "Inspect work" else "View work output")
                         }
                         reader.changes(activePane, active.id)?.let { pick ->
                             TextButton(onClick = { openChanges(pick) }) { Text("View work edits") }

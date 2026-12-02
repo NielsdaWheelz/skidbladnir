@@ -261,6 +261,24 @@ func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.
 // claimConversation runs under the host mutation gate. It returns a verified
 // live target to reattach, or a durable reservation for a new worker.
 func (manager *Manager) claimConversation(ctx context.Context, id string, c api.AgentConversation, expected *api.ReviewTarget, beforeReserve func() error, recoveryOf string) (agentWriter, error) {
+	if transfer, err := manager.threadHandoff(c.Thread); err == nil {
+		switch transfer.Phase {
+		case "committed":
+			if !c.MatchesAccount(transfer.Destination.Provider, transfer.Destination.Account) {
+				return agentWriter{}, errors.New("this app conversation now uses a different provider")
+			}
+		case "closing", "released", "starting":
+			if id != transfer.ID {
+				return agentWriter{}, ErrConversationTransition
+			}
+		case "failed", "blocked":
+			if !c.MatchesAccount(transfer.Source.Provider, transfer.Source.Account) {
+				return agentWriter{}, errors.New("the provider switch did not complete")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return agentWriter{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	boot, err := processinfo.BootIdentity()

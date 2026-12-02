@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -297,7 +298,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                             val kind = w.block.source.word("itemKind").orEmpty()
                             val style = when {
                                 !w.block.sealed -> SpanStyle(color = Muted, fontStyle = FontStyle.Italic)
-                                kind.contains("user", ignoreCase = true) -> SpanStyle(color = Gold)
+                                kind.contains("user", ignoreCase = true) -> SpanStyle(color = Bone, fontWeight = FontWeight.Medium)
                                 kind.contains("message", ignoreCase = true) -> SpanStyle(color = Bone)
                                 else -> SpanStyle(color = Muted, fontFamily = NidavellirType.Data)
                             }
@@ -769,9 +770,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
         if (hasMore && (!compact || showMore)) Row(Modifier.horizontalScroll(rememberScrollState())) {
             if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("History") }
-            if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Reference workspace file") }
+            if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Cite file") }
             if (onThreadPick != null) TextButton(enabled = !busy, onClick = onThreadPick) {
-                Text("Reference thread")
+                Text("Link thread")
             }
             if (onSideChat != null) TextButton(enabled = !busy, onClick = { act { onSideChat(null) } }) {
                 Text(if (drafts.sideChatPending) "Check side chat" else "Side chat")

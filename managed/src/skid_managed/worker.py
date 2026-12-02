@@ -77,6 +77,7 @@ LAUNCH_ENVIRONMENT = (
     "SKID_FORK_NATIVE",
     "SKID_FORK_TURN",
     "SKID_FORK_MODE",
+    "SKID_SWITCH_APP",
     "SKID_MANAGED_ENVIRONMENT",
     "SKID_MANAGED_PROFILE",
 )
@@ -265,6 +266,17 @@ class Worker:
             native_thread=provider.thread_id,
         )
         self.editor = self.inputs
+        if self.conversation.switch and self.conversation.history:
+            switch_id = self.conversation.launch_id
+            draft = self.conversation.history.receive(switch_id)
+            if self.inputs.data.get("received_switch") != switch_id:
+                self.inputs.editor.update(
+                    segments=draft.get("segments", []),
+                    caret=draft.get("caret", 0),
+                    revision=self.inputs.editor["revision"] + 1,
+                )
+                self.inputs.data["received_switch"] = switch_id
+                self.inputs.save()
         self._wake_queue()
         self.terminal.attach(self.editor)
         key_file = os.getenv("SKID_MANAGED_INPUT_KEY_FILE")
@@ -481,15 +493,21 @@ class Worker:
         self, action: str, state: str, *, root: str = "", item: str = "", reason: str = ""
     ) -> None:
         entry = self.inputs.entries[action]
-        if (
-            state in ("accepted", "steered")
-            and root
-            and item
-            and (preview := entry.pop("first_user_preview", ""))
-        ):
-            self.conversation.note_user(preview)
-        if state == "refused":
-            entry.pop("first_user_preview", None)
+        if state in ("accepted", "steered") and root and item:
+            body = entry.get("queue_text", entry.get("authored_text"))
+            history = self.conversation.history
+            if (
+                isinstance(body, str)
+                and history is not None
+                and history.admit(action, root, item, body)
+            ):
+                self.conversation.note_user(body)
+            if history and (switch := entry.get("portable_inline")):
+                with history.db:
+                    history.db.execute(
+                        "UPDATE handoffs SET delivered=1 WHERE id=? AND destination=?",
+                        (switch, history.session),
+                    )
         # A bound Claude journal item already contains the verified inline bytes.
         # Codex uses a local path and can bind the item before materializing its rollout.
         self.inputs.settle(
@@ -612,6 +630,12 @@ class Worker:
                     entry["state"] == "queued"
                     and entry["payload_sha256"] == digest
                     and not self.inputs.data.get("queue_paused")
+                    and not (
+                        self.turn
+                        or self.steering
+                        or self.provider.busy()
+                        or self.provider.input_blocked()
+                    )
                 ):
                     await self._turn(text, action, queued=True)
         finally:
@@ -780,7 +804,7 @@ class Worker:
         original = self.inputs.entries.get(target, {})
         if operation == "queue.edit":
             if (
-                set(args) != {"text"}
+                set(args) != {"text", "base_sha256"}
                 or not isinstance(args["text"], str)
                 or not _valid_brief(args["text"])
             ):
@@ -798,6 +822,9 @@ class Worker:
             self.inputs.settle(action, "refused", reason="queue_changed")
             return
         elif operation == "queue.edit":
+            if args["base_sha256"] != original["payload_sha256"]:
+                self.inputs.settle(action, "refused", reason="queue_changed")
+                return
             text = args["text"]
             refs = original.get("thread_references", [])
             try:
@@ -819,8 +846,6 @@ class Worker:
             original["queue_text"] = text
             if "queued_editor" in original:
                 original["queued_editor"]["segments"] = [{"text": text}]
-            if "first_user_preview" in original:
-                original["first_user_preview"] = text[:96]
         elif operation == "queue.remove":
             # Commit withdrawal and the control receipt together.
             self.inputs.entries[action].update(state="applied", native_id="skid-queue/" + target)
@@ -856,12 +881,12 @@ class Worker:
                 or original["payload_sha256"] != digest
                 or (self.provider.root_id or "") != root
                 or self.steering
-                or not root
-                and self.turn
+                or self.provider.input_blocked()
+                or (not root and (self.turn or self.provider.busy()))
             ):
                 self.inputs.settle(action, "refused", reason="queue_changed")
                 return
-            original["state"] = "claimed"
+            original.update(state="claimed", sent_now=True)
             if root:
                 self.steering = asyncio.create_task(self._review_steer(prompt, target, root))
             else:
@@ -978,13 +1003,19 @@ class Worker:
         for ident, entry in self.inputs.queued():
             if ident in native_ids:
                 continue
-            text = entry.get("payload") or entry.get("attachment_input", {}).get("brief", "")
+            text = entry.get("queue_text", "")
             label = " ".join(visible_text(text[:160]).split()) or "Queued attachment"
             work.append(
                 {
                     "id": ident,
                     "kind": "queued input",
-                    "state": self.inputs.receipt(entry)["state"],
+                    "state": (
+                        "paused"
+                        if entry["state"] == "queued" and self.inputs.data.get("queue_paused")
+                        else "confirming delivery"
+                        if entry["state"] == "unknown"
+                        else self.inputs.receipt(entry)["state"]
+                    ),
                     "label": label,
                 }
             )
@@ -1008,6 +1039,20 @@ class Worker:
             occupied = (
                 "save or clear the current draft first" if self.inputs.draft_occupied() else ""
             )
+            from ._scratch import registration
+
+            marker = registration(self.results, Path(self.conversation.scope["cwd"]))
+            if marker is not None and not marker.exists():
+                offers.append(
+                    describe_action(
+                        {
+                            "operation": "project.promote",
+                            "target": self.provider.thread_id,
+                            "label": "Turn into project",
+                            "forms": [{}],
+                        }
+                    )
+                )
             if "queue" in verified:
                 pause = "queue.resume" if self.inputs.data.get("queue_paused") else "queue.pause"
                 offers.append(
@@ -1080,6 +1125,9 @@ class Worker:
             return self.inputs.receipt(entry)
         operation = request["operation"]
         target = request.get("target_id", "")
+        if not isinstance(target, str):
+            self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            return self.inputs.receipt(entry)
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
@@ -1091,6 +1139,32 @@ class Worker:
             and "queue" in verified
         ):
             await self._queue_action(request)
+        elif operation == "project.promote" and not self.retiring and self.provider.connected:
+            from ._scratch import promote, unfinished
+
+            if target != self.provider.thread_id or request.get("arguments"):
+                self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            elif unfinished(self._review_controls()):
+                self.inputs.settle(
+                    action, "refused", reason="finish or stop the pending work first"
+                )
+            else:
+                try:
+                    project = await asyncio.to_thread(
+                        promote,
+                        self.results,
+                        Path(self.conversation.scope["cwd"]),
+                        self.socket,
+                        self.conversation.row["title"],
+                        action,
+                    )
+                except ValueError as error:
+                    self.inputs.settle(action, "refused", reason=str(error))
+                except OSError:
+                    self.inputs.settle(action, "unknown", reason="project registration unavailable")
+                else:
+                    self.inputs.entries[action]["native_id"] = project
+                    self.inputs.settle(action, "applied")
         elif operation == "queue.recall" and not self.retiring and self.provider.connected:
             await self._recall_queue(request)
         elif operation == "draft.restore" and not self.retiring and self.provider.connected:
@@ -1220,6 +1294,24 @@ class Worker:
     async def _observe_binding(self, action: str) -> None:
         entry = self.inputs.entries[action]
         if (
+            entry.get("operation") == "project.promote"
+            and entry["state"] in ("claimed", "unknown")
+            and entry["thread"] == self.conversation.public
+        ):
+            from ._scratch import registration
+
+            cwd = Path(self.conversation.scope["cwd"])
+            marker = registration(self.results, cwd)
+            if marker:
+                try:
+                    saved = json.loads(marker.read_bytes())
+                except (OSError, ValueError):
+                    return
+                if saved.get("action") == action and saved.get("cwd") == str(cwd):
+                    entry["native_id"] = cwd.name
+                    self.inputs.settle(action, "applied")
+            return
+        if (
             entry["thread"] != self.conversation.public
             or not self.provider.connected
             or entry.get("accepted_item")
@@ -1271,10 +1363,10 @@ class Worker:
             root, item = position
             if entry.get("actual_root") and entry["actual_root"] != root:
                 return
-            if entry.get("queued"):
-                state = "accepted"
-            elif entry.get("steer_root") == root:
+            if entry.get("steer_root") == root:
                 state = "steered"
+            elif entry.get("queued") and not entry.get("sent_now"):
+                state = "accepted"
             else:
                 state = await self.provider.delivery_status(action, root)
         except (
@@ -1379,6 +1471,7 @@ class Worker:
         elif attachment_error:
             self._record(action, "refused", reason=attachment_error)
         else:
+            entry["authored_text"] = request.get("brief", "")
             if references:
                 entry["thread_references"] = references
             if composed is not None:
@@ -1394,11 +1487,6 @@ class Worker:
                     return self.inputs.receipt(entry)
             else:
                 text = brief
-            if not self.conversation.row.get("userAt"):
-                preview = request.get("brief") or (
-                    text.text if isinstance(text, ComposedInput) else text
-                )
-                entry["first_user_preview"] = preview[:96]
             if mode == "queue":
                 entry["queue_text"] = request.get("brief", "")
                 self.inputs.admit_queue(action, text)
@@ -1427,6 +1515,73 @@ class Worker:
                 self.review_changed.pop(action)
         return self.inputs.receipt(entry)
 
+    async def _portable_input(self, text: Input, action: str, queued: bool) -> Input:
+        from ._portable_handoff import selection, slash
+
+        history = self.conversation.history
+        if not history:
+            return text
+        provider = self.provider
+        if provider.attachment_provider == "Claude" and slash(text):
+            return text
+        plan = selection(
+            history,
+            self.conversation.environment,
+            text,
+            window=getattr(provider, "portable_window", None),
+            used=getattr(provider, "portable_used", None),
+        )
+        if not plan:
+            return text
+        from ._worker_codex import CodexWorker
+
+        if isinstance(provider, CodexWorker):
+
+            def dispatch() -> None:
+                provider.require_permits("queue" if queued else "send")
+                with history.db:
+                    history.db.execute(
+                        "UPDATE handoffs SET delivered=-1 WHERE id=? AND destination=?",
+                        (plan.switch, history.session),
+                    )
+
+            response = await provider.client.request(
+                "thread/inject_items",
+                {
+                    "threadId": provider.thread_id,
+                    "items": plan.response_items(),
+                },
+                on_write=dispatch,
+            )
+            if response != {}:
+                raise ProtocolDefect("Codex did not confirm historical context")
+            with history.db:
+                history.db.execute(
+                    "UPDATE handoffs SET delivered=1 WHERE id=? AND destination=?",
+                    (plan.switch, history.session),
+                )
+            return text
+        from ._worker_claude import ClaudeWorker
+
+        if not isinstance(provider, ClaudeWorker):
+            raise ProtocolDefect("unsupported portable history receiver")
+
+        def begin_inline(ident: str) -> None:
+            entry = self.inputs.entries.get(ident)
+            if entry and (switch := entry.get("portable_inline")):
+                with history.db:
+                    claimed = history.db.execute(
+                        "UPDATE handoffs SET delivered=-1 WHERE id=? AND destination=? AND delivered=0",
+                        (switch, history.session),
+                    )
+                    if claimed.rowcount != 1:
+                        raise ValueError("historical delivery is already claimed")
+
+        provider.on_input = begin_inline
+        self.inputs.entries[action]["portable_inline"] = plan.switch
+        self.inputs.save()
+        return plan.inline(text)
+
     async def _turn(self, text: Input, action: str, *, queued: bool = False) -> None:
         prior = bool(self.inputs.data.get("occupied"))
         provider_admitted = False
@@ -1443,6 +1598,11 @@ class Worker:
                 self._record(action, "refused", reason="control_unavailable")
                 return
             self.terminal.show("working…")
+            try:
+                text = await self._portable_input(text, action, queued)
+            except ValueError:
+                self._record(action, "refused", reason="portable_context_unavailable")
+                return
             self.inputs.data["occupied"] = True
             entry = self.inputs.entries[action]
             if self.provider.connected:
@@ -1539,7 +1699,10 @@ class Worker:
                 raise SessionMismatch("The cursor belongs to another child")
             work_id = child
         if not work_id:
-            return await self.provider.page(cursor, direction)
+            page = await self.provider.page(cursor, direction)
+            if history := self.conversation.history:
+                page = {**page, "blocks": [history.display(row) for row in page["blocks"]]}
+            return page
         page = await self.provider.page(cursor, direction, work_id=work_id)
         for row in page["blocks"]:
             source = row["source"]
@@ -1557,11 +1720,86 @@ class Worker:
                     page[key] = child_cursor(work_id, position)
         return page
 
+    def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
+        from ._conversations import handoff
+
+        app = self.conversation.public
+        transfer = handoff(self.results, self.conversation.environment, app)
+        if (
+            not transfer
+            or transfer["id"] != ident
+            or transfer["phase"] != "closing"
+            or transfer["source"]["native"] != thread
+            or thread != self.provider.thread_id
+            or epoch != self.editor.epoch
+            or not self.conversation.history
+        ):
+            return {"state": "blocked", "reason": "target_changed"}
+        if self.retiring:
+            return {"state": "blocked", "reason": "draining"}
+        reason = self._retirement_blocker(ident)
+        if reason == "unacknowledged_result" and all(
+            not entry.get("want_result")
+            or entry["state"] not in ("accepted", "steered")
+            or (self.results / f"review-{action}.result").is_file()
+            for action, entry in self.inputs.entries.items()
+        ):
+            # A sealed return stays independently readable after its writer closes.
+            reason = ""
+        if self.provider.input_blocked() or any(
+            row["kind"] in ("child", "workflow", "phase", "shell", "background", "hook")
+            and row["state"].lower()
+            not in (
+                "completed",
+                "complete",
+                "done",
+                "failed",
+                "interrupted",
+                "idle",
+                "stopped",
+                "killed",
+                "closed",
+                "notloaded",
+            )
+            for row in self.provider.work()
+        ):
+            reason = "work_pending"
+        if reason:
+            return {"state": "blocked", "reason": reason}
+        self.conversation.history.freeze(ident, self.inputs.editor)
+        receipt = {"id": ident, "thread": app, "epoch": epoch, "state": "stopping"}
+        replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
+        self.retiring = ident
+        return receipt
+
     async def _view_page(self, request: dict[str, Any], account: str) -> dict[str, Any]:
         from ._review_items import in_conversation
         from ._worker_feedback import feedback_offers
 
         thread = self.provider.thread_id
+        if selection := request.get("detail"):
+            if (
+                set(request) != {"op", "account", "thread", "epoch", "detail"}
+                or not isinstance(selection, dict)
+                or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
+                or not all(isinstance(value, str) for value in selection.values())
+            ):
+                return {"state": "invalid"}
+            if account != self.input_account or request["thread"] != thread:
+                return {"state": "changed"}
+            if request["epoch"] != self.editor.epoch:
+                return {"state": "stale"}
+            if self.view.history is None:
+                return {"state": "unavailable"}
+            detail = self.view.history.item_detail(selection)
+            if detail is None:
+                return {"state": "position_unavailable"}
+            return {
+                "state": "page",
+                "thread": thread,
+                "epoch": self.editor.epoch,
+                "blocks": [detail],
+            }
         latest = request.get("latest", False)
         cursor = request.get("cursor", "")
         seek = request.get("seek")
@@ -1714,6 +1952,23 @@ class Worker:
         since: str,
         delta: bool,
     ) -> dict[str, Any]:
+        queued = self.inputs.entries.get(work_id)
+        if queued is not None and queued.get("queued"):
+            if not latest or queued["state"] != "queued":
+                return {"state": "unavailable"}
+            # Fetch the whole draft on selection. Ordinary status pages stay small.
+            return {
+                "state": "page",
+                "work_id": work_id,
+                "thread": thread,
+                "epoch": self.editor.epoch,
+                "revision": queued["payload_sha256"],
+                "blocks": [],
+                "queued_message": {
+                    "text": queued["queue_text"],
+                    "digest": queued["payload_sha256"],
+                },
+            }
         kind = next((row["kind"] for row in self.provider.work() if row["id"] == work_id), "")
         inspect_work = getattr(self.provider, "work_inspection", None)
         dashboard = kind in ("workflow", "phase") and inspect_work is not None
@@ -1875,6 +2130,20 @@ class Worker:
                 ):
                     source["thread"] = native
             match request:
+                case {
+                    "op": "session-handoff-stop",
+                    "session_protocol": protocol,
+                    "id": str(ident),
+                    "thread": str(thread),
+                    "epoch": str(epoch),
+                } if (
+                    protocol == _SESSION_PROTOCOL
+                    and _valid_uuid(ident)
+                    and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
+                ):
+                    response = self._stop_for_handoff(ident, thread, epoch)
+                    if response["state"] == "stopping":
+                        self.closed.set()
                 case {"op": "session-retire-status"} if request.keys() == {"op"}:
                     reason = "draining" if self.retiring else self._retirement_blocker()
                     response = {
@@ -2586,6 +2855,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             app = binding.bind(provider.thread_id)
         except ValueError as error:
             raise SessionMismatch("provider opened a different conversation") from error
+        assert binding.history is not None
+        await binding.history.import_native(
+            provider.page, adopted=bool(resume or options.fork_from or binding.parent)
+        )
+        worker.view.history = binding.history
         if options.worktree:
             _worktrees.bind(
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id

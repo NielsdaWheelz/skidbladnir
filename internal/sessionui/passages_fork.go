@@ -144,7 +144,7 @@ func (p *passageView) checkForkWorkspace(fork *passageForkResult, grant bool) te
 		p.workBusy, p.workNotice = true, "checking the selected workspace…"
 		profile, account, cwd, id := fork.Profile, fork.Conversation.Account, fork.CWD, fork.ID
 		return func() tea.Msg {
-			trust, problem := inspectWorkspace(ctx, client, host, profile, account, cwd, id, true)
+			trust, problem := inspectWorkspace(ctx, client, host, profile, account, cwd, id, true, false)
 			return forkTrustResponse{p, fork, trust, problem}
 		}
 	}

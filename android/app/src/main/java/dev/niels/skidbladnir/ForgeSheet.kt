@@ -221,10 +221,13 @@ private fun ForgeFormContent(
             if (profile?.provider != null && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
-                    listOf(SessionFormChoice(false, if (retained == null) "Use this folder" else "Resume here", fieldsEnabled),
-                        SessionFormChoice(true, if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled)),
-                    forge.form.newWorktree,
-                ) { worktree -> controller.updateForgeDraft { it.copy(newWorktree = worktree) } }
+                    buildList {
+                        add(SessionFormChoice("folder", if (retained == null) "Use this folder" else "Resume here", fieldsEnabled))
+                        add(SessionFormChoice("worktree", if (retained == null) "New worktree" else "Fork in new worktree", fieldsEnabled))
+                        if (retained == null) add(SessionFormChoice("scratch", "No project", fieldsEnabled))
+                    },
+                    if (forge.form.scratch) "scratch" else if (forge.form.newWorktree) "worktree" else "folder",
+                ) { checkout -> controller.updateForgeDraft { it.copy(newWorktree = checkout == "worktree", scratch = checkout == "scratch") } }
             }
             if (profile?.provider != null && forge.launchId == null) {
                 OutlinedTextField(
@@ -313,7 +316,7 @@ private fun ForgeFormContent(
             minLines = 2,
             maxLines = 4,
         )
-        if (retained == null) DirectoryField(
+        if (retained == null && !forge.form.scratch) DirectoryField(
             forge = forge,
             machine = selected,
             enabled = fieldsEnabled,

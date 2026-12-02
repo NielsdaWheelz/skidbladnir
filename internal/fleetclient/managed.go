@@ -116,7 +116,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 			return reviewFailure(err)
 		}
 		cwd := request.CWD
-		if cwd == "" && request.ResumeFrom == "" {
+		if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
 			cwd = "~"
 		}
 		if request.ParentHandle != "" {
@@ -130,7 +130,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 		body := api.AgentLaunchRequest{
 			SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
 			Model: request.Model, Effort: request.Effort, Parent: parent,
-			Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree,
+			Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 			SelectedRetained: request.SelectedRetained,
 			ExpectedAccount:  request.ExpectedAccount,
 			ResumeFrom:       request.ResumeFrom,

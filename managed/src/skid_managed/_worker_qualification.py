@@ -303,6 +303,8 @@ def qualification_checker(
         and selected.is_dir()
     ):
         basic = frozenset({"session.start", "resume"})
+        if provider == "claude":
+            basic |= {"workspace.trust"}
     launch = vars(options)
     candidates = [
         (operation, effective_values)

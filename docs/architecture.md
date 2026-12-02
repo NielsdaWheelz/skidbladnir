@@ -3648,8 +3648,13 @@ fresh installation remains `bash install`, then `skid`.
    `scripts/build-managed-worker` uses uv 0.13.4 to build the checkout’s
    `managed/` wheel and install only hashed wheels from `managed/uv.lock`. it
    bundles a checksum-pinned, relocatable cpython 3.12.13 for each host. the
-   enrolled provider executable is selected at launch. python component notices
-   live under `managed/licenses` and dependency notices stay with their wheels.
+   enrolled provider executable is selected at launch. the same builder uses
+   checksum-pinned node 26.13.1 and its npm to bundle the workflow engine. the
+   host archive exposes the workflow command and compiled engine in
+   `managed/libexec`. on linux the command runs the private node and libatomic
+   under `managed/lib/workflow`. interpreter notices and libatomic’s source
+   reference live under `managed/licenses`. wheel and workflow dependency
+   notices stay with their respective distributions.
 3. Exactly nine assets: both host archives and their `.sig`,
    `skidbladnir-android.apk`, `android-signing-cert.sha256`, `install`, a
    five-entry `SHA256SUMS` naming every asset but itself and the signatures, and

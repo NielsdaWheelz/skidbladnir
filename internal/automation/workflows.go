@@ -1,0 +1,345 @@
+// Workflows supervises the optional, bundled TypeScript engine. The channel
+// is a private inherited socket. Authored modules keep their real stdout.
+package automation
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+)
+
+var ErrWorkflowsOff = errors.New("workflows are off on this machine")
+var ErrWorkflowRejected = errors.New("workflow engine reported a failure")
+
+type AgentStep func(context.Context, string, json.RawMessage) (any, error)
+type WorkflowSettings struct {
+	Enabled  bool
+	Defaults Scope
+}
+type Workflows struct {
+	root, bin string
+	step      AgentStep
+	mu        sync.Mutex
+	engine    *engine
+	closing   bool
+	changed   chan struct{}
+}
+
+func NewWorkflows(root, bin string, step AgentStep) *Workflows {
+	return &Workflows{root: filepath.Join(root, "workflows"), bin: bin, step: step, changed: make(chan struct{}, 1)}
+}
+func (w *Workflows) Settings() (WorkflowSettings, error) {
+	var c WorkflowSettings
+	data, err := privatefile.ReadAll(filepath.Join(w.root, "settings.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &c)
+	}
+	return c, err
+}
+func (w *Workflows) Installed() bool {
+	for _, name := range []string{"skid-workflow-node", "skid-workflow.mjs"} {
+		info, err := os.Stat(filepath.Join(w.bin, name))
+		if err != nil || !info.Mode().IsRegular() || name == "skid-workflow-node" && info.Mode()&0111 == 0 {
+			return false
+		}
+	}
+	return true
+}
+func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closing {
+		return context.Canceled
+	}
+	if enabled && !w.Installed() {
+		return errors.New("the installed release lacks its workflow engine")
+	}
+	c, err := w.Settings()
+	if err != nil {
+		return err
+	}
+	if c.Enabled != enabled {
+		c.Enabled = enabled
+		if enabled {
+			c.Defaults = defaults
+		}
+		if err = os.MkdirAll(w.root, 0700); err != nil {
+			return err
+		}
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if err = privatefile.WriteFile(filepath.Join(w.root, "settings.json"), b); err != nil {
+			return err
+		}
+		select {
+		case w.changed <- struct{}{}:
+		default:
+		}
+	}
+	if !enabled {
+		if w.engine != nil {
+			_, err = w.engine.call(ctx, "enable", map[string]any{"enabled": false})
+			w.engine.close()
+			w.engine = nil
+		}
+		return err
+	}
+	_, err = w.open(ctx)
+	return err
+}
+
+// open holds w.mu and only completes once the native loader and run store admit work.
+func (w *Workflows) open(ctx context.Context) (*engine, error) {
+	if w.closing {
+		return nil, context.Canceled
+	}
+	if w.engine != nil {
+		select {
+		case <-w.engine.exited:
+			w.engine = nil
+		default:
+			return w.engine, nil
+		}
+	}
+	c, err := w.Settings()
+	if err != nil {
+		return nil, err
+	}
+	if !c.Enabled {
+		return nil, ErrWorkflowsOff
+	}
+	if !w.Installed() {
+		return nil, errors.New("the installed release lacks its workflow engine")
+	}
+	entry, err := startEngine(w.root, w.bin, w.step)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = entry.call(ctx, "enable", map[string]bool{"enabled": true}); err != nil {
+		entry.close()
+		return nil, err
+	}
+	w.engine = entry
+	return entry, nil
+}
+
+func (w *Workflows) Call(ctx context.Context, op string, args any) (json.RawMessage, error) {
+	w.mu.Lock()
+	e, err := w.open(ctx)
+	w.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return e.call(ctx, op, args)
+}
+
+// Supervise recovers enabled durable runs after a restart or an engine exit.
+// A disabled machine waits only for a setting change or gateway shutdown.
+func (w *Workflows) Supervise(ctx context.Context, report func(error)) {
+	defer w.Close()
+	for ctx.Err() == nil {
+		start, cancel := context.WithTimeout(ctx, 30*time.Second)
+		w.mu.Lock()
+		e, err := w.open(start)
+		w.mu.Unlock()
+		cancel()
+		var exited <-chan struct{}
+		var retry <-chan time.Time
+		if e != nil {
+			exited = e.exited
+		} else if err != nil && !errors.Is(err, ErrWorkflowsOff) {
+			report(err)
+			retry = time.After(5 * time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.changed:
+		case <-retry:
+		case <-exited:
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.changed:
+			case <-time.After(time.Second):
+			}
+		}
+	}
+}
+func (w *Workflows) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.closing = true
+	if w.engine != nil {
+		w.engine.close()
+		w.engine = nil
+	}
+}
+
+type frame struct {
+	ID     string          `json:"id,omitempty"`
+	Op     string          `json:"op,omitempty"`
+	Agent  string          `json:"agent,omitempty"`
+	Reply  string          `json:"reply,omitempty"`
+	Cancel string          `json:"cancel,omitempty"`
+	Input  json.RawMessage `json:"input,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
+	Args   any             `json:"args,omitempty"`
+}
+type engine struct {
+	socket  net.Conn
+	step    AgentStep
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	waiting map[string]chan frame
+	steps   map[string]context.CancelFunc
+	exited  chan struct{}
+	cancel  context.CancelFunc
+	process *os.Process
+}
+
+func startEngine(root, bin string, step AgentStep) (*engine, error) {
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd[0])
+		syscall.CloseOnExec(fd[1])
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	parent, child := os.NewFile(uintptr(fd[0]), "workflow-client"), os.NewFile(uintptr(fd[1]), "workflow-engine")
+	defer parent.Close()
+	defer child.Close()
+	conn, err := net.FileConn(parent)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(filepath.Join(bin, "skid-workflow-node"), filepath.Join(bin, "skid-workflow.mjs"), root)
+	cmd.Dir = root
+	cmd.ExtraFiles = []*os.File{child}
+	cmd.Stderr = os.Stderr
+	if err = cmd.Start(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &engine{socket: conn, step: step, waiting: map[string]chan frame{}, steps: map[string]context.CancelFunc{}, exited: make(chan struct{}), cancel: cancel, process: cmd.Process}
+	go func() {
+		scanner := bufio.NewScanner(conn)
+		scanner.Buffer(make([]byte, 4096), 4*api.ReviewResponseLimit)
+		for scanner.Scan() {
+			var f frame
+			if json.Unmarshal(scanner.Bytes(), &f) != nil {
+				break
+			}
+			e.read(ctx, f)
+		}
+		e.cancel()
+		conn.Close()
+		_ = cmd.Wait()
+		close(e.exited)
+	}()
+	return e, nil
+}
+func (e *engine) read(ctx context.Context, f frame) {
+	e.mu.Lock()
+	switch {
+	case f.ID != "":
+		reply := e.waiting[f.ID]
+		delete(e.waiting, f.ID)
+		e.mu.Unlock()
+		if reply != nil {
+			reply <- f
+		}
+	case f.Cancel != "":
+		stop := e.steps[f.Cancel]
+		e.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+	case api.ValidUUID(f.Agent) && (f.Op == "start" || f.Op == "result" || f.Op == "interrupt"):
+		stepCtx, cancel := context.WithCancel(ctx)
+		e.steps[f.Agent] = cancel
+		e.mu.Unlock()
+		go func() {
+			defer cancel()
+			value, err := e.step(stepCtx, f.Op, f.Input)
+			out := frame{Reply: f.Agent}
+			if err == nil {
+				out.Result, err = json.Marshal(value)
+			}
+			if err != nil {
+				out.Error = err.Error()
+			}
+			_ = e.send(out)
+			e.mu.Lock()
+			delete(e.steps, f.Agent)
+			e.mu.Unlock()
+		}()
+	default:
+		e.mu.Unlock()
+	}
+}
+func (e *engine) send(f frame) error {
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	if err := e.socket.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	return json.NewEncoder(e.socket).Encode(f)
+}
+func (e *engine) call(ctx context.Context, op string, args any) (json.RawMessage, error) {
+	id := api.NewUUID()
+	in := make(chan frame, 1)
+	e.mu.Lock()
+	e.waiting[id] = in
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); delete(e.waiting, id); e.mu.Unlock() }()
+	if err := e.send(frame{ID: id, Op: op, Args: args}); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-e.exited:
+		return nil, io.ErrUnexpectedEOF
+	case reply := <-in:
+		if reply.Error != "" {
+			return nil, fmt.Errorf("%w: %s", ErrWorkflowRejected, reply.Error)
+		}
+		return reply.Result, nil
+	}
+}
+func (e *engine) close() {
+	e.cancel()
+	e.socket.Close()
+	select {
+	case <-e.exited:
+	case <-time.After(5 * time.Second):
+		// A trusted definition can block its Node event loop. The child belongs
+		// only to this gateway. Its durable checkpoints survive replacement.
+		_ = e.process.Kill()
+		<-e.exited
+	}
+}

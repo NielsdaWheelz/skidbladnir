@@ -309,6 +309,13 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         if (window === current) window = page
     }
 
+    suspend fun queuedMessage(workId: String, selected: ConversationPage): QueuedMessage {
+        val conversation = selected.conversation ?: throw ReviewCallFailure(409, "Conversation changed")
+        val epoch = selected.epoch ?: throw ReviewCallFailure(409, "Queue changed")
+        return read(request(conversation, workId, epoch) { put("latest", true) }).queuedMessage
+            ?: throw ReviewCallFailure(409, "Queued message changed")
+    }
+
     suspend fun openWorkOutput(workId: String, selected: ConversationPage, caller: Any?) {
         val conversation = selected.conversation ?: throw ReviewCallFailure(409, "Conversation identity unavailable")
         val epoch = selected.epoch?.takeIf(String::isNotBlank)

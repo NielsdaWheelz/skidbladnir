@@ -78,10 +78,13 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
 
 /** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor, seek or detail. */
+@Serializable internal data class QueuedMessage(val text: String, val digest: String)
+
 @Serializable internal data class ConversationPage(
     val session: SessionLifetime,
     val workId: String? = null,
     val workInspection: ReviewWorkInspection? = null,
+    val queuedMessage: QueuedMessage? = null,
     val tabLabel: String = "",
     val workspaceCwd: String? = null,
     val target: JsonObject? = null,
@@ -145,6 +148,7 @@ internal fun String.modeUnavailableLabel() = when (this) {
 
     fun label(destination: String): String {
         if (queueRecalled) return "recalled"
+        if (state == "interrupted" && reason == "queue_removed") return "removed from queue"
         val outcome = when (state) {
             "accepted" -> if (reason == "next_turn") "sent as next turn" else "accepted by $destination"
             "steered" -> if (reason == "next_turn") "sent as next turn" else "steered turn ${actualRoot.orEmpty()}"

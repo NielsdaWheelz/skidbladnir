@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -60,9 +61,13 @@ func scheduleOffers(target api.ReviewTarget, tasks []automation.Task) ([]api.Rev
 
 // A delta includes both transcript and host task changes. Native source and
 // detail revisions still come directly from the source item.
-func (g *Gateway) managedViewWithSchedules(ctx context.Context, socket string, actor api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, error) {
+func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, actor api.ReviewTarget, in api.ReviewPageRequest) (managedworker.View, []api.ReviewWork, error) {
+	if strings.HasPrefix(in.WorkID, runPrefix) || strings.HasPrefix(in.WorkID, definitionPrefix) {
+		v, e := g.inspectWorkflow(ctx, socket, in)
+		return v, nil, e
+	}
 	native := in
-	since, hostRev := automation.SplitRevision(in.Since)
+	since, hostRev, _ := strings.Cut(in.Since, "~automation-")
 	native.Since = since
 	v, err := managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
 	if err != nil || !in.Latest || in.WorkID != "" || in.Detail != nil || in.Kind == "edits" || v.SessionProtocol != api.ManagedSessionProtocol {
@@ -73,7 +78,9 @@ func (g *Gateway) managedViewWithSchedules(ctx context.Context, socket string, a
 	if err != nil {
 		return v, nil, err
 	}
-	if in.Since != "" && rev != hostRev && (v.Unchanged || v.BaseRevision != "") {
+	menu := g.workflowOffers(ctx, actor)
+	revision := fmt.Sprintf("%d.%s", rev, menu.revision)
+	if in.Since != "" && revision != hostRev && (v.Unchanged || v.BaseRevision != "") {
 		native.Since, native.Delta = "", false
 		native.Conversation = &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: v.Thread}
 		v, err = managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
@@ -85,10 +92,11 @@ func (g *Gateway) managedViewWithSchedules(ctx context.Context, socket string, a
 	if v.BaseRevision != "" {
 		v.BaseRevision = in.Since
 	}
-	if rev > 0 && v.Revision != "" {
-		v.Revision = fmt.Sprintf("%s~s%d", v.Revision, rev)
+	if v.Revision != "" {
+		v.Revision += "~automation-" + revision
 	}
 	work, actions := scheduleOffers(actor, tasks)
 	v.AvailableActions = append(v.AvailableActions, actions...)
-	return v, work, nil
+	v.AvailableActions = append(v.AvailableActions, menu.actions...)
+	return v, append(work, menu.work...), nil
 }

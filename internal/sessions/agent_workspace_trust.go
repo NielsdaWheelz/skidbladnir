@@ -71,9 +71,19 @@ type nativeTrust struct {
 func (manager *Manager) inspectTrust(ctx context.Context, input api.AgentWorkspaceTrustInspect, operation string) (api.AgentWorkspaceTrustView, agentruntime.Profile, error) {
 	var view api.AgentWorkspaceTrustView
 	profile, ok := manager.Profile(agentruntime.ProfileKey(input.Profile))
-	if !ok || profile.Provider != agentruntime.ProviderClaude || input.Profile == "" || input.CWD == "" ||
+	if !ok || profile.Provider != agentruntime.ProviderClaude || input.Profile == "" || (input.CWD == "") != input.Scratch ||
+		input.Scratch && !api.ValidUUID(input.LaunchID) ||
 		input.LaunchID != "" && !api.ValidUUID(input.LaunchID) {
 		return view, profile, ErrWorkspaceTrustInvalid
+	}
+	if input.Scratch {
+		// The caller explicitly requested a new scratch folder. The existing
+		// grant UI can now show and approve that exact directory.
+		cwd, err := manager.newScratch(input.LaunchID)
+		if err != nil {
+			return view, profile, ErrWorkspaceTrustUnavailable
+		}
+		input.CWD = cwd
 	}
 	cwd, err := manager.workdir.ParseStart(input.CWD)
 	if err != nil {

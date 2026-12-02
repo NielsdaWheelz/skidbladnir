@@ -98,8 +98,11 @@ import tarfile
 
 required = {"skidbladnir", "release.json", "providers/shell-init", "providers/terminal-context-init",
             "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
+            "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs",
+            "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
             "managed/licenses/LICENSE.cpython.txt", "third-party-notices.txt"}
-executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12"}
+executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
+               "managed/libexec/skid-workflow-node"}
 runtime = "terminal-runtime/SkidTerminals.app"
 runtime_members = {"terminal-runtime", runtime, runtime + "/Contents", runtime + "/Contents/MacOS",
                    runtime + "/Contents/Info.plist", runtime + "/Contents/MacOS/skid-terminals",
@@ -108,6 +111,10 @@ if sys.argv[2] == "darwin-arm64":
     required.update({"Skid.app/Contents/Info.plist", "Skid.app/Contents/MacOS/skid-notifications",
                      "terminal-runtime/SkidTerminals.app/Contents/Info.plist",
                      "terminal-runtime/SkidTerminals.app/Contents/MacOS/skid-terminals"})
+else:
+    required.update({"managed/lib/workflow/node", "managed/lib/workflow/libatomic.so.1",
+                     "managed/licenses/LICENSE.libatomic.txt"})
+    executables.add("managed/lib/workflow/node")
 seen = set()
 with tarfile.open(sys.argv[1], "r:gz") as archive:
     for member in archive:
@@ -119,8 +126,8 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
             sys.exit("release archive has unexpected members")
         if path.parts[0] == "terminal-runtime" and (sys.argv[2] != "darwin-arm64" or name not in runtime_members):
             sys.exit("release archive has unexpected terminal runtime resources")
-        if name in executables and not member.isfile():
-            sys.exit("release executable is not a regular file")
+        if name in required and not member.isfile():
+            sys.exit("required release member is not a regular file")
         if path.parts[0] == "managed" or name in executables:
             expected_mode = 0o755 if member.isdir() or name in executables else 0o644
             if member.mode != expected_mode:
@@ -296,8 +303,8 @@ verify_archive() (
     return 1
   }
   cmp "$source_dir/deployment/providers/skid-agent-launch" "$staging_dir/providers/skid-agent-launch" || return 1
-  # The protocol identifies a compatible worker, not its implementation. Check
-  # every Skid-owned module and resource even outside full dependency reproduction.
+  # Different workers can speak the same protocol. Check every shipped Python
+  # module and resource even outside full dependency reproduction.
   diff -qr -x __pycache__ "$source_dir/managed/src/skid_managed" \
     "$staging_dir/managed/lib/python3.12/site-packages/skid_managed" || return 1
   if [[ "$platform" == "$native_platform" ]]; then
@@ -306,6 +313,12 @@ verify_archive() (
       "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --session-protocol)" == managed-session/2 &&
       "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --passage-protocol)" == 1 ]] || {
       printf 'packaged worker cannot serve the release protocols in a clean environment\n' >&2
+      return 1
+    }
+    local workflow="$staging_dir/managed/libexec"
+    [[ "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$workflow/skid-workflow-node" --version)" == v26.13.1 &&
+      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$workflow/skid-workflow-node" "$workflow/skid-workflow.mjs" --version)" == skid-workflows/1 ]] || {
+      printf 'packaged workflow engine cannot start in a clean environment\n' >&2
       return 1
     }
   fi

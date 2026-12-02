@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -139,6 +138,25 @@ func (s *Store) Receipt(action string) (Receipt, bool, error) {
 	d, err := s.read()
 	r, ok := d.Effects[action]
 	return r, ok, err
+}
+
+// Record saves a confirmed effect of the host workflow engine alongside the
+// other host controls. Replaying an action uses its existing proof.
+func (s *Store) Record(action string, r Receipt) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	if old, ok := d.Effects[action]; ok {
+		if old != r {
+			return ErrChanged
+		}
+		return nil
+	}
+	d.Effects[action] = r
+	return s.write(d)
 }
 
 var ErrInvalid = errors.New("invalid schedule arguments")
@@ -454,12 +472,4 @@ func (t Task) Description() string {
 	default:
 		return t.Timing.RunAt.Local().Format(time.RFC3339)
 	}
-}
-func SplitRevision(value string) (string, uint64) {
-	native, rev, has := strings.Cut(value, "~s")
-	if !has {
-		return value, 0
-	}
-	n, _ := strconv.ParseUint(rev, 10, 64)
-	return native, n
 }

@@ -180,6 +180,8 @@ class CodexWorker:
         self.root_id: str | None = None
         self._active: dict[str, _Turn] = {}
         self._last_turn: dict[str, dict[str, Any]] = {}
+        self.portable_window: int | None = None
+        self.portable_used: int | None = None
         self._native_controls: controls._Controls | None = None
         self._requests: dict[CodexRequestId, asyncio.Task[None]] = {}
         self._waiting: dict[str, _Admission] = {}
@@ -1645,6 +1647,11 @@ class CodexWorker:
             self._show_output(text, scope)
         elif method == "thread/tokenUsage/updated":
             usage = params["tokenUsage"]["last"]
+            if thread == self.thread_id:
+                size = params["tokenUsage"].get("modelContextWindow")
+                current = usage.get("totalTokens")
+                self.portable_window = size if type(size) is int and size>0 else None
+                self.portable_used = current if type(current) is int and current>=0 else None
             turn.progress["usage"] = (
                 f"tokens · {usage['inputTokens']} in · {usage['outputTokens']} out"
             )

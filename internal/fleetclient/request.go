@@ -35,6 +35,7 @@ type Request struct {
 	RestoreArchive   bool
 	SelectedRetained bool
 	ForkFrom         *api.AgentConversation
+	Scratch          bool
 	NewWorktree      bool
 	ResumeFrom       string
 	ExpectedAccount  string

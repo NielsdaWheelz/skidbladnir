@@ -285,6 +285,8 @@ class ReviewInputs:
             entry["input_mode"] = request["mode"]
             if self.account:
                 entry["input_account"] = self.account
+        if request.get("operation") == "project.promote":
+            entry["operation"] = "project.promote"
         if request.get("op") == "interaction-answer":
             entry.update(
                 interaction_id=request["interaction_id"],
@@ -500,15 +502,15 @@ class ReviewInputs:
             elif attachments_consumed and entry.pop("attachment_input", None):
                 entry["attachments_consumed"] = True
             draft = entry.pop("queued_editor", None)
-            if (
-                state == "refused"
-                and draft
-                and self.editor["revision"] == draft["revision"]
-                and not self.editor.get("pending")
-            ):
-                self.editor.update(revision=draft["revision"] + 1, segments=draft["segments"])
-                if source := draft.get("recalledInput"):
-                    self.editor["recalledInput"] = source
+            if state == "refused" and draft:
+                if self.editor["revision"] == draft["revision"] and not self.draft_occupied():
+                    self._restore_draft(action, draft["segments"])
+                    if source := draft.get("recalledInput"):
+                        self.editor["recalledInput"] = source
+                else:
+                    entry["recalled_draft"] = draft["segments"]
+            if state in ("accepted", "steered", "refused", "interrupted"):
+                entry.pop("queue_text", None)
         entry.update(state=state)
         if root:
             entry["actual_root"] = root

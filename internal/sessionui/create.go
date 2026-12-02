@@ -45,6 +45,7 @@ type createDraft struct {
 	additionalDirectories  []string
 	trustAdditionalDirs    bool
 	launch                 launchChoice
+	scratch                bool
 	newWorktree            bool
 	retained               *retainedSelection
 	agentLaunch            *fleetclient.Request
@@ -210,6 +211,9 @@ func (m *model) parentRow(id api.SessionRef) *fleetclient.Row {
 func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	label := m.form.machine.Label
 	cwd, terms, problem := parseDirectoryDraft(m.form.directory)
+	if m.form.scratch {
+		cwd, terms, problem = "", nil, ""
+	}
 	if problem == "" && len(terms) != 0 {
 		problem = "choose a matching directory"
 	}
@@ -262,7 +266,7 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		}
 		request.TrustAdditionalDirs = m.form.trustAdditionalDirs
 	}
-	request.NewWorktree = m.form.newWorktree
+	request.NewWorktree, request.Scratch = m.form.newWorktree, m.form.scratch
 	if selected := m.form.retained; selected != nil {
 		scope, _ := m.retainedScope()
 		row := selected.row
@@ -397,7 +401,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			if m.form.launch != launch {
 				m.form.additionalDirectory, m.form.additionalDirectories = "", nil
 				m.form.trustAdditionalDirs = false
-				m.form.newWorktree = false
+				m.form.newWorktree, m.form.scratch = false, false
 				m.form.retained = nil
 			}
 			m.form.launch = launch
@@ -408,7 +412,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		if m.form.machine.Handle != previous {
 			m.form.additionalDirectory, m.form.additionalDirectories = "", nil
 			m.form.trustAdditionalDirs = false
-			m.form.newWorktree = false
+			m.form.newWorktree, m.form.scratch = false, false
 			m.form.retained = nil
 			m.form.directory = ""
 			if m.form.launch.kind != fleetclient.LaunchTerminal {
@@ -447,6 +451,7 @@ func (m *model) setDraftText(value string) tea.Cmd {
 		m.form.name = value
 	case formDirectory:
 		if m.form.directory != value {
+			m.form.scratch = false
 			m.form.retained = nil
 		}
 		m.form.directory = value
@@ -543,6 +548,17 @@ func (m *model) draftKeys() []key {
 	}
 	if scope, _ := m.retainedScope(); scope.provider != "" && m.field == formDirectory &&
 		(m.form.retained == nil || !m.form.retained.row.Archived) {
+		if m.form.retained == nil {
+			label := "no project"
+			if m.form.scratch {
+				label = "choose a folder"
+			}
+			keys = append(keys, key{keys: []string{"alt+s"}, show: "alt-s", label: label, rank: 2,
+				act: func(m *model) tea.Cmd {
+					m.form.scratch, m.form.newWorktree = !m.form.scratch, false
+					return nil
+				}})
+		}
 		label := "new worktree"
 		if m.form.retained != nil {
 			label = "fork in a new worktree"
@@ -552,7 +568,7 @@ func (m *model) draftKeys() []key {
 		}
 		keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: label, rank: 2,
 			act: func(m *model) tea.Cmd {
-				m.form.newWorktree = !m.form.newWorktree
+				m.form.newWorktree, m.form.scratch = !m.form.newWorktree, false
 				return nil
 			}})
 	}

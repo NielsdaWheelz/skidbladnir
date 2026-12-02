@@ -42,7 +42,7 @@ internal fun ForgeState.selectWorktreeDirectory(request: ForgeConversationReques
     val picker = surface as? ForgeSurface.Conversations ?: return this
     val page = (picker.result as? GatewayResult.Success)?.value ?: return this
     if (picker.request !== request || !request.worktrees || row.state == "unavailable" || row !in page.worktrees.orEmpty()) return this
-    return copy(form = form.copy(cwd = row.root, retained = null, newWorktree = false),
+    return copy(form = form.copy(cwd = row.root, retained = null, newWorktree = false, scratch = false),
         workspaceTrust = null, failure = ForgeFailure.None, surface = ForgeSurface.Form)
 }
 

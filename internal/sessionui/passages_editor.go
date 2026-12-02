@@ -779,14 +779,16 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.notice = "sent"
 		}
 	case "refused", "failed", "interrupted", "invalid", "conflict":
-		switch receipt.State {
-		case "invalid":
-			p.notice = "invalid request"
-		default:
+		if receipt.State == "interrupted" && receipt.Reason == "queue_removed" {
+			p.notice = "removed from queue"
+		} else {
 			p.notice = "delivery " + receipt.State
-		}
-		if receipt.Reason != "" {
-			p.notice += " · " + modeUnavailableLabel(receipt.Reason)
+			if receipt.State == "invalid" {
+				p.notice = "invalid request"
+			}
+			if receipt.Reason != "" {
+				p.notice += " · " + modeUnavailableLabel(receipt.Reason)
+			}
 		}
 		if len(p.local.FollowUp) > 0 {
 			p.notice += " · ctrl+r to add your new words"

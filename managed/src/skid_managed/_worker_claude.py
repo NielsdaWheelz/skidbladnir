@@ -113,6 +113,7 @@ class ClaudeWorker:
         self.workspace_confirmed = True
         self.fresh_conversation = False
         self.on_workspace: Callable[[Path], None] | None = None
+        self.on_input: Callable[[str], None] | None = None
         self.model = ""
         self.model_provider: str | None = None
         self.orchestration: bool | None = None
@@ -143,6 +144,8 @@ class ClaudeWorker:
         self.native_queue: set[str] = set()
         self.changed = asyncio.Event()
         self.streams: dict[str, dict[str, Any]] = {}
+        self.portable_window: int | None = None
+        self.portable_used: int | None = None
         self.last_assistant: dict[str, str] = {}
         self.result_index: int | None = None
         self.steering: _Steer | None = None
@@ -517,6 +520,8 @@ class ClaudeWorker:
             self.queued_payloads[prompt] = composed_digest(text)
 
         async def _input() -> AsyncIterator[dict[str, Any]]:
+            if self.on_input is not None:
+                self.on_input(prompt)
             yield {
                 "type": "user",
                 "uuid": prompt,
@@ -1528,6 +1533,16 @@ class ClaudeWorker:
                 self.deferred_goal = self.goal["id"], running
 
     def _observe_attention(self, message: dict[str, Any]) -> None:
+        if message.get("type")=="result" and not message.get("parent_tool_use_id"):
+            models=message.get("modelUsage")
+            if isinstance(models,dict):
+                model=models.get(self.model)
+                if isinstance(model,dict) and type(model.get("contextWindow")) is int and model["contextWindow"]>0:
+                    self.portable_window=model["contextWindow"]
+            usage=message.get("main_turn_usage")
+            if isinstance(usage,dict) and type(usage.get("input_tokens")) is int:
+                self.portable_used=sum(value for key in ("input_tokens","cache_creation_input_tokens","cache_read_input_tokens","output_tokens")
+                                       if type(value:=usage.get(key)) is int and value>=0)
         if message.get("isReplay"):
             return
         match message.get("type"):
@@ -1743,17 +1758,21 @@ class ClaudeWorker:
                 if message.get(key) is not None
             }
             if shown and view and turn and isinstance(item, str):
+                usage = shown.get("main_turn_usage")
+                incoming = usage.get("input_tokens") if isinstance(usage, dict) else None
+                outgoing = usage.get("output_tokens") if isinstance(usage, dict) else None
+                summary = (
+                    f"tokens · {incoming:,} in · {outgoing:,} out"
+                    if type(incoming) is int and type(outgoing) is int
+                    else "token usage"
+                )
                 row = review_block(
-                    "claude",
-                    self.thread_id,
-                    turn,
-                    item + "/usage",
-                    "usage",
-                    None,
-                    json.dumps(shown),
+                    "claude", self.thread_id, turn, item + "/usage", "usage", None, summary
                 )
                 if owner:
                     row["workId"] = owner
+                if view.history is not None:
+                    view.history.retain_detail(row, json.dumps(shown, indent=2))
                 view.observe(row, retain=True)
             return
         subtype = message.get("subtype")

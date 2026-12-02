@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -29,10 +30,11 @@ type passageWorkPanel struct {
 }
 
 type passageWorkConfirmation struct {
-	offer  api.ReviewAvailableAction
-	target api.ReviewTarget
-	epoch  string
-	form   passageActionForm
+	offer     api.ReviewAvailableAction
+	target    api.ReviewTarget
+	epoch     string
+	form      passageActionForm
+	queueBase string
 }
 
 type passageWorkReceipt struct {
@@ -225,6 +227,15 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	}
 	if panel.confirm != nil {
 		confirm := panel.confirm
+		if confirm.offer.Operation == "queue.edit" {
+			if confirm.queueBase == "" {
+				return nil
+			}
+			if key == "alt+enter" {
+				confirm.form.insert(confirm.offer, "\n")
+				return nil
+			}
+		}
 		if key == "enter" {
 			args, problem := confirm.form.arguments(confirm.offer)
 			if problem != "" {
@@ -322,6 +333,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		offer := offers[panel.action]
 		if offer.Reason == "" {
 			panel.confirm = &passageWorkConfirmation{offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch}
+			if offer.Operation == "queue.edit" {
+				return p.readScoped(passageQueueEdit, "", nil, offer.Target)
+			}
 		}
 	}
 	return nil
@@ -341,6 +355,9 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 	if p.local.WorkReceipt != nil {
 		p.workNotice = "check the previous control receipt with r"
 		return nil
+	}
+	if confirm.offer.Operation == "queue.edit" {
+		args["base_sha256"], _ = json.Marshal(confirm.queueBase)
 	}
 	action := api.ReviewAction{Operation: confirm.offer.Operation, TargetID: confirm.offer.Target, Arguments: args}
 	pending := &passageWorkReceipt{ID: newUUID(), Target: confirm.target, Epoch: confirm.epoch, Action: action}
@@ -501,7 +518,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 				label = row.work.State + " · " + label
 			}
 			text := prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + label
-			if row.work.ID != "" {
+			if row.work.ID != "" && row.work.Kind != "queued input" {
 				text += " · " + row.work.ID
 			}
 			if slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return prompt.WorkID == row.work.ID }) {
@@ -528,7 +545,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			stage(reserve, displaytext.SingleLine(label))
 		}
 		detail := "d output"
-		if workAt >= 0 && slices.Contains([]string{"workflow", "phase", "goal"}, rows[workAt].work.Kind) {
+		if workAt >= 0 && slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal"}, rows[workAt].work.Kind) {
 			detail = "d inspect"
 		}
 		help := "↑↓ work · " + detail + " · i request"

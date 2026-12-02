@@ -326,7 +326,7 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 // LaunchAgent reserves the birth before tmux sees it. A crash after reservation
 // can leave unknown forever; repeating the request never creates another pane.
 func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "")
+	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil)
 }
 
 // Both kinds of aside have an independent birth and independent first input.
@@ -345,10 +345,10 @@ func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.Re
 	if setup.Effort != "" {
 		request.Effort = &setup.Effort
 	}
-	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn)
+	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil)
 }
 
-func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
@@ -357,13 +357,24 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	var confirmed tmux.ServerIdentity
 	defer manager.finishMutation(ctx, &confirmed)
+	var switchDigest string
+	if transfer != nil {
+		selected, e := manager.threadHandoff(transfer.Source.Thread)
+		if e != nil || selected.ID != id || (selected.Phase != "released" && selected.Phase != "starting") {
+			return api.AgentLaunchReceipt{}, ErrConversationTransition
+		}
+		switchDigest = selected.Digest
+	} else if _, err := manager.handoffByID(id); !errors.Is(err, os.ErrNotExist) {
+		return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
+	}
 	encoded, err := json.Marshal(struct {
 		Request           api.AgentLaunchRequest
 		Provider, Account string
 		ForkNative        string                  `json:",omitempty"`
 		ForkTurn          string                  `json:",omitempty"`
+		SwitchDigest      string                  `json:",omitempty"`
 		SideChatFrom      *api.ReviewSideChatFrom `json:",omitempty"`
-	}{request, provider, account, forkNative, forkTurn, from})
+	}{request, provider, account, forkNative, forkTurn, switchDigest, from})
 	if err != nil {
 		return api.AgentLaunchReceipt{}, err
 	}
@@ -402,6 +413,17 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			AdditionalDirectories: original.AdditionalDirectories,
 		}
 	}
+	if request.Scratch {
+		if request.CWD != "" || request.Conversation != nil || request.ForkFrom != nil || request.NewWorktree || request.ResumeFrom != "" {
+			return api.AgentLaunchReceipt{}, errors.New("scratch requires a fresh conversation")
+		}
+		// The idempotent folder allocation precedes the regular managed writer reservation.
+		request.CWD, err = manager.newScratch(id)
+		if err != nil {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+			return birth.Receipt, manager.writeBirth(birth)
+		}
+	}
 	input := createInput{
 		TerminalInput: TerminalInput{CWD: request.CWD, Parent: request.Parent, Admission: request.Admission, Group: label},
 		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from, ForkNative: forkNative, ForkTurn: forkTurn},
@@ -422,6 +444,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		err = errors.New("the selected provider or account changed")
 	}
 	c := request.Conversation
+	if transfer != nil {
+		c = &api.AgentConversation{Provider: transfer.Destination.Provider, Account: transfer.Destination.Account, Thread: transfer.Source.Thread}
+		birth.Conversation = c
+		input.Worker.SwitchThread = c.Thread
+	}
 	if err == nil && request.ExpectedAccount != "" && request.ExpectedAccount != birth.Account {
 		err = errors.New("the selected profile account changed")
 	}
@@ -475,6 +502,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return err
 		}
 		launch := request
+		if transfer != nil && transfer.Destination.Native == "" {
+			launch.Conversation = nil
+		}
 		launch.AdditionalDirectories = roots
 		var homeTrustLaunch string
 		if profile.Provider == agentruntime.ProviderClaude {
@@ -525,7 +555,14 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				return err
 			}
 		}
-		return manager.writeBirth(birth)
+		if e := manager.writeBirth(birth); e != nil {
+			return e
+		}
+		if transfer != nil {
+			transfer.Phase, transfer.Reason = "starting", ""
+			return manager.saveHandoff(*transfer)
+		}
+		return nil
 	}
 	if original != nil && birth.Receipt.State == "unknown" {
 		if err := qualify(); err != nil {
@@ -539,6 +576,10 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		case err != nil:
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 		case held.Target != nil:
+			if transfer != nil {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "the destination already has a live writer"
+				break
+			}
 			if original != nil {
 				live, err := manager.exactLaunchSettings(held.LaunchID, *c)
 				if err != nil || !original.matches(*live) {
@@ -564,6 +605,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				birth.Receipt.State, birth.Receipt.Reason = "refused", "the saved worker state key is invalid"
 			}
 			input.Worker.ResumeThread = c.Thread
+			if transfer != nil {
+				input.Worker.ResumeThread = transfer.Destination.Native
+			}
 			input.Worker.RestoreArchive = request.RestoreArchive
 		}
 	} else if birth.Receipt.State == "unknown" {

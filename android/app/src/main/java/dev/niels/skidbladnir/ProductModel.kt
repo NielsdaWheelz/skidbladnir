@@ -31,6 +31,7 @@ internal data class ForgeDraft(
     val parent: ParentChoice? = null,
     val retained: RetainedConversation? = null,
     val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
     val expectedAccount: String? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
@@ -63,6 +64,7 @@ internal data class ForgeForm(
     val parentQuery: String = "",
     val retained: RetainedConversation? = null,
     val newWorktree: Boolean = false,
+    val scratch: Boolean = false,
     val additionalDirectoryText: String = "",
     val trustAdditionalDirs: Boolean = false,
 ) {
@@ -75,7 +77,7 @@ internal data class ForgeForm(
         GroupDraft.Chosen(draft.group?.text.orEmpty()),
         draft.parent,
         retained = draft.retained,
-        newWorktree = draft.newWorktree,
+        newWorktree = draft.newWorktree, scratch = draft.scratch,
         additionalDirectoryText = draft.additionalDirectories.joinToString("\n"),
         trustAdditionalDirs = draft.trustAdditionalDirs,
     )
@@ -83,7 +85,8 @@ internal data class ForgeForm(
     fun submission(): ForgeDraft? {
         if (machineHandle == null || launch == null || parentQuery.isNotEmpty()) return null
         if (newWorktree && retained != null && retained.archived) return null
-        val directory = retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
+        if (scratch && (retained != null || newWorktree || launch !is LaunchChoice.Agent)) return null
+        val directory = if (scratch) "" else retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
             is WorkingDirectoryInput.Literal -> input.path.encoded
             is WorkingDirectoryInput.Query, WorkingDirectoryInput.Invalid -> return null
@@ -92,7 +95,7 @@ internal data class ForgeForm(
         val extraDirectories = additionalDirectoryText.lineSequence().filter { it.isNotEmpty() }.toList()
         if (extraDirectories.any { !it.startsWith('/') } || extraDirectories.toSet().size != extraDirectories.size) return null
         return ForgeDraft(machineHandle, directory, launch, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
-            groupLabelOf(chosen.text), parent, retained, newWorktree, additionalDirectories = extraDirectories,
+            groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
             trustAdditionalDirs = trustAdditionalDirs)
     }
 }
@@ -116,9 +119,9 @@ internal data class ForgeState(
         val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
         val next = when {
             machineChanged -> proposed.copy(
-                cwd = "", retained = null, newWorktree = false, additionalDirectoryText = "", trustAdditionalDirs = false,
+                cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
             )
-            profileChanged -> proposed.copy(retained = null, newWorktree = false, additionalDirectoryText = "", trustAdditionalDirs = false)
+            profileChanged -> proposed.copy(retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false)
             conversationContextChanged -> proposed.copy(retained = null)
             else -> proposed
         }

@@ -40,6 +40,7 @@ type createInput struct {
 
 type workerLaunch struct {
 	SideChatFrom                           *api.ReviewSideChatFrom
+	SwitchThread                           string
 	ForkNative, ForkTurn                   string
 	Key                                    []byte
 	LaunchID, ResumeThread, ProfileCommand string

@@ -207,7 +207,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   when the session has several. ctrl-] then d detaches. use ssh or mosh
   for unmanaged shells.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
@@ -225,6 +225,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   the JSON provider, account and thread of an existing conversation.
   --resume-from uses the recorded settings of that exact earlier launch.
   reopening Claude requires current trust for every saved additional directory.
+  --scratch opens a private, empty working folder on the selected machine.
   --worktree creates an isolated checkout. add --fork-from JSON to fork a saved conversation in the selected folder.
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
@@ -240,7 +241,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   start --stdin waits for the captured worker, then reserves one prompt under
   a separate input id. the receipt reports creation and prompt disposition.
 `},
-	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE --cwd DIRECTORY [--launch-id UUID]
+	{"workspace-trust", `skid workspace-trust inspect (--machine LABEL | --machine-id HANDLE) --profile PROFILE (--cwd DIRECTORY [--launch-id UUID] | --scratch --launch-id UUID)
 skid workspace-trust grant (--machine LABEL | --machine-id HANDLE) --id UUID --stdin
 skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   inspect shows the selected account, canonical workspace and scope. grant
@@ -285,8 +286,15 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
+	{"history", `skid history --machine-id HOST --thread-id UUID [--message-id UUID] [--cursor CURSOR] --json
+  reads saved app messages across provider changes. each message includes its original source; --cursor continues the returned page.
+`},
 	{"reference-read", `skid reference-read --machine-id HOST --id ACTION --context-id CONTEXT [--cursor CURSOR] --json
   read the conversation attached to that message. pass the returned next cursor to continue.
+`},
+	{"switch", `skid switch HANDLE --id UUID --profile PROFILE [--model MODEL] [--effort EFFORT] [--epoch UUID --review-target JSON] [--json]
+skid switch --ref REF --id UUID --observe --json
+  keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
 `},
 	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
   use --ref in place of the handle and machine to pin the exact pane.
@@ -469,11 +477,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--observe", "--last-response", "--restore-archive", "--worktree", "--include-provider-logs", "--edits", "--trust-additional-dirs":
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -555,6 +563,7 @@ func parse(args []string) (command, error) {
 	result.request.Observe = values.has("--observe")
 	result.request.RestoreArchive = values.has("--restore-archive")
 	result.request.NewWorktree = values.has("--worktree")
+	result.request.Scratch = values.has("--scratch")
 	result.request.WantResult = values.has("--want-result")
 	result.request.Objective = values["--objective"]
 	if model := values["--model"]; model != "" {
@@ -650,6 +659,11 @@ func parse(args []string) (command, error) {
 		if len(operands) == 1 {
 			result.request.Name = operands[0]
 		}
+	case "history":
+		if len(operands) != 0 || !api.ValidUUID(values["--thread-id"]) || (values["--message-id"] != "" && !api.ValidUUID(values["--message-id"])) || result.request.MachineID.String() == "" || len(values["--cursor"]) > 4096 || !result.json {
+			return result, errors.New("history needs its machine, thread id and --json")
+		}
+		result.request.Text, result.request.ContextID, result.request.ReferenceAfter = values["--thread-id"], values["--message-id"], values["--cursor"]
 	case "reference-read":
 		if len(operands) != 0 || !api.ValidUUID(values["--context-id"]) || !api.ValidUUID(values["--id"]) || result.request.MachineID.String() == "" || len(values["--cursor"]) > 4096 || !result.json {
 			return result, errors.New("reference-read requires its original machine, message id, context id and --json")
@@ -661,7 +675,7 @@ func parse(args []string) (command, error) {
 			return result, errors.New("result and ack require a uuid and machine")
 		}
 		result.request.ID = operands[0]
-	case "info", "enter", "read", "export", "diff", "feedback", "side-chat", "send", "action", "answer", "keys", "text", "wait", "stop", "close", "group", "shell", "input-history", "workspace-reference", "draft-edit", "conversations", "worktrees":
+	case "info", "enter", "read", "export", "diff", "feedback", "side-chat", "switch", "send", "action", "answer", "keys", "text", "wait", "stop", "close", "group", "shell", "input-history", "workspace-reference", "draft-edit", "conversations", "worktrees":
 		if !values.has("--ref") {
 			if len(operands) == 0 {
 				return result, errors.New("missing target")
@@ -698,6 +712,9 @@ func parse(args []string) (command, error) {
 	if operation != "reference-read" && values.has("--context-id") {
 		return result, invalid
 	}
+	if operation != "history" && (values.has("--thread-id") || values.has("--message-id")) {
+		return result, invalid
+	}
 	if operation == "side-chat" {
 		request.ThroughTurn = values["--turn"]
 		if request.ThroughTurn != "" && !api.ValidReviewWorkID(request.ThroughTurn) {
@@ -706,7 +723,7 @@ func parse(args []string) (command, error) {
 	} else {
 		result.diffTurn = values["--turn"]
 	}
-	if operation != "reference-read" {
+	if operation != "reference-read" && operation != "history" {
 		result.diffCursor = values["--cursor"]
 	}
 	if operation != "diff" && (result.diffEdits || result.diffTurn != "" || result.diffCursor != "") ||
@@ -726,7 +743,7 @@ func parse(args []string) (command, error) {
 	if epoch := values["--epoch"]; epoch != "" {
 		if !api.ValidUUID(epoch) || operation != "export" && operation != "feedback" && operation != "diff" &&
 			!(operation == "info" && values["--work-id"] != "") &&
-			(request.ID == "" || operation != "send" && operation != "action" && operation != "answer" && operation != "side-chat") {
+			(request.ID == "" || operation != "send" && operation != "action" && operation != "answer" && operation != "side-chat" && operation != "switch") {
 			return result, invalid
 		}
 		request.Epoch = epoch
@@ -740,7 +757,7 @@ func parse(args []string) (command, error) {
 		request.Parent = &exact
 	}
 	if values.has("--id") && (!api.ValidUUID(request.ID) ||
-		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "reference-read") {
+		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read") {
 		return result, invalid
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {
@@ -788,12 +805,16 @@ func parse(args []string) (command, error) {
 		if operation != "start" || !request.NewWorktree || request.ID == "" || request.CWD == "" ||
 			request.Conversation != nil || request.RestoreArchive || request.Observe || values.has("--terminal") ||
 			len(candidate) > 4096 || strictjson.Decode([]byte(candidate), &source) != nil ||
-			source.Provider != "Codex" || !api.ValidSHA256(source.Account) || !api.ValidUUID(source.Thread) {
+			(source.Provider != "Codex" && source.Provider != "Claude") || !api.ValidSHA256(source.Account) || !api.ValidUUID(source.Thread) {
 			return result, invalid
 		}
 		request.ForkFrom = &source
 	}
 	if operation == "feedback" && (request.Conversation == nil) != (request.Epoch == "") {
+		return result, invalid
+	}
+	if request.Scratch && (operation != "start" || values.has("--cwd") || request.NewWorktree || values.has("--terminal") ||
+		request.Conversation != nil || request.ForkFrom != nil || request.Observe || request.ResumeFrom != "") {
 		return result, invalid
 	}
 	if request.NewWorktree && (operation != "start" || request.Conversation != nil || request.Observe || values.has("--terminal")) {
@@ -825,7 +846,7 @@ func parse(args []string) (command, error) {
 	if values.has("--terminal") && operation != "start" {
 		return result, errors.New("terminal option is start-only")
 	}
-	if request.MachineID.String() != "" && operation != "start" && operation != "result" && operation != "ack" && operation != "reference-read" {
+	if request.MachineID.String() != "" && operation != "start" && operation != "result" && operation != "ack" && operation != "reference-read" && operation != "history" {
 		return result, invalid
 	}
 	if request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
@@ -904,7 +925,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		request.Ref = ref
-	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" && operation != "reference-read" {
+	} else if operation != "list" && operation != "start" && operation != "reply" && operation != "result" && operation != "ack" && operation != "reference-read" && operation != "history" {
 		// t- plus 16 lowercase hex; an empty operand is no handle.
 		if !api.ValidSessionHandle(request.Handle) {
 			return result, invalid
@@ -915,7 +936,7 @@ func parse(args []string) (command, error) {
 	}
 	if argument := values["--review-target"]; argument != "" {
 		var target api.ReviewTarget
-		if operation != "send" && operation != "side-chat" || request.ID == "" || request.Epoch == "" ||
+		if operation != "send" && operation != "side-chat" && operation != "switch" || request.ID == "" || request.Epoch == "" ||
 			len(argument) > 4096 || strictjson.Decode([]byte(argument), &target) != nil ||
 			!api.ValidPeerForeground(target.Foreground) || !api.ValidSHA256(target.Account) ||
 			target.Profile == "" || target.Thread == "" {
@@ -929,10 +950,14 @@ func parse(args []string) (command, error) {
 		}
 		request.EnvironmentID = environmentID
 	}
-	if request.MaxBytes != 0 && operation != "read" || (request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil) && operation != "start" {
+	if request.MaxBytes != 0 && operation != "read" || (request.Profile != "" || request.CWD != "" || request.Model != nil || request.Effort != nil) && operation != "start" && operation != "switch" {
 		return result, invalid
 	}
 	switch operation {
+	case "switch":
+		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) || request.CWD != "" || request.Observe && (request.Profile != "" || request.Model != nil || request.Effort != nil) || !request.Observe && request.Profile == "" {
+			return result, invalid
+		}
 	case "side-chat":
 		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) {
 			return result, invalid
@@ -945,7 +970,7 @@ func parse(args []string) (command, error) {
 			body := api.AgentLaunchRequest{
 				ResumeFrom: request.ResumeFrom, Conversation: request.Conversation, Profile: request.Profile, CWD: request.CWD,
 				Model: request.Model, Effort: request.Effort, Parent: request.Parent, ExpectedAccount: request.ExpectedAccount,
-				NewWorktree: request.NewWorktree, RestoreArchive: request.RestoreArchive, ForkFrom: request.ForkFrom,
+				NewWorktree: request.NewWorktree, Scratch: request.Scratch, RestoreArchive: request.RestoreArchive, ForkFrom: request.ForkFrom,
 				SelectedRetained: request.SelectedRetained,
 			}
 			if request.ID == "" || request.Observe || result.stdin || request.Kind != fleetclient.LaunchAgent ||
@@ -1408,6 +1433,12 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			if text, _ := fleetview.RecoveryNotice(peer); text != "" {
 				fmt.Fprintln(stdout, text)
 			}
+		}
+	case "switch":
+		value := result.Value.(api.AgentSwitchReceipt)
+		fmt.Fprintln(stdout, value.Phase, value.Thread, value.Reason)
+		if value.Target != nil {
+			fmt.Fprintln(stdout, "pane", value.Target.PaneID)
 		}
 	case "start":
 		value := result.Value.(fleetclient.StartResult)

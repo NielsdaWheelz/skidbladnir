@@ -282,7 +282,7 @@ func (m *model) conversationKeys() []key {
 			},
 			act: func(m *model) tea.Cmd {
 				row := p.page.Conversations[p.cursor]
-				m.form.newWorktree = false
+				m.form.newWorktree, m.form.scratch = false, false
 				m.form.retained = &retainedSelection{scope: p.scope, row: row}
 				m.form.directory = row.CWD
 				m.defaultDirectories()

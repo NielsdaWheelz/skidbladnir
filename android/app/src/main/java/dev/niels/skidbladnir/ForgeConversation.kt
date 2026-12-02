@@ -130,7 +130,7 @@ internal fun ForgeState.selectConversation(request: ForgeConversationRequest, ro
         else row in page.conversations
     if (picker.request !== request || !offered) return this
     return copy(
-        form = form.copy(retained = row, newWorktree = false),
+        form = form.copy(retained = row, newWorktree = false, scratch = false),
         workspaceTrust = workspaceTrust.takeIf { row == form.retained },
         failure = ForgeFailure.None,
         surface = ForgeSurface.Form,

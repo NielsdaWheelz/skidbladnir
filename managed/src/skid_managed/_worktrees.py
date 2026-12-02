@@ -14,6 +14,7 @@ import sys
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from ._worker_review import replace_file
@@ -192,7 +193,7 @@ def browse(results: Path, provider: str, account: str, source: Path, after: str)
             head = _git(root, "rev-parse", "--verify", "HEAD")
         except (FileNotFoundError, subprocess.CalledProcessError):
             continue
-        item = {"root": str(root), "head": head, "state": "unavailable"}
+        item: dict[str, Any] = {"root": str(root), "head": head, "state": "unavailable"}
         if r["state"] == "bound":
             item.update(
                 state="resumable",

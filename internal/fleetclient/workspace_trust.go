@@ -46,7 +46,7 @@ func (client *Client) workspaceTrust(ctx context.Context, request Request) Resul
 	switch request.TrustVerb {
 	case "inspect":
 		route.method = http.MethodPost
-		input = api.AgentWorkspaceTrustInspect{Profile: request.Profile, CWD: request.CWD, LaunchID: request.TrustLaunchID}
+		input = api.AgentWorkspaceTrustInspect{Profile: request.Profile, CWD: request.CWD, LaunchID: request.TrustLaunchID, Scratch: request.Scratch}
 	case "grant":
 		if !api.ValidUUID(request.ID) || strictjson.Decode([]byte(request.Text), &target) != nil ||
 			!validWorkspaceTrustTarget(target) || target.Scope == "session" && target.LaunchID != request.ID {

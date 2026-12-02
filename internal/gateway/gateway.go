@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	pathpkg "path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/appdir"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
@@ -53,6 +55,7 @@ type Gateway struct {
 	checkoutActions checkout.Actions
 	reviews         *review.Store
 	schedules       *automation.Store
+	workflows       *automation.Workflows
 	pressure        *pressure.Monitor
 	fleet           *fleet.Service
 	notifications   *notifier.Observer
@@ -95,6 +98,8 @@ func New(config Config) *Gateway {
 		live:          make(map[*liveConnection]struct{}),
 		closedDevices: make(map[string]bool),
 	}
+	dirs, _ := appdir.All()
+	gateway.workflows = automation.NewWorkflows(config.StateDir, filepath.Join(dirs.Data, "current", "managed", "libexec"), gateway.workflowAgent)
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
 		gateway.peers = fleetclient.New(config.StateDir, local)
@@ -112,6 +117,9 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
 	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
+	mutation("PUT /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
+	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
+	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
 	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
 	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
 	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)

@@ -493,6 +493,13 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err != nil || string(output) != managedworker.ExecutionBackend+"\n" {
 		return manifest, errors.New("release managed worker identity check failed")
 	}
+	workflows := filepath.Join(payload, "managed", "libexec")
+	identity := exec.CommandContext(check, filepath.Join(workflows, "skid-workflow-node"), filepath.Join(workflows, "skid-workflow.mjs"), "--version")
+	identity.Env = []string{"PATH=/usr/bin:/bin"}
+	output, err = identity.Output()
+	if err != nil || string(output) != "skid-workflows/1\n" {
+		return manifest, errors.New("release workflow engine identity check failed")
+	}
 	return manifest, nil
 }
 

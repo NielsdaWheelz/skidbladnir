@@ -3,6 +3,7 @@ package api
 const AgentWorkspaceTrustPath = "/v1/agent-workspace-trust"
 
 type AgentWorkspaceTrustInspect struct {
+	Scratch  bool   `json:"scratch,omitempty"`
 	Profile  string `json:"profile"`
 	CWD      string `json:"cwd"`
 	LaunchID string `json:"launchId,omitempty"`

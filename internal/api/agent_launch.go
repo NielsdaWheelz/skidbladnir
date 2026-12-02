@@ -41,6 +41,7 @@ type AgentLaunchRequest struct {
 	Admission        string             `json:"admission,omitempty"`
 	Conversation     *AgentConversation `json:"conversation,omitempty"`
 	ForkFrom         *AgentConversation `json:"forkFrom,omitempty"`
+	Scratch          bool               `json:"scratch,omitempty"`
 	NewWorktree      bool               `json:"newWorktree,omitempty"`
 	RestoreArchive   bool               `json:"restoreArchive,omitempty"`
 	SelectedRetained bool               `json:"selectedRetained,omitempty"`
@@ -58,7 +59,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
 		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
-		!request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
+		!request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }
 
 type AgentLaunchReceipt struct {

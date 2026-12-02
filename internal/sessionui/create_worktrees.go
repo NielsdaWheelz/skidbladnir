@@ -107,7 +107,7 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 			act: func(*model) tea.Cmd { p.confirmRemoval = &choice; return nil }})
 	}
 	use := func(owner bool) tea.Cmd {
-		m.form.retained, m.form.newWorktree, m.form.directory = nil, false, row.Root
+		m.form.retained, m.form.newWorktree, m.form.scratch, m.form.directory = nil, false, false, row.Root
 		if owner {
 			m.form.retained = &retainedSelection{scope: p.scope, row: *row.Owner}
 			m.form.directory = row.Owner.CWD

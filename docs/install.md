@@ -24,8 +24,8 @@ or any other provider, nor zoxide, SSH or mosh. Providers are optional; ordinary
 shells work without them.
 
 the signed host archive includes the session worker, its private python runtime
-and its libraries. a managed session uses the provider cli and account you
-selected on that computer.
+and a private javascript engine for optional workflows. a managed session uses
+the provider cli and account you selected on that computer.
 
 Using skid on one computer needs no account and no network. Reaching a computer
 from your phone or from another computer needs a Tailscale account, with every

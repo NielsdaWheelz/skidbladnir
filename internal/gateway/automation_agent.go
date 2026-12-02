@@ -1,0 +1,241 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+)
+
+func workflowID(kind, key string) string {
+	b := sha256.Sum256([]byte("skid workflow " + kind + "\x00" + key))
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+type stepTurn struct {
+	ThreadID    string `json:"threadId"`
+	TurnID      string `json:"turnId"`
+	Environment string `json:"environment,omitempty"`
+}
+
+func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMessage) (any, error) {
+	switch op {
+	case "start":
+		return g.startWorkflowAgent(ctx, data)
+	case "result":
+		var v struct{ Turn stepTurn }
+		if json.Unmarshal(data, &v) != nil {
+			return nil, review.ErrInvalid
+		}
+		return g.workflowAgentResult(ctx, v.Turn)
+	case "interrupt":
+		var v stepTurn
+		if json.Unmarshal(data, &v) != nil || !api.ValidUUID(v.TurnID) || v.Environment != "" && v.Environment != g.machine.String() {
+			return nil, review.ErrInvalid
+		}
+		r, err := g.currentReviewInput(ctx, v.TurnID, false)
+		if err != nil || r.Target.Thread != v.ThreadID {
+			return nil, review.ErrStale
+		}
+		if r.State == "refused" || r.State == "failed" || r.State == "interrupted" {
+			return "ended", nil
+		}
+		if r.ActualRoot == "" {
+			return nil, errors.New("the workflow input is still queued")
+		}
+		if _, err = g.reviews.InputResult(r, 0); err == nil {
+			return "ended", nil
+		}
+		if !errors.Is(err, review.ErrResultPending) {
+			return nil, err
+		}
+		stop, err := g.submitReviewInput(ctx, workflowID("stop", v.TurnID), api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Epoch: r.Epoch, Target: r.Target, Action: &api.ReviewAction{Operation: "work.stop", TargetID: r.ActualRoot}})
+		if err != nil {
+			return nil, err
+		}
+		if stop.State == "applied" {
+			return "stopped", nil
+		}
+		if _, err := g.reviews.InputResult(r, 0); err == nil {
+			return "ended", nil
+		}
+		return nil, errors.New("the addressed native turn could not be confirmed stopped")
+	}
+	return nil, review.ErrInvalid
+}
+func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) (any, error) {
+	var in struct {
+		Key, Title, Prompt, Thread, Project, Environment string
+		OutputSchema                                     json.RawMessage
+		Model                                            *struct {
+			InstanceID, Model string
+			Options           []struct{ ID, Value string }
+		}
+		Launch *struct {
+			Workspace                    *struct{ Type string }
+			RuntimeMode, InteractionMode string
+		}
+	}
+	if json.Unmarshal(data, &in) != nil || in.Key == "" || in.Prompt == "" || len(in.Prompt) > api.ReviewTextLimit || in.Environment != "" && in.Environment != g.machine.String() {
+		return nil, errors.New("invalid workflow agent destination or prompt")
+	}
+	if len(in.OutputSchema) != 0 && !bytes.Equal(in.OutputSchema, []byte("null")) {
+		return nil, errors.New("this machine has no provider-confirmed structured workflow output tool")
+	}
+	cfg, err := g.workflows.Settings()
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled {
+		return nil, automation.ErrWorkflowsOff
+	}
+	scope := cfg.Defaults
+	launch, id := workflowID("birth", in.Key), workflowID("input", in.Key)
+	expected := in.Thread
+	if expected == "" {
+		expected = launch
+	}
+	if r, e := g.currentReviewInput(ctx, id, false); e == nil {
+		d, e := g.reviews.Delivery(r.Target.Session.Handle(), id)
+		if e != nil || d.Input.Payload != in.Prompt || r.Target.Thread != expected {
+			return nil, review.ErrStale
+		}
+		if r.State != "queued" && r.State != "accepted" && r.State != "steered" {
+			return nil, fmt.Errorf("prior workflow input is %s", r.State)
+		}
+		return stepTurn{ThreadID: expected, TurnID: id}, nil
+	} else if !errors.Is(e, review.ErrMissing) {
+		return nil, e
+	}
+	task := automation.Task{ID: in.Key, Scope: scope, LaunchID: launch, InputID: id, ThreadMode: "continue"}
+	if in.Thread != "" {
+		if in.Launch != nil {
+			return nil, errors.New("a continued thread keeps its launch settings")
+		}
+		if !api.ValidUUID(in.Thread) {
+			return nil, review.ErrInvalid
+		}
+		task.Scope.Thread = in.Thread
+	} else {
+		if in.Project == "" {
+			return nil, errors.New("an agent step needs a project or a thread")
+		}
+		if in.Project != scope.CWD {
+			other, e := g.sessions.CurrentConversation(ctx, in.Project)
+			if e != nil {
+				return nil, errors.New("the selected project is not registered on this machine")
+			}
+			scope.CWD = other.CWD
+		}
+		if !filepath.IsAbs(scope.CWD) {
+			return nil, review.ErrStale
+		}
+		if in.Model != nil {
+			profile, ok := g.sessions.Profile(agentruntime.ProfileKey(in.Model.InstanceID))
+			if !ok || profile.Provider == "" || in.Model.Model == "" {
+				return nil, errors.New("unknown provider instance or model")
+			}
+			scope.Profile, scope.Provider, scope.Model = string(profile.Key), profile.Provider.String(), in.Model.Model
+			scope.Account, err = agentruntime.AccountScope(profile)
+			if err != nil {
+				return nil, err
+			}
+			scope.Effort = ""
+			for _, o := range in.Model.Options {
+				if o.ID != "effort" && o.ID != "reasoningEffort" {
+					return nil, errors.New("unsupported workflow model option")
+				}
+				scope.Effort = o.Value
+			}
+		}
+		if in.Launch != nil && (in.Launch.RuntimeMode != "" || in.Launch.InteractionMode != "" && in.Launch.InteractionMode != "default" || in.Launch.Workspace != nil && in.Launch.Workspace.Type != "root") {
+			return nil, errors.New("the requested workflow launch settings are unavailable")
+		}
+		task.Scope, task.ThreadMode = scope, "new_thread"
+	}
+	target, c, err := g.scheduleDestination(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
+	if err != nil {
+		return nil, err
+	}
+	if r.State != "queued" && r.State != "accepted" {
+		return nil, fmt.Errorf("workflow input is %s: %s", r.State, r.Reason)
+	}
+	return stepTurn{ThreadID: target.Thread, TurnID: id}, nil
+}
+func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, error) {
+	if !api.ValidUUID(t.ThreadID) || !api.ValidUUID(t.TurnID) || t.Environment != "" && t.Environment != g.machine.String() {
+		return nil, review.ErrInvalid
+	}
+	ticks := time.NewTicker(350 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		r, err := g.currentReviewInput(ctx, t.TurnID, true)
+		if err != nil {
+			return nil, err
+		}
+		if r.Target.Thread != t.ThreadID {
+			return nil, review.ErrStale
+		}
+		switch r.State {
+		case "refused", "failed", "invalid", "conflict", "interrupted":
+			ending := "failed"
+			if r.State == "interrupted" {
+				ending = "stopped"
+			}
+			return map[string]string{"ending": ending, "detail": r.Reason, "reply": ""}, nil
+		case "accepted", "steered":
+			p, err := g.reviews.InputResult(r, 0)
+			if err == nil {
+				ending := "completed"
+				if p.State == api.ReviewResultInterrupted {
+					ending = "stopped"
+				} else if p.State != api.ReviewResultAnswered {
+					ending = "failed"
+				}
+				var b bytes.Buffer
+				for {
+					data, err := base64.StdEncoding.DecodeString(p.Page)
+					if err != nil {
+						return nil, err
+					}
+					b.Write(data)
+					if b.Len() == p.Length {
+						break
+					}
+					if b.Len() > p.Length || len(data) == 0 {
+						return nil, review.ErrStale
+					}
+					p, err = g.reviews.InputResult(r, b.Len())
+					if err != nil {
+						return nil, err
+					}
+				}
+				return map[string]string{"ending": ending, "detail": p.Reason, "reply": b.String()}, nil
+			}
+			if !errors.Is(err, review.ErrResultPending) {
+				return nil, err
+			}
+		case "unknown":
+			return nil, review.ErrDeliveryUnknown
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticks.C:
+		}
+	}
+}

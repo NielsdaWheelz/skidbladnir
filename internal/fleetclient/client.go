@@ -83,7 +83,12 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if request.Operation == "switch" && request.Observe && request.Ref.valid() {
+		return client.switchProvider(ctx, request.Ref, request)
+	}
 	switch request.Operation {
+	case "history":
+		return client.appHistory(ctx, request)
 	case "reference-read":
 		return client.readReference(ctx, request)
 	case "workspace-trust":
@@ -127,6 +132,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	switch request.Operation {
 	case "answer":
 		return client.answerInteraction(ctx, resolved.ref, request)
+	case "switch":
+		return client.switchProvider(ctx, resolved.ref, request)
 	case "side-chat":
 		return client.sideChat(ctx, resolved.ref, request)
 	case "input-history":

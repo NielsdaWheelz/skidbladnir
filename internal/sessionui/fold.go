@@ -430,6 +430,9 @@ func (m *model) draftLines(capacity, width int) []line {
 				note = "—: follows the title"
 			}
 		case formDirectory:
+			if m.form.scratch {
+				value = "No project · new scratch folder"
+			}
 			if m.form.newWorktree {
 				value += " · new worktree"
 			}

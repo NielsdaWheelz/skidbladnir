@@ -18,7 +18,7 @@ func (cmd *command) workspaceTrustOptions(operands []string, values optionValues
 		switch name {
 		case "--config", "--json", "--machine", "--machine-id":
 			continue
-		case "--profile", "--cwd", "--launch-id":
+		case "--profile", "--cwd", "--scratch", "--launch-id":
 			if request.TrustVerb == "inspect" {
 				continue
 			}
@@ -36,7 +36,8 @@ func (cmd *command) workspaceTrustOptions(operands []string, values optionValues
 	switch request.TrustVerb {
 	case "inspect":
 		request.TrustLaunchID = values["--launch-id"]
-		if request.Profile != "" && request.CWD != "" &&
+		if request.Profile != "" && (request.CWD == "") == request.Scratch &&
+			(!request.Scratch || api.ValidUUID(request.TrustLaunchID)) &&
 			(request.TrustLaunchID == "" || api.ValidUUID(request.TrustLaunchID)) {
 			return nil
 		}

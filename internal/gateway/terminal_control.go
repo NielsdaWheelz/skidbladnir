@@ -104,6 +104,9 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 				work, actions := scheduleOffers(c.Target, tasks)
 				c.Work = append(c.Work, work...)
 				c.AvailableActions = append(c.AvailableActions, actions...)
+				menu := gateway.workflowOffers(ctx, c.Target)
+				c.Work = append(c.Work, menu.work...)
+				c.AvailableActions = append(c.AvailableActions, menu.actions...)
 			}
 		}
 		result = inspected
