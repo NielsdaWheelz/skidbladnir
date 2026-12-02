@@ -121,13 +121,13 @@ func (m *model) sideUnasked(row *fleetclient.Row) string {
 // sideDrawn is whether the frame draws the sidebar: right of a visit's session
 // where the window leaves it room.
 func (m *model) sideDrawn() bool {
-	left, width, _ := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows)
+	left, _, width, _ := m.stage()
 	return m.rail.visit != nil && left+width < m.rail.state.Columns
 }
 
 // onSide is whether column x is the drawn sidebar's, right of its divider.
 func (m *model) onSide(x int) bool {
-	left, width, _ := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows)
+	left, _, width, _ := m.stage()
 	return m.rail.visit != nil && x > left+width
 }
 
@@ -189,7 +189,7 @@ func (m *model) acceptCheckout(message checkoutMsg) tea.Cmd {
 		report := &sideReport{Report: message.result.Value.(checkout.Report), ref: message.ref}
 		m.reconcileSideAction(report)
 		s.report, s.reason = report, ""
-		if request != 0 && m.admitsClick() {
+		if request != 0 && m.admitsClick(pointerTarget{}) {
 			return m.runSideKey(request, report)
 		}
 		return nil

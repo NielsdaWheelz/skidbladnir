@@ -67,25 +67,9 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 	}
 
 	for _, entry := range m.keys() {
-		if !slices.Contains(entry.keys, pressed) {
-			continue
+		if slices.Contains(entry.keys, pressed) {
+			return m.press(entry)
 		}
-		if refusal := entry.refusal(m); refusal != "" {
-			if entry.onRefusal != nil {
-				entry.onRefusal(m)
-			}
-			m.refuse(refusal)
-			return nil
-		}
-		// A key typed at the list answers its notice and caption. An option key
-		// from inside a session or a reader leaves them to what it opens.
-		if !m.rail.state.StageKeys && m.managed == nil {
-			if m.notice != "" && len(m.chrome().notices) == 0 {
-				m.inform("")
-			}
-			m.feedback = actionCaption{}
-		}
-		return entry.act(m)
 	}
 	if m.busy && m.fold.lost == nil {
 		return nil
@@ -103,6 +87,27 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	return m.editText(message.Text, false)
+}
+
+// press is an admitted key's entry pressed, by its key or by a click on a
+// tab: its refusal said, or its action.
+func (m *model) press(entry key) tea.Cmd {
+	if refusal := entry.refusal(m); refusal != "" {
+		if entry.onRefusal != nil {
+			entry.onRefusal(m)
+		}
+		m.refuse(refusal)
+		return nil
+	}
+	// A key typed at the list answers its notice and caption. An option key
+	// from inside a session or a reader leaves them to what it opens.
+	if !m.rail.state.StageKeys && m.managed == nil {
+		if m.notice != "" && len(m.chrome().notices) == 0 {
+			m.inform("")
+		}
+		m.feedback = actionCaption{}
+	}
+	return entry.act(m)
 }
 
 // closeFold presses each open fold's escape until none is open, so every fold
@@ -547,6 +552,24 @@ func (m *model) openSession(row fleetclient.Row) tea.Cmd {
 	// return to the reader on screen, so that reader leaves the screen first.
 	m.hideReader()
 	return m.attach()
+}
+
+// tabKey is the entry a click on a tab presses: its digit's, where onKey
+// admits that digit. So a click opens its tab, closes the key map first and
+// parks a lost draft beneath a reader as the digit does, and is nothing where
+// a fold or the search box takes the digit, a write is in flight or a quota
+// reset waits.
+func (m *model) tabKey(target pointerTarget) (key, bool) {
+	index := slices.Index(m.rail.tabs[:], target.ref.SessionRef())
+	if index < 0 || m.quotaDetails.pending != nil {
+		return key{}, false
+	}
+	for _, entry := range m.keys() {
+		if slices.Contains(entry.keys, strconv.Itoa(index+1)) {
+			return entry, true
+		}
+	}
+	return key{}, false
 }
 
 func localRowGuard(action string) func(*model) string {

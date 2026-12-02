@@ -78,10 +78,12 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	if _, motion := message.(tea.MouseMotionMsg); motion {
 		switch {
 		// An unfocused terminal can spend the next click on taking focus.
-		case mouse.Button == tea.MouseNone && m.rail.state.Focused && m.admitsClick():
+		case mouse.Button == tea.MouseNone && m.rail.state.Focused:
 			// An identical picture can keep the old renderer callback, whose hit map
 			// can name a replaced control.
-			m.touch = touch{hovered: m.currentPointer(mouse.X, mouse.Y).target, x: mouse.X, y: mouse.Y}
+			if hovered := m.currentPointer(mouse.X, mouse.Y).target; m.admitsClick(hovered) {
+				m.touch = touch{hovered: hovered, x: mouse.X, y: mouse.Y}
+			}
 		case mouse.Button == tea.MouseLeft && press.pressed.kind != 0 &&
 			mouse.Y == press.y && m.onSide(press.x) && m.onSide(mouse.X):
 			m.touch = touch{pressed: press.pressed, x: press.x, y: press.y}
@@ -102,7 +104,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	}
 	// While a fold or a write holds the list, a press on the sidebar still
 	// fills its control and its release acts on nothing.
-	if !m.admitsClick() {
+	if !m.admitsClick(painted.target) {
 		if side && !release && painted.target.kind != 0 {
 			m.touch = touch{pressed: painted.target, x: mouse.X, y: mouse.Y}
 		}
@@ -131,7 +133,7 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 		if side {
 			m.answerSide(listingChanged)
 		} else {
-			m.fail(listingChanged)
+			m.refuse(listingChanged)
 		}
 		// An identical picture can keep the old renderer callback. Repaint the hit map too.
 		return tea.ClearScreen
@@ -143,14 +145,23 @@ func (m *model) pointerInput(message tea.MouseMsg, painted pointerHit) tea.Cmd {
 	return m.click(target)
 }
 
-// A row click may park a lost draft and act on the clicked row.
-func (m *model) admitsClick() bool {
+// A row click may park a lost draft and act on the clicked row. A click on a
+// tab is its digit, where the keys admit that digit.
+func (m *model) admitsClick(target pointerTarget) bool {
+	if target.kind == pointerTab {
+		_, admitted := m.tabKey(target)
+		return admitted
+	}
 	return !m.busy && m.fold.kind == foldNone || m.fold.lost != nil
 }
 
 // click acts on a control its frame admitted: the browser's, or the right
 // sidebar's.
 func (m *model) click(target pointerTarget) tea.Cmd {
+	if target.kind == pointerTab {
+		entry, _ := m.tabKey(target)
+		return m.press(entry)
+	}
 	if m.fold.lost != nil {
 		if target.kind != pointerAttach && target.kind != pointerDisclose {
 			return nil

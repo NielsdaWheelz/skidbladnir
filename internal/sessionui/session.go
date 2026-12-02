@@ -356,6 +356,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.rail.client == nil {
 		return m, command
 	}
+	command = tea.Batch(command, m.placeStage(), m.sizeReader())
 	m.reconcileQuotaProfile()
 	frame := m.viewport()
 	m.top = frame.top

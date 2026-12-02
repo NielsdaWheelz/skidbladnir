@@ -159,17 +159,54 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	}
 	candidate.returnTo = m.managed
 	m.hideReader()
-	client := m.rail.client
+	client, top := m.rail.client, m.stageTop()
 	return m.moveKeys(func() movementResult {
 		// The returned id is the attempted start, even if tmux reported an error.
-		candidate.id, _ = client.Visit(ref.Encode())
+		candidate.id, _ = client.Visit(ref.Encode(), top)
 		return movementResult{attempt: &candidate}
 	})
 }
 
+// tabbed is whether a tab exists, which the tab bar shows.
+func (m *model) tabbed() bool { return m.rail.tabs != ([9]api.SessionRef{}) }
+
+// stageTop is the first row the tab bar asks of a visit's session: 1 while a
+// tab exists. StageSize grants it where the session keeps its least height.
+func (m *model) stageTop() int {
+	if m.tabbed() {
+		return 1
+	}
+	return 0
+}
+
+func (m *model) stage() (left, top, width, height int) {
+	return compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows, m.stageTop())
+}
+
 func (m *model) stageFits() bool {
-	_, width, height := compositor.StageSize(m.rail.state.Columns, m.rail.state.Rows)
+	_, _, width, height := m.stage()
 	return terminal.ValidSize(width, height)
+}
+
+// onBar is whether cell x, y is on the tab bar over a visit's session.
+func (m *model) onBar(x, y int) bool {
+	left, top, width, _ := m.stage()
+	return m.rail.visit != nil && y < top && x >= left && x < left+width
+}
+
+// placeStage moves a live visit's session to the row the tab bar asks once the
+// first tab is made or the last one gone. Across the window's 6th row tmux
+// places it alone, by the same rule.
+func (m *model) placeStage() tea.Cmd {
+	current, top := m.rail.visit, m.stageTop()
+	if current == nil || m.rail.moving || m.rail.err != nil || m.rail.state.Top == top {
+		return nil
+	}
+	if err := m.rail.client.Top(current.id, top); err != nil {
+		m.rail.err = err
+		return tea.Quit
+	}
+	return m.readRail(nil)
 }
 
 // The command result is not a layout or input verdict. An acknowledged or
@@ -292,11 +329,12 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		ended = m.readRail(nil)
 		// The compositor sends the browser the table's option keys and every
 		// press and release on its pane, whoever has the keys. While the session
-		// has them the browser takes those keys and the pointer on the sidebar;
-		// other input was typed before a handoff or pointed elsewhere on its pane.
+		// has them the browser takes those keys and the pointer on the sidebar
+		// and the tab bar; other input was typed before a handoff or pointed
+		// elsewhere on its pane.
 		mouse, pointer := message.(tea.MouseMsg)
 		if m.rail.err != nil || m.managed != nil || m.rail.visit != nil && m.rail.state.StageKeys &&
-			!m.optionKey(message) && !(pointer && m.onSide(mouse.Mouse().X)) {
+			!m.optionKey(message) && !(pointer && (m.onSide(mouse.Mouse().X) || m.onBar(mouse.Mouse().X, mouse.Mouse().Y))) {
 			return ended
 		}
 	}

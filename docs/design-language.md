@@ -594,6 +594,20 @@ keep their usual ink. before the colours are read the dividers are default
 ink. under `NO_COLOR` the lip's shape, `▐`, the terminal cursor and the hints
 carry the state.
 
+the tab bar, with the layout in [architecture](architecture.md#browser), is
+one blank and then each tab: its quiet digit, a blank, its sign as the list
+draws it, a blank, its name in ink, quiet where the list's is, the mark cell
+and two blanks. a name is bold while its session is in the needs-input queue;
+the cursor never bolds one. the tab of the session on screen carries `▐` under the shown row's rule:
+gold while the session has the keys and quiet while the rail has them; a
+managed reader always has the keys, so its tab's is gold. the rest of the bar
+keeps its ink whoever has the keys, as the right sidebar does, and the rail's
+quiet never reaches it: it is the map for the option keys, read while the
+session has them. the pointer anywhere on a tab underlines its name, or a
+nameless tab from its digit to its sign; over a managed reader it underlines
+none.
+under `NO_COLOR` the digits, signs and `▐` carry the bar.
+
 the right sidebar is 32 cells, with a blank, the sign cell, a blank, 28 cells
 of text and a blank. the branch and the three section headings are bold. ink
 marks local work and sharers' names. pushed subjects and file codes are quiet.

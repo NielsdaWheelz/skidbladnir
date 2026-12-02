@@ -1,9 +1,10 @@
 # tabs: a number for the few sessions he steers, and a bar to show them
 
 status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
-ordered the build on 2026-12-01. steps 1 and 2 are built in branch
-`feat/tabs`, which carries main at `c82a359c`, and the contract documents say
-what they do. main moved twice under the build. #479 (`c438f907`) made a
+ordered the build on 2026-12-01. steps 1 to 3 are built in branch
+`feat/tabs`, which carries main at `c82a359c`, pass the scratch rig's
+temporary tests, and the contract documents say what they do. main moved
+twice under the build. #479 (`c438f907`) made a
 managed session open as a view the browser draws over the whole window, not
 as a visit in the session's pane. #480 to #488 (`c82a359c`, merged into the
 branch) turned that view into the managed reader: one reader kept per session
@@ -11,15 +12,18 @@ for the browser's life, a way back to the reader it was opened from, a way
 back from a visit it opened, links to its parent and children, and a reader
 run alone by `skid enter` with no table. this record was written before both.
 "a managed session's reader" below is the builder's reading of the approved
-design on that ground, not his ruling: his to overturn. its items 1 to 6 are
-built on main's reader and pass the scratch rig's temporary tests, which also
-cover main's own links and returns beside the tab keys; item 7 waits for
-step 3. step 2 was built before his check; if the check fails the eleven
-bindings and the option forms go, inside a reader too. his check is not done:
-his one logged run, in ghostty (`spike/keys-pointer/owner-ghostty.log`),
-pressed letters, arrows, esc, ctrl-c and ctrl-z, and no option key or
-shift+enter; apple terminal has no log. still open: his check, his look in
-real ghostty and apple terminal, his word on item 3, steps 3 and 4.
+design on that ground, not his ruling: his to overturn. its items 1 to 7 are
+built on main's reader; the rig's tests also cover main's own links and
+returns beside the tab keys. step 2 was built before his check; if the check
+fails the eleven bindings and the option forms go, inside a reader too. his
+check is not done: his one logged run, in ghostty
+(`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows, esc,
+ctrl-c and ctrl-z, and no option key or shift+enter; apple terminal has no
+log. step 3's bar was seen only in the rig's stand-in terminal and generated
+frames. where its rules are silent the build chose; each choice is marked
+"the build's choice" under the bar's rules below and is his to strike. still
+open: his check, his look in real ghostty and apple terminal (the bar's too),
+his word on item 3 and on the bar's choices, step 4.
 line numbers below are as of `964aac47` and have moved; the quoted words still
 find their lines.
 
@@ -208,7 +212,7 @@ fitting tabs to it is in [managed-reader-findings](managed-reader-findings.md).
 its own after the name lane, so the digits line up. the column is there only
 while a tab exists. its two cells come out of the names' room before the
 other lanes are admitted, as the cell for `▐` does (`layout.go:107-111`).
-until the bar ships this is the whole display.
+the tab bar (step 3, below) shows the tabs too.
 
 ```
  jarvis
@@ -272,6 +276,34 @@ where it fits, which is the table. the 28-column list keeps today's hints. the
   pointer only while a button is held, and nothing on it is underlined. a
   click on a tab still acts. (the build's choice, as above.)
 
+the rules above are silent on these, and each is the build's choice
+(2026-12-02), not his ruling:
+
+- the last tab's two blanks never count toward the fit: nobody sees them.
+  counting them dropped the name on screen and its `▐` at 22 columns, where
+  both fitted.
+- with no tab on screen (the table, or a session on screen without a tab)
+  names drop from the right end.
+- every name is cut to 20 cells, the one on screen too.
+- a name is quiet where the list's is: a row that cannot be attached.
+- in the table the bar's one blank margin is the table's own and, as every
+  table line, the bar leaves the window's last column blank. it stays under
+  the strip while the strip shows the search box.
+- a whole tab, number to mark cell, is the click's target. the pointer there
+  underlines its name, or a nameless tab from its number to its sign.
+- a click on a tab presses its digit's key, by the same code. so it is
+  admitted where the digit is: from the key map it closes the map and acts,
+  beneath a reader it parks a lost draft as option+digit does, and it does
+  nothing where a fold or the search box takes the digit, a write is in
+  flight or a quota reset waits. a tab is underlined only where its click is
+  admitted, over the key map too. (a click on a row still acts in the search
+  box and on a lost draft in the table.)
+- a click that finds the listing changed under it says so where a refused key
+  does: on the reader's notice line over a reader. the one change with no
+  tab: in the list under a lost rename, group or parent draft, that notice is
+  now cleared by the draft's next save, as a refused key's is; before it
+  stayed.
+
 generated pictures of every state are on macbook: `./run.sh tour` in
 `~/Documents/code/tabs-scratch/mockup` (truecolor, 170x45). their names,
 signs and screens are invented; this record's rules are the authority.
@@ -310,6 +342,15 @@ signs and screens are invented; this record's rules are the authority.
   then loses the `work` lane.
 - the first tab made while a session is on screen takes one row from it, and
   it redraws once. removing the last tab gives the row back.
+- in the table, from 13 rows, the first tab takes a line of the list for the
+  bar and the last tab's removal gives it back.
+- a drag the session's program began and released on the bar's line loses
+  its last motion and its release, as one released on a divider, the list or
+  the sidebar already does; that line was the session's before a tab
+  existed. tmux ends the drag on the browser's pane, and
+  `send-keys -M` sends a pointer event only to the pane under the pointer
+  (evidence); only a report the browser forged in the program's own encoding
+  could reach the session, which this build does not do.
 - a session opened under the bar is one row shorter for every client attached
   to it, the phone too.
 - from inside a session under 110 columns a refused option key shows
@@ -439,7 +480,11 @@ each step is one pull request and ships alone.
      pane. when it changes during a visit (the first tab, the last tab, the
      6th row) one compositor call sets it and places again, guarded by the
      visit's id as `Keys` is (`compositor/client.go:172-188`). `StageSize` and
-     `stageFits` take it.
+     `stageFits` take it. as built (review round 1): the 6th row is the
+     rectangle's own rule, in `StageSize` and in `skid-place`, so `@skid_top`
+     is 1 while a tab exists and only the first and the last tab need the
+     call. tmux's resize hook places the session before the browser hears a
+     resize, so a call for the 6th row came late.
    - `chrome` (`layout.go:50`) gives the table its bar line: no visit live,
      the groups drawn, 13 rows.
    - each tab is a pointer target that acts as its digit.
@@ -636,6 +681,38 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
   and `ctrl-]`, captured at 130 and 90 and run alone: 28 captures, the same
   cell for cell on `c82a359c` and on the branch. three later whole runs
   passed 261 of 261.
+- 2026-12-02, step 3 after its first review, the rig (`suite/`) on this
+  branch's tree. same cells as today with no tab: `float_cells.py`'s 33
+  captures (the table, a session with either owner of the keys, the
+  sidebar's states; 180x50, 130x40 and 100x30; full, plain and no colour;
+  the pointer outside the window) on `f6b881da` and on this tree,
+  `--compare`: 33 the same cell for cell. the 6th row, gamma under the bar,
+  130x40 to 5, 40, 6, 5 and 6, `%1` polled every 5 ms or so: before, it sat
+  on (29, 1, 101, 4) going down and (29, 0, 101, 40) or (29, 0, 101, 6)
+  going up for 10 to 30 ms, in every crossing the reviewers ran (36 of 36);
+  after, only the old and the new window's rectangles, and one size change
+  each way. a drag gamma's program began, released on the bar's line at 90:
+  with the compositor's drag, drag-end and up bindings rewritten to
+  `send-keys -M -t %1`, the drag's end fired on `%0` at row 0 and the program
+  got only its press and the motion inside its pane (the cost above). a
+  pointer moved from a tab's name down into the session leaves the underline
+  until the hover's rest ends (3 s later in the reviewer's run), as a list
+  row's on `f6b881da`; along the bar and on focus loss it ends at once.
+  the bar's tests (`bar_*.py` and `float_bar.py`): 87 of 87; the whole suite
+  (every file under `tests/` but helpers and reviewers' evidence): 468 of
+  468, no process left, and the two tests added after it (the bar under the
+  search box, a name quiet where the list's is) with their files, 25 of 25;
+  `scripts/check verify host` passed. seen only in the stand-in
+  terminal: real ghostty, apple terminal and mosh NOT_RUN.
+- 2026-12-02, step 3 as committed. a fresh verifier: the whole suite 470 of
+  470 twice, the 33 captures the same again, the linux build and vet. then
+  two changes by hand: a click on a tab and its digit key run one function
+  (`press`), so the click also answers the list's notice and caption as the
+  digit does; and a click does nothing while a quota reset waits, as the
+  digit. after them the whole suite 470 of 470 in one run, no process left,
+  and the gate. NOT_RUN: a click during a waiting quota reset, and the
+  listing changing between a press and its release over a reader (each needs
+  a race the rig does not stage).
 
 ## not known
 

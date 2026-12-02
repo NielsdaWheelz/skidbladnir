@@ -71,10 +71,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 	}
 	m.managed = p
 	m.remember(p.ref.SessionRef())
-	width, height := m.width, m.height
-	if m.rail.client != nil {
-		width, height = m.rail.state.Columns, m.rail.state.Rows
-	}
+	width, height := m.readerSize()
 	var checkout tea.Cmd
 	if index := m.peerIndex(p.ref.Machine); index >= 0 {
 		checkout = p.observeCheckoutTarget(m.peers[index])
@@ -84,6 +81,71 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		checkout = p.readCheckout()
 	}
 	return tea.Batch(p.read(passageLatest, "", nil), checkout, resized)
+}
+
+// readerBar is whether the tab bar is the window's first line over a reader:
+// while a tab exists, where the reader keeps its least height under it. A
+// reader run alone has no tabs.
+func (m *model) readerBar() bool {
+	return m.tabbed() && m.rail.state.Rows > readerRows
+}
+
+// readerSize is the reader's window: the compositor's, less the tab bar's
+// row, or a reader run alone's own terminal.
+func (m *model) readerSize() (width, height int) {
+	switch {
+	case m.rail.client == nil:
+		return m.width, m.height
+	case m.readerBar():
+		return m.rail.state.Columns, m.rail.state.Rows - 1
+	}
+	return m.rail.state.Columns, m.rail.state.Rows
+}
+
+// sizeReader gives the reader on screen the window's new size, or the row the
+// tab bar took or gave back.
+func (m *model) sizeReader() tea.Cmd {
+	p := m.managed
+	width, height := m.readerSize()
+	if p == nil || p.width == width && p.height == height {
+		return nil
+	}
+	_, resized := p.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return resized
+}
+
+// barGesture is whether a pointer event over a reader under the tab bar is the
+// browser's: a press on the bar, and what follows while the browser holds that
+// press on a tab, which a motion ends. The reader hears every other one, in its
+// own rows.
+func (m *model) barGesture(message tea.MouseMsg) bool {
+	switch message.(type) {
+	case tea.MouseClickMsg:
+		return message.Mouse().Y == 0
+	case tea.MouseWheelMsg:
+		return false
+	}
+	return m.touch.pressed.kind != 0
+}
+
+// readerRow is a pointer event in the reader's rows, which start under the
+// tab bar.
+func readerRow(message tea.MouseMsg) tea.MouseMsg {
+	switch event := message.(type) {
+	case tea.MouseClickMsg:
+		event.Y--
+		return event
+	case tea.MouseReleaseMsg:
+		event.Y--
+		return event
+	case tea.MouseMotionMsg:
+		event.Y--
+		return event
+	case tea.MouseWheelMsg:
+		event.Y--
+		return event
+	}
+	panic("invalid mouse message")
 }
 
 func managedSession(s fleetclient.Session) bool {
@@ -225,12 +287,12 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageCheckout:
 		owner = event.view
 	case tea.WindowSizeMsg:
-		if m.readerTTY != nil {
-			m.width, m.height = event.Width, event.Height
-		}
-		if p == nil {
+		// The browser reads the window from the compositor and sizes the reader
+		// under the tab bar (sizeReader).
+		if m.readerTTY == nil {
 			return nil, false
 		}
+		m.width, m.height = event.Width, event.Height
 		if !m.terminalLent {
 			owner = p
 		}
@@ -240,6 +302,12 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		// a session. A reader run alone has no table.
 		if p == nil || m.readerTTY == nil && m.optionKey(message) {
 			return nil, false
+		}
+		if mouse, pointer := message.(tea.MouseMsg); pointer && m.readerBar() {
+			if m.barGesture(mouse) {
+				return nil, false
+			}
+			message = readerRow(mouse)
 		}
 		if !m.terminalLent && !m.rail.moving {
 			owner = p

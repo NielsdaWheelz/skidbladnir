@@ -49,6 +49,9 @@ func (p *passageView) View() tea.View {
 	return view
 }
 
+// readerRows is the reader's least height: in fewer it draws nothing.
+const readerRows = 8
+
 func (p *passageView) paint() string {
 	p.shelfX, p.copyY, p.composerY = -1, -1, -1
 	p.familyShelf.hits = nil // the last flushed view retains its own hit map
@@ -68,7 +71,7 @@ func (p *passageView) paint() string {
 		p.shelfX = max(4, p.width-compositor.SideColumns)
 	}
 	p.textW = max(1, p.width-rail-2)
-	if p.height < 8 || p.width < 12 {
+	if p.height < readerRows || p.width < 12 {
 		return ""
 	}
 

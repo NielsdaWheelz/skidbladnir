@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -36,15 +35,15 @@ type tablePlacement struct {
 }
 
 type frame struct {
-	width, rowWidth, body, top      int
-	strip, blank, caption, hintLine bool
-	columns                         tableColumns
-	rows                            []tablePlacement
-	foldAt                          int
-	fold                            []line
-	notices, band                   []line
-	bankedReads                     []quotaDemand
-	rule, hints                     line
+	width, rowWidth, body, top           int
+	strip, bar, blank, caption, hintLine bool
+	columns                              tableColumns
+	rows                                 []tablePlacement
+	foldAt                               int
+	fold                                 []line
+	notices, band                        []line
+	bankedReads                          []quotaDemand
+	rule, hints                          line
 }
 
 func (f frame) bandLimit() int { return (f.body - len(f.fold)) / 2 }
@@ -58,9 +57,11 @@ func (m *model) chrome() frame {
 	}
 	f.strip = m.height >= 3 && m.width >= 6
 	f.blank = m.height >= 12 && f.strip
+	// The table draws the tab bar under the strip; beside a visit it is the session's.
+	f.bar = m.height >= 13 && f.blank && m.rail.visit == nil && m.tabbed()
 	f.caption = m.height >= 2
 	f.hintLine = m.height >= 8
-	for _, drawn := range [...]bool{f.strip, f.blank, f.caption, f.hintLine} {
+	for _, drawn := range [...]bool{f.strip, f.bar, f.blank, f.caption, f.hintLine} {
 		if drawn {
 			f.body--
 		}
@@ -239,7 +240,7 @@ func (m *model) fitColumns(room int) tableColumns {
 	// While a tab exists, its column, a blank and a digit, follows the names.
 	// Its cells come out of their room before a lane is admitted.
 	digits := 0
-	if m.rail.tabs != ([9]api.SessionRef{}) {
+	if m.tabbed() {
 		digits = 2
 		room = max(0, room-digits)
 	}
@@ -395,11 +396,7 @@ func (m *model) tableLines(f frame) []line {
 			lines[placement.heading] = title
 		}
 		selected := index == m.cursor
-		status := m.statusView(row)
-		sign := signSpan(status.Sign)
-		if status.WorkContinues {
-			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
-		}
+		sign := m.rowSign(row)
 		if m.width == 1 {
 			lines[placement.line] = line{sign}
 			continue

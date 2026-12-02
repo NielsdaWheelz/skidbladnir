@@ -394,12 +394,7 @@ func (m *model) sessionLink(row fleetclient.Row, target pointerTarget) line {
 	if target.kind == pointerFamilyParent {
 		l = append(l, span{text: "↑ parent  ", role: quietRole})
 	} else {
-		status := m.statusView(row)
-		sign := signSpan(status.Sign)
-		if status.WorkContinues {
-			sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
-		}
-		l = append(l, sign, span{text: " "})
+		l = append(l, m.rowSign(row), span{text: " "})
 	}
 	room := compositor.SideColumns - 1 - l.width()
 	suffix := ""

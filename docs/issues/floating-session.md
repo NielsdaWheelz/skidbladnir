@@ -10,10 +10,10 @@ frame at the window's width, the sidebar's behaviours and the repeat press in
 the pointer code, the list's own quiet, the dividers). no `%2`, sidebar
 mailbox, border binding, parking window or revision counter is left; one
 server option, `@skid_stage_press`, records whose gesture a drag is. the
-spike's open questions are settled under evidence. still open: his ruling on
-what the build found (under 'what goes, what comes'); his look in ghostty and
-apple terminal and over mosh; go passes no `top` and nothing draws over the
-session until [tabs](tabs.md) step 3. written against main at `964aac47`; the
+spike's open questions are settled under evidence. [tabs](tabs.md) step 3
+now sets `top` from go and draws its bar over the session. still open: his
+ruling on what the build found (under 'what goes, what comes'); his look in
+ghostty and apple terminal and over mosh. written against main at `964aac47`; the
 branch now carries main at `c82a359c`. since the record was written main
 removed F6, its mailbox and the old reader's popup, bound option with the
 primary button, and made a managed session open as a reader the browser draws
@@ -67,7 +67,12 @@ what that structure cannot do, or does badly:
   sidebar, and leaves a gap. the session's pane covers the gap.
 
 the session's rectangle, in cells, from the window's size and one number,
-`top` (1 while the tab bar is drawn over a session, else 0):
+`top` (1 while the tab bar is drawn over a session, else 0). for a visit the
+browser sets `@skid_top` to 1 while a tab exists; the rectangle takes that row only where
+the window leaves the session 5 rows under it, so `top` is 0 in a window of 5
+rows or fewer. (tabs step 3, review round 1: the conf's resize hook places the
+session before the browser hears a resize, so the 6-row rule is the
+rectangle's own, in `StageSize` and in `skid-place`, not the browser's.)
 
 | window width | left | width |
 | --- | --- | --- |
@@ -104,12 +109,13 @@ rules:
    visit is drawn before tmux has ended the visit. a reader run alone by
    `skid enter` has no compositor and is outside this record.
 
-`skid-place` as it ran, with the four numbers written out. in the conf they
-come from `launch.go`'s substitutions (`SPLIT_COLUMNS`, `WIDE_COLUMNS`,
-`RAIL_COLUMNS` + 1, `SIDE_COLUMNS` + 1), and `@skid_top` starts at 0:
+`skid-place` as it runs since tabs step 3, with the five numbers written out.
+in the conf they come from `launch.go`'s substitutions (`SPLIT_COLUMNS`,
+`WIDE_COLUMNS`, `RAIL_COLUMNS` + 1, `SIDE_COLUMNS` + 1, `MINIMUM_ROWS`), and
+`@skid_top` starts at 0:
 
 ```
-set -s command-alias[30] 'skid-place=run-shell -C -t %0 "resize-pane -t %1 -x #{e|-:#{e|-:#{window_width},#{?#{e|<:#{window_width},110},0,29}},#{?#{e|>=:#{window_width},162},33,0}} -y #{e|-:#{window_height},#{@skid_top}} ; move-pane -t %1 -X #{?#{e|<:#{window_width},110},0,29} -Y #{@skid_top}"'
+set -s command-alias[10] "skid-place=run-shell -C -t %0 'resize-pane -t %1 -x #{e|-:#{e|-:#{window_width},#{?#{e|<:#{window_width},110},0,29}},#{?#{e|>=:#{window_width},162},33,0}} -y #{e|-:#{window_height},#{?#{e|<:#{e|-:#{window_height},#{@skid_top}},5},0,#{@skid_top}}} ; move-pane -t %1 -X #{?#{e|<:#{window_width},110},0,29} -Y #{?#{e|<:#{e|-:#{window_height},#{@skid_top}},5},0,#{@skid_top}}'"
 ```
 
 a visit is one list (`Client.Visit`, `client.go`), as built:
@@ -117,7 +123,8 @@ a visit is one list (`Client.Visit`, `client.go`), as built:
 - the first visit: `new-pane -d -B none -E -t %0`, unplaced; `skid-place`
   places it below, so the conf states the rectangle once (rule 3). every
   later one: `skid-retire rail` if a visit is live.
-- unzoom the browser if zoomed; `skid-place`; `skid-select-stage`. the place
+- unzoom the browser if zoomed; set `@skid_top` (since tabs step 3);
+  `skid-place`; `skid-select-stage`. the place
   comes first: `run-shell -C` runs the hooks the list has queued so far
   (evidence), so a selection before it would run the layout hook while no
   visit is live, which selects the list and zooms the browser over the

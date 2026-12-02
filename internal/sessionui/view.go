@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetview"
@@ -46,6 +45,7 @@ const (
 	pointerFamilyChild
 	pointerFamilyReveal
 	pointerPassageBack
+	pointerTab
 )
 
 type pointerTarget struct {
@@ -82,6 +82,7 @@ type span struct {
 	under                         ansi.Underline
 	underRole                     role
 	bold, italic, strike, inverse bool
+	bare                          bool // the pointer's underline passes over it
 }
 
 type line []span
@@ -168,6 +169,16 @@ func signSpan(sign api.StatusSign) span {
 	panic("invalid status sign")
 }
 
+// rowSign is row's status sign as the list draws it.
+func (m *model) rowSign(row fleetclient.Row) span {
+	status := m.statusView(row)
+	sign := signSpan(status.Sign)
+	if status.WorkContinues {
+		sign.under, sign.underRole = ansi.UnderlineDouble, frostRole
+	}
+	return sign
+}
+
 type paintedBrowser struct {
 	lines           []line
 	width, rowWidth int
@@ -195,6 +206,14 @@ func (m *model) currentPointer(x, y int) pointerHit {
 }
 
 func (m *model) paint() paintedBrowser {
+	// Over a reader the browser draws only the tab bar, the window's first line.
+	if p := m.managed; p != nil {
+		painted := paintedBrowser{width: m.rail.state.Columns}
+		if m.readerBar() {
+			painted.lines = []line{m.tabBar(m.rail.state.Columns, p.ref.SessionRef(), true)}
+		}
+		return painted
+	}
 	f := m.frame()
 	margin := func(l line) line {
 		if m.width >= 4 {
@@ -205,6 +224,10 @@ func (m *model) paint() paintedBrowser {
 	lines := make([]line, 0, m.height)
 	if f.strip {
 		lines = append(lines, margin(m.header(f.width)))
+	}
+	if f.bar {
+		// The bar's own margin stands in the table's.
+		lines = append(lines, m.tabBar(f.rowWidth, api.SessionRef{}, false))
 	}
 	if f.blank {
 		lines = append(lines, nil)
@@ -235,10 +258,27 @@ func (m *model) paint() paintedBrowser {
 }
 
 func (m *model) View() tea.View {
-	if m.managed != nil {
-		return m.managed.View()
-	}
 	painted := m.paint()
+	if p := m.managed; p != nil {
+		view := p.View()
+		if len(painted.lines) == 0 {
+			return view
+		}
+		// The bar over the reader underlines no tab: the reader asks for the
+		// pointer only while a button is held.
+		view.Content = m.render(painted.lines) + "\n" + view.Content
+		reader := view.OnMouse
+		view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+			switch {
+			case m.barGesture(msg):
+				m.paintedPointer = painted.at(msg.Mouse().X, msg.Mouse().Y)
+			case reader != nil:
+				return reader(readerRow(msg))
+			}
+			return nil
+		}
+		return view
+	}
 	// A listing that moved under a still pointer underlines and fills nothing.
 	// A cell with an underline of its own keeps it. The others take the ink
 	// role's, which has no pigment, so no underline colour is written: Mosh
@@ -250,21 +290,13 @@ func (m *model) View() tea.View {
 		for index, cells := hit.first, l[hit.first].pointer.cells; cells > 0; index++ {
 			if fill {
 				l[index].background, l[index].inverse = m.ground.raise, m.ground.raise == nil
-			} else if l[index].under == ansi.UnderlineNone {
+			} else if l[index].under == ansi.UnderlineNone && !l[index].bare {
 				l[index].under = ansi.UnderlineSingle
 			}
 			cells -= ansi.StringWidth(l[index].text)
 		}
 	}
-	lines := make([]string, len(painted.lines))
-	for y, l := range painted.lines {
-		lines[y] = m.renderLine(l)
-	}
-	content := strings.Join(lines, "\n")
-	if m.ground.noColor {
-		content = ansi.Strip(content)
-	}
-	view := tea.NewView(content)
+	view := tea.NewView(m.render(painted.lines))
 	view.AltScreen = true
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeAllMotion
@@ -277,16 +309,35 @@ func (m *model) View() tea.View {
 	return view
 }
 
+// render is the painted lines as the terminal gets them.
+func (m *model) render(lines []line) string {
+	rendered := make([]string, len(lines))
+	for y, l := range lines {
+		rendered[y] = m.renderLine(l)
+	}
+	content := strings.Join(rendered, "\n")
+	if m.ground.noColor {
+		content = ansi.Strip(content)
+	}
+	return content
+}
+
 // window lays the list's lines into the whole window beside a visit: each one
 // padded to the list's columns, a divider, the session's columns left blank
 // for its pane to cover, then where the window leaves room a divider and the
-// sidebar's line. Under SplitColumns the session covers the window.
+// sidebar's line. Under SplitColumns the session covers the window. The tab
+// bar, when drawn, is the first line of the session's columns.
 func (m *model) window(list paintedBrowser) paintedBrowser {
 	s := m.rail.state
-	left, width, _ := compositor.StageSize(s.Columns, s.Rows)
+	left, top, width, _ := m.stage()
 	lines := make([]line, s.Rows)
 	framed := paintedBrowser{lines: lines, width: s.Columns, rowWidth: list.rowWidth}
+	var bar line
+	if top > 0 {
+		bar = m.tabBar(width, m.rail.visit.ref.SessionRef(), s.StageKeys)
+	}
 	if left == 0 {
+		lines[0] = bar
 		return framed
 	}
 	// Once the colours are read the dividers say the session has the keys.
@@ -316,7 +367,11 @@ func (m *model) window(list paintedBrowser) paintedBrowser {
 				l = append(l, part)
 			}
 		}
-		l = append(l, span{text: strings.Repeat(" ", max(0, left-1-l.width()))}, divider, span{text: strings.Repeat(" ", width)})
+		l = append(l, span{text: strings.Repeat(" ", max(0, left-1-l.width()))}, divider)
+		if y == 0 {
+			l = append(l, bar...)
+		}
+		l = append(l, span{text: strings.Repeat(" ", max(0, left+width-l.width()))})
 		if drawn {
 			l = append(l, divider)
 			if y < len(side) {
@@ -512,6 +567,86 @@ func strip(options []stripView, current, room int, raise color.Color) line {
 		result = append(result, span{text: " " + strconv.Itoa(len(options)-1-last) + "→ ", role: quietRole})
 	}
 	return result
+}
+
+// tabBar draws the tabs in at most width cells: a blank, then each tab's
+// number, sign, name and mark cell, two blanks apart. The mark is the list's
+// for the session shown, gold while it has the keys, and a name is quiet where
+// the list's is. Names shorten together from 20 cells to 7, the shown one's
+// kept; then the farthest from it, or from the left end, lose theirs, the right
+// end first on a tie; its own goes last. What still does not fit is cut at the
+// edge. The last tab's two blanks never count: nobody sees them. A whole tab
+// is a pointer target; the pointer underlines its name, or a nameless tab from
+// its number to its sign.
+func (m *model) tabBar(width int, shown api.SessionRef, keys bool) line {
+	var tabs []int // the indexes of the numbers in use
+	here := -1
+	for index, ref := range m.rail.tabs {
+		if ref == (api.SessionRef{}) {
+			continue
+		}
+		if ref == shown {
+			here = len(tabs)
+		}
+		tabs = append(tabs, index)
+	}
+	room, nameless := 20, make([]bool, len(tabs))
+	draw := func() line {
+		bar := line{{text: " "}}
+		for i, index := range tabs {
+			node := m.tree[m.rail.tabs[index]]
+			tab := line{{text: strconv.Itoa(index + 1), role: quietRole}, {text: " "}, m.rowSign(node.row)}
+			if !nameless[i] {
+				cells, mark := room, span{text: " ", bare: true}
+				if i == here {
+					cells, mark = 20, span{text: "▐", role: quietRole, bare: true}
+					if keys {
+						mark.role = goldRole
+					}
+				}
+				session := node.row.Session
+				name := span{text: cutName(displaytext.SingleLine(session.Name), session.NameMode, cells), bold: node.queueRank >= 0}
+				if !m.rowAttachable(node.row) {
+					name.role = quietRole
+				}
+				for j := range tab {
+					tab[j].bare = true
+				}
+				tab = append(tab, span{text: " ", bare: true}, name, mark)
+			}
+			tab.mark(pointerTarget{kind: pointerTab, ref: node.row.Session.Ref.Reference})
+			bar = append(append(bar, tab...), span{text: "  "})
+		}
+		return bar
+	}
+	fits := func() bool { return draw().width()-2 <= width }
+	for room > 7 && !fits() {
+		room--
+	}
+	anchor := max(here, 0)
+	for distance := len(tabs) - 1; distance >= 0; distance-- {
+		for _, i := range [...]int{anchor + distance, anchor - distance} {
+			if i >= 0 && i < len(tabs) && !fits() {
+				nameless[i] = true
+			}
+		}
+	}
+	bar := draw()
+	for i := range bar {
+		width -= ansi.StringWidth(bar[i].text)
+		if width < 0 {
+			bar[i].text = ansi.Truncate(bar[i].text, ansi.StringWidth(bar[i].text)+width, "")
+			bar = bar[:i+1]
+			// A tab cut at the edge is a target only where it is drawn.
+			for j := range bar {
+				if c := bar[j].pointer; c != nil {
+					c.cells = min(c.cells, bar[j:].width())
+				}
+			}
+			return bar
+		}
+	}
+	return bar
 }
 
 func (m *model) noticeLines(width int) []line {

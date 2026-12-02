@@ -15,24 +15,31 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
 
 // StageSize gives the session's pane in a window of this size: its first
-// column, its width and its height. Under SplitColumns it is the whole window;
-// from there the list and a divider are left of it, and from WideColumns a
-// divider and the sidebar right of it. compositor.conf's skid-place says the same.
-func StageSize(columns, rows int) (left, width, height int) {
+// column and row, its width and its height. Under SplitColumns it is the whole
+// window; from there the list and a divider are left of it, and from
+// WideColumns a divider and the sidebar right of it. Its first row is top, 1
+// under the browser's tab bar, where the session keeps its least height under
+// it, else 0. compositor.conf's skid-place says the same.
+func StageSize(columns, rows, top int) (left, first, width, height int) {
+	if rows-top >= terminal.MinimumRows {
+		first = top
+	}
 	switch {
 	case columns < SplitColumns:
-		return 0, columns, rows
+		return 0, first, columns, rows - first
 	case columns < WideColumns:
-		return RailColumns + 1, columns - RailColumns - 1, rows
+		return RailColumns + 1, first, columns - RailColumns - 1, rows - first
 	}
-	return RailColumns + 1, columns - RailColumns - 1 - SideColumns - 1, rows
+	return RailColumns + 1, first, columns - RailColumns - 1 - SideColumns - 1, rows - first
 }
 
 type State struct {
 	Columns, Rows int
+	Top           int
 	Visit         string
 	Live          bool
 	End           string
@@ -67,43 +74,43 @@ func (client *Client) Close() { signal.Stop(client.woken) }
 func (client *Client) Woken() <-chan os.Signal { return client.woken }
 
 func (client *Client) State() (State, error) {
-	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t" +
+	const format = "#{window_width}\t#{window_height}\t#{@skid_returns}\t#{@skid_top}\t" +
 		"#{@skid_live}\t#{?pane_active,0,1}\t#{@skid_visit}\t#{@skid_end}\t#{@skid_focus}"
 	output, err := client.run("list-panes", "-t", "%0", "-f", "#{==:#{pane_id},%0}", "-F", format)
 	if err != nil {
 		return State{}, err
 	}
 	fields := strings.Split(strings.TrimSuffix(output, "\n"), "\t")
-	if len(fields) != 8 {
+	if len(fields) != 9 {
 		return State{}, errors.New("invalid compositor state")
 	}
 	var state State
-	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns} {
+	for index, target := range []*int{&state.Columns, &state.Rows, &state.Returns, &state.Top} {
 		*target, err = strconv.Atoi(fields[index])
 		if err != nil {
 			return State{}, errors.New("invalid compositor state")
 		}
 	}
-	if fields[3] != "0" && fields[3] != "1" || fields[4] != "0" && fields[4] != "1" ||
-		fields[7] != "0" && fields[7] != "1" {
+	if fields[4] != "0" && fields[4] != "1" || fields[5] != "0" && fields[5] != "1" ||
+		fields[8] != "0" && fields[8] != "1" {
 		return State{}, errors.New("invalid compositor state")
 	}
-	switch fields[6] {
+	switch fields[7] {
 	case "", "rail", "narrow", "exit":
 	default:
 		return State{}, errors.New("invalid compositor state")
 	}
-	state.Live, state.StageKeys, state.Focused = fields[3] == "1", fields[4] == "1", fields[7] == "1"
-	state.Visit, state.End = fields[5], fields[6]
+	state.Live, state.StageKeys, state.Focused = fields[4] == "1", fields[5] == "1", fields[8] == "1"
+	state.Visit, state.End = fields[6], fields[7]
 	return state, nil
 }
 
 // Visit returns the proposed id even if the tmux result is uncertain. The
 // first visit makes the session's pane %1, the server's first pane after %0;
-// each one places it before spawning, so the session starts at its final size.
-// skid-place waits for tmux, which then runs hooks queued so far: it precedes
-// the selection, whose layout hook must find the visit live.
-func (client *Client) Visit(ref string) (string, error) {
+// each one places it from row top before spawning, so the session starts at
+// its final size. skid-place waits for tmux, which then runs hooks queued so
+// far: it precedes the selection, whose layout hook must find the visit live.
+func (client *Client) Visit(ref string, top int) (string, error) {
 	client.nextVisit++
 	visit := strconv.Itoa(client.nextVisit)
 	outcome := filepath.Join(client.directory, "outcome-"+visit)
@@ -111,6 +118,7 @@ func (client *Client) Visit(ref string) (string, error) {
 		"if-shell", "-F", "-t", "%0", "#{==:#{window_panes},1}",
 		"new-pane -d -B none -E -t %0", "if -F '#{@skid_live}' 'skid-retire rail'",
 		";", "if-shell", "-F", "-t", "%0", "#{window_zoomed_flag}", "resize-pane -Z -t %0",
+		";", "set-option", "-s", "@skid_top", strconv.Itoa(top),
 		";", "skid-place",
 		";", "skid-select-stage",
 		";", "respawn-pane", "-k", "-t", "%1", "--",
@@ -139,6 +147,11 @@ func (client *Client) Keys(visit string, stage bool) error {
 
 func (client *Client) Table(visit string) error {
 	return client.whileLive(visit, "skid-retire rail ; skid-layout")
+}
+
+// Top places a live visit's session again from row top.
+func (client *Client) Top(visit string, top int) error {
+	return client.whileLive(visit, "set-option -s @skid_top "+strconv.Itoa(top)+" ; skid-place")
 }
 
 func (client *Client) whileLive(visit, action string) error {
