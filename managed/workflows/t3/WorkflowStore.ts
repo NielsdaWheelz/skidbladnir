@@ -319,6 +319,10 @@ export class WorkflowStore extends Context.Service<
     readonly children: (runId: string) => Effect.Effect<ReadonlyArray<RunRow>>;
     /** The steps a cancelled run left in flight are over: nothing will end them. */
     readonly stepsCancelled: (runId: string, except: string) => Effect.Effect<void>;
+    readonly stepStopObserved: (
+      runId: string, name: string, threadId: string, turnId: string | undefined,
+      ending: "stopped" | "ended" | undefined,
+    ) => Effect.Effect<void>;
     /** Cancelled runs whose `onEnd` has not completed and may still be tried, with its tries. */
     readonly runsToEnd: (
       step: string,
@@ -345,6 +349,7 @@ export class WorkflowStore extends Context.Service<
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<
       ReadonlyArray<{
+        readonly name: string;
         readonly threadId: string;
         readonly environment?: string;
         readonly turnId?: string;
@@ -1001,9 +1006,12 @@ export const make = Effect.gen(function* () {
           RETURNING name
         `;
         if (taken.length > 0 && signalId !== undefined) {
+          // A host answer can be observed after its client reconnects. Keep
+          // that small action proof for the life of this store.
+          const until = expectedToken === undefined ? yield* idsKeptUntil : "9999-12-31T23:59:59.999Z";
           const receipt = yield* sql`
             INSERT INTO workflow_signals (signal_id, kept_until)
-            VALUES (${signalId}, MAX(${yield* idsKeptUntil}, COALESCE(
+            VALUES (${signalId}, MAX(${until}, COALESCE(
               (SELECT expires_at FROM workflow_mail WHERE signal_id = ${signalId}), ''
             )))
             ON CONFLICT (signal_id) DO NOTHING
@@ -1205,9 +1213,23 @@ export const make = Effect.gen(function* () {
         runId,
         sql`
           UPDATE workflow_steps SET status = 'failed', detail = 'cancelled', ended_at = ${at}
-          WHERE run_id = ${runId} AND status = 'running' AND name != ${except}
+          WHERE run_id = ${runId} AND status = 'running' AND name != ${except} AND thread_id IS NULL
         `,
       );
+    }),
+    stepStopObserved: Effect.fn("WorkflowStore.stepStopObserved")(function* (runId, name, threadId, turnId, ending) {
+      const detail = ending === "stopped" ? "cancelled" : ending === "ended"
+        ? "the native turn had already ended"
+        : "workflow cancelled; the native turn has not been confirmed stopped";
+      const at = ending === undefined ? null : yield* now;
+      const changed = yield* sql`
+        UPDATE workflow_steps SET status=${ending === undefined ? "running" : "failed"},
+          detail=${detail}, ended_at=${at}
+        WHERE run_id=${runId} AND name=${name} AND thread_id=${threadId}
+          AND turn_id IS ${turnId ?? null} AND status='running' AND detail IS NOT ${detail}
+        RETURNING name
+      `.pipe(Effect.orDie);
+      if (changed.length > 0) yield* PubSub.publish(changes, runId);
     }),
     runsToEnd: Effect.fn("WorkflowStore.runsToEnd")(function* (step, tries) {
       return yield* sql<
@@ -1249,14 +1271,16 @@ export const make = Effect.gen(function* () {
     ),
     runningThreads: Effect.fn("WorkflowStore.runningThreads")(function* (runId) {
       const rows = yield* sql<{
+        name: string;
         thread_id: string;
         environment_id: string | null;
         turn_id: string | null;
       }>`
-        SELECT thread_id, environment_id, turn_id FROM workflow_steps
+        SELECT name, thread_id, environment_id, turn_id FROM workflow_steps
         WHERE run_id = ${runId} AND status = 'running' AND thread_id IS NOT NULL
       `.pipe(Effect.orDie);
       return rows.map((row) => ({
+        name: row.name,
         threadId: row.thread_id,
         ...(row.environment_id === null ? {} : { environment: row.environment_id }),
         ...(row.turn_id === null ? {} : { turnId: row.turn_id }),

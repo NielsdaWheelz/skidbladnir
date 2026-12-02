@@ -494,7 +494,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	// Reattaching an existing verified writer has no native startup. For a
 	// new writer, qualify the selected pair before any durable reservation.
-	qualify := func() error {
+	prepare := func() error {
 		// Bind trust, provider startup and recovery to the selected directories.
 		// The request digest above still identifies the original selection.
 		roots, err := resolveAdditionalDirectories(request.AdditionalDirectories)
@@ -547,14 +547,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if original != nil && (birth.Settings == nil || !original.matches(*birth.Settings)) {
 			return errors.New("original_launch_settings_changed")
 		}
-		return nil
-	}
-	prepare := func() error {
-		if input.Worker.ProfileCommand == "" {
-			if err := qualify(); err != nil {
-				return err
-			}
-		}
 		if e := manager.writeBirth(birth); e != nil {
 			return e
 		}
@@ -563,11 +555,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return manager.saveHandoff(*transfer)
 		}
 		return nil
-	}
-	if original != nil && birth.Receipt.State == "unknown" {
-		if err := qualify(); err != nil {
-			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
-		}
 	}
 	var reservation *agentWriter
 	if birth.Receipt.State == "unknown" && c != nil {
@@ -581,7 +568,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				break
 			}
 			if original != nil {
-				live, err := manager.exactLaunchSettings(held.LaunchID, *c)
+				live, err := manager.exactLaunchSettings(held.birthID(), *c)
 				if err != nil || !original.matches(*live) {
 					birth.Receipt.State, birth.Receipt.Reason = "refused", "live_writer_launch_settings_unverified"
 					break

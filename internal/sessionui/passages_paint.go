@@ -244,6 +244,34 @@ func (p *passageView) paint() string {
 		stage(p.height-2, hints)
 		return strings.Join(lines, "\n")
 	}
+	if p.speechConfirm || p.speech != nil {
+		stage(2, bold.Styled("dictate on this mac"))
+		if p.speechConfirm {
+			stage(4, "apple speech transcribes locally. the first use may download a language model.")
+			stage(p.height-2, "enter starts the microphone · esc returns")
+		} else if p.speech.finishing {
+			stage(4, "transcribing on this mac…")
+			stage(p.height-2, "esc discards")
+		} else if p.speech.recording {
+			stage(4, "recording · five minute limit")
+			stage(p.height-2, "enter finishes · esc discards")
+		} else {
+			stage(4, "preparing local speech and microphone access…")
+			stage(p.height-2, "esc cancels")
+		}
+		return strings.Join(lines, "\n")
+	}
+	if p.speechText != "" {
+		stage(2, bold.Styled("review dictation"))
+		rows := wrapped(displaytext.SingleLine(p.speechText), p.textW)
+		room := max(1, p.height-7)
+		start := min(p.speechTop, max(0, len(rows)-room))
+		for i, row := range rows[start:min(len(rows), start+room)] {
+			stage(4+i, row)
+		}
+		stage(p.height-2, "enter inserts at caret · esc discards · ↑↓ scroll")
+		return strings.Join(lines, "\n")
+	}
 	if len(p.switchChoices) != 0 {
 		stage(2, bold.Styled("switch provider"))
 		stage(3, "keep this conversation and draft")
@@ -364,6 +392,9 @@ func (p *passageView) paint() string {
 				top = max(0, len(window)-height)
 			}
 			p.rows = window[top:min(len(window), top+height)]
+			if p.follow {
+				p.startY += height - len(p.rows)
+			}
 			if len(p.rows) > 0 && !p.blurred && p.window.WorkID == "" && p.follow {
 				p.readPainted = p.window.ReadRevision
 			}
@@ -371,9 +402,12 @@ func (p *passageView) paint() string {
 				y := p.startY + row
 				gutter := p.speakerWidth()
 				if gutter > 0 && span.start == 0 {
-					source := p.book.page.Blocks[span.block].Source
+					block := p.book.page.Blocks[span.block]
+					source := block.Source
 					label := ""
 					switch {
+					case block.Warning:
+						label = "warning"
 					case source.IsPrompt():
 						label = "you"
 					case source.IsReply():

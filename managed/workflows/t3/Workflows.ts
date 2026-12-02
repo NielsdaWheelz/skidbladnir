@@ -119,7 +119,7 @@ export class Workflows extends Context.Service<
       /** Who answered, as the server knows them; kept with the answer. */
       answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
       /** A host answer applies only to the observed durable wait. */
-      claim?: {readonly token:string; readonly action:string},
+      claim?: { readonly token: string; readonly signal: string },
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;

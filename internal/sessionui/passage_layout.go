@@ -168,7 +168,7 @@ func (b *reading) blockRows(width, n int) rowStarts {
 	rows := make(rowStarts, len(cells)/64+1)
 	rows[0] = 1
 	block := b.page.Blocks[n]
-	prose := block.Source.IsPrompt() || block.Source.IsReply()
+	prose := block.Source.IsPrompt() || block.Source.IsReply() || block.Warning || block.Source.ItemKind == "error"
 	x, rowStart, wordStart, wordX := 0, 0, 0, 0
 	for i, cell := range cells {
 		switch cell {

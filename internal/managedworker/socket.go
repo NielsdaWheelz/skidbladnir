@@ -202,6 +202,7 @@ type View struct {
 	Revision       string                    `json:"revision"`
 	BaseRevision   string                    `json:"base_revision"`
 	RetainBlocks   *int                      `json:"retain_blocks"`
+	WindowBlocks   *int                      `json:"window_blocks"`
 	Gaps           []string                  `json:"gaps"`
 	Reset          bool                      `json:"reset"`
 	Unchanged      bool                      `json:"unchanged"`

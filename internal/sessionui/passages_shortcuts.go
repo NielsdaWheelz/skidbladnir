@@ -28,5 +28,8 @@ func (p *passageView) shortcuts() []passageShortcut {
 	if _, ok := p.transcriptScope(); ok {
 		choices = append(choices, passageShortcut{'t', "search transcript"})
 	}
+	if p.speechHelper != "" && p.focus == passageEditor && p.child == nil {
+		choices = append(choices, passageShortcut{'m', "dictate on this mac"})
+	}
 	return choices
 }

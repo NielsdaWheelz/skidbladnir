@@ -14,12 +14,8 @@ import (
 // requires the prompt block at byte 0 of .zshrc and the shell block at its end,
 // each exactly once.
 
-func (i *installer) addShellBlocks(ctx context.Context) error {
+func (i *installer) addShellBlocks(zdir string) error {
 	home := i.dirs.Home
-	zdir, err := zshDirectory(ctx, home)
-	if err != nil {
-		return err
-	}
 	login := filepath.Join(home, ".bash_profile")
 	for _, candidate := range []string{".bash_profile", ".bash_login", ".profile"} {
 		path := filepath.Join(home, candidate)

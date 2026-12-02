@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -62,19 +64,19 @@ func scheduleOffers(target api.ReviewTarget, tasks []automation.Task) ([]api.Rev
 	return work, actions
 }
 
-func (g *Gateway) scheduledTasks(ctx context.Context, actor api.ReviewTarget) ([]automation.Task, uint64, error) {
-	tasks, revision, err := g.schedules.Tasks(actor.Thread)
+func (g *Gateway) scheduledTasks(ctx context.Context, actor api.ReviewTarget) ([]automation.Task, error) {
+	tasks, err := g.schedules.Tasks(actor.Thread)
 	scope := scheduleScope(actor)
 	if err != nil || !slices.ContainsFunc(tasks, func(t automation.Task) bool { return !t.Scope.Matches(scope) }) {
-		return tasks, revision, err
+		return tasks, err
 	}
 	// A switch preserves the application thread and its schedules. Only the
 	// committed current native owner may inspect work from its prior generation.
 	current, e := g.sessions.CurrentConversation(ctx, actor.Thread)
 	if e == nil && current.Provider == scope.Provider && current.Profile == scope.Profile && current.Account == scope.Account {
-		return tasks, revision, nil
+		return tasks, nil
 	}
-	return slices.DeleteFunc(tasks, func(t automation.Task) bool { return !t.Scope.Matches(scope) }), revision, nil
+	return slices.DeleteFunc(tasks, func(t automation.Task) bool { return !t.Scope.Matches(scope) }), nil
 }
 
 // A delta includes both transcript and host task changes. Native source and
@@ -92,13 +94,27 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 		return v, nil, err
 	}
 	actor.Thread = v.Thread
-	tasks, rev, err := g.scheduledTasks(ctx, actor)
+	tasks, err := g.scheduledTasks(ctx, actor)
 	if err != nil {
 		return v, nil, err
 	}
 	menu := g.workflowOffers(ctx, actor)
-	revision := fmt.Sprintf("%d.%s", rev, menu.revision)
-	if in.Since != "" && revision != hostRev && (v.Unchanged || v.BaseRevision != "") {
+	work, actions := scheduleOffers(actor, tasks)
+	work = append(work, menu.work...)
+	actions = append(actions, menu.actions...)
+	// A private engine timestamp is not a change in the visible dashboard.
+	projected, err := json.Marshal(struct {
+		Work    []api.ReviewWork
+		Actions []api.ReviewAvailableAction
+	}{work, actions})
+	if err != nil {
+		return v, nil, err
+	}
+	revision := fmt.Sprintf("%x", sha256.Sum256(projected))
+	if in.Since != "" && revision != hostRev && v.Unchanged && in.Delta && v.WindowBlocks != nil && *v.WindowBlocks >= 0 {
+		v.Unchanged = false
+		v.BaseRevision, v.RetainBlocks = in.Since, v.WindowBlocks
+	} else if in.Since != "" && revision != hostRev && v.Unchanged {
 		native.Since, native.Delta = "", false
 		native.Conversation = &api.ReviewConversation{Provider: actor.Foreground.Provider, Account: actor.Account, Thread: v.Thread}
 		v, err = managedworker.ReadView(ctx, socket, actor.Foreground.Provider, actor.Account, native)
@@ -113,8 +129,6 @@ func (g *Gateway) managedViewWithAutomation(ctx context.Context, socket string, 
 	if v.Revision != "" {
 		v.Revision += "~automation-" + revision
 	}
-	work, actions := scheduleOffers(actor, tasks)
 	v.AvailableActions = append(v.AvailableActions, actions...)
-	v.AvailableActions = append(v.AvailableActions, menu.actions...)
-	return v, append(work, menu.work...), nil
+	return v, work, nil
 }

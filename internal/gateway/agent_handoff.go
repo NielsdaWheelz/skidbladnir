@@ -35,6 +35,10 @@ func (g *Gateway) agentSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if errors.Is(err, sessions.ErrSwitchRefused) {
+			writeError(w, apiError{api.Error{Code: "AgentSwitchRefused", Message: err.Error()}, http.StatusConflict})
+			return
+		}
 		if errors.Is(err, sessions.ErrAgentLaunchConflict) {
 			writeError(w, apiError{api.Error{Code: "AgentLaunchConflict", Message: "the id belongs to a different request."}, http.StatusConflict})
 			return

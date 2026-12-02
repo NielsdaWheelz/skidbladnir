@@ -10,6 +10,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -407,9 +409,31 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             put("expectedAccount", attempt.profile.accountScope)
             put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         }
-        val receipt = api.read<ProviderSwitchReceipt>(pane.lifetime.machine, "PUT", path, body)
-        if (receipt.id != attempt.id || receipt.thread != attempt.source.word("thread") || receipt.request != body) {
-            throw ReviewCallFailure(null, "Switch receipt changed · check again")
+        suspend fun read(method: String): ProviderSwitchReceipt {
+            val receipt = try {
+                api.read<ProviderSwitchReceipt>(pane.lifetime.machine, method, path, body.takeIf { method == "PUT" })
+            } catch (failure: ReviewCallFailure) {
+                if (failure.wireCode in setOf("AgentSwitchRefused", "AgentLaunchConflict")) {
+                    persist { copy(providerSwitch = null) }
+                }
+                throw failure
+            }
+            if (receipt.id != attempt.id || receipt.thread != attempt.source.word("thread") || receipt.request != body) {
+                throw ReviewCallFailure(null, "Switch receipt changed · check again")
+            }
+            return receipt
+        }
+        var receipt = if (existing == null) read("PUT") else try {
+            read("GET")
+        } catch (failure: ReviewCallFailure) {
+            if (failure.wireCode != "AgentSwitchNotFound" || failure.status != 404) throw failure
+            read("PUT")
+        }
+        withTimeoutOrNull(45_000) {
+            while (receipt.state == "unknown") {
+                delay(500)
+                receipt = read(if (receipt.phase == "starting") "GET" else "PUT")
+            }
         }
         if (receipt.state == "refused") {
             persist { copy(providerSwitch = null) }

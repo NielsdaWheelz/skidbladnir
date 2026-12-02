@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { answerSignal, questionTarget } from "./receipts.ts";
 import * as Engine from "./t3/WorkflowEngine.ts";
 import * as Runtime from "./t3/WorkflowRuntime.ts";
 import { WorkflowAgents, WorkflowAgentError, AgentResult, AgentTurn } from "./t3/WorkflowAgents.ts";
@@ -123,9 +124,16 @@ const program = Effect.gen(function*() {
         });
         case "get": return yield* service.get(string(args.run));
         case "answer": {
-          yield* service.answer(string(args.run), string(args.question), Schema.decodeUnknownSync(Schema.Json)(args.value), undefined, {
-            token:string(args.token), action:string(args.action),
-          });
+          const run = string(args.run);
+          const token = string(args.token);
+          const signal = answerSignal(string(args.action), questionTarget(run, token));
+          yield* service.answer(
+            run,
+            string(args.question),
+            Schema.decodeUnknownSync(Schema.Json)(args.value),
+            undefined,
+            { token, signal },
+          );
           return {};
         }
         case "resume": yield* service.resume(string(args.run)); return {};

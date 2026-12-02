@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS details(
 CREATE TABLE IF NOT EXISTS authored(
   action TEXT PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
   body TEXT NOT NULL, UNIQUE(session,turn,item));
+CREATE TABLE IF NOT EXISTS fork_items(
+  sequence INTEGER PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, action TEXT);
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
   editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
@@ -155,16 +157,96 @@ class AppHistory:
             )
         )
 
-    def has_handoffs(self) -> bool:
-        return (
-            self.db.execute(
-                "SELECT 1 FROM handoffs WHERE destination IS NOT NULL LIMIT 1"
-            ).fetchone()
+    def inherit(self, results: Path, parent: dict[str, Any], through: str) -> None:
+        """Freeze the visible source turns through the selected native run, before the child accepts input."""
+        if (
+            self.db.execute("SELECT imported FROM sessions WHERE id=?", (self.session,)).fetchone()[
+                0
+            ]
             is not None
+        ):
+            return
+        path = _path(results, parent["thread"])
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source, self.db:
+            source.execute("BEGIN")
+            if source.execute("SELECT environment,thread FROM app").fetchall() != [
+                (parent["environment"], parent["thread"])
+            ]:
+                raise ValueError("fork source history changed")
+            address = parent["provider"], parent["account"], parent["native"], through
+            boundary = source.execute(
+                """SELECT min(m.sequence) FROM messages m JOIN sessions s ON s.id=m.session
+                   WHERE s.provider=? AND s.account=? AND s.native=? AND m.turn=?""",
+                address,
+            ).fetchone()[0]
+            if boundary is None:
+                raise ValueError("selected turn is absent from the source app history")
+            # A slow result from an older run can follow a later prompt. Choose runs by their
+            # first occurrence, then preserve the recorded order of all retained members.
+            rows = source.execute(
+                """WITH members AS (SELECT session,turn FROM messages GROUP BY session,turn HAVING min(sequence)<=?)
+                   SELECT s.provider,s.account,s.native,m.turn,m.item,m.kind,m.role,coalesce(a.body,m.body),
+                          m.source,f.public_id,coalesce(a.action,f.action)
+                   FROM messages m JOIN members USING(session,turn) JOIN sessions s ON s.id=m.session
+                   LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
+                   LEFT JOIN fork_items f ON f.sequence=m.sequence ORDER BY m.sequence""",
+                (boundary,),
+            )
+            visits = {}
+            for (
+                provider,
+                account,
+                native,
+                turn,
+                item,
+                kind,
+                role,
+                body,
+                original,
+                inherited_id,
+                action,
+            ) in rows:
+                address = provider, account, native
+                if address not in visits:
+                    if native == self.native:
+                        raise ValueError("fork returned an original native writer")
+                    visits[address] = self.db.execute(
+                        "INSERT INTO sessions(provider,account,native) VALUES (?,?,?)", address
+                    ).lastrowid
+                visit = visits[address]
+                sequence = self.db.execute(
+                    """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
+                       VALUES (?,?,?,?,?,?,?,'fork')""",
+                    (visit, turn, item, kind, role, body, original),
+                ).lastrowid
+                public_id = inherited_id or message_id(
+                    parent["thread"], action, provider, account, native, turn, item
+                )
+                self.db.execute(
+                    "INSERT INTO fork_items VALUES (?,?,?)", (sequence, public_id, action)
+                )
+            # Detail revisions hold the full text behind immutable compact rows.
+            details = source.execute("""SELECT s.provider,s.account,s.native,d.item,d.revision,d.block
+                                       FROM details d JOIN sessions s ON s.id=d.session""")
+            for provider, account, native, item, revision, raw in details:
+                if visit := visits.get((provider, account, native)):
+                    self.db.execute(
+                        """INSERT INTO details SELECT ?,?,?,? WHERE EXISTS(
+                           SELECT 1 FROM messages WHERE session=? AND item=?)""",
+                        (visit, item, revision, raw, visit, item),
+                    )
+            self.db.execute("UPDATE sessions SET imported=0,omitted=0 WHERE id=?", (self.session,))
+
+    def uses_app_timeline(self) -> bool:
+        return bool(
+            self.db.execute(
+                """SELECT EXISTS(SELECT 1 FROM handoffs WHERE destination IS NOT NULL)
+               OR EXISTS(SELECT 1 FROM fork_items)"""
+            ).fetchone()[0]
         )
 
     def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
-        """Read the single app chronology after more than one provider visit."""
+        """Read the app chronology across original native visits."""
         if direction not in ("asc", "desc"):
             raise ValueError("invalid app history direction")
         ascending = direction == "asc"
@@ -369,16 +451,33 @@ def reference_page(
                 raise ValueError("invalid app history cursor")
         messages = db.execute(
             """SELECT m.sequence,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,
-                      s.native,m.turn,m.item,m.origin
+                      s.native,m.turn,m.item,m.origin,f.public_id,f.action
                FROM messages m JOIN sessions s ON s.id=m.session
+               LEFT JOIN fork_items f ON f.sequence=m.sequence
                LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
                WHERE m.sequence>=? AND (? OR m.role IN ('user','assistant')) ORDER BY m.sequence""",
             (seq, with_activity or bool(selected)),
         )
         rows: list[dict] = []
         left, following = 20000, ""
-        for number, role, text, action, provider, account, native, turn, item, origin in messages:
-            public_id = message_id(app, action, provider, account, native, turn, item)
+        for (
+            number,
+            role,
+            text,
+            action,
+            provider,
+            account,
+            native,
+            turn,
+            item,
+            origin,
+            inherited_id,
+            inherited_action,
+        ) in messages:
+            action = action or inherited_action
+            public_id = inherited_id or message_id(
+                app, action, provider, account, native, turn, item
+            )
             if selected and public_id != selected:
                 continue
             if offset and (

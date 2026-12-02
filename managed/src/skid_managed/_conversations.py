@@ -143,6 +143,7 @@ class ConversationBinding:
         self.row: dict[str, Any] = {}
         self.history: AppHistory | None = None
         self.expected: str | None = None
+        self.recovery_id = ""
         self.public = launch_id
         self.switch = os.environ.get("SKID_SWITCH_APP", "")
         self.inherited: dict[str, Any] = {}
@@ -233,6 +234,18 @@ class ConversationBinding:
             if row:
                 self.row = row
                 self.public, self.expected = row["thread"], row["native"]
+                transfer = handoff(self.results, self.environment, self.public)
+                if transfer and transfer["phase"] == "failed":
+                    prior = transfer["source"]
+                    if (
+                        prior["native"] != self.expected
+                        or any(
+                            self.scope[key] != prior[key] for key in ("account", "profile", "cwd")
+                        )
+                        or self.scope["provider"] != prior["provider"].lower()
+                    ):
+                        raise ValueError("the failed handoff can only resume its confirmed source")
+                    self.recovery_id = transfer["id"]
             else:
                 self.public = self.expected = resume
         return self.expected
@@ -253,8 +266,24 @@ class ConversationBinding:
                 "userAt": None,
                 **self.inherited,
             }
-        self._save()
         self.history = AppHistory(self.results, self.row)
+        if self.parent and self.through and not self.switch:
+            parent = find_conversation(
+                self.results,
+                self.environment,
+                self.parent,
+                provider=self.scope["provider"],
+                account=self.scope["account"],
+            )
+            if parent is None:
+                raise ValueError("selected fork source is no longer available")
+            self.history.inherit(self.results, parent, self.through)
+        if self.recovery_id:
+            transfer = handoff(self.results, self.environment, self.public)
+            if not transfer or transfer["id"] != self.recovery_id or transfer["phase"] != "failed":
+                raise ValueError("provider handoff changed during recovery")
+            self.row["recoveredHandoff"] = self.recovery_id
+        self._save()
         self.expected = native_thread
         return self.public
 
@@ -370,10 +399,13 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         transition = handoff(results, environment, thread)
         if transition:
             state = transition["phase"]
-            if state in ("closing", "released", "starting"):
-                return {"transition": transition["id"]}
-            if state == "failed":
-                raise ValueError("provider handoff needs attention")
+            if not query.get("readOnly"):
+                if state in ("closing", "released", "starting"):
+                    return {"transition": transition["id"]}
+                if state == "failed" and not any(
+                    row.get("recoveredHandoff") == transition["id"] for row in rows
+                ):
+                    raise ValueError("provider handoff needs explicit resume")
             target = transition["destination" if state == "committed" else "source"]
             rows = [
                 row

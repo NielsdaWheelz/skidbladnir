@@ -27,19 +27,24 @@ var ErrWorkflowRejected = errors.New("workflow engine reported a failure")
 type AgentStep func(context.Context, string, json.RawMessage) (any, error)
 type WorkflowSettings struct {
 	Enabled  bool
-	Defaults Scope
+	Projects map[string]Scope
 }
 type Workflows struct {
-	root, bin string
-	step      AgentStep
-	mu        sync.Mutex
-	engine    *engine
-	closing   bool
-	changed   chan struct{}
+	root, bin    string
+	step         AgentStep
+	mu           sync.Mutex
+	engine       *engine
+	closing      bool
+	startFailure error
+	lastExit     time.Time
+	changed      chan struct{}
 }
 
 func NewWorkflows(root, bin string, step AgentStep) *Workflows {
 	return &Workflows{root: filepath.Join(root, "workflows"), bin: bin, step: step, changed: make(chan struct{}, 1)}
+}
+func (w *Workflows) DefinitionsDir() string {
+	return filepath.Join(w.root, "definitions")
 }
 func (w *Workflows) Settings() (WorkflowSettings, error) {
 	var c WorkflowSettings
@@ -64,6 +69,38 @@ func (w *Workflows) Installed() bool {
 	}
 	return true
 }
+func (w *Workflows) writeSettings(c WorkflowSettings) error {
+	if err := os.MkdirAll(w.root, 0700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(filepath.Join(w.root, "settings.json"), b)
+}
+
+func (c *WorkflowSettings) selectProject(scope Scope) {
+	if c.Projects == nil {
+		c.Projects = make(map[string]Scope)
+	}
+	c.Projects[scope.CWD] = scope
+}
+
+func (w *Workflows) SetProjectDefaults(scope Scope) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c, err := w.Settings()
+	if err != nil {
+		return err
+	}
+	if !c.Enabled {
+		return ErrWorkflowsOff
+	}
+	c.selectProject(scope)
+	return w.writeSettings(c)
+}
+
 func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -78,18 +115,13 @@ func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) er
 		return err
 	}
 	if c.Enabled != enabled {
+		w.startFailure = nil
+		w.lastExit = time.Time{}
 		c.Enabled = enabled
-		if enabled {
-			c.Defaults = defaults
+		if _, known := c.Projects[defaults.CWD]; enabled && !known {
+			c.selectProject(defaults)
 		}
-		if err = os.MkdirAll(w.root, 0700); err != nil {
-			return err
-		}
-		b, err := json.Marshal(c)
-		if err != nil {
-			return err
-		}
-		if err = privatefile.WriteFile(filepath.Join(w.root, "settings.json"), b); err != nil {
+		if err = w.writeSettings(c); err != nil {
 			return err
 		}
 		select {
@@ -120,9 +152,17 @@ func (w *Workflows) open(ctx context.Context) (*engine, error) {
 		select {
 		case <-w.engine.exited:
 			w.engine = nil
+			now := time.Now()
+			if !w.lastExit.IsZero() && now.Sub(w.lastExit) < time.Minute {
+				w.startFailure = errors.New("workflow engine exited repeatedly; pause workflows and repair the definition")
+			}
+			w.lastExit = now
 		default:
 			return w.engine, nil
 		}
+	}
+	if w.startFailure != nil {
+		return nil, w.startFailure
 	}
 	c, err := w.Settings()
 	if err != nil {
@@ -142,6 +182,11 @@ func (w *Workflows) open(ctx context.Context) (*engine, error) {
 	defer cancel()
 	if _, err = entry.call(start, "enable", map[string]bool{"enabled": true}); err != nil {
 		entry.close()
+		if ctx.Err() == nil {
+			// A bad definition at startup is still present after a restart. A
+			// deliberate off/on after repair gives it another load attempt.
+			w.startFailure = err
+		}
 		return nil, err
 	}
 	w.engine = entry
@@ -200,6 +245,7 @@ func (w *Workflows) Supervise(ctx context.Context, report func(error)) {
 		start, cancel := context.WithTimeout(ctx, 30*time.Second)
 		w.mu.Lock()
 		e, err := w.open(start)
+		failed := w.startFailure != nil
 		w.mu.Unlock()
 		cancel()
 		var exited <-chan struct{}
@@ -208,7 +254,9 @@ func (w *Workflows) Supervise(ctx context.Context, report func(error)) {
 			exited = e.exited
 		} else if err != nil && !errors.Is(err, ErrWorkflowsOff) {
 			report(err)
-			retry = time.After(5 * time.Second)
+			if !failed {
+				retry = time.After(5 * time.Second)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -250,7 +298,7 @@ type engine struct {
 	socket  net.Conn
 	step    AgentStep
 	mu      sync.Mutex
-	writeMu sync.Mutex
+	writer  chan struct{}
 	waiting map[string]chan frame
 	steps   map[string]context.CancelFunc
 	exited  chan struct{}
@@ -285,7 +333,7 @@ func startEngine(root, bin string, step AgentStep) (*engine, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &engine{socket: conn, step: step, waiting: map[string]chan frame{}, steps: map[string]context.CancelFunc{}, exited: make(chan struct{}), cancel: cancel, process: cmd.Process}
+	e := &engine{socket: conn, writer: make(chan struct{}, 1), step: step, waiting: map[string]chan frame{}, steps: map[string]context.CancelFunc{}, exited: make(chan struct{}), cancel: cancel, process: cmd.Process}
 	go func() {
 		scanner := bufio.NewScanner(conn)
 		scanner.Buffer(make([]byte, 4096), 4*api.ReviewResponseLimit)
@@ -337,7 +385,7 @@ func (e *engine) read(ctx context.Context, f frame) {
 			if err != nil {
 				out.Error = err.Error()
 			}
-			_ = e.send(out)
+			_ = e.send(stepCtx, out)
 			e.mu.Lock()
 			delete(e.steps, f.Agent)
 			e.mu.Unlock()
@@ -346,10 +394,23 @@ func (e *engine) read(ctx context.Context, f frame) {
 		e.mu.Unlock()
 	}
 }
-func (e *engine) send(f frame) error {
-	e.writeMu.Lock()
-	defer e.writeMu.Unlock()
-	if err := e.socket.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+func (e *engine) send(ctx context.Context, f frame) error {
+	select {
+	case e.writer <- struct{}{}:
+		defer func() { <-e.writer }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.exited:
+		return io.ErrUnexpectedEOF
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline = until
+	}
+	if err := e.socket.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
 	err := json.NewEncoder(e.socket).Encode(f)
@@ -367,7 +428,7 @@ func (e *engine) call(ctx context.Context, op string, args any) (json.RawMessage
 	e.waiting[id] = in
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); delete(e.waiting, id); e.mu.Unlock() }()
-	if err := e.send(frame{ID: id, Op: op, Args: args}); err != nil {
+	if err := e.send(ctx, frame{ID: id, Op: op, Args: args}); err != nil {
 		return nil, err
 	}
 	select {

@@ -130,7 +130,7 @@ The paths are fixed, and the installer keeps no record of what it wrote.
 | Path | What |
 | --- | --- |
 | `~/.local/bin/skid` | Link to the current release's binary |
-| `$XDG_DATA_HOME/skidbladnir/releases/VERSION-SHA` | The installed release; `current` links to it. Older releases are deleted once the new one has started |
+| `$XDG_DATA_HOME/skidbladnir/releases/VERSION-SHA` | the installed release. `current` selects it. updates keep the files of active session workers and remove unoccupied releases after the gateway is ready |
 | `$XDG_CONFIG_HOME/skidbladnir/config.yaml` | Your [configuration](#configuration), written once with no profiles and never rewritten |
 | `$XDG_CONFIG_HOME/skidbladnir/machine-handle` | This computer's identity, written once on the first start |
 | `$XDG_STATE_HOME/skidbladnir/` | Private state: the fleet, notification state, the workspace checkpoint; on macOS also `serve.log` |
@@ -154,7 +154,9 @@ notarized. The release signature covers it, and the installer also checks its
 code signature. The installer downloads it with curl, which does not quarantine
 files, so Gatekeeper does not ask about it.
 
-gateway-only updates preserve tmux sessions and programs. terminal runtime
+gateway-only updates preserve tmux sessions and programs. a running worker keeps
+its original release files. a later update frees them after it exits. close the
+workers using a release before reinstalling that exact copy. terminal runtime
 replacement and uninstall have separate preflight requirements; see
 [installation](architecture.md#installation).
 

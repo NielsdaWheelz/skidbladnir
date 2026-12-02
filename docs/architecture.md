@@ -3505,9 +3505,10 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 
 A host archive holds the `skidbladnir` binary, `release.json` `{platform,
 sourceSha, version}`, `providers/shell-init`, `providers/terminal-context-init`,
-`third-party-notices.txt`
+`providers/skid-agent-launch`, `managed/`, `third-party-notices.txt`,
 and, on mac, the signed `Skid.app` and `terminal-runtime/SkidTerminals.app`.
-the gateway and terminal host have distinct stable signed identities. it ships no interpreter; runtime startup
+the gateway and terminal host have distinct stable signed identities. the archive
+ships the worker’s python runtime and the opt-in workflow engine. session startup
 downloads nothing. supported: `darwin-arm64` on macos 26+; `linux-amd64` on
 ubuntu 24.04+ or arch-family (`ID=arch`, or `arch` in `ID_LIKE`) with systemd
 user services (`internal/install/platform.go`); the browser needs tmux 3.8 or
@@ -3541,7 +3542,12 @@ installation operation runs at a time (`install.lock`).
    an existing tree swaps atomically on filesystems that support directory exchange.
    other volumes use staged displacement and restoration.
    gateway-only updates stop only the gateway/notification jobs, switch `current`,
-   prove readiness, then prune old releases. an unchanged normalized runtime payload,
+   prove readiness, then prune unoccupied releases. a live worker keeps its resolved
+   interpreter tree. open panes also keep the previous selection through that update
+   while admitted launches finish. an unattributed compatible interpreter keeps all
+   release trees until a later update can identify it or prove exit. replacing an
+   occupied copy of the same release requires closing its managed workers.
+   an unchanged normalized runtime payload,
    signer/requirement and effective service definition leave its files/job/pid intact.
    after signature verification, comparison excludes code signatures and the Go
    build ID/Mach-O UUID metadata in scratch copies only. executable code, data and
@@ -3662,8 +3668,11 @@ fresh installation remains `bash install`, then `skid`.
    the archives. A user verifies it with OpenSSL 3+ against
    `internal/install/release-public-key.pem` at the tag; the digest must be a
    file, since Ed25519 verification cannot read it from a pipe.
-   `scripts/check-release` verifies every artifact once, before the draft;
-   `--reproduce` also rebuilds and compares bytes.
+   `scripts/check-release` rebuilds and compares the complete managed runtime from the
+   named checkout before the draft. it loads the provider adapters and compiled wheels
+   and runs the workflow runtime on mac and in an isolated, digest-pinned ubuntu
+   24.04 amd64 container. the release verifier requires docker on the signing mac.
+   `--reproduce` also rebuilds the host executables.
 4. Third-party notices ship inside the artifacts. A host archive's
    `third-party-notices.txt` holds the license and notice files of the Go
    distribution (`golang.org/toolchain` at the binaries' Go version) and of each

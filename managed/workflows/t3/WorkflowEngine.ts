@@ -1049,7 +1049,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     while (true) {
       const wait = yield* store.waitAt(address);
       if (expectedToken !== undefined && (wait?.token !== expectedToken || wait.request_json === null)) {
-        return yield* new WorkflowInputError({problem:"The selected question has already ended."});
+        return yield* new WorkflowInputError({ problem: "The selected question has already ended." });
       }
       if (wait === undefined) break;
       // Looked at on the wait itself: a queue step is written before its wait opens, so one
@@ -1123,7 +1123,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, claim) {
       if (claim !== undefined) {
-        yield* signalWait({ runId, wait:name }, value, {id:"skid-answer/"+claim.action}, false, claim.token);
+        yield* signalWait({ runId, wait: name }, value, { id: claim.signal }, false, claim.token);
         return;
       }
       const wait = yield* store.waitAt({ runId, wait: name });
@@ -1190,11 +1190,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** A step in flight cannot be interrupted, so the agent it waits on is stopped instead. */
   const stopSteps = Effect.fn("WorkflowEngine.stopSteps")(function* (
     runId: string,
-    threads: ReadonlyArray<Parameters<typeof stopTurn>[0]>,
+    threads: ReadonlyArray<Parameters<typeof stopTurn>[0] & { readonly name: string }>,
   ) {
-    yield* Effect.forEach(threads, (thread) => Effect.ignore(stopTurn(thread)), {
-      discard: true,
-    });
+    for (const { name, ...turn } of threads) {
+      const stopped = yield* Effect.result(stopTurn(turn));
+      yield* store.stepStopObserved(runId, name, turn.threadId, turn.turnId,
+        Result.isSuccess(stopped) ? stopped.success : undefined);
+    }
+    // Unconfirmed native turns keep their binding for the next cancellation sweep.
     yield* store.stepsCancelled(runId, END_STEP);
   });
 

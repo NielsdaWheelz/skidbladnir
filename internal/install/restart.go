@@ -92,18 +92,28 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	return restartSettings{config: sessions.Config{Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool) error {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool) (map[string]bool, error) {
 	manager, err := sessions.New(settings.config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rows, err := manager.RetirementInventory(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var blockers []error
+	retained := make(map[string]bool)
 	for _, row := range rows {
-		if !retire && (!row.Managed || row.Compatible) {
+		if !retire && !row.Managed {
+			continue
+		}
+		if !retire && row.Compatible {
+			// The worker imports code by its resolved interpreter path after the gateway exits.
+			dir := filepath.Dir(filepath.Dir(filepath.Dir(row.Executable)))
+			if filepath.Dir(dir) != filepath.Join(i.dirs.Data, "releases") || filepath.Join(dir, "managed", "bin", "python3.12") != row.Executable {
+				dir = "" // An external or translated interpreter cannot identify its release.
+			}
+			retained[dir] = true
 			continue
 		}
 		target := "detached worker"
@@ -121,7 +131,7 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 			blockers = append(blockers, fmt.Errorf("%s: %s", target, row.Reason))
 		}
 	}
-	return errors.Join(blockers...)
+	return retained, errors.Join(blockers...)
 }
 
 func (i *installer) stopRestartSelection(ctx context.Context, terminal service, selected restartSelection, checkpoint *sessions.RuntimeRestart, settings restartSettings, reopenGateway *bool) error {

@@ -99,7 +99,7 @@ import tarfile
 required = {"skidbladnir", "release.json", "providers/shell-init", "providers/terminal-context-init",
             "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
             "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs",
-            "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
+            "managed/libexec/check-imports.py", "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
             "managed/licenses/LICENSE.cpython.txt", "third-party-notices.txt"}
 executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
                "managed/libexec/skid-workflow-node"}
@@ -108,6 +108,8 @@ runtime_members = {"terminal-runtime", runtime, runtime + "/Contents", runtime +
                    runtime + "/Contents/Info.plist", runtime + "/Contents/MacOS/skid-terminals",
                    runtime + "/Contents/_CodeSignature", runtime + "/Contents/_CodeSignature/CodeResources"}
 if sys.argv[2] == "darwin-arm64":
+    required.update({"managed/libexec/skid-apple-speech", "managed/licenses/LICENSE.apple-speech.txt"})
+    executables.add("managed/libexec/skid-apple-speech")
     required.update({"Skid.app/Contents/Info.plist", "Skid.app/Contents/MacOS/skid-notifications",
                      "terminal-runtime/SkidTerminals.app/Contents/Info.plist",
                      "terminal-runtime/SkidTerminals.app/Contents/MacOS/skid-terminals"})
@@ -307,21 +309,31 @@ verify_archive() (
   # module and resource even outside full dependency reproduction.
   diff -qr -x __pycache__ "$source_dir/managed/src/skid_managed" \
     "$staging_dir/managed/lib/python3.12/site-packages/skid_managed" || return 1
-  if [[ "$platform" == "$native_platform" ]]; then
-    local worker="$staging_dir/managed/bin/skid-managed-worker"
-    [[ "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --managed-execution)" == skid/native-1 &&
-      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --session-protocol)" == managed-session/2 &&
-      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$worker" --passage-protocol)" == 1 ]] || {
-      printf 'packaged worker cannot serve the release protocols in a clean environment\n' >&2
-      return 1
-    }
-    local workflow="$staging_dir/managed/libexec"
-    [[ "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$workflow/skid-workflow-node" --version)" == v26.13.1 &&
-      "$(env -i PATH=/usr/bin:/bin HOME="$staging_dir" "$workflow/skid-workflow-node" "$workflow/skid-workflow.mjs" --version)" == skid-workflows/1 ]] || {
-      printf 'packaged workflow engine cannot start in a clean environment\n' >&2
-      return 1
-    }
+  local check_runtime=(env -i PATH=/usr/bin:/bin HOME="$staging_dir" /bin/sh -s -- "$staging_dir/managed")
+  if [[ "$platform" == linux-amd64 ]]; then
+    # Run the released bytes on the oldest supported Ubuntu userspace, also on
+    # the Mac signing host. The image is the official 24.04 amd64 manifest.
+    check_runtime=(docker run --rm -i --platform linux/amd64 --network none --read-only
+      --mount "type=bind,source=$staging_dir/managed,target=/managed,readonly"
+      ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+      env -i PATH=/usr/bin:/bin HOME=/tmp /bin/sh -s -- /managed)
   fi
+  "${check_runtime[@]}" <<'SH' || return 1
+set -eu
+worker=$1/bin/skid-managed-worker
+workflow=$1/libexec
+test "$("$worker" --managed-execution)" = skid/native-1
+test "$("$worker" --session-protocol)" = managed-session/2
+test "$("$worker" --passage-protocol)" = 1
+"$1/bin/python3.12" -I -B "$workflow/check-imports.py"
+test "$("$workflow/skid-workflow-node" --version)" = v26.13.1
+test "$("$workflow/skid-workflow-node" "$workflow/skid-workflow.mjs" --version)" = skid-workflows/1
+"$workflow/skid-workflow-node" --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; new DatabaseSync(":memory:").close()'
+SH
+  # Both the compiled engine and third-party payload can differ while the
+  # protocols and Python source match. Verify the full managed build every time.
+  "$source_dir/scripts/build-managed-worker" "$source_dir" "$platform" "$staging_dir/expected-managed" || return 1
+  diff -qr "$staging_dir/expected-managed" "$staging_dir/managed" || return 1
   # Authenticate untouched mac artifacts before any reproduction normalization.
   if [[ "$goos" == darwin ]]; then
     mkdir "$staging_dir/gateway" "$staging_dir/runtime" "$staging_dir/notification"
@@ -333,8 +345,6 @@ verify_archive() (
     verify_mac_app "$staging_dir/Skid.app" "$tag" "$sha" "$staging_dir" || return 1
   fi
   if [[ -n "$reproduce" ]]; then
-    "$source_dir/scripts/build-managed-worker" "$source_dir" "$platform" "$staging_dir/expected-managed" || return 1
-    diff -qr "$staging_dir/expected-managed" "$staging_dir/managed" || return 1
     expected_binary="$staging_dir/expected-skidbladnir"
     "$repo_dir/scripts/build-host-binary" \
       "$source_dir" "$tag" "$sha" "$platform" ./cmd/skidbladnir "$expected_binary" || {

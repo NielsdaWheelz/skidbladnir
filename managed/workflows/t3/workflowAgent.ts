@@ -253,14 +253,14 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       })
       .pipe(
         Effect.provideContext(touches),
-        Effect.tap((turn) =>
-          run.store.stepThread(
+        Effect.tap((turn) => turn.failed === undefined
+          ? run.store.stepThread(
             run.runId,
             name,
             turn.threadId,
             turn.environment ?? null,
             turn.turnId,
-          ),
+          ) : Effect.void,
         ),
         Effect.flatMap((turn) =>
           Effect.map(Clock.currentTimeMillis, (startedAt): AgentTurn => ({ ...turn, startedAt })),

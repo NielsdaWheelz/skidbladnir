@@ -165,6 +165,7 @@ func (d ReviewItemDetail) Valid() bool {
 }
 
 type ReviewBlock struct {
+	Warning     bool              `json:"warning,omitempty"`
 	Detail      *ReviewItemDetail `json:"detail,omitempty"`
 	StartByte   int               `json:"startByte,omitempty"` // offset of this visible window in the frozen block
 	ID          string            `json:"id"`

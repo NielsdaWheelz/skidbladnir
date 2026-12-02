@@ -226,6 +226,10 @@ type ConversationDescriptor struct {
 }
 
 func (manager *Manager) CurrentConversation(ctx context.Context, thread string) (ConversationDescriptor, error) {
+	return manager.describeConversation(ctx, thread, false)
+}
+
+func (manager *Manager) describeConversation(ctx context.Context, thread string, readOnly bool) (ConversationDescriptor, error) {
 	var result ConversationDescriptor
 	if !api.ValidUUID(thread) {
 		return result, ErrRetainedUnavailable
@@ -234,7 +238,7 @@ func (manager *Manager) CurrentConversation(ctx context.Context, thread string) 
 		ConversationDescriptor
 		Transition string `json:"transition"`
 	}
-	data, err := json.Marshal(map[string]string{"environment": manager.recovery.machine.String(), "current": thread})
+	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "current": thread, "readOnly": readOnly})
 	if err != nil || manager.readConversationCatalog(ctx, data, &response) != nil {
 		return result, ErrRetainedUnavailable
 	}

@@ -53,7 +53,7 @@ def verify(path, digest):
         raise SystemExit(f"runtime dependency checksum differs: {path.name}")
 
 
-def unpack_python(cache, target, arch, digest):
+def unpack_python(cache, target, arch, digest, notice_manifest):
     name = f"cpython-{PYTHON}+{PBS}-{arch}-install_only_stripped.tar.gz"
     url = f"https://github.com/astral-sh/python-build-standalone/releases/download/{PBS}/{name}"
     with tarfile.open(download(cache, name, url, digest), "r:gz") as archive:
@@ -70,18 +70,15 @@ def unpack_python(cache, target, arch, digest):
             dest.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(entry) as src, dest.open("wb") as out:
                 shutil.copyfileobj(src, out)
-    # Astral ships component notices in the matching source tree; stripped
-    # install-only archives retain only the CPython notice.
-    notices = download(cache, f"{PBS}-source.tar.gz",
-                       f"https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/{PBS}",
-                       "7381b66fd6674fb1f2d2fe6b8240a474f1d9b4ac1135c458943657c9cc2318ae")
-    (target / "licenses").mkdir()
-    with tarfile.open(notices, "r:gz") as archive:
-        for entry in archive:
-            path = Path(entry.name)
-            if entry.isfile() and len(path.parts) == 2 and path.name.startswith("LICENSE"):
-                with archive.extractfile(entry) as src, (target / "licenses" / path.name).open("wb") as out:
-                    shutil.copyfileobj(src, out)
+    # Archive compression is not a source identity. Pin the component notices
+    # by file content at the commit tagged for this interpreter build.
+    revision = "00c8a06113f11220667c3bcf5fab1672ff9e78ef"
+    notices = target / "licenses"
+    notices.mkdir()
+    for line in notice_manifest.read_text().splitlines():
+        checksum, name = line.split()
+        url = f"https://raw.githubusercontent.com/astral-sh/python-build-standalone/{revision}/{name}"
+        shutil.copyfile(download(cache, f"{PBS}-{name}", url, checksum), notices / name)
 
 
 def unpack_node(cache, platform, scratch, *, include_npm=False):
@@ -165,7 +162,7 @@ def build(source, platform, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         scratch = Path(tmp)
         root = scratch / "managed"
-        unpack_python(cache, root, arch, digest)
+        unpack_python(cache, root, arch, digest, source / "deployment/managed/python-runtime-notices.sha256")
         site = root / "lib/python3.12/site-packages"
         requirements = scratch / "requirements.txt"
         subprocess.run(["uv", "--no-config", "export", "--project", project, "--locked", "--no-dev",
@@ -181,6 +178,9 @@ def build(source, platform, output):
         (site / ".lock").unlink(missing_ok=True)
         (site / "claude_agent_sdk/_bundled/claude").unlink()
         for record in site.glob("*.dist-info/RECORD"):
+            if not any(p.is_file() and p.name.lower().startswith(("license", "licence", "copying"))
+                       for p in record.parent.rglob("*")):
+                raise SystemExit(f"installed wheel has no license file: {record.parent.name}")
             with record.open(newline="") as stream:
                 rows = [row for row in csv.reader(stream) if (site / row[0]).is_file()]
             with record.open("w", newline="") as stream:
@@ -191,12 +191,22 @@ def build(source, platform, output):
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
         build_workflows(project, platform, cache, scratch, root)
+        if platform == "darwin-arm64":
+            speech = source / "macos/speech"
+            subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
+                            "-target", "arm64-apple-macos26.0", "-module-name", "SkidDictation",
+                            "-file-prefix-map", f"{speech}=macos/speech",
+                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                            "-Xlinker", speech / "Info.plist", speech / "Dictation.swift", speech / "AppleSpeechEngine.swift",
+                            "-o", root / "libexec/skid-apple-speech"], check=True)
+            shutil.copyfile(speech / "LICENSE", root / "licenses/LICENSE.apple-speech.txt")
+        shutil.copyfile(source / "deployment/managed/check-imports.py", root / "libexec/check-imports.py")
         launcher = root / "bin/skid-managed-worker"
         launcher.write_text('#!/bin/sh\nbin=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
                             'exec "$bin/python3.12" -I -B -m skid_managed "$@"\n')
         for path in root.rglob("*"):
             execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
-                                                root / "lib/workflow/node")
+                                                root / "lib/workflow/node", root / "libexec/skid-apple-speech")
             path.chmod(0o755 if execute else 0o644)
         root.chmod(0o755)
         root.rename(output)

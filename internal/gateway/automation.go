@@ -5,6 +5,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"time"
@@ -85,6 +86,8 @@ func (g *Gateway) scheduledTarget(ctx context.Context, t api.Target, scope autom
 	return target, controls, nil
 }
 
+var errScheduleLaunchRefused = errors.New("the selected conversation did not start")
+
 func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task) (api.ReviewTarget, managedworker.Response, error) {
 	scope := task.Scope
 	if task.ThreadMode == "continue" {
@@ -122,6 +125,9 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 	}
 	if err != nil {
 		return api.ReviewTarget{}, managedworker.Response{}, err
+	}
+	if birth.State == "refused" && birth.Target == nil {
+		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: %s", errScheduleLaunchRefused, birth.Reason)
 	}
 	if birth.Target == nil || (birth.State != "created" && birth.State != "reattached") {
 		return api.ReviewTarget{}, managedworker.Response{}, errors.New("schedule destination could not be confirmed")

@@ -73,6 +73,11 @@ type passageCheckoutHit struct {
 
 type passageView struct {
 	shortcutsOpen     bool
+	speechHelper      string
+	speechConfirm     bool
+	speech            *speechCapture
+	speechText        string
+	speechTop         int
 	rootPainted       bool
 	readPainted       string
 	readAttempted     string
@@ -177,7 +182,7 @@ type passageView struct {
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
-		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1}
+		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localSpeechHelper()}
 	p.readLocal()
 	return p
 }
@@ -831,6 +836,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.settleEdit(event)
 	case passageSendResponse:
 		p.settleDelivery(event)
+	case passageDictation:
+		if event.capture == p.speech && event.view == p {
+			if event.Recording {
+				event.capture.recording = true
+				return p, func() tea.Msg { return <-event.capture.events }
+			}
+			p.speech = nil
+			p.speechText, p.speechTop, p.notice = event.Text, 0, event.Error
+		}
 	case passageAttachmentPicked:
 		p.acceptAttachment(event)
 	case passageHistoryRead:
@@ -885,6 +899,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		if p.speechText != "" || p.speechConfirm || p.speech != nil {
+			return p, nil
+		}
 		if detail := p.detail; detail != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
@@ -901,6 +918,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		if p.speechText != "" || p.speechConfirm || p.speech != nil {
+			return p, nil
+		}
 		if p.detail != nil {
 			return p, nil
 		}
@@ -944,6 +964,48 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.speechConfirm {
+		switch key.String() {
+		case "enter":
+			p.speechConfirm = false
+			return p.startDictation()
+		case "esc":
+			p.speechConfirm = false
+		}
+		return nil
+	}
+	if active := p.speech; active != nil {
+		switch key.String() {
+		case "esc":
+			active.cancel()
+			p.speech = nil
+		case "enter":
+			if active.recording && !active.finishing {
+				if _, err := active.control.WriteString("finish\n"); err != nil {
+					active.cancel()
+				}
+				active.finishing = true
+			}
+		}
+		return nil
+	}
+	if p.speechText != "" {
+		switch key.String() {
+		case "enter":
+			text := p.speechText
+			p.speechText = ""
+			return p.insertText(text)
+		case "esc":
+			p.speechText = ""
+		case "up", "pgup":
+			p.speechTop = max(0, p.speechTop-max(1, p.height-7))
+		case "down", "pgdown":
+			lines := wrapped(p.speechText, p.textW)
+			room := max(1, p.height-7)
+			p.speechTop = min(max(0, len(lines)-room), p.speechTop+room)
+		}
+		return nil
+	}
 	if p.shortcutsOpen {
 		p.shortcutsOpen = false
 		for _, choice := range p.shortcuts() {
@@ -1007,6 +1069,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "ctrl+c":
 		p.openWork()
+		return nil
+	case "alt+m":
+		p.speechConfirm = p.speechHelper != "" && p.focus == passageEditor && p.child == nil
 		return nil
 	case "alt+v":
 		return p.openSwitch()

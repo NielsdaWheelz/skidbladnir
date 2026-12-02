@@ -1702,7 +1702,7 @@ class Worker:
             work_id = child
         if not work_id:
             history = self.conversation.history
-            if history is not None and history.has_handoffs():
+            if history is not None and history.uses_app_timeline():
                 return history.timeline(cursor, direction)
             page = await self.provider.page(cursor, direction)
             if history is not None:

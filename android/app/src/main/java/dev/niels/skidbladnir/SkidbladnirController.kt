@@ -226,7 +226,7 @@ internal class SkidbladnirController(
         val id = result.word("paneId") ?: throw ReviewCallFailure(null, "Receiving pane unavailable")
         val lifetime = SessionLifetime(parent.machineHandle, tmux, identity)
         val next = PaneRef(lifetime, id)
-        val session = awaitSession(lifetime)
+        val session = awaitSession(lifetime) { it.activePaneId == id && it.managed && it.agent?.profile == attempt.profile.key }
         val expected = ReviewConversation(requireNotNull(attempt.profile.provider).name, requireNotNull(attempt.profile.accountScope), receipt.thread)
         val reader = reader(next)
         reader.poll(expected, fullPage = true)
@@ -344,12 +344,12 @@ internal class SkidbladnirController(
     }
 
     fun sessionAt(machine: MachineHandle, ref: SessionLifetime): TmuxSession? = machines[machine]?.inventory?.observedSessionAt(ref)
-    suspend fun awaitSession(ref: SessionLifetime): TmuxSession? {
-        sessionAt(ref.machine, ref)?.let { return it }
+    suspend fun awaitSession(ref: SessionLifetime, accepts: (TmuxSession) -> Boolean = { true }): TmuxSession? {
+        sessionAt(ref.machine, ref)?.takeIf(accepts)?.let { return it }
         machines.refresh(ref.machine)
         repeat(12) {
             delay(300)
-            sessionAt(ref.machine, ref)?.let { return it }
+            sessionAt(ref.machine, ref)?.takeIf(accepts)?.let { return it }
         }
         return null
     }
@@ -1976,7 +1976,9 @@ internal class SkidbladnirController(
                     inventoryRead == machine.machine.handle || it.activePaneId == current.target.session.activePaneId
                 }
                 if (session != null) {
-                    current.attempt.observe(session)
+                    // The old writer deliberately exits before its successor is ready.
+                    // Keep its managed reader and receipt until the switch resolves.
+                    if (drafts[current.target.pane]?.providerSwitch == null) current.attempt.observe(session)
                 } else if (inventoryRead == machine.machine.handle && machine.inventory is InventoryState.Fresh &&
                     current.attempt.rawPane != null
                 ) {

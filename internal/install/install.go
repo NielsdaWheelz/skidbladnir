@@ -147,7 +147,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		return i.preflightWorkers(ctx, settings, true)
+		_, err = i.preflightWorkers(ctx, settings, true)
+		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
 		return err
@@ -240,6 +241,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if versionBefore(manifest.Version, installed.Version) {
 		return errors.New("release downgrade refused; recover matching private state deliberately before reinstalling")
 	}
+	zdir, err := zshDirectory(ctx, i.dirs.Home)
+	if err != nil {
+		return err
+	}
 	if err = i.dependencies(ctx); err != nil {
 		return err
 	}
@@ -290,7 +295,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		// A native daemon can hold its conversation after the terminal server exits.
-		if err = i.preflightWorkers(ctx, restartConfig, *restartTerminals); err != nil {
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals); err != nil {
 			return err
 		}
 	}
@@ -325,10 +330,32 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			}
 		}
 	}()
+	final := filepath.Join(releases, manifest.Version+"-"+manifest.SourceSHA)
+	var retained map[string]bool
 	if !*restartTerminals && reopenGateway {
 		// The old gateway could admit a writer between inspection and shutdown.
-		if err = i.preflightWorkers(ctx, restartConfig, false); err != nil {
+		if retained, err = i.preflightWorkers(ctx, restartConfig, false); err != nil {
 			return err
+		}
+		if retained[final] || retained[""] {
+			if _, err := os.Lstat(final); err == nil {
+				return &ActionRequired{errors.New("close the managed sessions using this release before reinstalling its files")}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		// A shell can still be entering a launch admitted by the stopped gateway.
+		// Keep its source through this update even before the worker becomes visible.
+		after, _, err := i.inspectTerminal(ctx, false)
+		if err != nil {
+			return err
+		}
+		if after.SessionCount != 0 {
+			previous, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return err
+			}
+			retained[previous] = true
 		}
 	}
 	if runtimeChange || *restartTerminals {
@@ -379,7 +406,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
-	reopenGateway = false
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
 		return err
 	}
@@ -398,15 +424,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = replaceLink(filepath.Join(dirs.Bin, "skid"), filepath.Join(current, "skidbladnir")); err != nil {
 		return err
 	}
-	if err = i.addShellBlocks(ctx); err != nil {
+	if err = i.addShellBlocks(zdir); err != nil {
 		return err
 	}
+	// Each service file is replaced atomically. The previous gateway still
+	// has its original definition until the first replacement succeeds.
 	for _, s := range i.gatewayServices() {
 		if err = i.writeService(s); err != nil {
 			return err
 		}
+		reopenGateway = false
 	}
-	final := filepath.Join(releases, manifest.Version+"-"+manifest.SourceSHA)
 	retainStage, err = replaceDirectory(payload, final, filepath.Join(stage, "replaced"))
 	if err != nil {
 		return err
@@ -424,16 +452,18 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = i.startGateway(ctx, manifest.Version); err != nil {
 		return fmt.Errorf("release installed; service startup failed: %w", err)
 	}
-	// Only a release that started supersedes the others; a failed start keeps them.
+	// Only a ready gateway supersedes unoccupied releases. An unidentified live
+	// worker can still need any of them. A later update collects them after exit.
 	entries, err := os.ReadDir(releases)
 	if err != nil {
 		return fmt.Errorf("release installed; pruning failed: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == filepath.Base(final) {
+		path := filepath.Join(releases, entry.Name())
+		if path == final || path == stage || retained[path] || retained[""] {
 			continue
 		}
-		if err = os.RemoveAll(filepath.Join(releases, entry.Name())); err != nil {
+		if err = os.RemoveAll(path); err != nil {
 			return fmt.Errorf("release installed; pruning failed: %w", err)
 		}
 	}
@@ -491,8 +521,17 @@ func validate(ctx context.Context, payload, version, sourceSHA string) (releaseM
 	if err := runtimeIdentity(ctx, worker, managedworker.ExecutionBackend, "--managed-execution"); err != nil {
 		return manifest, fmt.Errorf("release managed worker identity check failed: %w", err)
 	}
-	workflows := filepath.Join(payload, "managed", "libexec")
-	if err := runtimeIdentity(ctx, filepath.Join(workflows, "skid-workflow-node"), "skid-workflows/1", filepath.Join(workflows, "skid-workflow.mjs"), "--version"); err != nil {
+	// The protocol probes are deliberately inert. Load both native adapters
+	// and their extension modules before changing any installed service.
+	imports, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	libexec := filepath.Join(payload, "managed", "libexec")
+	probe := exec.CommandContext(imports, filepath.Join(payload, "managed", "bin", "python3.12"), "-I", "-B", filepath.Join(libexec, "check-imports.py"))
+	probe.Env = []string{"PATH=/usr/bin:/bin"}
+	if err = probe.Run(); err != nil {
+		return manifest, fmt.Errorf("release managed worker dependencies could not load: %w", err)
+	}
+	if err := runtimeIdentity(ctx, filepath.Join(libexec, "skid-workflow-node"), "skid-workflows/1", filepath.Join(libexec, "skid-workflow.mjs"), "--version"); err != nil {
 		return manifest, fmt.Errorf("release workflow engine identity check failed: %w", err)
 	}
 	return manifest, nil

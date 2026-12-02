@@ -270,6 +270,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case passageHistorySaved:
 		owner = event.view
+	case passageDictation:
+		owner = event.view
 	case passageThreadResponse:
 		owner = event.view
 	case passageWorkspaceResponse:

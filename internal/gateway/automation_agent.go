@@ -29,6 +29,7 @@ type stepTurn struct {
 	ThreadID    string `json:"threadId"`
 	TurnID      string `json:"turnId"`
 	Environment string `json:"environment,omitempty"`
+	Failed      string `json:"failed,omitempty"`
 }
 
 func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMessage) (any, error) {
@@ -111,6 +112,27 @@ func (g *Gateway) interruptWorkflowAgent(ctx context.Context, turn stepTurn) (st
 	}
 	return "", errors.New("the addressed workflow input could not be confirmed stopped")
 }
+
+// Only a definite refusal before an input binding is an unsuccessful start.
+// T3 journals that value and requires an explicit resume for a new attempt.
+// A lost or ambiguous write keeps its original id for observation.
+func workflowStart(r api.ReviewReceipt, err error) (stepTurn, error) {
+	switch r.State {
+	case "refused", "invalid", "conflict":
+		if r.ActualRoot == "" && r.AcceptedItem == "" {
+			return stepTurn{Failed: r.State + ": " + r.Reason}, nil
+		}
+	case "accepted", "queued", "steered":
+		if err == nil {
+			return stepTurn{ThreadID: r.Target.Thread, TurnID: r.ActionID}, nil
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("workflow input is %s: %s", r.State, r.Reason)
+	}
+	return stepTurn{}, err
+}
+
 func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) (any, error) {
 	var in struct {
 		Key, Title, Prompt, Thread, Project, Environment string
@@ -137,7 +159,6 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	if !cfg.Enabled {
 		return nil, automation.ErrWorkflowsOff
 	}
-	scope := cfg.Defaults
 	launch, id := workflowID("birth", in.Key), workflowID("input", in.Key)
 	expected := in.Thread
 	if expected == "" {
@@ -148,14 +169,11 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 		if e != nil || d.Input.Payload != in.Prompt || r.Target.Thread != expected {
 			return nil, review.ErrStale
 		}
-		if r.State != "queued" && r.State != "accepted" && r.State != "steered" {
-			return nil, fmt.Errorf("prior workflow input is %s", r.State)
-		}
-		return stepTurn{ThreadID: expected, TurnID: id}, nil
+		return workflowStart(r, nil)
 	} else if !errors.Is(e, review.ErrMissing) {
 		return nil, e
 	}
-	task := automation.Task{ID: in.Key, Scope: scope, LaunchID: launch, InputID: id, ThreadMode: "continue"}
+	task := automation.Task{ID: in.Key, LaunchID: launch, InputID: id, ThreadMode: "continue"}
 	if in.Thread != "" {
 		if in.Launch != nil {
 			return nil, errors.New("a continued thread keeps its launch settings")
@@ -163,20 +181,36 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 		if !api.ValidUUID(in.Thread) {
 			return nil, review.ErrInvalid
 		}
+		// Reuse the existing pane when this app supplied a project's settings.
+		for _, project := range cfg.Projects {
+			if project.Thread == in.Thread {
+				task.Scope = project
+				break
+			}
+		}
 		task.Scope.Thread = in.Thread
 	} else {
 		if in.Project == "" {
 			return nil, errors.New("an agent step needs a project or a thread")
 		}
-		if in.Project != scope.CWD {
-			other, e := g.sessions.CurrentConversation(ctx, in.Project)
+		folder := in.Project
+		fromApp := false
+		if !filepath.IsAbs(folder) {
+			current, e := g.sessions.CurrentConversation(ctx, in.Project)
 			if e != nil {
 				return nil, errors.New("the selected project is not registered on this machine")
 			}
-			scope.CWD = other.CWD
+			folder, fromApp = current.CWD, true
 		}
-		if !filepath.IsAbs(scope.CWD) {
-			return nil, review.ErrStale
+		scope, chosen := cfg.Projects[folder]
+		if !chosen {
+			if !fromApp {
+				return nil, errors.New("no workflow project has been selected at this folder")
+			}
+			if in.Model == nil {
+				return nil, errors.New("this project has no selected default model; select one in its session or name a model in the step")
+			}
+			scope.CWD = folder
 		}
 		if in.Model != nil {
 			profile, ok := g.sessions.Profile(agentruntime.ProfileKey(in.Model.InstanceID))
@@ -202,17 +236,14 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 		task.Scope, task.ThreadMode = scope, "new_thread"
 	}
 	target, c, err := g.scheduleDestination(ctx, task)
+	if errors.Is(err, errScheduleLaunchRefused) {
+		return stepTurn{Failed: err.Error()}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
-	if err != nil {
-		return nil, err
-	}
-	if r.State != "queued" && r.State != "accepted" {
-		return nil, fmt.Errorf("workflow input is %s: %s", r.State, r.Reason)
-	}
-	return stepTurn{ThreadID: target.Thread, TurnID: id}, nil
+	return workflowStart(r, err)
 }
 func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, error) {
 	if !api.ValidUUID(t.ThreadID) || !api.ValidUUID(t.TurnID) || t.Environment != "" && t.Environment != g.machine.String() {

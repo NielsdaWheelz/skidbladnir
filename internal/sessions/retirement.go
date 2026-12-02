@@ -24,6 +24,7 @@ import (
 // unstamped server nor asks a provider to stop. Call it before pausing clients.
 type RetirementEntry struct {
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
+	Executable                                                       string
 	Managed, Compatible                                              bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
@@ -92,7 +93,7 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 				row.Reason = "this worker cannot verify conditional retirement; settle it in its original release"
 				break
 			}
-			row.Compatible = true
+			row.Compatible, row.Executable = true, fg.Executable
 			status, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "session-retire-status"})
 			row.Thread, row.Epoch = status.Thread, status.Epoch
 			if err != nil || !api.ValidAgentThread(row.Thread) || !api.ValidUUID(row.Epoch) {

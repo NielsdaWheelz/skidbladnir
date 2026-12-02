@@ -12,9 +12,14 @@ skid now builds and packages its own codex and claude adapters. the installer se
 - both providers opened fresh scratch folders at `2b2bccd6`. claude required explicit native approval of the actual directory. promotion waited for the second conversation’s pending input, then registered the folder in place. its conversation, working path and repeated action id survived. codex sha256 `84878a0371af3897ce3f9268c3e6d17686d06010b2b245409ac940dd5e0c537c`, claude `fdf5f568ec37e02d72f206d05c8f1e374e20fb7030b41f4786d4f5d36f079705`. the private gateways, tmux servers and detached checkouts were removed.
 - the packaged workflow engine on linux at `42207c07` paused at a question across disable and enable, accepted an answer, then returned a signed provider’s result in the original conversation. each of three steps recorded one attempt. observations sha256 `e6eba3592613540ba12bb0bf979d3dad2ccdcf733a28a849b85b39d0c12a8e0c`. the stock installer also passed on a separate x86 ubuntu guest.
 
+- both native providers now reopen a used side chat. explicitly closing an empty one removes it from history and refuses resume under both its skid and provider id. merely leaving the reader keeps it. observations sha256 `e728857db3e60bd5f0b237a0da0e5061e99c34bf190bc1dc690d3e748cf6b1fd`.
+- the physical mac terminal opened the actions menu with ctrl+g, returned to the parked draft and sent one prompt. opus reviewed the captures. after the layout revision both speakers are labeled and the idle claude thread no longer displays a stale request. codex sha256 `decf1d7f94a69c44933b82e6189e509ad99fc7c4f0c389819ab3dab3de9eb94c`, claude `48b3d5eb3f6db3a9b4ff4b60e0e4a757c14070fabeaefb95023d1b23e14e4b1b`.
+- a packaged linux session switched from codex to claude and back to the original native codex thread. the app history survived both transitions. combined linux observations sha256 `e43f951bf1613686f6af8b229a4ba4e539ad535f99031f078bf5f3e6ecc2b5bb`. a separate run preserved the selected thread link, draft and caret across both switches, sha256 `5066bda81149f7c78c0a2acd7e6db7636b38521dac5603bd56c09cdc2a124a83`.
+- an exact live resume attaches to the verified writer under either id even with the profile launcher unavailable. after the same writer exits, a new launch requires the launcher again. codex and claude each produced sha256 `374bf94beba8dd5e9e18e246b61244e8282d41ba768cb9bc4314cfb4904312f0`.
+
 ## cutover gate
 
-verify every required family in the [reference inventory](../managed-session-references.md) on the final joined revision. outstanding checks include the installed mac service, same-thread provider changes and replay, workflow action replay across a lost acknowledgment, account-independent control discovery, linked picker revocation, unused side-chat close, and matching release checks on the physical phone. re-run changed families after integration. keep the pr in draft until the release checks pass.
+the pr stays in draft. qualify the final installed mac and linux builds, both protocol mismatch directions, old-host drain and worker loss, competing inputs and automatic work, linked-picker read revocation, and the matching phone package. compare every required [reference family](../managed-session-references.md). several families still need implementation, including settled and snoozed conversations and reviewable composer transcription across clients. the device and package results above apply to the revisions exercised.
 
 ## earlier service-backed evidence
 
@@ -38,4 +43,4 @@ remaining qualification includes the physical android handset, exact receiving-t
 
 release checks still include enrolled account variants and both directions of mixed-version refusal on the assembled package. use the [managed parity contract](../managed-session-parity.md) and reference capability ledger for the remaining feature families.
 
-the cutover rehearsals also exposed two visible differences from stable t3. closing an unused side chat keeps its thread. thread search can return more than five matches in a different order. [unused side chats](managed-t3-unused-side-chat.md) · [thread picker](managed-t3-thread-picker.md)
+the earlier search returned seven choices. the owned picker now uses the reference ranking. linked permission revocation still needs a joined check. [thread picker](managed-t3-thread-picker.md)

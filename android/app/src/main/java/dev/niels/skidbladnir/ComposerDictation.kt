@@ -3,7 +3,9 @@ package dev.niels.skidbladnir
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
@@ -29,6 +32,13 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val available = remember { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var downloader by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var needsModel by remember { mutableStateOf(false) }
+    var permissionGranted by remember { mutableStateOf(false) }
+    val speech = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+    } }
     var finishing by remember { mutableStateOf(false) }
     var words by rememberSaveable { mutableStateOf("") }
     var status by remember { mutableStateOf(if (available) "Speech stays on this phone." else "On-device speech is unavailable on this phone.") }
@@ -43,6 +53,8 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
     fun start() {
         if (!available || !open || !enabled || recognizer != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         try {
+            downloader?.destroy()
+            downloader = null
             val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             recognizer = active
             active.setRecognitionListener(object : RecognitionListener {
@@ -64,15 +76,17 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
                     status = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech recognized."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is needed to dictate."
-                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "The on-device speech model for this language is unavailable."
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "On-device speech does not support this language."
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                            needsModel = true
+                            "Download the on-device speech model for this language."
+                        }
                         else -> "On-device dictation stopped. You can try again."
                     }
                     stop()
                 }
             })
-            active.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            })
+            active.startListening(speech)
             status = "Starting microphone…"
         } catch (_: RuntimeException) {
             stop()
@@ -80,7 +94,45 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) start() else status = "Microphone permission is needed to dictate."
+        if (granted) permissionGranted = true else status = "Microphone permission is needed to dictate."
+    }
+    LaunchedEffect(permissionGranted) {
+        if (permissionGranted) lifecycle.withResumed {
+            permissionGranted = false
+            start()
+        }
+    }
+    fun downloadModel() {
+        try {
+            val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            downloader = active
+            if (Build.VERSION.SDK_INT >= 34) {
+                fun done(message: String, retry: Boolean) {
+                    if (downloader !== active) return
+                    downloader = null
+                    active.destroy()
+                    needsModel = retry
+                    status = message
+                }
+                status = "Requesting speech model…"
+                active.triggerModelDownload(speech, context.mainExecutor, object : ModelDownloadListener {
+                    override fun onProgress(completedPercent: Int) {
+                        if (downloader === active) status = "Downloading speech model · ${completedPercent}%"
+                    }
+                    override fun onSuccess() = done("Speech model ready.", false)
+                    override fun onScheduled() = done("Download scheduled. Try recording once the model is ready.", false)
+                    override fun onError(error: Int) = done("The speech service could not confirm the download. Try again.", true)
+                })
+            } else {
+                active.triggerModelDownload(speech)
+                needsModel = false
+                status = "Download requested. Try recording once the model is ready."
+            }
+        } catch (_: RuntimeException) {
+            downloader?.destroy()
+            downloader = null
+            status = "The speech model download could not start."
+        }
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -90,7 +142,13 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
             }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); stop() }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            stop()
+            val active = downloader
+            downloader = null
+            active?.destroy()
+        }
     }
     AlertDialog(
         onDismissRequest = { open = false },
@@ -99,6 +157,7 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
         confirmButton = {
             when {
                 words.isNotEmpty() -> TextButton(enabled = enabled, onClick = { insert(words); open = false }) { Text("Insert at caret") }
+                needsModel -> TextButton(enabled = enabled && downloader == null, onClick = { downloadModel() }) { Text("Download model") }
                 recognizer != null -> TextButton(enabled = !finishing, onClick = {
                     finishing = true
                     status = "Transcribing on this phone…"

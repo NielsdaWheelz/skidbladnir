@@ -20,6 +20,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
+var ErrSwitchRefused = errors.New("provider switch refused")
+
 type conversationHandoff struct {
 	ID          string                 `json:"id"`
 	Previous    string                 `json:"previous,omitempty"`
@@ -43,7 +45,7 @@ func (m *Manager) AppHistory(ctx context.Context, q api.AppHistoryRequest) (api.
 	if !api.ValidUUID(q.Thread) || (q.Item != "" && !api.ValidUUID(q.Item)) || len(q.After) > 4096 {
 		return out, ErrRetainedUnavailable
 	}
-	if _, err := m.CurrentConversation(ctx, q.Thread); err != nil {
+	if _, err := m.describeConversation(ctx, q.Thread, true); err != nil {
 		return out, err
 	}
 	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "history": q})
@@ -298,6 +300,12 @@ func (m *Manager) SwitchAgent(ctx context.Context, id string, request api.AgentS
 		return api.AgentSwitchReceipt{}, err
 	}
 	h, err := m.reserveHandoff(ctx, id, request)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrAgentLaunchConflict) {
+		// No native stop or launch can precede the durable intent.
+		if _, observed := m.handoffByID(id); errors.Is(observed, os.ErrNotExist) {
+			err = fmt.Errorf("%w: %v", ErrSwitchRefused, err)
+		}
+	}
 	if err == nil && h.Phase == "closing" {
 		err = m.releaseHandoff(ctx, &h)
 	}

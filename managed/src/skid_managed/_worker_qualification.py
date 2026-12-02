@@ -354,6 +354,8 @@ def qualification_checker(
                     "fork_conversation",
                     "request.answer.bash.root",
                     "request.answer.bash.child",
+                    "request.answer.tool.root",
+                    "request.answer.tool.child",
                     "request.answer.question.root",
                     "request.answer.question.child",
                 }

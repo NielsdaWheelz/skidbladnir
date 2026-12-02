@@ -928,15 +928,14 @@ class ReviewView:
         ]
         local = [(key, entry) for key, entry in retained if len(key) != 4]
         # Pane output has its own observed order and no position in the native archive.
-        output = [
-            {
-                name: value
-                for name, value in entry.row.items()
-                if name not in ("codex_warning", "codex_recap")
-            }
-            for key, entry in retained
-            if len(key) == 4 and entry.row is not None
-        ]
+        output = []
+        for key, entry in retained:
+            if len(key) == 4 and entry.row is not None:
+                block = dict(entry.row)
+                if block.pop("codex_warning", ""):
+                    block["warning"] = True
+                block.pop("codex_recap", None)
+                output.append(block)
         gaps = self.gaps | self.window.gaps
         children: dict[str, tuple[str, set[tuple[str, ...]]]] = {}
         child_keys = set()
@@ -1085,6 +1084,8 @@ class ReviewView:
             _remember(self.revisions, revision, state, 32)
         page["revision"] = revision
         if since == revision:
+            if delta:
+                page["window_blocks"] = len(blocks)
             page.update(unchanged=True, blocks=[])
         elif since:
             if delta and (base := self.revisions.get(since)) is not None:

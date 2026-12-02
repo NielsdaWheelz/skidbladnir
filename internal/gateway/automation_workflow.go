@@ -184,7 +184,7 @@ type workflowSnapshot struct {
 
 func workflowOperation(op string) bool {
 	switch op {
-	case "workflows.enable", "workflows.disable", "workflows.save", "workflows.remove", "workflows.start", "workflows.answer", "workflows.resume", "workflows.cancel":
+	case "workflows.enable", "workflows.disable", "workflows.defaults", "workflows.save", "workflows.remove", "workflows.start", "workflows.answer", "workflows.resume", "workflows.cancel":
 		return true
 	}
 	return false
@@ -196,7 +196,6 @@ func workflowOffer(op, id, label string, fields ...api.ReviewActionField) api.Re
 type workflowMenu struct {
 	work      []api.ReviewWork
 	actions   []api.ReviewAvailableAction
-	revision  string
 	questions map[string]workflowQuestion
 }
 
@@ -219,19 +218,21 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 			a.Reason = "the installed release lacks its workflow engine"
 		}
 		if a.Reason != "" {
-			return workflowMenu{actions: []api.ReviewAvailableAction{a}, revision: "unavailable"}
+			return workflowMenu{actions: []api.ReviewAvailableAction{a}}
 		}
-		return workflowMenu{actions: []api.ReviewAvailableAction{a}, revision: "off"}
+		return workflowMenu{actions: []api.ReviewAvailableAction{a}}
 	}
 	actions := []api.ReviewAvailableAction{workflowOffer("disable", target.Thread, "Pause workflows on this machine")}
 	raw, err := g.workflows.Snapshot(ctx)
 	var state workflowSnapshot
 	if err != nil || json.Unmarshal(raw, &state) != nil {
-		return workflowMenu{actions: actions, revision: "unavailable"}
+		actions[0].Label = "Pause workflows to repair definitions in " + g.workflows.DefinitionsDir()
+		return workflowMenu{actions: actions}
 	}
 	text := func(key, label string) api.ReviewActionField {
 		return api.ReviewActionField{Key: key, Label: label, Kind: "text", Required: true}
 	}
+	actions = append(actions, workflowOffer("defaults", target.Thread, "Use this session's provider and model for new workflow threads in this folder"))
 	actions = append(actions, workflowOffer("save", target.Thread, "Save a TypeScript workflow", text("file", "Definition filename (.ts)"), text("source", "Trusted TypeScript source")))
 	var work []api.ReviewWork
 	for _, f := range state.Files {
@@ -280,7 +281,7 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 		a.Current = string(q.Request)
 		actions = append(actions, a)
 	}
-	return workflowMenu{work: work, actions: actions, revision: fmt.Sprintf("%x", sha256.Sum256(raw)), questions: questions}
+	return workflowMenu{work: work, actions: actions, questions: questions}
 }
 
 func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.ReviewInput, r api.ReviewReceipt) (api.ReviewReceipt, error) {
@@ -314,7 +315,7 @@ func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.Re
 		return g.reviews.FinishInput(r)
 	}
 	switch op {
-	case "enable", "disable":
+	case "enable", "disable", "defaults":
 		if len(action.Arguments) != 0 {
 			return invalid()
 		}
@@ -379,7 +380,9 @@ func (g *Gateway) applyWorkflow(ctx context.Context, socket string, input api.Re
 	if err = g.schedules.Record(r.ActionID, effect); err != nil {
 		return r, err
 	}
-	if op == "enable" || op == "disable" {
+	if op == "defaults" {
+		err = g.workflows.SetProjectDefaults(scope)
+	} else if op == "enable" || op == "disable" {
 		err = g.workflows.Enable(ctx, op == "enable", scope)
 	} else {
 		raw, err = g.workflows.Call(ctx, op, args)

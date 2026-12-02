@@ -266,9 +266,12 @@ class ClaudeWorker:
                     json.dumps(inputs, ensure_ascii=False, indent=2) + "\n\n" if inputs else ""
                 ) + script
             heading = context.title or f"claude requested {name}"
-            # Each tool's permission has its own effect. Unknown tools remain
-            # visible and cannot inherit a grant issued for another tool.
-            operation = f"request.answer.bash.{scope}" if name == "Bash" else ""
+            # This callback can answer only the selected native tool use. Its
+            # proposed persistent rule changes are never part of allow-once.
+            operation = ""
+            if name and name != "ExitPlanMode" and request_id and context.tool_use_id:
+                family = "bash" if name == "Bash" else "tool"
+                operation = f"request.answer.{family}.{scope}"
             root = worker.root
             init = root.init if root is not None else None
             init_tool = bool(

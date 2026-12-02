@@ -75,9 +75,8 @@ type Task struct {
 
 type Receipt struct{ Digest, NativeID, InputID, State, Reason, Operation, Target string }
 type document struct {
-	Tasks    map[string]Task
-	Effects  map[string]Receipt
-	Revision uint64
+	Tasks   map[string]Task
+	Effects map[string]Receipt
 }
 type Store struct {
 	path    string
@@ -104,7 +103,6 @@ func (s *Store) read() (document, error) {
 	return d, err
 }
 func (s *Store) write(d document) error {
-	d.Revision++
 	buf, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -116,12 +114,12 @@ func (s *Store) write(d document) error {
 	s.changed = make(chan struct{})
 	return nil
 }
-func (s *Store) Tasks(thread string) ([]Task, uint64, error) {
+func (s *Store) Tasks(thread string) ([]Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.read()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	out := []Task{}
 	for _, t := range d.Tasks {
@@ -130,7 +128,7 @@ func (s *Store) Tasks(thread string) ([]Task, uint64, error) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, d.Revision, nil
+	return out, nil
 }
 func (s *Store) Receipt(action string) (Receipt, bool, error) {
 	s.mu.Lock()

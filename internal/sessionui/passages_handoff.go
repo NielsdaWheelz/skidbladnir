@@ -122,6 +122,10 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 			p.notice = "switch id belongs to another request"
 			p.local.Switch = nil
 			p.persist()
+		} else if failure != nil && failure.Code == "AgentSwitchRefused" {
+			p.notice = "could not switch · " + reviewError(failure)
+			p.local.Switch = nil
+			p.persist()
 		} else if failure != nil {
 			p.notice = "switch unconfirmed · " + reviewError(failure) + " · option+v checks again"
 		} else {
