@@ -1,4 +1,8 @@
-# qualify the t3-backed managed session
+# qualify the skid-owned managed session
+
+the joined draft runs the upstream t3 service and obtains its managed worker from a separate project. that build proves the client integrations below. the release target now puts the runtime and both adapters in skid. the implementation move and independent release checks are outstanding. [ownership and acceptance](../managed-session-parity.md#ownership-and-wire-contract)
+
+build the darwin-arm64 and linux-amd64 archives from this repository and its locked dependencies. install each with skid’s normal prerequisites and enrolled providers, in a fresh home without t3 or dev-server’s worker. use the released skid entry to submit a message to each provider, answer an approval, fork a side chat, then restart and recover the original conversation and receipt. check the managed executables and modules actually loaded against the archive and build inputs. the provider tools retain their normal account credentials. then rerun the applicable behavior and device checks below.
 
 the isolated first slice uses t3 code v0.1.13 at upstream commit `bc0f04da94f64b5e487c598761a43b4cf06b2ac9` (mit). the worker uses authenticated protocol 2. it derives the t3 message id from the skid action uuid and retained digest. a message, app run, attempt and provider turn must join before skid confirms admission. a t3 approval reaches the existing exact answer route. t3 owns execution and its queue.
 
