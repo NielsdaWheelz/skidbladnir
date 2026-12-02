@@ -670,7 +670,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             overflow = TextOverflow.StartEllipsis) }
         if (!note && drafts.base?.pending != null) Text("sending · words you type now stay on this phone", color = Muted,
             style = MaterialTheme.typography.labelSmall)
-        SegmentField(field, if (note) "private note · the main draft stays as it is" else "shared draft",
+        SegmentField(field, if (note) "private until sent or queued to this agent · main draft kept" else "shared draft",
             onChange = {
                 try { if (note) drafts.editNote(it) else drafts.editMain(it) }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
