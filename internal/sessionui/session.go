@@ -275,6 +275,13 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case movementResult:
 		command = m.finishMovement(message)
+	case tabsFull:
+		// A move that failed has said so; that stays beside this.
+		text := "all nine tabs are in use; no tab was added."
+		if m.notice != "" {
+			text = m.notice + " · " + text
+		}
+		m.fail(text)
 	case tea.BlurMsg:
 		m.blurred = true
 		m.touch = touch{}

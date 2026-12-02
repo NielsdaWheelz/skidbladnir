@@ -537,7 +537,7 @@ steps until it clears both fills.
 | role | carries | dark | light | plain |
 | --- | --- | --- | --- | --- |
 | ink | names, labels, notices, focused input; the band's names, numbers, heavy line, stems and an exhausted general window's countdown | default | default | default |
-| quiet | group, profile, model, place, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
+| quiet | group, profile, model, place, a tab's number, rules, hint and field labels, unassigned, `▏`, `▐` while the rail has the keys, the search `/` in the list and its count; the band's heads, countdowns, light line, unknown `—`, and faded names and windows | derived | derived | faint |
 | muted | other status and client notes | quiet | quiet | `#AAA69D` |
 | gold | `▌`, `▐` while the session has the keys, current view chevrons, focused chooser, a field's candidate, the search `/` while the box has the keys, the band's Fable underline and chomper | `#D6A85F` | `#8A6416` | bright yellow |
 | ember | request or error, failed outcome, question | `#E46C55` | `#B23B24` | bright red |
@@ -562,11 +562,13 @@ quiet `▏` while the session has them. every fold line carries gold `▌`.
 root names and fold text begin in column 5. immediately before its name,
 a parent shows a muted `▸` when collapsed and `▾` when expanded. leaves
 reserve that cell. children indent two cells per level. space and the arrow
-reveal children inline. the caption names an exceptional host or group and
-known direct children hidden by the current view. the parent editor reviews
-the chosen name and host, or `top-level`, with enough lines to distinguish
-choices in the rail. one rule separates the body from the usage band, while
-shown, and the controls. hints use ink and quiet.
+reveal children inline. while any tab exists, a column of a blank and one
+quiet digit follows the name lane, so a tabbed session's number lines up with
+the others and an untabbed row leaves the digit blank. the caption names an
+exceptional host or group and known direct children hidden by the current
+view. the parent editor reviews the chosen name and host, or `top-level`, with
+enough lines to distinguish choices in the rail. one rule separates the body
+from the usage band, while shown, and the controls. hints use ink and quiet.
 a successful close removes the row and proposal together. visible saves and
 intentional detach need no footer. an interrupt receipt names the session, host
 and confirmed delivery. the first deliberate action clears it and acts. on idle
@@ -605,9 +607,10 @@ shared desktop outcome words. Browser copy names the session and listing host,
 reports only what was sampled or completed, and names the refused action and
 reason. Label ellipses mean a pending confirmation before sending. An empty
 draft value reads `—` and an empty directory `~`; a key has one label at every
-width. Fit within
-78 cells or wrap whole. A narrower window wraps outcomes and cuts other
-lines to its width. Words and signs survive stripping every style. The
+width. `t` reads `new tab`, or `remove tab` on a session that has one; `1–9`
+reads `go to tab`, `` ` `` `last session` and `0` `open next needing input`.
+Fit within 78 cells or wrap whole. A narrower window wraps outcomes and cuts
+other lines to its width. Words and signs survive stripping every style. The
 work line, the Fable underline, the pointer's underline and usage readings'
 staleness are style-only.
 The caption can repeat `work continues` for the cursor row, and the

@@ -266,30 +266,13 @@ func (m *model) sideClick(click [5]int, fresh []line) tea.Cmd {
 		m.answerSide(listingChanged)
 		return nil
 	}
-	// The rail may not draw the session named. Unfold to it, or show it as a
-	// guest where the view leaves it out; needs input has no place for a child.
-	// One that cannot be attached to is refused with the rail as it was.
 	if target.kind == pointerAttach {
-		if row := m.rowForReference(target.ref); row == nil || row.Session.Ref.Reference != target.ref {
+		row := m.rowForReference(target.ref)
+		if row == nil || row.Session.Ref.Reference != target.ref {
 			m.answerSide(listingChanged)
 			return nil
-		} else if !m.busy {
-			if refusal := m.attachGuard(*row); refusal != "" {
-				m.answerSide(refusal)
-				return nil
-			}
 		}
-	}
-	if target.kind == pointerAttach && m.rowIndex(target.ref) < 0 {
-		row := m.rowForReference(target.ref)
-		if m.fold.lost != nil {
-			m.parkLostDraft()
-		}
-		if m.view.kind == viewNeedsInput && (row.Session.Parent != nil || row.Session.ParentUnresolved) {
-			m.chooseView(selectedView{})
-		}
-		m.selectVisit(target.ref)
-		m.rebuild()
+		return m.openSession(*row, m.answerSide)
 	}
 	return m.click(target)
 }

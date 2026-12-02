@@ -264,6 +264,19 @@ func (m *model) buildTree(selected *fleetclient.Row, created fleetclient.Referen
 			delete(m.expanded, id)
 		}
 	}
+	// A tab and a remembered session last while a machine lists the lifetime,
+	// whatever the view shows: an unreachable machine's rows stay listed.
+	for index, ref := range m.rail.tabs {
+		if m.tree[ref] == nil {
+			m.rail.tabs[index] = api.SessionRef{}
+		}
+	}
+	if m.tree[m.rail.recent] == nil {
+		m.rail.recent = api.SessionRef{}
+	}
+	if m.tree[m.rail.earlier] == nil {
+		m.rail.earlier = api.SessionRef{}
+	}
 	// Each peer publishes separately. Temporarily contradictory ancestry is
 	// possible even though every committed fleet state is a forest.
 	for _, node := range nodes {

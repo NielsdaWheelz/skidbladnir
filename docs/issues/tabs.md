@@ -1,8 +1,14 @@
 # tabs: a number for the few sessions he steers, and a bar to show them
 
-status: the owner approved this design on 2026-11-30 ("lgtm on all four") and
-asked for this plan. nothing is built. he has given no order to build. written
-against main at `964aac47`.
+status: the owner approved this design on 2026-11-30 ("lgtm on all four").
+step 1, the keys and the numbers in the list, is built in branch `feat/tabs`,
+its contract in architecture, the design language and the codebase map. its
+walk passes in the scratch rig (private gateways and tmux, a fake agent for
+`0`) at 130 and at 90 columns, except what needs the list beside a session,
+which exists only from 110 and ran at 130 alone: a digit from that list, a
+digit for the session on screen, `t` at 28 columns, `ctrl-d` and the list
+picture. still open: step 1's look in his real ghostty and apple terminal, his
+check before step 2, and steps 2 to 4. written against main at `964aac47`.
 
 step 3 needs [floating-session](floating-session.md). the blank pane on every
 switch is [switch-blank](switch-blank.md), separate work.
@@ -89,8 +95,9 @@ refusal. the right sidebar's click on a session already has its steps
 the rest:
 
 - `1`–`9` are nine entries in the key table (an entry cannot see which key
-  was pressed, `keys.go:115-124`). the first shows `1–9`; the others show
-  nothing.
+  was pressed, `keys.go:115-124`). one shows `1–9`, the first a press would
+  admit, so the map draws it available while any digit opens a tab; the
+  others show nothing.
 - `0`'s next is after the cursor, as `tab`'s is (`keys.go:454-463`). it moves
   first and then makes `enter`'s check, so a refusal leaves the cursor on
   that row. with the cursor on the only row needing input it is refused as
@@ -200,6 +207,20 @@ signs and screens are invented; this record's rules are the authority.
   list's view from its cursor, both unseen from there.
 - a notification's click opens its own window (`skid enter`); the tabs of a
   running browser do not learn of it.
+- the four entries make the `?` map four lines longer. it now also takes the
+  lines below the list's last row, so beside a short list it shows more than
+  before. beside a list that fills the body, three columns show every key
+  from 35 rows, where 28 were enough before; below that the last keys give way
+  to `… n more keys` (at 30 rows `tab`, `shift-tab`, `e` and `d`). in one
+  column, under 72 cells, four more keys give way (at 60x40 `tab`,
+  `shift-tab`, `↑↓ jk move` and `←→ hl step view`).
+- `t new tab` ranked after `enter` can push the last hint that fitted off the
+  table's hint line: `p parent…` at 130 columns, `r rename…` at 90 and 60.
+- under 10 columns the digits' two cells leave names one cell at 8 columns and
+  two at 9.
+- in `needs input` a digit or `` ` `` for a top-level session outside the
+  queue shows its row as a guest captioned `left the queue`, as the right
+  sidebar's click already does.
 
 ## plan
 

@@ -25,6 +25,10 @@ type rail struct {
 	moving    bool
 	mutations sync.WaitGroup
 	err       error
+	// tabs[n] is the session of tab n+1, zero while that number is free.
+	// recent is the session a visit last started for, earlier the one before.
+	tabs            [9]api.SessionRef
+	recent, earlier api.SessionRef
 }
 
 type visit struct {
@@ -202,6 +206,9 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.rail.closing = nil
 		}
 		m.rail.visit = attempt
+		if shown := attempt.ref.SessionRef(); shown != m.rail.recent {
+			m.rail.recent, m.rail.earlier = shown, m.rail.recent
+		}
 	}
 	current := m.rail.visit
 	if current != nil && state.Visit != current.id {
@@ -226,7 +233,13 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	switch state.End {
 	case "rail":
 	case "narrow":
-		m.inform(fmt.Sprintf("detached from %s; the window was under %d columns.", subject, compositor.SplitColumns))
+		// A standing failure stays beside it: a visit under 110 covered the list.
+		text := fmt.Sprintf("detached from %s; the window was under %d columns.", subject, compositor.SplitColumns)
+		if m.noticeFailure && m.notice != "" {
+			m.fail(m.notice + " · " + text)
+		} else {
+			m.inform(text)
+		}
 	case "exit":
 		outcome, err := m.rail.client.Outcome(current.id)
 		if err != nil && outcome.Kind == "" {

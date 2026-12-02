@@ -1515,7 +1515,7 @@ checkout. the browser presents facts from those observations.
 | `internal/fleetclient` | Peer routing from `fleet.json`, one HTTP/WebSocket transport, references and handles, tolerant decoding, handle resolution, remote-context resolution |
 | `internal/fleetview` | The shared status projection (`ProjectStatus`) and the shared copy (`ErrorMessage`, `WriteText`, `RecoveryNotice`, `GroupHeading`) |
 | `internal/agentcli` | `skid` argument parsing (the only request validator), help text, human and `--json` rendering, exit codes, browser launch, and the private `rail` and `stage` commands including the stage's private typed visit outcome |
-| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation and the live visit; the right sidebar's frame, its checkout read, its clicks and the editor child |
+| `internal/sessionui` | The table and rail: one Bubble Tea model holding peers, one selected view, one cursor, one fold, at most one pending operation, the live visit, the nine tab numbers and the two sessions shown last; the right sidebar's frame, its checkout read, its clicks and the editor child |
 | `internal/terminalclient` | Bridging a TTY to one exact session over the terminal WebSocket and acknowledging the visit |
 | `internal/compositor` | The private browser tmux server: launch, layout, pane focus and pointer routing, stage lifetime, the right sidebar's pane, popups and every control call |
 
@@ -1627,8 +1627,8 @@ checkout. the browser presents facts from those observations.
     through sanitization, which maps ESC to a space. Colour never carries meaning
     alone. `NO_COLOR` keeps the signs and words and strips every style, including
     the work line, the Fable underline and the pointer's underline.
-12. A visit starts on `enter`, a session name click or a creation and keeps its
-    reference for life.
+12. A visit starts on `enter`, shift+enter, a tab's digit, `` ` ``, `0`, a
+    session name click or a creation and keeps its reference for life.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
     compositor before each write's result and each input but pointer motion,
@@ -1651,9 +1651,9 @@ checkout. the browser presents facts from those observations.
   text and the rendered child suffix, follows `enter` admission. Clicking the
   shown lifetime returns its keys. A disclosure selects its parent and toggles
   its visible direct children. Each complete click on the same disclosure toggles once even
-  before the arrow repaints. Another view's tab and a group heading select the
-  exact view and keep a surviving selection or pick the first row. The current
-  view's tab, blank cells outside a control, metadata, status signs and
+  before the arrow repaints. Another view in the strip and a group heading
+  select the exact view and keep a surviving selection or pick the first row.
+  The current view, blank cells outside a control, metadata, status signs and
   overflow counts are inert.
 - The painted frame owns pane-cell hit areas, including clipping and overlays.
   A release cannot redirect a press to a replacement. Drag, resize or focus
@@ -1661,8 +1661,8 @@ checkout. the browser presents facts from those observations.
   vertical wheel over its list. Pending or disabled actions cannot dispatch.
 - Pointer motion with no button and no modifier underlines the control a
   primary click on its cell would act on: a session name, a disclosure, another
-  view's tab or a group heading. One control is underlined at most, and only
-  while the terminal has focus, no write or key handoff is in flight and no
+  view in the strip or a group heading. One control is underlined at most, and
+  only while the terminal has focus, no write or key handoff is in flight and no
   editor or sheet is open. The underline is single, in each cell's own text
   colour, and is drawn only while the frame paints that control on that cell.
   A name whose terminal target changed is another control. Hover ends on
@@ -1685,8 +1685,9 @@ checkout. the browser presents facts from those observations.
   A press fills its row and a release acts on the same control if its cells and
   operand still match. Repainting the fill or other ink preserves the revision.
   Dragging off the row cancels. The sidebar keeps the current key focus and
-  writes action feedback on its last row. A sharer click reveals the session
-  in the rail before attaching when necessary.
+  writes action feedback on its last row. A sharer click opens its session as
+  a tab key does ([tabs](#browser)): refused on the sidebar's last row, else
+  revealed in the rail before attaching when necessary.
 
 ### Desktop interfaces
 
@@ -1815,16 +1816,17 @@ Shared with the phone, except the desktop's [search](#browser). Views are
 exclusive, never intersecting filters, in this
 order: `needs input`, `all`, the observed named groups in `group.Compare` order,
 then unassigned. A selected group stays while empty; a label appearing or
-vanishing moves tabs, never the view. Built-in views and same-named groups remain
-distinct: views are typed values, never indices or label text.
+vanishing moves the strip's other views, never the selected one. Built-in
+views and same-named groups remain distinct: views are typed values, never
+indices or label text.
 
 Needs input holds top-level rows signed request, error, ready ([desktop](#desktop-invariants),
 [phone](#phone-invariants)) or interrupted, in that order. Ties keep each client's
 stable session order. A request or notice outranks a stored ready. Membership
 and order derive from the typed sign. A failed host's rows leave the list and a
-healthy host's rows keep their places while it is re-read. The `needs input` tab
-reserves one cell for the first row's sign and leaves it blank when the list is
-empty.
+healthy host's rows keep their places while it is re-read. The `needs input`
+view in the strip reserves one cell for the first row's sign and leaves it
+blank when the list is empty.
 
 A row leaves when its last reason ends: ready when a visit's output acknowledges it
 or fresh non-idle replaces it; a request or notice when a fresh observation no
@@ -1879,6 +1881,7 @@ fold, refresh and quit keep their ordinary key rules at every size.
 **rail.** from 110 columns a visit sits beside a 28-column rail and a one-cell
 divider. the rail or the stage holds the keys. under 110 the visit fills the window and
 `ctrl-]` ends it, as does narrowing under 110 while the rail has the keys.
+that end's notice keeps beside it a failure the list already holds.
 the rail is the table at 28 columns: the same keys, pastes, hints, folds, key
 map and size refusals. while a visit exists every key set, a disabled fold's
 included, ends with `ctrl-]`, which returns the keys to the stage, and
@@ -1923,7 +1926,8 @@ first row.
 
 **search.** `/` opens a box in the strip's place, in the table and the rail.
 it is a table key, also admitted from the key map, and refused where the strip
-is not drawn. typed characters and pastes are its text, `q` and `/` included.
+is not drawn. typed characters and pastes are its text, `q`, `/`, `t`, digits
+and `` ` `` included.
 backspace deletes one character and `ctrl-u` empties the box. from the first
 character the body is a view of its own, outside the strip's order: every
 retained session on every machine for which each typed word, ignoring case,
@@ -1938,8 +1942,8 @@ sessions`.
 
 up or down leaves the box for the list. there every key is its table shortcut
 and `/` returns to the box with its text. enter attaches the highlighted
-session from either. escape ends the search. with a fold open, the first
-escape closes the fold. the
+session from either, and shift+enter also gives it a tab. escape ends the
+search. with a fold open, the first escape closes the fold. the
 view it began in returns, and the highlight keeps its row where that view
 shows it, else returns to the row it left, as a guest where the view excludes
 it, else to
@@ -1958,13 +1962,18 @@ to leave three name cells wherever they fit. a row without children in this
 view leaves its disclosure cell blank. two spaces separate
 lanes. after name, the lanes are group in needs input (at most 16 cells),
 profile (at least the width of `unknown`, at most 16), model/effort (20) and
-place (at least 24, and the rest of the line). names and groups measure all
-listed rows, including retained rows. profile measures configured profile
-keys. `all` and group views share starts. status, footer and agent exit leave
-those starts fixed. the name target is the longest listed name capped at 40.
-the lanes are admitted in order while leaving 32 cells for names, or the
-target if smaller. place requires the full target. with no later lane, names
-take the whole line after the spine. automatic names keep the head when cut.
+place (at least 24, and the rest of the line). while any tab exists, a blank
+and the tab's digit follow the name lane on every row, blank where a row has
+none, so the digits line up. those two cells leave the names' room before any
+lane is admitted, as the shown row's `▐` cell does beside a visit. names and
+groups measure all listed rows, including retained rows. profile measures
+configured profile keys. `all` and group views share starts. status, footer
+and agent exit leave those starts fixed. the name target is the longest listed
+name capped at 40. the lanes are admitted in order while leaving 32 cells for
+names, or the target if smaller. place requires the full target. with no later
+lane, names take the whole line after the spine, less the digits' two cells,
+and the digits follow the longest listed name.
+automatic names keep the head when cut.
 manual names keep both ends when there is room for at least three cells.
 
 place gives the directory's last component and a slash, with `/` for root and
@@ -1994,8 +2003,9 @@ takes the caption until the next key press.
 **folds.** one editor or sheet at a time. inline folds stay beside the selected row, moving later lines down or
 earlier lines up without moving the selected row or table scroll. their cap is
 `max(1, min(16, (body − 1) / 2))` in whole lines. foot folds cover at
-most 11/20 of the body's last lines, including the title. they can cover the
-cursor but cannot cover a notice. fold text fits the window. an inline fold
+most 11/20 of the body's last lines, including the title. the key map, which
+cannot scroll, also takes every line below the list's last row. they can
+cover the cursor but cannot cover a notice. fold text fits the window. an inline fold
 draws nothing in a one-line body, and a clipped fold keeps its focused line
 visible.
 
@@ -2090,20 +2100,51 @@ it is pending. erasing it restores the accepted parent and `ctrl-u` drops
 that parent. a candidate or accepted parent that inventory drops reads
 unavailable and is refused.
 
+**tabs.** a tab is a number from 1 to 9 given to one session's lifetime, never
+to a pane or a row's place. a number has at most one session and a session at
+most one number. a new tab takes the lowest free number, a number never
+changes, and a tab off screen holds no connection. `t` gives the selected
+session a tab or removes its own. shift+enter is `enter` that also gives the
+session a tab when it has none; it never removes one. a digit opens its tab's
+session. the browser also remembers the session it showed last and the one
+before, and `` ` `` opens that earlier one, so a second press returns. both
+change when the compositor adopts a visit, also one whose session then fails
+to connect, and not when a visit shows the last one again. `0` moves the
+cursor as `tab` does, refused where `tab` is, and then opens its row. each
+opens as `enter` on that row would, by the path the right sidebar's sharer
+click takes: the row's own attach check refuses before anything moves, so a
+refused `0` leaves the cursor on the row it reached and a refused digit or
+`` ` `` leaves the key map open, as a refused `enter` does; a row the view
+does not draw is unfolded to or shown as a guest, `needs input` giving way to
+`all` for a child; a digit for the session on screen hands it the keys.
+`enter`, a name click, a digit, `` ` ``, `0`, a creation and `ctrl-d` change
+no tab. a tab or remembered session goes when no machine lists its lifetime,
+never because a view stops showing its row: an unreachable machine keeps it
+and a roster removal takes it. all of this lives in the browser's memory and
+ends with it. the refusals are `tab 7 is empty; nothing was opened.`, `all
+nine tabs are in use; nothing was added.`, `no session selected; nothing was
+added.` and `no earlier session; nothing was opened.` shift+enter with nine in
+use opens and says `all nine tabs are in use; no tab was added.`, which under
+110 columns he reads once `ctrl-]` ends the visit. these are table keys, so
+the rail and the key map have them, a fold makes them what it makes any key,
+and the search box admits only shift+enter.
+
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
 then a sign legend and the colour path. under 72 cells the keys share one
-column, followed by the legend and colour path. key lines beyond the
-fold's capacity end with `… n more keys`. in three columns the colour path
-and then the legend give way before the session keys. unavailable entries are
-quiet. an admitted table key closes the map and acts, and `ctrl-d` keeps it.
-the hint line takes
+column, followed by the legend and colour path. in either layout key lines
+beyond the fold's capacity end with `… n more keys`. in three columns the
+colour path and then the legend give way before the session keys. unavailable
+entries are quiet. an admitted table key closes the map and acts, and `ctrl-d`
+keeps it. the hint line takes
 admitted entries by rank when they fit and ends with its kept close or quit
 entries, which leave from the front when they alone do not fit. beside a visit
 the kept way out is `ctrl-] back` and `q` is in the map alone. during a search
 `esc cancel` is kept last: after `q quit` in the table, in place of
-`ctrl-] back` beside a visit. tab and
-shift-tab wrap through rows that need input.
+`ctrl-] back` beside a visit. `t new tab`, or `t remove tab` on a row with
+one, ranks right after `enter`. the map lists `t`, `1–9` as one entry, `` ` ``
+and `0` under session; `1–9` is available while any digit would open its tab.
+tab, shift-tab and `0` wrap through rows that need input.
 movement keys close an open fold before navigating. the key map handles
 controls before printable keys supply text. a paste supplies literal text only
 to the active editable field. an empty paste preserves the value, candidate and
@@ -2327,9 +2368,23 @@ computer, with the fixed provider url also visible in the terminal.
   A browser open across an update starts later visits with the new release.
 - The browser accepts a literal `ctrl-]` in a paste. `escape`, `q` and `ctrl-c`
   stay in the rail when it has the keys, and the last two quit skid. A stray
-  movement key then `enter` can switch
-  the session and send subsequent typing there. A view excluding the shown row
-  omits its mark.
+  movement key then `enter`, or a stray digit, `` ` `` or `0` alone, can switch
+  the session, mark its ready as seen and send subsequent typing there. A view
+  excluding the shown row omits its mark.
+- `ctrl-]` then `t` acts on the cursor's row: the session on screen, except
+  when a creation returned while the stage had the keys, when the stage took
+  the keys while a write was pending, or for a child entered from a search
+  begun in `needs input`. Under 110 columns `ctrl-]` ends the visit first, so
+  the session given a tab is reopened with `enter`. A notification's click
+  opens its own window (`skid enter`), which the running browser's tabs and
+  remembered sessions never learn of.
+- The tab keys make the `?` map four lines longer. Beside a list that fills
+  the body, three columns show every key from 35 rows, where 28 were enough
+  before, and below that the last give way to `… n more keys`; one column
+  gives four more keys to the cut. `t new tab`, ranked after `enter`, can push
+  the last hint that fitted off the table's hint line. In `needs input` a digit or
+  `` ` `` for a top-level session outside the queue shows its row as a guest
+  captioned `left the queue`, as the right sidebar's click does.
 - A search covers every session and cannot be combined with a group's view.
   A session renamed by its pane title can leave the results while they are
   read, unless highlighted. Opening a session ends the search. The words are
@@ -2345,7 +2400,7 @@ computer, with the fixed provider url also visible in the terminal.
   off, and a lost focus-out report leaves it on, until the next. A terminal
   that reports no focus is never gated, and a skid started in an unfocused
   window hovers until the first report. A short name is a small target. With
-  an empty queue the needs-input tab's underline runs two blank cells past its
+  an empty queue the needs-input view's underline runs two blank cells past its
   words.
 - The rail has the table's keys and no guard of its own. A click or `ctrl-]`
   to the stage discards a half-typed draft or rename. At 28 columns a draft
@@ -2363,8 +2418,9 @@ computer, with the fixed provider url also visible in the terminal.
   the keys. Quitting from there
   takes `ctrl-]` first. The browser's keys act immediately, in the table and the
   rail, even after an unexpected end.
-  Stray keys can create, interrupt or close a session or quit skid. A question
-  closes on a stray key, so only a delayed answer is prevented.
+  Stray keys can create, interrupt or close a session or quit skid; `T` sits
+  beside `t`, so a stray shift starts a terminal session. A question closes on
+  a stray key, so only a delayed answer is prevented.
 - Duplicate suppression lasts only while an action is in flight; a later `n`
   creates another terminal. There is no exactly-once creation or remote
   cancellation.
@@ -2372,11 +2428,15 @@ computer, with the fixed provider url also visible in the terminal.
   unavailable machines stay in its cycle; first creation waits for inventory, with
   no optimistic bypass.
 - a longer listed name or group can move or drop lanes for every row, as can a
-  longer configured profile when a host first reports it. admitting a lane
-  can cut more names as the window widens. a name longer than 40 cells is cut
-  wherever a later lane fits. below about 18 cells, cuts can make names look
-  alike. directories repeat within a group. a home reads as its last path
-  component. `skid info` shows the full path and context.
+  longer configured profile when a host first reports it. the first tab moves
+  every later lane two cells right and the last one's removal moves them back;
+  in the 28-column rail, with no profile key wider than `unknown`, a name of 12
+  or 13 cells then loses the profile lane, and under 10 columns names keep one
+  cell at 8 and two at 9. admitting a lane can cut more names as the window
+  widens. a name longer than 40 cells is cut wherever a later lane fits. below
+  about 18 cells, cuts can make names look alike. directories repeat within a
+  group. a home reads as its last path component. `skid info` shows the full
+  path and context.
 - an external close waits for a successful read.
   a guest keeps context after leaving a filter. reorder can move the cursor with the selected lifetime or its old successor.
 - a foot fold can cover the cursor. short windows clip field notes and
@@ -2467,8 +2527,11 @@ computer, with the fixed provider url also visible in the terminal.
   set: a second set for the rail would be a second browser to learn and to keep
   in step. Search is one more view, so the collection stays one and the
   cursor, guest and inventory rules are the views' own. The strip
-  gives left and right a visible referent and names views. Digits or Tab cycling would name different
-  views on different days, since tabs come from observed labels.
+  gives left and right a visible referent and names views. Digits or `tab`
+  cycling would name different views on different days, since group views come
+  from observed labels. A tab's digit is its own, not a position: given to one
+  session, it stays until `t` takes it back or no machine lists that lifetime,
+  whatever the rows and views around it do.
 - tmux composes the rail, stage and right sidebar with the terminal's own input
   and rendering. A deliberate attach switches the stage, so cursor movement
   resizes no session. The lip and dim show whether the rail or the stage has the

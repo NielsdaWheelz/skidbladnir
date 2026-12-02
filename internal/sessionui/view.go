@@ -281,22 +281,22 @@ func (m *model) header(room int) line {
 		words.text = trimField(words.text, room, true)
 		return append(box, words)
 	}
-	tabs, current := []tab{}, 0
+	options, current := []stripView{}, 0
 	for index, view := range m.viewOptions() {
-		t := tab{view: view}
+		option := stripView{view: view}
 		switch view.kind {
 		case viewNeedsInput:
-			t.fixed, t.sign = "needs input ", span{text: " "}
+			option.fixed, option.sign = "needs input ", span{text: " "}
 			if m.firstQueued != "" {
-				t.sign = signSpan(m.firstQueued)
+				option.sign = signSpan(m.firstQueued)
 			}
 		case viewAll:
-			t.fixed = "all"
+			option.fixed = "all"
 		case viewGroup:
 			if view.label.IsUnassigned() {
-				t.fixed = "unassigned"
+				option.fixed = "unassigned"
 			} else {
-				t.label = displaytext.SingleLine(view.label.String())
+				option.label = displaytext.SingleLine(view.label.String())
 			}
 		default:
 			panic("invalid selected view")
@@ -304,17 +304,17 @@ func (m *model) header(room int) line {
 		if view == m.view {
 			current = index
 		}
-		tabs = append(tabs, t)
+		options = append(options, option)
 	}
 	mark := line{{text: "▜", role: bronzeRole}, {text: "skid"}, {text: "▛", role: bronzeRole}, {text: " "}}
-	if views := strip(tabs, current, room-mark.width(), m.ground.raise); views != nil {
+	if views := strip(options, current, room-mark.width(), m.ground.raise); views != nil {
 		return append(mark, views...)
 	}
-	if views := strip(tabs, current, room, m.ground.raise); views != nil {
+	if views := strip(options, current, room, m.ground.raise); views != nil {
 		return views
 	}
-	tabs[0].fixed = ""
-	if views := strip(tabs, current, room, m.ground.raise); views != nil {
+	options[0].fixed = ""
+	if views := strip(options, current, room, m.ground.raise); views != nil {
 		return views
 	}
 
@@ -322,13 +322,13 @@ func (m *model) header(room int) line {
 	if current == 0 {
 		left = span{text: "‹", role: goldRole, background: m.ground.raise}
 		right = span{text: "›", role: goldRole, background: m.ground.raise}
-		tabs[0].sign.background = m.ground.raise
+		options[0].sign.background = m.ground.raise
 	}
-	views := line{left, tabs[0].sign, right}
-	if current != 0 && tabs[0].sign.text != " " {
-		views[1:2].mark(pointerTarget{kind: pointerChoose, view: tabs[0].view})
+	views := line{left, options[0].sign, right}
+	if current != 0 && options[0].sign.text != " " {
+		views[1:2].mark(pointerTarget{kind: pointerChoose, view: options[0].view})
 	}
-	label := tabs[current].fixed + tabs[current].label
+	label := options[current].fixed + options[current].label
 	if keep := room - views.width() - 2; current != 0 && keep >= 3 {
 		views = append(views, line{
 			{text: "‹", role: goldRole, background: m.ground.raise},
@@ -339,33 +339,33 @@ func (m *model) header(room int) line {
 	return views
 }
 
-// tab is one view in the strip: fixed is skid's own words and never truncates;
-// label is an operator's group label and may.
-type tab struct {
+// stripView is one view in the strip: fixed is skid's own words and never
+// truncates; label is an operator's group label and may.
+type stripView struct {
 	view         selectedView
 	fixed, label string
 	sign         span
 }
 
-// strip tries both fixed tabs and the current group, with other groups cut
+// strip tries both fixed views and the current group, with other groups cut
 // together or hidden behind counted markers. Nil means even these do not fit.
-func strip(tabs []tab, current, room int, raise color.Color) line {
+func strip(options []stripView, current, room int, raise color.Color) line {
 	const currentLimit = 24
-	widths := make([]int, len(tabs))
-	for i, t := range tabs {
-		if t.label != "" {
-			widths[i] = min(currentLimit, ansi.StringWidth(t.label))
+	widths := make([]int, len(options))
+	for i, option := range options {
+		if option.label != "" {
+			widths[i] = min(currentLimit, ansi.StringWidth(option.label))
 		} else {
-			widths[i] = ansi.StringWidth(t.fixed) + ansi.StringWidth(t.sign.text)
+			widths[i] = ansi.StringWidth(option.fixed) + ansi.StringWidth(option.sign.text)
 		}
 	}
 	cells := func(i, limit int) int {
-		if tabs[i].label != "" {
+		if options[i].label != "" {
 			return min(widths[i], limit)
 		}
 		return widths[i]
 	}
-	limit, first, last := currentLimit, 2, len(tabs)-1
+	limit, first, last := currentLimit, 2, len(options)-1
 	var used, reserve int
 	for ; ; limit-- {
 		used, reserve = widths[0]+widths[1]+4, 0
@@ -386,9 +386,9 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		}
 		return len(strconv.Itoa(hidden)) + 3
 	}
-	occupied := func() int { return used + marker(first-2) + marker(len(tabs)-1-last) }
+	occupied := func() int { return used + marker(first-2) + marker(len(options)-1-last) }
 	for occupied()+reserve > room && (first < last || current < 2 && first <= last) {
-		// Hide the farthest group. Ties go left; a fixed tab hides from the right.
+		// Hide the farthest group. Ties go left; a fixed view hides from the right.
 		if current-first >= last-current && first != current {
 			used -= cells(first, limit) + 2
 			first++
@@ -401,7 +401,7 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		return nil
 	}
 	var result line
-	for index, t := range tabs {
+	for index, option := range options {
 		if index >= 2 && (index < first || index > last) {
 			continue
 		}
@@ -412,9 +412,9 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 		if index == current {
 			size = currentLimit
 		}
-		text := t.fixed
-		if t.label != "" {
-			text = ansi.Truncate(t.label, size, "…")
+		text := option.fixed
+		if option.label != "" {
+			text = ansi.Truncate(option.label, size, "…")
 		}
 		left, right := span{text: " "}, span{text: " "}
 		name := span{text: text}
@@ -422,21 +422,21 @@ func strip(tabs []tab, current, room int, raise color.Color) line {
 			left = span{text: "‹", role: goldRole, background: raise}
 			right = span{text: "›", role: goldRole, background: raise}
 			name.bold, name.background = true, raise
-			t.sign.background = raise
+			option.sign.background = raise
 		}
 		start := len(result)
 		result = append(result, left, name)
-		if t.sign.text != "" {
-			result = append(result, t.sign)
+		if option.sign.text != "" {
+			result = append(result, option.sign)
 		}
 		result = append(result, right)
-		// A click on the current view's tab would change nothing: it is no control.
-		if index != current && (text != "" || strings.TrimSpace(t.sign.text) != "") {
-			result[start+1 : len(result)-1].mark(pointerTarget{kind: pointerChoose, view: t.view})
+		// A click on the current view would change nothing: it is no control.
+		if index != current && (text != "" || strings.TrimSpace(option.sign.text) != "") {
+			result[start+1 : len(result)-1].mark(pointerTarget{kind: pointerChoose, view: option.view})
 		}
 	}
-	if last < len(tabs)-1 {
-		result = append(result, span{text: " " + strconv.Itoa(len(tabs)-1-last) + "→ ", role: quietRole})
+	if last < len(options)-1 {
+		result = append(result, span{text: " " + strconv.Itoa(len(options)-1-last) + "→ ", role: quietRole})
 	}
 	return result
 }
