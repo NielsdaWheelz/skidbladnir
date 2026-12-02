@@ -7,58 +7,146 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 type Request struct {
-	Home           string                 `json:"home,omitempty"`
-	Scope          string                 `json:"scope,omitempty"`
-	Epoch          string                 `json:"epoch,omitempty"`
-	EditID         string                 `json:"edit_id,omitempty"`
-	Edit           *EditorEdit            `json:"edit,omitempty"`
-	InteractionID  string                 `json:"interaction_id,omitempty"`
-	Answer         *string                `json:"answer,omitempty"`
-	Latest         bool                   `json:"latest,omitempty"`
-	Account        string                 `json:"account,omitempty"`
-	Seek           *api.ReviewSeek        `json:"seek,omitempty"`
-	Since          string                 `json:"since,omitempty"`
-	SealedInput    *api.ReviewSealedInput `json:"sealed_input,omitempty"`
-	WantResult     bool                   `json:"want_result,omitempty"`
-	ActionID       string                 `json:"action_id,omitempty"`
-	Thread         string                 `json:"thread,omitempty"`
-	Mode           string                 `json:"mode,omitempty"`
-	ObservedRoot   string                 `json:"observed_root,omitempty"`
-	EditorRevision int64                  `json:"editor_revision,omitempty"`
-	Cursor         string                 `json:"cursor,omitempty"`
-	Op             string                 `json:"op"`
-	JobID          string                 `json:"job_id,omitempty"`
-	Brief          string                 `json:"brief,omitempty"`
+	ThreadCandidates []api.ReviewThreadRef       `json:"candidates,omitempty"`
+	Detail           *api.ReviewItemDetail       `json:"detail,omitempty"`
+	ThreadReferences []api.ReviewThreadReference `json:"thread_references,omitempty"`
+	WorkID           string                      `json:"work_id,omitempty"`
+	ID               string                      `json:"id,omitempty"`
+	Attachments      []api.ReviewAttachment      `json:"attachments,omitempty"`
+	SessionProtocol  string                      `json:"session_protocol,omitempty"`
+	Digest           string                      `json:"digest,omitempty"`
+	Query            *string                     `json:"query,omitempty"`
+	Operation        string                      `json:"operation,omitempty"`
+	TargetID         string                      `json:"target_id,omitempty"`
+	Arguments        map[string]json.RawMessage  `json:"arguments,omitempty"`
+	Home             string                      `json:"home,omitempty"`
+	Scope            string                      `json:"scope,omitempty"`
+	Epoch            string                      `json:"epoch,omitempty"`
+	EditID           string                      `json:"edit_id,omitempty"`
+	Edit             *EditorEdit                 `json:"edit,omitempty"`
+	InteractionID    string                      `json:"interaction_id,omitempty"`
+	Answer           *string                     `json:"answer,omitempty"`
+	Note             string                      `json:"note,omitempty"`
+	Latest           bool                        `json:"latest,omitempty"`
+	Delta            bool                        `json:"delta,omitempty"`
+	Account          string                      `json:"account,omitempty"`
+	Seek             *api.ReviewSeek             `json:"seek,omitempty"`
+	Since            string                      `json:"since,omitempty"`
+	SealedInput      *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
+	WantResult       bool                        `json:"want_result,omitempty"`
+	ActionID         string                      `json:"action_id,omitempty"`
+	Thread           string                      `json:"thread,omitempty"`
+	Mode             string                      `json:"mode,omitempty"`
+	ObservedRoot     string                      `json:"observed_root,omitempty"`
+	EditorRevision   int64                       `json:"editor_revision,omitempty"`
+	Cursor           string                      `json:"cursor,omitempty"`
+	Op               string                      `json:"op"`
+	Brief            string                      `json:"brief,omitempty"`
 }
 
 type Response struct {
-	Models             []string               `json:"models"`
-	ModelConfirmed     bool                   `json:"model_confirmed"`
-	Epoch              string                 `json:"epoch"`
-	Editor             *api.ReviewEditor      `json:"editor"`
-	PendingInteraction *api.ReviewInteraction `json:"pending_interaction"`
-	Mode               string                 `json:"mode"`
-	ObservedRoot       string                 `json:"observed_root"`
-	AcceptedItem       string                 `json:"accepted_item"`
-	Caret              int                    `json:"caret"`
-	AppliedRevision    int64                  `json:"applied_revision"`
-	Model              string                 `json:"model"`
-	RequestedModel     string                 `json:"requested_model"`
-	Thread             string                 `json:"thread"`
-	CurrentRoot        string                 `json:"current_root"`
-	ActualRoot         string                 `json:"actual_root"`
-	EditorRevision     int64                  `json:"editor_revision"`
-	AvailableModes     []string               `json:"available_modes"`
-	State              string                 `json:"state"`
-	Reason             string                 `json:"reason"`
-	Draft              bool                   `json:"draft"`
-	Interaction        string                 `json:"interaction"`
+	UnavailableEnvironments []string              `json:"unavailable_environments"`
+	LinkedEnvironments      []string              `json:"linked_environments"`
+	EnvironmentID           string                `json:"environment_id"`
+	Threads                 []api.ReviewThreadRef `json:"threads"`
+	AdditionalDirectories   []string              `json:"additional_directories"`
+	Workspace               string                `json:"workspace"`
+	Effort                  string                `json:"effort"`
+
+	InteractionID string `json:"interaction_id"`
+	WorkView
+	api.ReviewInputHistory
+	Attention struct {
+		Kind     string          `json:"kind"`
+		Reason   string          `json:"reason"`
+		ResetsAt json.RawMessage `json:"resets_at"`
+	} `json:"attention"`
+	ActionID        string            `json:"action_id"`
+	Digest          string            `json:"digest"`
+	NativeID        string            `json:"native_id"`
+	SavedForkRoot   string            `json:"saved_fork_root"`
+	Models          []string          `json:"models"`
+	ModelConfirmed  bool              `json:"model_confirmed"`
+	Epoch           string            `json:"epoch"`
+	Editor          *api.ReviewEditor `json:"editor"`
+	Mode            string            `json:"mode"`
+	ObservedRoot    string            `json:"observed_root"`
+	AcceptedItem    string            `json:"accepted_item"`
+	Caret           int               `json:"caret"`
+	AppliedRevision int64             `json:"applied_revision"`
+	Model           string            `json:"model"`
+	RequestedModel  string            `json:"requested_model"`
+	Thread          string            `json:"thread"`
+	CurrentRoot     string            `json:"current_root"`
+	ActualRoot      string            `json:"actual_root"`
+	EditorRevision  int64             `json:"editor_revision"`
+	AvailableModes  []string          `json:"available_modes"`
+	State           string            `json:"state"`
+	Reason          string            `json:"reason"`
+	Draft           bool              `json:"draft"`
+	Interaction     string            `json:"interaction"`
+}
+
+type WorkView struct {
+	ReadRevision     string            `json:"read_revision"`
+	SessionProtocol  string            `json:"session_protocol"`
+	UnavailableModes map[string]string `json:"unavailable_modes"`
+	Work             []struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		ParentID string `json:"parent_id"`
+		State    string `json:"state"`
+		Label    string `json:"label"`
+	} `json:"work"`
+	AvailableActions    []api.ReviewAvailableAction `json:"available_actions"`
+	Commands            []api.ReviewCommand         `json:"commands"`
+	PendingInteraction  *wireInteraction            `json:"pending_interaction"`
+	PendingInteractions []wireInteraction           `json:"pending_interactions"`
+}
+
+type wireInteraction struct {
+	ID                      string   `json:"id"`
+	Kind                    string   `json:"kind"`
+	Message                 string   `json:"message"`
+	Instructions            string   `json:"instructions"`
+	RequestID               string   `json:"request_id"`
+	WorkID                  string   `json:"work_id"`
+	Choices                 []string `json:"choices"`
+	AllowsText              bool     `json:"allows_text"`
+	AllowsNote              bool     `json:"allows_note"`
+	AllowsSkip              bool     `json:"allows_skip"`
+	AnswerUnavailableReason string   `json:"answer_unavailable_reason"`
+}
+
+func (v WorkView) PublicInteractions() (*api.ReviewInteraction, []api.ReviewInteraction) {
+	var current *api.ReviewInteraction
+	if v.PendingInteraction != nil {
+		row := api.ReviewInteraction(*v.PendingInteraction)
+		current = &row
+	}
+	var pending []api.ReviewInteraction
+	for _, row := range v.PendingInteractions {
+		pending = append(pending, api.ReviewInteraction(row))
+	}
+	return current, pending
+}
+
+func (v WorkView) PublicWork() []api.ReviewWork {
+	if v.Work == nil {
+		return nil
+	}
+	work := make([]api.ReviewWork, len(v.Work))
+	for i, row := range v.Work {
+		work[i] = api.ReviewWork(row)
+	}
+	return work
 }
 
 // Call opens a fresh connection and bounds its response. Cancellation closes
@@ -67,7 +155,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	var result Response
 	limit := int64(4096)
 	switch request.Op {
-	case "managed-editor", "managed-pending", "review-controls":
+	case "managed-editor", "managed-pending", "review-controls", "review-input-history", "review-thread-references":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)
@@ -75,54 +163,76 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 }
 
 type EditorEdit struct {
-	Editor           string              `json:"editor"`
-	ExpectedRevision int64               `json:"expectedRevision"`
-	Start            int                 `json:"start"`
-	End              int                 `json:"end"`
-	Caret            int                 `json:"caret"`
-	Segments         []api.ReviewSegment `json:"segments"`
+	ThreadReferences []api.ReviewThreadReference `json:"threadReferences,omitempty"`
+	RequireIdle      bool                        `json:"requireIdle,omitempty"`
+	Editor           string                      `json:"editor"`
+	ExpectedRevision int64                       `json:"expectedRevision"`
+	Start            int                         `json:"start"`
+	End              int                         `json:"end"`
+	Caret            int                         `json:"caret"`
+	Segments         []api.ReviewSegment         `json:"segments"`
 }
 
 var ErrReviewThreadChanged = errors.New("review conversation changed")
+var ErrReviewWorkUnavailable = errors.New("review work scope unavailable")
 var ErrReviewViewIncompatible = errors.New("worker must be updated for the managed conversation view")
 var ErrReviewViewOffline = errors.New("managed conversation is offline")
+var ErrReviewUpstreamOffline = errors.New("upstream conversation is offline")
+var ErrReviewViewStale = errors.New("review epoch changed")
 var ErrReviewViewInvalid = errors.New("invalid managed conversation position")
 var ErrReviewPositionUnavailable = errors.New("original position unavailable")
 var ErrReviewWindowExpired = errors.New("reading position expired · reopen the conversation")
 var ErrReviewSeekBusy = errors.New("source busy · try again")
 
 type View struct {
-	Blocks         []api.ReviewBlock      `json:"blocks"`
-	Thread         string                 `json:"thread"`
-	OlderCursor    string                 `json:"older_cursor"`
-	NewerCursor    string                 `json:"newer_cursor"`
-	Epoch          string                 `json:"epoch"`
-	Revision       string                 `json:"revision"`
-	Reset          bool                   `json:"reset"`
-	Unchanged      bool                   `json:"unchanged"`
-	CurrentRoot    string                 `json:"current_root"`
-	Model          string                 `json:"model"`
-	Activity       string                 `json:"activity"`
-	Modes          []string               `json:"available_modes"`
-	EditorRevision int64                  `json:"editor_revision"`
-	Editor         *api.ReviewEditor      `json:"editor"`
-	Interaction    *api.ReviewInteraction `json:"pending_interaction"`
-	SeekState      string                 `json:"seek_state"`
-	Continuation   string                 `json:"continuation"`
-	Citation       *api.ReviewCitation    `json:"citation"`
-	OmittedBefore  bool                   `json:"omitted_before"`
+	ExecutionBackend string `json:"execution_backend"`
+	EnvironmentID    string `json:"environment_id"`
+	WorkView
+	WorkInspection *api.ReviewWorkInspection `json:"work_inspection"`
+	WorkID         string                    `json:"work_id"`
+	Blocks         []api.ReviewBlock         `json:"blocks"`
+	Thread         string                    `json:"thread"`
+	OlderCursor    string                    `json:"older_cursor"`
+	NewerCursor    string                    `json:"newer_cursor"`
+	Epoch          string                    `json:"epoch"`
+	Revision       string                    `json:"revision"`
+	BaseRevision   string                    `json:"base_revision"`
+	RetainBlocks   *int                      `json:"retain_blocks"`
+	Gaps           []string                  `json:"gaps"`
+	Reset          bool                      `json:"reset"`
+	Unchanged      bool                      `json:"unchanged"`
+	CurrentRoot    string                    `json:"current_root"`
+	Model          string                    `json:"model"`
+	Activity       string                    `json:"activity"`
+	Modes          []string                  `json:"available_modes"`
+	EditorRevision int64                     `json:"editor_revision"`
+	Editor         *api.ReviewEditor         `json:"editor"`
+	SeekState      string                    `json:"seek_state"`
+	Continuation   string                    `json:"continuation"`
+	Citation       *api.ReviewCitation       `json:"citation"`
+	OmittedBefore  bool                      `json:"omitted_before"`
+
+	FeedbackAvailable     bool `json:"feedback_available"`
+	FeedbackLogsAvailable bool `json:"feedback_logs_available"`
 }
 
-func ReadView(ctx context.Context, path, account string, request api.ReviewPageRequest) (View, error) {
+func ReadView(ctx context.Context, path, provider, account string, request api.ReviewPageRequest) (View, error) {
 	var result struct {
 		View
-		State string `json:"state"`
+		State           string `json:"state"`
+		CodexProjection int    `json:"codex_projection"`
 	}
 	thread := ""
 	if request.Conversation != nil {
 		thread = request.Conversation.Thread
 	}
-	input := Request{Op: "review_page", Account: account, Thread: thread, Latest: request.Latest, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
+	input := Request{Op: "review_page", Account: account, Thread: thread, WorkID: request.WorkID, Latest: request.Latest, Delta: request.Delta, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
+	if request.Detail != nil {
+		input.Detail, input.Epoch = request.Detail, request.Epoch
+	}
+	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
+		input.Delta = false
+	}
 	if err := call(ctx, path, input, &result, (1<<20)+1); err != nil {
 		if errors.Is(err, io.EOF) && errors.Is(CheckPassageProtocol(ctx, path), ErrPassageProtocol) {
 			return View{}, ErrPassageProtocol
@@ -132,11 +242,23 @@ func ReadView(ctx context.Context, path, account string, request api.ReviewPageR
 	switch result.State {
 	case "changed":
 		return View{}, ErrReviewThreadChanged
+	case "stale":
+		return View{}, ErrReviewViewStale
+	case "offline":
+		return View{}, ErrReviewUpstreamOffline
+	case "position_unavailable":
+		return View{}, ErrReviewPositionUnavailable
 	case "oversize":
 		return View{}, io.ErrShortBuffer
 	case "unavailable":
+		if request.WorkID != "" {
+			return View{}, ErrReviewWorkUnavailable
+		}
 		return View{}, ErrReviewViewOffline
 	case "invalid":
+		if request.WorkID != "" {
+			return View{}, ErrReviewWorkUnavailable
+		}
 		return View{}, ErrReviewViewInvalid
 	case "expired":
 		return View{}, ErrReviewWindowExpired
@@ -146,16 +268,89 @@ func ReadView(ctx context.Context, path, account string, request api.ReviewPageR
 		if result.Blocks == nil || result.Thread == "" || result.Epoch == "" {
 			return View{}, ErrReviewViewIncompatible
 		}
+		if result.BaseRevision != "" || result.RetainBlocks != nil {
+			if !input.Delta || result.BaseRevision == "" || result.BaseRevision != request.Since ||
+				result.RetainBlocks == nil || *result.RetainBlocks < 0 || result.Revision == "" ||
+				result.Revision == result.BaseRevision || result.Reset || result.Unchanged {
+				return View{}, ErrReviewViewIncompatible
+			}
+		}
 		if thread != "" && result.Thread != thread {
 			return View{}, ErrReviewThreadChanged
 		}
+		if selection := request.Detail; selection != nil {
+			if result.Epoch != request.Epoch {
+				return View{}, ErrReviewViewStale
+			}
+			if len(result.Blocks) != 1 || result.Citation != nil || result.OlderCursor != "" || result.NewerCursor != "" ||
+				result.Unchanged || result.Reset || result.SeekState != "" || result.Continuation != "" {
+				return View{}, ErrReviewViewIncompatible
+			}
+			block := result.Blocks[0]
+			if block.Detail == nil || *block.Detail != *selection || block.Source.Kind != "item" ||
+				!strings.EqualFold(block.Source.Provider, provider) ||
+				block.Source.Thread != thread || block.Source.Item != selection.SourceItemID {
+				return View{}, ErrReviewViewIncompatible
+			}
+		}
+		if result.WorkID != request.WorkID {
+			return View{}, ErrReviewWorkUnavailable
+		}
+		if request.WorkID != "" {
+			for _, block := range result.Blocks {
+				if block.WorkID != request.WorkID {
+					return View{}, ErrReviewWorkUnavailable
+				}
+			}
+		}
+		if inspection := result.WorkInspection; inspection != nil &&
+			(!strings.EqualFold(provider, "claude") || request.WorkID == "" || !request.Latest ||
+				!inspection.Matches(request.WorkID) || len(result.Blocks) != 0 ||
+				result.Citation != nil || result.OlderCursor != "" || result.NewerCursor != "") {
+			return View{}, ErrReviewViewIncompatible
+		}
 		if result.SeekState == "unavailable" {
 			return View{}, ErrReviewPositionUnavailable
+		}
+		if input.Delta {
+			result.SessionProtocol = api.ManagedSessionProtocol
+		}
+		if strings.EqualFold(provider, "codex") {
+			if result.CodexProjection != api.ReviewProjectionVersion(provider) {
+				if request.Seek != nil || request.Detail != nil {
+					return View{}, ErrReviewPositionUnavailable
+				}
+				// An earlier worker may have published provider-only text.
+				result.Blocks = []api.ReviewBlock{}
+				result.Citation = nil
+				result.Gaps = []string{api.ReviewProjectionUnverified}
+				result.OmittedBefore = true
+				result.OlderCursor, result.NewerCursor = "", ""
+				result.Unchanged, result.Reset = false, request.Since != ""
+				result.BaseRevision, result.RetainBlocks = "", nil
+			}
+			for _, block := range result.Blocks {
+				if !codexPublicSource(block.Source) {
+					return View{}, ErrReviewViewIncompatible
+				}
+			}
+			if result.Citation != nil {
+				for _, part := range result.Citation.Parts {
+					if !codexPublicSource(part.Source) {
+						return View{}, ErrReviewViewIncompatible
+					}
+				}
+			}
 		}
 		return result.View, nil
 	default:
 		return View{}, ErrReviewViewIncompatible
 	}
+}
+
+func codexPublicSource(source api.ReviewSource) bool {
+	return strings.EqualFold(source.Provider, "codex") &&
+		(source.Kind == "pane-output" || source.Kind == "item" && source.Projection == api.ReviewItemProjectionVersion(source.Provider, source.ItemKind))
 }
 
 type Page struct {
@@ -186,7 +381,7 @@ func ReviewPage(ctx context.Context, path, cursor, expectedThread string) (Page,
 	return result.Page, nil
 }
 
-func call(ctx context.Context, path string, request Request, result any, limit int64) error {
+func call(ctx context.Context, path string, request, result any, limit int64) error {
 	dialer := net.Dialer{Timeout: time.Second}
 	connection, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
@@ -200,7 +395,7 @@ func call(ctx context.Context, path string, request Request, result any, limit i
 	if err != nil {
 		return err
 	}
-	if len(encoded)+1 > 6*api.JobPageSize+1024 {
+	if len(encoded)+1 > 6*api.ReviewPageSize+1024 {
 		return io.ErrShortBuffer
 	}
 	encoded = append(encoded, '\n')

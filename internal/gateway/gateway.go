@@ -19,7 +19,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/notifier"
 	"github.com/NielsdaWheelz/skidbladnir/internal/pressure"
@@ -51,7 +50,6 @@ type Gateway struct {
 	workdir         *workdir.Service
 	checkout        *checkout.Service
 	checkoutActions checkout.Actions
-	jobs            *jobs.Store
 	reviews         *review.Store
 	pressure        *pressure.Monitor
 	fleet           *fleet.Service
@@ -61,7 +59,7 @@ type Gateway struct {
 	stateDir        string
 	quota           *quota.Observer
 	usage           quotaState
-	quotaPeers      *fleetclient.Client
+	peers      *fleetclient.Client
 	routes          *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
@@ -84,7 +82,6 @@ func New(config Config) *Gateway {
 		sessions:      config.Sessions,
 		workdir:       config.Workdir,
 		checkout:      config.Checkout,
-		jobs:          jobs.New(config.StateDir, config.Sessions),
 		reviews:       review.New(config.StateDir, config.Machine.String()),
 		pressure:      config.Pressure,
 		fleet:         config.Fleet,
@@ -97,7 +94,7 @@ func New(config Config) *Gateway {
 	}
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
-		gateway.quotaPeers = fleetclient.New(config.StateDir, local)
+		gateway.peers = fleetclient.New(config.StateDir, local)
 		if config.Sessions != nil {
 			gateway.AdoptQuotaSettings(local)
 		}
@@ -110,6 +107,11 @@ func New(config Config) *Gateway {
 		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
+	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
+	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
+	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
+	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
+	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)
 	mutation("POST /v1/sessions", gateway.createSession)
 	mutation("POST /v1/sessions/{tmuxId}/shell", gateway.createShell)
 	mutation("POST /v1/sessions/{tmuxId}/branch", gateway.sessionBranch)
@@ -120,15 +122,17 @@ func New(config Config) *Gateway {
 	mutation("POST /v1/sessions/{tmuxId}/terminal/{operation}", gateway.terminalOperation)
 	gateway.routes.HandleFunc("POST /v1/sessions/{tmuxId}/checkout", gateway.readCheckout)
 	mutation("POST /v1/sessions/{tmuxId}/checkout/steps", gateway.startCheckoutSteps)
-	mutation("POST /v1/peer-replies/{address}", gateway.peerReply)
-	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
-	gateway.routes.Handle("GET /v1/jobs/{id}", endpoint{HandlerFunc: gateway.resultJob, query: true})
-	gateway.routes.HandleFunc("DELETE /v1/jobs/{id}", gateway.ackJob)
 	gateway.routes.HandleFunc("GET /v1/passage-protocol", gateway.passageProtocol)
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
+	gateway.routes.HandleFunc("POST "+api.ReviewTranscriptPath, gateway.exportTranscript)
 	gateway.registerReviewRoutes()
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
+	gateway.routes.HandleFunc("POST "+api.AgentConversationsPath, gateway.agentConversations)
+	gateway.routes.HandleFunc("POST "+api.AgentWorktreesPath, gateway.agentWorktrees)
+	gateway.routes.HandleFunc("PUT "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
+	gateway.routes.HandleFunc("GET "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
+	gateway.routes.HandleFunc("PUT "+api.AgentConversationActionsPath+"{id}", gateway.agentConversationAction)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
 	gateway.routes.Handle("GET "+api.QuotaProfilesPath, endpoint{HandlerFunc: gateway.readProfileUsage, query: true})
 	gateway.routes.HandleFunc("GET "+api.QuotaProfilesPath+"/{key}/prepare", gateway.prepareReset)

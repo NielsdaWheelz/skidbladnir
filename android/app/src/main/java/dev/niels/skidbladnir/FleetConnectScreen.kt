@@ -27,6 +27,7 @@ internal enum class FleetConnectPhase { Ready, Scanning, Connecting, Failed, Res
 internal fun FleetConnectScreen(
     state: SkidbladnirUiState.FleetConnect,
     tailscaleInstalled: Boolean,
+    draftRecovery: DraftRecovery,
     onConnect: () -> Unit,
     onTailscale: () -> Unit,
 ) {
@@ -77,6 +78,7 @@ internal fun FleetConnectScreen(
             color = Muted,
             modifier = Modifier.padding(top = 8.dp),
         )
+        DraftRecoveryEntry(draftRecovery)
         if (progress != null) {
             CircularProgressIndicator(
                 modifier = Modifier.padding(top = 24.dp),

@@ -7,25 +7,37 @@ type ReviewSegment struct {
 }
 
 type ReviewEditor struct {
-	ID             string          `json:"id"`
-	Revision       int64           `json:"revision"`
-	Segments       []ReviewSegment `json:"segments"`
-	Pending        string          `json:"pending,omitempty"`
-	UnknownAction  string          `json:"unknownAction,omitempty"`
-	PendingClaimed bool            `json:"pendingClaimed,omitempty"`
-	PendingMode    string          `json:"pendingMode,omitempty"`
-	PendingRoot    string          `json:"pendingRoot,omitempty"`
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	ID               string                  `json:"id"`
+	Revision         int64                   `json:"revision"`
+	Segments         []ReviewSegment         `json:"segments"`
+	Pending          string                  `json:"pending,omitempty"`
+	UnknownAction    string                  `json:"unknownAction,omitempty"`
+	PendingClaimed   bool                    `json:"pendingClaimed,omitempty"`
+	PendingMode      string                  `json:"pendingMode,omitempty"`
+	PendingRoot      string                  `json:"pendingRoot,omitempty"`
+	RecalledInput    *ReviewRecalledInput    `json:"recalledInput,omitempty"`
+}
+
+// ReviewRecalledInput identifies the withdrawn main delivery behind the draft.
+// The gateway obtains the scoped thread references from that delivery's sealed home.
+type ReviewRecalledInput struct {
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	ActionID         string                  `json:"actionId"`
 }
 
 type ReviewEditorEdit struct {
-	Target           ReviewTarget    `json:"target"`
-	Epoch            string          `json:"epoch"`
-	Editor           string          `json:"editor"`
-	ExpectedRevision int64           `json:"expectedRevision"`
-	Start            int             `json:"start" required:"true"`
-	End              int             `json:"end" required:"true"`
-	Caret            int             `json:"caret" required:"true"`
-	Segments         []ReviewSegment `json:"segments" required:"true"`
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
+	Target           ReviewTarget            `json:"target"`
+	Epoch            string                  `json:"epoch"`
+	Editor           string                  `json:"editor"`
+	RequireIdle      bool                    `json:"requireIdle,omitempty"`
+	ExpectedRevision int64                   `json:"expectedRevision"`
+	Start            int                     `json:"start" required:"true"`
+	End              int                     `json:"end" required:"true"`
+	Caret            int                     `json:"caret" required:"true"`
+	Segments         []ReviewSegment         `json:"segments" required:"true"`
 }
 
 type ReviewEditorResult struct {
@@ -36,15 +48,35 @@ type ReviewEditorResult struct {
 }
 
 type ReviewPendingCancel struct {
-	Target         ReviewTarget `json:"target"`
-	Epoch          string       `json:"epoch"`
-	EditorRevision int64        `json:"editorRevision"`
+	SessionProtocol string       `json:"sessionProtocol,omitempty"`
+	Target          ReviewTarget `json:"target"`
+	Epoch           string       `json:"epoch"`
+	EditorRevision  int64        `json:"editorRevision"`
 }
 
 type ReviewInteractionAnswer struct {
-	Target ReviewTarget `json:"target"`
-	Epoch  string       `json:"epoch"`
-	Answer string       `json:"answer"`
+	ActionID        string       `json:"actionId"`
+	SessionProtocol string       `json:"sessionProtocol,omitempty"`
+	Target          ReviewTarget `json:"target"`
+	Epoch           string       `json:"epoch"`
+	Answer          string       `json:"answer" required:"true"`
+	Note            string       `json:"note,omitempty"`
+}
+
+// The exact interaction answer is verified against the worker's sealed request.
+type ReviewInteractionReceipt struct {
+	Reason        string `json:"reason,omitempty"`
+	ActionID      string `json:"actionId"`
+	InteractionID string `json:"interactionId"`
+	Epoch         string `json:"epoch"`
+	State         string `json:"state"`
+	NativeID      string `json:"nativeId,omitempty"`
+}
+
+// RecordedInteractionAnswer reports whether the receipt proves the worker held the choice.
+// Final native dispositions also require the exact request identity.
+func RecordedInteractionAnswer(state, nativeID string) bool {
+	return state == "recorded" || nativeID != "" && (state == "submitted" || state == "closed")
 }
 
 type ReviewBindingItem struct {

@@ -28,16 +28,16 @@ var (
 	ErrAttachmentConfigurationUnsupported = errors.New("tmux terminal configuration is unsupported")
 )
 
-type AttachmentSpec struct {
-	SourceID string
-	Columns  int
-	Rows     int
-	Server   ServerIdentity
+type attachmentSpec struct {
+	Workspace       Client
+	WorkspaceTarget PaneTarget
+	Shell           PaneTarget
+	Columns, Rows   int
 }
 
 type Attachment struct {
 	client        Client
-	spec          AttachmentSpec
+	spec          attachmentSpec
 	pty           *os.File
 	command       *exec.Cmd
 	processDone   chan struct{}
@@ -48,7 +48,7 @@ type Attachment struct {
 	ptyClosed bool
 }
 
-func (client Client) StartAttachment(lifetimeCtx, startupCtx context.Context, spec AttachmentSpec) (*Attachment, error) {
+func (client Client) startAttachment(lifetimeCtx, startupCtx context.Context, spec attachmentSpec) (*Attachment, error) {
 	if err := startupCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -56,15 +56,16 @@ func (client Client) StartAttachment(lifetimeCtx, startupCtx context.Context, sp
 		return nil, err
 	}
 	attachment := &Attachment{client: client, spec: spec, processDone: make(chan struct{})}
-	// The client attaches only while the token's lifetime holds and the session
-	// keeps the options an owned client needs; otherwise it prints a refusal marker.
+	// Resolve the current pane and attach in the same tmux queue. A resize
+	// arriving after navigation cannot attach to a newly selected pane.
+	target := spec.Shell
 	options := "#{&&:#{==:#{window-size},latest},#{&&:#{==:#{destroy-unattached},off},#{==:#{detach-on-destroy},on}}}"
-	attach := commandText("if-shell", "-F", "-t", spec.SourceID, options,
-		commandText("attach-session", "-E", "-t", spec.SourceID), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
+	attach := commandText("if-shell", "-F", "-t", spec.Shell.SessionID, options,
+		commandText("attach-session", "-E", "-t", spec.Shell.SessionID), commandText("display-message", "-p", "-l", attachmentConfigurationMarker))
 	// Tmux renders through the terminal descriptor inherited as stdin. Ordinary
 	// command stdout carries only the closed startup failure marker, not the screen.
-	command := client.commandWithStderr(lifetimeCtx, &attachment.startupOutput, nil, "-T", "RGB", "if-shell", "-F", "-t", spec.SourceID,
-		andFormatConditions(sessionLifetimeConditions(spec.SourceID, spec.Server)), attach, commandText("display-message", "-p", "-l", identityMismatchMarker))
+	command := client.commandWithStderr(lifetimeCtx, &attachment.startupOutput, nil, "-T", "RGB", "if-shell", "-F", "-t", spec.Shell.SessionID,
+		target.condition(), attach, commandText("display-message", "-p", "-l", identityMismatchMarker))
 	command.Env = append(command.Env, "TERM=xterm-256color")
 	terminalPTY, err := pty.StartWithSize(command, &pty.Winsize{Cols: uint16(spec.Columns), Rows: uint16(spec.Rows)})
 	if err != nil {
@@ -102,24 +103,34 @@ func (attachment *Attachment) Resize(columns, rows int) error {
 	return pty.Setsize(attachment.pty, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
 }
 
-// AttachedClients samples the same client and session lifetime that startup admitted.
+// AttachedClients counts people attached to this workspace, including direct
+// tmux clients and viewers of any owned pane. Its internal anchors count zero.
 func (attachment *Attachment) AttachedClients(ctx context.Context) (int, error) {
-	count, tty, err := attachment.observeClient(ctx)
+	target := attachment.spec.WorkspaceTarget
+	owners, err := attachment.spec.Workspace.readRawPanes(ctx, target.Server, attachment)
 	if err != nil {
 		return 0, err
 	}
-	if tty != attachment.clientTTY {
+	total, admitted := 0, false
+	for _, owner := range owners[target.SessionID] {
+		total += owner.Viewers
+		if owner.PaneID == target.PaneID && owner.Generation == attachment.spec.Shell.Generation {
+			admitted = true
+			total += owner.workspaceClients
+		}
+	}
+	if !admitted {
 		return 0, ErrAttachmentIdentityMismatch
 	}
-	return count, nil
+	return total, nil
 }
 
-// observeClient returns an empty tty while the owned client is absent.
-func (attachment *Attachment) observeClient(ctx context.Context) (count int, tty string, err error) {
+// attachedTTY returns an empty tty until the owned native client exists.
+func (attachment *Attachment) attachedTTY(ctx context.Context) (string, error) {
 	output, err := attachment.client.Output(ctx, "read-terminal-client", "list-clients", "-F",
-		"#{client_pid}|#{client_tty}|#{"+ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}|#{session_attached}")
+		"#{client_pid}|#{client_tty}|#{"+ServerEpochOption+"}|#{pid}|#{start_time}|#{session_id}")
 	if err != nil {
-		return 0, "", err
+		return "", err
 	}
 	pid := strconv.Itoa(attachment.command.Process.Pid)
 	for _, line := range strings.Split(output, "\n") {
@@ -127,20 +138,16 @@ func (attachment *Attachment) observeClient(ctx context.Context) (count int, tty
 		if fields[0] != pid {
 			continue
 		}
-		if len(fields) != 7 || fields[1] == "" {
-			return 0, "", errors.New("tmux terminal client observation is invalid")
+		if len(fields) != 6 || fields[1] == "" {
+			return "", errors.New("tmux terminal client observation is invalid")
 		}
 		server := ServerIdentity{Epoch: fields[2], PID: fields[3], StartTime: fields[4]}
-		if server != attachment.spec.Server || fields[5] != attachment.spec.SourceID {
-			return 0, "", ErrAttachmentIdentityMismatch
+		if server != attachment.spec.Shell.Server || fields[5] != attachment.spec.Shell.SessionID {
+			return "", ErrAttachmentIdentityMismatch
 		}
-		count, err := strconv.Atoi(fields[6])
-		if err != nil || count < 1 {
-			return 0, "", errors.New("tmux attached client count is invalid")
-		}
-		return count, fields[1], nil
+		return fields[1], nil
 	}
-	return 0, "", nil
+	return "", nil
 }
 
 func (attachment *Attachment) awaitAttached(parent context.Context) error {
@@ -156,7 +163,7 @@ func (attachment *Attachment) awaitAttached(parent context.Context) error {
 			return attachment.exitBeforeReadyError()
 		default:
 		}
-		_, tty, err := attachment.observeClient(ctx)
+		tty, err := attachment.attachedTTY(ctx)
 		if err != nil {
 			select {
 			case <-attachment.processDone:

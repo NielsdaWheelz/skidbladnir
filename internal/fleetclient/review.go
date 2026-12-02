@@ -23,13 +23,14 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 		var err error
 		body, err = api.EncodeJSON(in)
 		if err != nil {
-			return err
+			return Failed("invalid_input", "not_sent").Error
 		}
 		if len(body) > MaximumInputBytes {
 			return Failed("input_limit", "not_sent").Error
 		}
 	}
-	read := method == http.MethodGet || method == http.MethodPost && (strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect"))
+	read := method == http.MethodGet || method == http.MethodPost && (path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") ||
+		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
 	if out == nil {
 		route.status = http.StatusNoContent

@@ -55,7 +55,15 @@ func Read(path string, limit int) ([]byte, error) {
 // WriteFile replaces one private file. The caller serializes competing writes.
 // An error may follow rename: callers must never interpret it as proof that the
 // replacement did not happen (in particular, when fencing an authority).
-func WriteFile(path string, data []byte) (result error) {
+func WriteFile(path string, data []byte) error {
+	return WriteStream(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStream provides the same durable replacement for data too large to buffer.
+func WriteStream(path string, write func(io.Writer) error) (result error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create private directory: %w", err)
 	}
@@ -69,7 +77,7 @@ func WriteFile(path string, data []byte) (result error) {
 			result = errors.Join(result, fmt.Errorf("remove temporary private file: %w", err))
 		}
 	}()
-	if _, err := file.Write(data); err != nil {
+	if err := write(file); err != nil {
 		return errors.Join(err, file.Close())
 	}
 	if err := file.Sync(); err != nil {

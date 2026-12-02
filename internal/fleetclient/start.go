@@ -3,14 +3,13 @@ package fleetclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 // start owns one bounded create/readiness/input composition. It never retries a write.
-func (client *Client) start(ctx context.Context, request Request) Result {
+func (client *Client) startTerminal(ctx context.Context, request Request) Result {
 	var selected peer
 	var found bool
 	if id := request.MachineID.String(); id != "" {
@@ -22,43 +21,14 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		return Failed("machine_unknown", "not_sent")
 	}
 	value := StartResult{Label: selected.Label, Machine: selected.Machine, Creation: "not_sent", Prompt: "not_requested"}
-	if request.Text != "" {
-		value.Prompt = "not_sent"
-	}
 	finish := func() Result {
 		result := success(value)
 		if _, err := result.Encode("start"); err != nil {
-			// A bounded receipt must retain the captured identity even if the
-			// optional full observation cannot fit its transport envelope.
 			value.Terminal = nil
-			value.Failure = &Failure{Code: "output_limit", Dispatch: "unknown"}
+			value.Failure = Failed("output_limit", "unknown").Error
 			result = success(value)
 		}
 		return result
-	}
-	text, included, failure := client.withReplyAddress(ctx, request)
-	if failure != nil {
-		value.Failure = failure
-		return finish()
-	}
-	inputTarget := struct {
-		IdentityToken  string `json:"identityToken"`
-		PaneID         string `json:"paneId"`
-		Text           string `json:"text"`
-		InitialProfile string `json:"initialProfile"`
-	}{
-		// Reserve the widest tmux id, pid and start time before creation.
-		IdentityToken:  "v1-00000000000000000000000000000000.2147483647.9223372036854775807.4294967295",
-		PaneID:         "%4294967295",
-		Text:           text,
-		InitialProfile: request.Profile,
-	}
-	if request.Text != "" {
-		maximumInput, _ := json.Marshal(inputTarget)
-		if len(maximumInput) > MaximumInputBytes {
-			value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
-			return finish()
-		}
 	}
 	cwd := request.CWD
 	if cwd == "" {
@@ -76,17 +46,6 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 	}
 	admission := ""
 	protocol := 0
-	if request.Kind == LaunchAgent {
-		if err := client.CheckPassageProtocol(ctx, selected.Machine); err != nil {
-			var failure *Failure
-			if errors.As(err, &failure) {
-				value.Failure = failure
-			} else {
-				value.Failure = Failed("unavailable", "not_sent").Error
-			}
-			return finish()
-		}
-	}
 	if parent != nil {
 		value.Failure = client.checkBranchWriter(ctx, parent.Machine)
 		if value.Failure == nil && parent.Machine != selected.Machine {
@@ -98,22 +57,15 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		protocol = api.BranchProtocol
 		admission = NewBranchID()
 	}
-	if request.Kind == LaunchAgent && request.Interface == "" {
-		request.Interface = api.InterfaceAuto
-	}
 	body, _ := json.Marshal(struct {
-		Kind      LaunchKind         `json:"kind"`
-		CWD       string             `json:"cwd"`
-		Profile   string             `json:"profile,omitempty"`
-		Interface api.AgentInterface `json:"interface,omitempty"`
-		Name      string             `json:"optionalTmuxName,omitempty"`
-		Group     string             `json:"group,omitempty"`
-		Model     *string            `json:"model,omitempty"`
-		Effort    *string            `json:"effort,omitempty"`
-		Parent    *api.SessionRef    `json:"parent,omitempty"`
-		Admission string             `json:"admission,omitempty"`
-		Protocol  int                `json:"protocol,omitempty"`
-	}{request.Kind, cwd, request.Profile, request.Interface, request.Name, request.Group.String(), request.Model, request.Effort, parent, admission, protocol})
+		Kind      LaunchKind      `json:"kind"`
+		CWD       string          `json:"cwd"`
+		Name      string          `json:"optionalTmuxName,omitempty"`
+		Group     string          `json:"group,omitempty"`
+		Parent    *api.SessionRef `json:"parent,omitempty"`
+		Admission string          `json:"admission,omitempty"`
+		Protocol  int             `json:"protocol,omitempty"`
+	}{LaunchTerminal, cwd, request.Name, request.Group.String(), parent, admission, protocol})
 	if len(body) > MaximumInputBytes {
 		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
 		return finish()
@@ -155,60 +107,86 @@ func (client *Client) start(ctx context.Context, request Request) Result {
 		child := value.Target.SessionRef()
 		value.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, &child)
 	}
-	if request.Text == "" || value.AdmissionFailure != nil {
-		return finish()
+	return finish()
+}
+
+func (client *Client) startManaged(ctx context.Context, request Request) Result {
+	host, found := client.managedPeer(request)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
 	}
-	ref := value.Target.Reference
-	inputTarget.IdentityToken, inputTarget.PaneID = ref.IdentityToken, ref.PaneID
-	input, _ := json.Marshal(inputTarget)
-	if len(input) > MaximumInputBytes {
-		value.Failure = &Failure{Code: "input_limit", Dispatch: "not_sent"}
-		return finish()
+	request.ID = newActionID()
+	value := StartResult{Label: host.Label, Machine: host.Machine, LaunchID: request.ID, Creation: "not_sent", Prompt: "not_requested"}
+	if request.Text != "" {
+		value.Prompt = "not_sent"
 	}
-	target := map[string]any{"identityToken": ref.IdentityToken, "paneId": ref.PaneID}
-	inspectBody, _ := json.Marshal(target)
-	// justify-polling: one start observes only its captured terminal, every
-	// 500 ms after the previous request, until the original 15-second deadline.
+	text, included, failure := client.withReplyAddress(ctx, request)
+	if failure != nil {
+		value.Failure = failure
+		return success(value)
+	}
+	launch := client.managedStart(ctx, request)
+	if !launch.OK {
+		value.Failure = launch.Error
+		if launch.Error.Dispatch == "unknown" {
+			value.Creation = "unknown"
+		}
+		return success(value)
+	}
+	birth := launch.Value.(ManagedLaunch)
+	value.Target, value.Handle, value.AdmissionFailure = birth.Ref, birth.Handle, birth.AdmissionFailure
+	value.InspectionRef, value.LaunchReason = birth.InspectionRef, birth.Reason
+	switch birth.State {
+	case "created", "reattached":
+		value.Creation = "created"
+	case "refused":
+		value.Failure = &Failure{Code: "launch_refused", Dispatch: "not_sent", Message: birth.Reason}
+		return success(value)
+	default:
+		value.Creation = "unknown"
+		value.Failure = Failed("launch_unresolved", "unknown").Error
+		return success(value)
+	}
+	if value.AdmissionFailure != nil {
+		value.Failure = value.AdmissionFailure
+		return success(value)
+	}
+	ref := birth.Ref.Reference
+	selected, failure := client.resolve(ctx, Request{Operation: "info", Ref: ref})
+	if failure != nil {
+		value.Failure = failure
+		return success(value)
+	}
+	value.Terminal = &selected.observed
+	if request.Text == "" {
+		return success(value)
+	}
+	value.InputID = newActionID()
+	value.ReplyAddressIncluded = &included
+	// Readiness may lag birth. Only a live matching view authorizes the one submission.
 	for {
-		if ctx.Err() != nil {
-			value.Failure = &Failure{Code: "readiness_timeout", Dispatch: "not_sent"}
-			return finish()
-		}
-		inspected := client.callMachine(ctx, ref.Machine, "terminal_inspect", ref.TmuxID, inspectBody)
-		if !inspected.OK && ctx.Err() != nil {
-			value.Failure = &Failure{Code: "readiness_timeout", Dispatch: "not_sent"}
-			return finish()
-		}
-		if !inspected.OK {
-			value.Failure = inspected.Error
-			return finish()
-		}
-		status := inspected.Value.(api.Inspect).TerminalStatus
-		available := status.Source != api.SourceUnavailable
-		if available && (status.Notice != api.NoticeNone || status.Interaction != api.InteractionNone && status.Interaction != api.InteractionUnknown) {
-			value.Failure = &Failure{Code: "TerminalInputBlocked", Dispatch: "not_sent", TerminalInputMessage: api.InputBlockedNotReady}
-			if status.Interaction.Request() {
-				value.Failure.TerminalInputMessage = api.InputBlockedDialog
-			}
-			return finish()
-		}
-		if available && status.Activity == api.ActivityIdle && status.Interaction == api.InteractionNone {
-			sent := client.callMachine(ctx, ref.Machine, "terminal_send", ref.TmuxID, input)
-			value.ReplyAddressIncluded = &included
-			if !sent.OK {
-				value.Failure = sent.Error
-				if sent.Error.Dispatch == "unknown" {
+		view, err := client.managedView(ctx, ref, request.Conversation, "")
+		if err == nil {
+			input := client.managedWrite(ctx, Request{
+				Operation: "send", ID: value.InputID, Mode: "direct", Epoch: view.Epoch, Text: text, Conversation: request.Conversation,
+			}, ref)
+			if input.OK {
+				receipt := input.Value.(api.ReviewReceipt)
+				value.Input, value.Prompt = &receipt, receipt.State
+			} else {
+				value.Failure = input.Error
+				if input.Error.Dispatch == "unknown" {
 					value.Prompt = "unknown"
 				}
-			} else {
-				value.Prompt = sent.Value.(api.WriteResult).Outcome
 			}
-			return finish()
+			return success(value)
 		}
-		timer := time.NewTimer(500 * time.Millisecond)
+		timer := time.NewTimer(300 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			value.Failure = Failed("readiness_timeout", "not_sent").Error
+			return success(value)
 		case <-timer.C:
 		}
 	}

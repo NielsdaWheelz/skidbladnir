@@ -32,7 +32,7 @@ type sideAction struct {
 	previous     time.Time // the last checkout receipt before the start
 	pending      bool      // a request to start has not answered yet
 	refused      bool      // the reply refused the request, a fresh checkout read is due
-	provider     string    // a resolve uses terminal send
+	provider     string    // resolve sends a managed message
 	asked        time.Time
 	working      bool
 }
@@ -236,34 +236,40 @@ func (m *model) sideReview(report *sideReport) line {
 		return sideWords("creating pull request…", quietRole)
 	}
 
-	pr := report.PullRequest
-	var target pointerTarget
-	var sign, label, status string
 	switch {
-	case pr != nil:
-		if pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
-			return nil
-		}
-		sign, label, status = "↗", "pr #"+strconv.Itoa(pr.Number), pr.Checks
-		if pr.State == "MERGED" || pr.State == "CLOSED" {
-			status = strings.ToLower(pr.State)
-		}
-		target = report.control(pointerVisitReview, pr.URL)
-		if m.side.copyReview == target {
-			sign, label, status = "→", "copy "+label+" url", "open failed"
-			target.kind = pointerCopyReview
-		}
+	case report.PullRequest != nil:
+		return pullRequestLink(report, m.side.copyReview)
 	case creating || report.needsRefresh() && slices.Equal(report.Last.Steps, []string{"pr"}):
 		return sideWords("checking pull request…", quietRole)
 	case report.PullRequestOutcomeUnknown || m.side.unknownReview != nil:
 		return sideWords("pr outcome unknown", quietRole)
 	case report.CanCreatePullRequest && report.PullRequestTarget != "" && report.Running == nil && a == nil && !report.needsRefresh():
-		sign, label = "→", "create pull request"
-		target = report.control(pointerCheckoutSteps, "pr")
+		target := report.control(pointerCheckoutSteps, "pr")
 		target.reviewTarget = report.PullRequestTarget
+		return pullRequestLine("→", "create pull request", "", target)
 	default:
 		return nil
 	}
+}
+
+func pullRequestLink(report *sideReport, copyTarget pointerTarget) line {
+	pr := report.PullRequest
+	if pr == nil || pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
+		return nil
+	}
+	sign, label, status := "↗", "pr #"+strconv.Itoa(pr.Number), pr.Checks
+	if pr.State == "MERGED" || pr.State == "CLOSED" {
+		status = strings.ToLower(pr.State)
+	}
+	target := report.control(pointerVisitReview, pr.URL)
+	if copyTarget == target {
+		sign, label, status = "→", "copy "+label+" url", "open failed"
+		target.kind = pointerCopyReview
+	}
+	return pullRequestLine(sign, label, status, target)
+}
+
+func pullRequestLine(sign, label, status string, target pointerTarget) line {
 	row := line{{text: " "}, {text: sign, role: quietRole}, {text: " "}, {text: label, under: ansi.UnderlineSingle}}
 	return sideControl(sideRight(row, status, quietRole, false, compositor.SideColumns-1), target)
 }
@@ -334,10 +340,7 @@ func (m *model) acceptSideAction(message sideActionMsg) tea.Cmd {
 	result := message.result
 	if !result.OK && (result.Error.Dispatch != "unknown" || action.provider != "") {
 		action.refused = true
-		text := result.Error.TerminalInputMessage
-		if text == "" {
-			text = result.Error.Message
-		}
+		text := result.Error.Message
 		if result.Error.Dispatch == "unknown" {
 			text = "unknown"
 		} else if text == "" {

@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -14,8 +13,12 @@ import (
 )
 
 func (p *passageView) View() tea.View {
+	p.readPainted = ""
+	p.rootPainted = false
 	if p.diff != nil {
-		return p.diff.View()
+		view := p.diff.View()
+		view.ReportFocus = true
+		return view
 	}
 	content := p.paint()
 	if h := p.familyShelf.press; h.target.kind != 0 && hitFamily(p.familyShelf.hits, h.x, h.y) != h {
@@ -26,6 +29,7 @@ func (p *passageView) View() tea.View {
 	}
 	view := tea.NewView(content)
 	view.AltScreen = true
+	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
 	hits := p.familyShelf.hits
@@ -89,7 +93,11 @@ func (p *passageView) paint() string {
 	bold := ansi.Style{}.Bold()
 	dim := ansi.Style{}.Faint()
 	title := p.name
-	if p.latest.Activity != "" {
+	if inspection := p.window.WorkInspection; inspection != nil {
+		title += " · " + inspection.Kind + " inspection"
+	} else if p.window.WorkID != "" {
+		title += " · work output " + p.window.WorkID
+	} else if p.latest.Activity != "" && (p.workCurrent || p.latest.Activity == "offline") {
 		title += " · " + p.latest.Activity
 	}
 	stage(0, bold.Styled(displaytext.SingleLine(title)))
@@ -104,12 +112,120 @@ func (p *passageView) paint() string {
 		}
 	}
 	if p.answer != nil {
-		stage(3, bold.Styled(displaytext.SingleLine(p.answer.Message)))
-		for i, instruction := range strings.Split(p.answer.Instructions, "\n") {
-			stage(5+i, displaytext.SingleLine(instruction))
+		if p.answer.WorkID != "" {
+			stage(2, displaytext.SingleLine("work "+p.answer.WorkID))
 		}
-		stage(p.height-3, "answer  "+displaytext.SingleLine(p.answerText))
-		stage(p.height-2, "enter confirms · esc returns")
+		heading, details, _ := strings.Cut(p.answer.Message, "\n")
+		stage(3, bold.Styled(displaytext.SingleLine(heading)))
+		content := strings.TrimSpace(details + "\n" + p.answer.Instructions)
+		if p.answer.AnswerUnavailableReason != "" && len(p.answer.Choices) != 0 {
+			content += "\n" + strings.Join(p.answer.Choices, " · ")
+		}
+		answerRow := p.height - 3
+		if p.editingChoiceNote() {
+			answerRow--
+		}
+		for i, line := range strings.Split(content, "\n") {
+			if 4+i >= answerRow {
+				break
+			}
+			stage(4+i, displaytext.SingleLine(line))
+		}
+		hints := "esc returns"
+		if len(p.answerPanels()) > 1 {
+			hints += " · ctrl+n next request"
+		}
+		if attempt := p.answerAttempt(); attempt != nil || p.answerFeedback != "" {
+			label := p.answerFeedback
+			if label == "" {
+				switch {
+				case p.answerBusy == attempt.Answer.ActionID:
+					label = "checking answer…"
+				case attempt.Recorded:
+					label = "answer recorded · full response unconfirmed"
+					if p.workCurrent && p.candidatePage() && p.latest.Epoch != "" && p.latest.Epoch != attempt.Answer.Epoch &&
+						p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
+						label = "answer recorded · full response unconfirmed after worker replacement"
+					}
+				default:
+					label = "answer outcome unknown"
+				}
+			}
+			if attempt != nil && p.workCurrent && p.candidatePage() && p.answerBusy == "" &&
+				p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
+				hints = "r checks original receipt · " + hints
+			}
+			stage(p.height-3, displaytext.SingleLine(label))
+			stage(p.height-2, hints)
+			return strings.Join(lines, "\n")
+		}
+		if p.answer.AnswerUnavailableReason != "" {
+			stage(p.height-3, displaytext.SingleLine(p.answer.AnswerUnavailableReason))
+			stage(p.height-2, hints)
+			return strings.Join(lines, "\n")
+		}
+		if !p.answerManaged {
+			stage(p.height-3, "reconnect to the live conversation to answer")
+			stage(p.height-2, hints)
+			return strings.Join(lines, "\n")
+		}
+		label, answer := "answer", "no answer options available"
+		if p.editingAnswerText() {
+			answer = p.answerText
+		}
+		if len(p.answer.Choices) != 0 {
+			switch {
+			case p.editingAnswerText() && !p.editingChoiceNote():
+				label = "custom answer"
+			case p.answerChoice >= 0:
+				answer = p.answer.Choices[p.answerChoice]
+			default:
+				answer = "choose an answer"
+				if p.answer.AllowsText {
+					answer += " or write a custom answer"
+				}
+			}
+			hints = "↑↓ choice · " + hints
+		}
+		if p.editingAnswerText() || len(p.answer.Choices) != 0 {
+			hints = "enter confirms · " + hints
+		}
+		if p.answer.AllowsSkip {
+			hints = "alt+s skips · " + hints
+		}
+		stage(answerRow, label+"  "+displaytext.SingleLine(answer))
+		if p.editingChoiceNote() {
+			stage(p.height-3, "optional note  "+displaytext.SingleLine(p.answerText))
+		}
+		stage(p.height-2, hints)
+		return strings.Join(lines, "\n")
+	}
+	if p.detail != nil {
+		p.paintDetail(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.work != nil {
+		p.paintWork(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.attachmentPicker != nil {
+		p.paintAttachments(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.inputHistory != nil {
+		p.paintInputHistory(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.threadPicker != nil {
+		p.paintThreadPicker(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.workspacePicker != nil {
+		p.paintWorkspace(stage)
+		return strings.Join(lines, "\n")
+	}
+	if p.transcript != nil && p.transcript.mode != "" {
+		p.paintTranscript(stage)
 		return strings.Join(lines, "\n")
 	}
 	caption := "message to " + p.name
@@ -122,7 +238,7 @@ func (p *passageView) paint() string {
 	if p.child != nil && p.focus == passageEditor {
 		stage(2, bold.Styled("new session"))
 		child := p.childLines()
-		if p.child.preview {
+		if p.child.preview || p.child.Trust != nil {
 			for i, text := range child {
 				if 4+i >= p.height-2 {
 					break
@@ -139,14 +255,70 @@ func (p *passageView) paint() string {
 		}
 		caption = "question"
 	} else {
+		if files := *p.composerAttachments(p.note); len(files) != 0 {
+			names := make([]string, 0, len(files))
+			for _, file := range files {
+				names = append(names, file.Descriptor.Name)
+			}
+			caption += " · " + strings.Join(names, ", ")
+		}
+		if p.workCurrent && p.cwd != "" && rail != compositor.SideColumns {
+			stage(p.startY, dim.Styled(displaytext.SingleLine(p.cwd)))
+			p.startY++
+		}
+		var tools []string
+		if p.hasWorkPanel() {
+			tools = append(tools, "option+w work and controls")
+		}
+		if p.canReadDiff("workspace-diff") {
+			tools = append(tools, "option+d checkout changes")
+		}
+		if p.canReferenceThreads() {
+			tools = append(tools, "option+k thread references")
+			if !p.note {
+				tools = append(tools, "option+n note")
+			}
+		}
+		if p.canReferenceWorkspace() {
+			tools = append(tools, "option+p workspace")
+		}
+		if _, ok := p.transcriptScope(); ok {
+			tools = append(tools, "option+t transcript")
+		}
+		if len(tools) != 0 {
+			stage(p.startY, dim.Styled(strings.Join(tools, " · ")))
+			p.startY++
+		}
+		if p.window.OmittedBefore {
+			stage(p.startY, "unavailable text before this window")
+			p.startY++
+		}
+		gaps := p.latest.Gaps
+		if len(p.window.Gaps) != 0 {
+			gaps = p.window.Gaps
+		}
+		if len(gaps) != 0 {
+			stage(p.startY, displaytext.SingleLine("conversation incomplete · "+strings.ReplaceAll(strings.Join(gaps, ", "), "_", " ")))
+			p.startY++
+		}
 		height := max(0, p.height-8-p.startY)
-		if len(p.book.page.Blocks) > 0 && height > 0 {
+		p.rootPainted = height > 0 && p.window.WorkID == "" && p.window.WorkInspection == nil
+		if inspection := p.window.WorkInspection; inspection != nil {
+			lines := workInspectionLines(inspection, p.textW)
+			p.inspectionTop = min(p.inspectionTop, max(0, len(lines)-height))
+			for i, line := range lines[p.inspectionTop:min(len(lines), p.inspectionTop+height)] {
+				stage(p.startY+i, line)
+			}
+		} else if len(p.book.page.Blocks) > 0 && height > 0 {
 			window := p.book.window(p.textW, p.book.top, height-1)
 			top := window.rowOf(p.book.top)
 			if p.follow {
 				top = max(0, len(window)-height)
 			}
 			p.rows = window[top:min(len(window), top+height)]
+			if len(p.rows) > 0 && !p.blurred && p.window.WorkID == "" && p.follow {
+				p.readPainted = p.window.ReadRevision
+			}
 			for row, span := range p.rows {
 				stage(p.startY+row, p.line(span, p.startY+row))
 			}
@@ -159,32 +331,26 @@ func (p *passageView) paint() string {
 	for i, text := range p.composer(p.textW, labelY+1, 3) {
 		stage(labelY+1+i, text)
 	}
-	if p.copy != "" {
+	if p.copy != "" && p.window.WorkInspection == nil {
 		p.copyY = p.height - 2
 		stage(p.copyY, ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy"))
 	} else if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
 		stage(p.height-2, dim.Styled("q quote  n note  a ask  j jump  x remove"))
+	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
+		stage(p.height-2, dim.Styled("↑↓/pgup/pgdn read · r refresh inspection · esc back"))
+	} else if p.focus == passageConversation && p.selectedDetail() != nil {
+		stage(p.height-2, dim.Styled("d item details · pgup/pgdn read · esc back"))
+	} else if p.focus == passageConversation && p.window.WorkID != "" {
+		stage(p.height-2, dim.Styled("pgup/pgdn read · r latest work output · esc back"))
 	} else if p.focus == passageEditor && p.child == nil {
-		hints := []string{}
-		if slices.Contains(p.latest.Modes, "direct") {
-			label := "enter send"
-			if p.latest.CurrentRoot != "" {
-				label = "enter steer"
-				if p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
-					label = "enter steer if possible"
-				}
-			}
-			hints = append(hints, label)
-		}
-		if slices.Contains(p.latest.Modes, "queue") {
-			hints = append(hints, "tab queue")
-		}
-		stage(p.height-2, dim.Styled(strings.Join(hints, "  ·  ")))
+		stage(p.height-2, dim.Styled(displaytext.SingleLine(p.deliveryHints())))
 	}
 	if p.notice != "" {
 		stage(p.height-1, displaytext.SingleLine(p.notice))
-	} else if p.latest.Interaction != nil {
+	} else if len(p.pageInteractions()) != 0 {
 		stage(p.height-1, "agent needs an answer · option+i")
+	} else if len(p.answerPanels()) != 0 {
+		stage(p.height-1, "answer receipts · option+i")
 	} else if editor := p.latest.Editor; editor != nil && editor.Pending != "" {
 		if editor.PendingClaimed {
 			stage(p.height-1, "sending…")
@@ -229,7 +395,10 @@ func (p *passageView) line(row blockSpan, y int) string {
 	selected := p.drag || p.copy != "" || p.reveal != nil || p.jumpBack || p.focus == passageConversation
 	style := ansi.Style{}.Reverse(true)
 	var text strings.Builder
-	binding := p.bindings[api.ReviewBindingItem{Turn: block.Source.Turn, Item: block.Source.Item}]
+	var binding api.ReviewBinding
+	if p.window.WorkID == "" {
+		binding = p.bindings[api.ReviewBindingItem{Turn: block.Source.Turn, Item: block.Source.Item}]
+	}
 	column := 0
 	for start := row.start; start < row.end; {
 		end := index.next(start)

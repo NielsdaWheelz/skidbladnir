@@ -1,0 +1,579 @@
+package sessions
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	processinfo "github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+)
+
+var (
+	ErrAgentLaunchConflict = errors.New("this launch id already describes a different request")
+	ErrAgentLaunchProtocol = errors.New("this host needs a compatible managed worker")
+)
+
+type agentBirth struct {
+	Digest       string                 `json:"digest"`
+	Provider     string                 `json:"provider,omitempty"`
+	Account      string                 `json:"account,omitempty"`
+	Conversation *api.AgentConversation `json:"conversation,omitempty"`
+	Settings     *agentLaunchSettings   `json:"settings,omitempty"`
+	Receipt      api.AgentLaunchReceipt `json:"receipt"`
+}
+
+// Settings belong to the birth, independent of the mutable writer lease.
+type agentLaunchSettings struct {
+	Profile       string  `json:"profile"`
+	CWD           string  `json:"cwd"`
+	Model         *string `json:"model,omitempty"`
+	Effort        *string `json:"effort,omitempty"`
+	CommandDigest string  `json:"commandDigest"`
+
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+}
+
+func (settings agentLaunchSettings) matches(other agentLaunchSettings) bool {
+	return settings.Profile == other.Profile && settings.CWD == other.CWD && settings.CommandDigest == other.CommandDigest
+}
+
+func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentConversation) (*agentLaunchSettings, error) {
+	birth, err := manager.readBirth(id)
+	if err != nil || birth.Receipt.State != "created" || birth.Conversation == nil ||
+		*birth.Conversation != conversation || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
+		birth.Settings == nil {
+		return nil, errors.New("original_launch_settings_unverified")
+	}
+	return birth.Settings, nil
+}
+
+func (manager *Manager) birthPath(id string) string {
+	return filepath.Join(filepath.Dir(manager.recovery.path), "agent-launches", id+".json")
+}
+
+// LaunchFailure belongs to one birth. A new generation can reuse its state
+// socket without inheriting an earlier provider refusal.
+func (manager *Manager) LaunchFailure(id, socket string) (string, error) {
+	if !api.ValidUUID(id) {
+		return "", errors.New("invalid launch id")
+	}
+	dir := filepath.Dir(manager.recovery.path)
+	if _, err := managedworker.SocketKey(dir, socket); err != nil {
+		return "", err
+	}
+	data, err := privatefile.Read(filepath.Join(managedworker.ResultDirectory(dir), "launch-"+filepath.Base(socket)+".failed"), 4096)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var failure struct {
+		ID     string `json:"id"`
+		State  string `json:"state"`
+		Reason string `json:"reason"`
+	}
+	if strictjson.Decode(data, &failure) != nil || !api.ValidUUID(failure.ID) {
+		return "", errors.New("invalid worker launch failure record")
+	}
+	if failure.ID != id {
+		return "", nil
+	}
+	if failure.State != "refused" || len(failure.Reason) == 0 || len(failure.Reason) > 96 || strings.Trim(failure.Reason, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
+		return "", errors.New("invalid worker launch refusal")
+	}
+	// A refusal is written only after the worker releases its lease. A
+	// surviving native process can still hold it after the worker exits.
+	generation, err := manager.releasedWorkerGeneration(socket)
+	if err != nil || generation != id {
+		return "", errors.New("the native launch refusal has no verified exit")
+	}
+	return failure.Reason, nil
+}
+
+func (manager *Manager) readBirth(id string) (agentBirth, error) {
+	var birth agentBirth
+	if !api.ValidUUID(id) {
+		return birth, errors.New("invalid launch id")
+	}
+	data, err := privatefile.Read(manager.birthPath(id), 1<<16)
+	if err != nil {
+		return birth, err
+	}
+	if strictjson.Decode(data, &birth) != nil || birth.Receipt.LaunchID != id || !api.ValidSHA256(birth.Digest) {
+		return birth, errors.New("invalid agent launch record")
+	}
+	if settings := birth.Settings; settings != nil &&
+		(settings.Profile == "" || !validWorkspacePath(settings.CWD) || !api.ValidSHA256(settings.CommandDigest)) {
+		return birth, errors.New("invalid saved agent launch settings")
+	}
+	target := birth.Receipt.Target
+	for _, target := range []*api.Target{target, birth.Receipt.Terminal} {
+		if target == nil {
+			continue
+		}
+		if _, err := parseLifetime(target.TmuxID, target.IdentityToken); err != nil || !tmux.ValidID(target.PaneID, '%') {
+			return birth, errors.New("invalid agent launch target")
+		}
+	}
+	if birth.Receipt.Terminal != nil && birth.Receipt.State != "refused" {
+		return birth, errors.New("invalid refused agent terminal")
+	}
+	switch birth.Receipt.State {
+	case "created", "reattached":
+		if target == nil || birth.Receipt.Reason != "" {
+			return birth, errors.New("invalid completed agent birth")
+		}
+	case "refused":
+		if target != nil || birth.Receipt.Reason == "" {
+			return birth, errors.New("invalid refused agent birth")
+		}
+	case "unknown":
+	default:
+		return birth, errors.New("invalid agent launch state")
+	}
+	return birth, nil
+}
+
+func (manager *Manager) writeBirth(birth agentBirth) error {
+	data, err := json.Marshal(birth)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(manager.birthPath(birth.Receipt.LaunchID), data)
+}
+
+func (manager *Manager) AgentLaunch(ctx context.Context, id string) (api.AgentLaunchReceipt, error) {
+	birth, err := manager.readBirth(id)
+	if err != nil || birth.Receipt.State != "unknown" {
+		return birth.Receipt, err
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	defer manager.release()
+	birth, err = manager.readBirth(id)
+	if err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	return manager.observeBirth(ctx, birth), nil
+}
+
+// A pending birth can acquire proof after tmux accepted it but the gateway
+// lost its final receipt. Only the original generation may settle that birth.
+func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.AgentLaunchReceipt {
+	if birth.Receipt.State != "unknown" {
+		return birth.Receipt
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	id := birth.Receipt.LaunchID
+	var held agentWriter
+	var err error
+	socket := manager.AgentLaunchSocket(id)
+	if birth.Conversation != nil {
+		held, err = manager.readWriter(*birth.Conversation)
+		if err != nil || held.LaunchID != id {
+			return birth.Receipt
+		}
+		socket = held.Socket
+	}
+	reason, failureErr := manager.LaunchFailure(id, socket)
+	if failureErr != nil {
+		return birth.Receipt
+	}
+	if reason != "" || held.NotStarted && birth.Receipt.Target == nil {
+		if reason == "" {
+			reason = "launch_not_sent"
+		}
+		done := birth
+		done.Receipt.State, done.Receipt.Reason, done.Receipt.Terminal, done.Receipt.Target = "refused", reason, birth.Receipt.Target, nil
+		if manager.writeBirth(done) != nil {
+			return birth.Receipt
+		}
+		return done.Receipt
+	}
+	freshSocket := ""
+	if birth.Conversation == nil {
+		// Fresh threads have no provider id to reserve in advance. The
+		// deterministic socket, synced generation marker and scoped live
+		// thread identify the effect after a gateway crash.
+		data, e := privatefile.Read(manager.workerLockPath(socket), 37)
+		if e != nil || string(data) != id+"\n" || !api.ValidSHA256(birth.Account) {
+			return birth.Receipt
+		}
+		thread, e := liveWorkerThread(ctx, socket)
+		if e != nil {
+			if birth.Provider == agentruntime.ProviderCodex.String() {
+				if progress := manager.worktreeLaunchProgress(id, socket); progress != "" {
+					birth.Receipt.Reason = progress
+				}
+			}
+			return birth.Receipt
+		}
+		freshSocket = socket
+		c := api.AgentConversation{Provider: birth.Provider, Account: birth.Account, Thread: thread}
+		boot, e := processinfo.BootIdentity()
+		if e != nil {
+			return birth.Receipt
+		}
+		existing, e := manager.readWriter(c)
+		if e != nil && !errors.Is(e, os.ErrNotExist) || e == nil && existing.Socket != socket && !manager.previousWriterExited(existing, boot) {
+			return birth.Receipt
+		}
+		held = agentWriter{LaunchID: id, Conversation: c, Socket: socket, Boot: boot}
+	}
+	live, err := manager.liveConversation(ctx, held.Conversation, birth.Receipt.Target, freshSocket)
+	if err != nil || live == nil || live.Socket != held.Socket || birth.Receipt.Target != nil && birth.Receipt.Target.PaneID != live.Target.PaneID {
+		return birth.Receipt
+	}
+	if target := birth.Receipt.Target; target != nil {
+		original, _ := parseLifetime(target.TmuxID, target.IdentityToken)
+		current, e := parseLifetime(live.Target.TmuxID, live.Target.IdentityToken)
+		if e != nil || original != current {
+			return birth.Receipt
+		}
+	}
+	marker, err := privatefile.Read(manager.workerLockPath(held.Socket), 37)
+	if err != nil || string(marker) != id+"\n" {
+		return birth.Receipt
+	}
+	held.Target, held.PID, held.Start = live.Target, live.PID, live.Start
+	if manager.writeWriter(held) != nil {
+		return birth.Receipt
+	}
+	observed := birth
+	observed.Conversation = &held.Conversation
+	observed.Receipt.State, observed.Receipt.Target, observed.Receipt.Reason = "created", live.Target, ""
+	if manager.writeBirth(observed) != nil {
+		return birth.Receipt
+	}
+	return observed.Receipt
+}
+
+type checkoutProgress struct {
+	LaunchID string `json:"launchId"`
+	State    string `json:"state"`
+	Source   string `json:"source"`
+	Root     string `json:"root,omitempty"`
+	CWD      string `json:"cwd,omitempty"`
+	Thread   string `json:"thread,omitempty"`
+}
+
+func readCheckoutProgress(path, id string) (checkoutProgress, error) {
+	var p checkoutProgress
+	data, err := privatefile.Read(path, 32<<10)
+	if err != nil {
+		return p, err
+	}
+	if strictjson.Decode(data, &p) == nil && p.LaunchID == id && validWorkspacePath(p.Source) {
+		switch p.State {
+		case "allocating":
+			if p.Root == "" && p.CWD == "" && p.Thread == "" {
+				return p, nil
+			}
+		case "allocated", "binding", "bound":
+			if validWorkspacePath(p.Root) && validWorkspacePath(p.CWD) && (p.CWD == p.Root || strings.HasPrefix(p.CWD, p.Root+"/")) &&
+				(p.State == "allocated" && p.Thread == "" || p.State != "allocated" && api.ValidUUID(p.Thread)) {
+				return p, nil
+			}
+		}
+	}
+	return p, errors.New("invalid checkout launch record")
+}
+
+func (manager *Manager) checkoutProgressPath(socket, id string) string {
+	dir := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
+	return filepath.Join(dir, "managed-"+filepath.Base(socket)+".worktree-"+id+".json")
+}
+
+// An unresolved fresh launch can already have allocated a native checkout.
+// Its location informs recovery. Only the writer lease can authorize a writer.
+func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
+	p, err := readCheckoutProgress(manager.checkoutProgressPath(socket, id), id)
+	if err != nil {
+		return ""
+	}
+	if p.State == "allocating" {
+		return fmt.Sprintf("checkout creation is unconfirmed. inspect the worktrees for %q before starting another session", p.Source)
+	}
+	if p.Thread != "" {
+		return fmt.Sprintf("codex reported conversation %s in %q. the session launch is still unconfirmed", p.Thread, p.Root)
+	}
+	return fmt.Sprintf("codex created a checkout at %q. the session launch is still unconfirmed", p.Root)
+}
+
+// LaunchAgent reserves the birth before tmux sees it. A crash after reservation
+// can leave unknown forever; repeating the request never creates another pane.
+func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
+	return manager.launchAgent(ctx, id, request, label, "", "", nil)
+}
+
+// Both kinds of aside have an independent birth and independent first input.
+func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.ReviewAsideSetup, from *api.ReviewSideChatFrom) (api.AgentLaunchReceipt, error) {
+	name := "ask-" + id
+	request := api.AgentLaunchRequest{
+		SessionProtocol: api.ManagedSessionProtocol, Profile: setup.Profile, CWD: setup.CWD,
+		OptionalTmuxName: &name, Parent: &setup.Supervisor, Admission: strings.ReplaceAll(id, "-", ""),
+	}
+	if setup.Model != "" {
+		request.Model = &setup.Model
+	}
+	if setup.Effort != "" {
+		request.Effort = &setup.Effort
+	}
+	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from)
+}
+
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom) (api.AgentLaunchReceipt, error) {
+	if !api.ValidUUID(id) {
+		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	var confirmed tmux.ServerIdentity
+	defer manager.finishMutation(ctx, &confirmed)
+	encoded, err := json.Marshal(struct {
+		Request           api.AgentLaunchRequest
+		Provider, Account string
+		SideChatFrom      *api.ReviewSideChatFrom `json:",omitempty"`
+	}{request, provider, account, from})
+	if err != nil {
+		return api.AgentLaunchReceipt{}, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	birth, err := manager.readBirth(id)
+	if err == nil {
+		if birth.Digest != digest {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchConflict
+		}
+		return manager.observeBirth(ctx, birth), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return api.AgentLaunchReceipt{}, err
+	}
+	if request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
+	}
+	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}}
+	var original *agentLaunchSettings
+	if request.ResumeFrom != "" {
+		if !request.ValidExactResume(id) {
+			return api.AgentLaunchReceipt{}, errors.New("invalid exact resume")
+		}
+		original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
+		if err != nil {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+			return birth.Receipt, manager.writeBirth(birth)
+		}
+		request = api.AgentLaunchRequest{
+			SessionProtocol: request.SessionProtocol, Conversation: request.Conversation,
+			Profile: original.Profile, CWD: original.CWD, Model: original.Model, Effort: original.Effort,
+			AdditionalDirectories: original.AdditionalDirectories,
+		}
+	}
+	input := createInput{
+		TerminalInput: TerminalInput{CWD: request.CWD, Parent: request.Parent, Admission: request.Admission, Group: label},
+		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from},
+		Profile:       request.Profile, Model: request.Model, Effort: request.Effort,
+	}
+	if request.OptionalTmuxName != nil {
+		input.OptionalTmuxName = *request.OptionalTmuxName
+	}
+	if request.Objective != nil {
+		input.Objective = *request.Objective
+	}
+	cwd, profile, err := manager.validateCreate(input)
+	if err == nil {
+		birth.Provider = profile.Provider.String()
+		birth.Account, err = agentruntime.AccountScope(profile)
+	}
+	if err == nil && (provider != "" || account != "") && (birth.Provider != provider || birth.Account != account) {
+		err = errors.New("the selected provider or account changed")
+	}
+	c := request.Conversation
+	if err == nil && request.ExpectedAccount != "" && request.ExpectedAccount != birth.Account {
+		err = errors.New("the selected profile account changed")
+	}
+	if err == nil && request.NewWorktree && c != nil {
+		err = errors.New("a new worktree requires a fresh conversation")
+	}
+	if err == nil && request.RestoreArchive && (c == nil || c.Provider != "Codex" || !api.ValidUUID(c.Thread)) {
+		err = errors.New("restore requires the exact archived Codex conversation")
+	}
+	if err == nil && c != nil && !c.MatchesAccount(birth.Provider, birth.Account) {
+		err = errors.New("the conversation belongs to a different profile account")
+	}
+	if fork := request.ForkFrom; err == nil && fork != nil {
+		if !request.NewWorktree || c != nil || request.RestoreArchive || request.SelectedRetained ||
+			fork.Provider != agentruntime.ProviderCodex.String() || !fork.MatchesAccount(birth.Provider, birth.Account) || !api.ValidUUID(fork.Thread) {
+			err = errors.New("a worktree fork requires one saved codex conversation from the selected account")
+		} else {
+			// Look up the saved source without claiming it as a resumed writer.
+			selection := request
+			selection.Conversation, selection.ExpectedAccount = fork, fork.Account
+			err = manager.checkRetainedSelection(ctx, profile, cwd, selection)
+			input.Worker.RetainedAccount = fork.Account
+		}
+	}
+	if err == nil && request.SelectedRetained {
+		err = manager.checkRetainedSelection(ctx, profile, cwd, request)
+		if err == nil {
+			input.Worker.RetainedAccount = request.ExpectedAccount
+		}
+	}
+	if err != nil {
+		birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+	}
+	// Reattaching an existing verified writer has no native startup. For a
+	// new writer, qualify the selected pair before any durable reservation.
+	qualify := func() error {
+		// Bind trust, provider startup and recovery to the selected directories.
+		// The request digest above still identifies the original selection.
+		roots, err := resolveAdditionalDirectories(request.AdditionalDirectories)
+		if err != nil {
+			return err
+		}
+		launch := request
+		launch.AdditionalDirectories = roots
+		var homeTrustLaunch string
+		if profile.Provider == agentruntime.ProviderClaude {
+			grant, readErr := manager.readTrust(id)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return readErr
+			}
+			if readErr == nil && grant.State == "applied" && grant.Scope == "session" &&
+				grant.Profile == request.Profile && grant.Account == birth.Account {
+				actual, err := filepath.EvalSymlinks(cwd)
+				if err != nil {
+					return err
+				}
+				if actual == grant.CWD {
+					homeTrustLaunch = id
+				}
+			}
+		}
+		command, err := manager.launchCommand(ctx, profile, cwd, launch, homeTrustLaunch)
+		if err != nil {
+			return err
+		}
+		input.Worker.ProfileCommand = command
+		if request.TrustAdditionalDirs {
+			input.Worker.ProfileCommand += " " + quoteLaunchArgument("--trust-additional-dirs")
+		}
+		// Preserve the selected directories. One-launch approval is absent
+		// from the saved command, so a new writer checks current native trust.
+		if !request.NewWorktree && homeTrustLaunch == "" {
+			savedCWD, pathErr := filepath.EvalSymlinks(cwd)
+			if pathErr != nil {
+				return pathErr
+			}
+			birth.Settings = &agentLaunchSettings{
+				Profile: request.Profile, CWD: savedCWD, Model: request.Model, Effort: request.Effort,
+				CommandDigest:         fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
+				AdditionalDirectories: roots,
+			}
+		}
+		if original != nil && (birth.Settings == nil || !original.matches(*birth.Settings)) {
+			return errors.New("original_launch_settings_changed")
+		}
+		return nil
+	}
+	prepare := func() error {
+		if input.Worker.ProfileCommand == "" {
+			if err := qualify(); err != nil {
+				return err
+			}
+		}
+		return manager.writeBirth(birth)
+	}
+	if original != nil && birth.Receipt.State == "unknown" {
+		if err := qualify(); err != nil {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+		}
+	}
+	var reservation *agentWriter
+	if birth.Receipt.State == "unknown" && c != nil {
+		held, err := manager.claimConversation(ctx, id, *c, nil, prepare, "")
+		switch {
+		case err != nil:
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+		case held.Target != nil:
+			if original != nil {
+				live, err := manager.exactLaunchSettings(held.LaunchID, *c)
+				if err != nil || !original.matches(*live) {
+					birth.Receipt.State, birth.Receipt.Reason = "refused", "live_writer_launch_settings_unverified"
+					break
+				}
+			}
+			if request.RestoreArchive {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "the selected conversation already has a live writer"
+			} else if original == nil && (len(request.AdditionalDirectories) != 0 || request.TrustAdditionalDirs) {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "additional directories require a new writer for this conversation"
+			} else if original == nil && (request.Parent != nil || request.Model != nil || request.Effort != nil || request.OptionalTmuxName != nil || request.Objective != nil || request.Group != nil) {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "the existing session already has its own launch settings and parent"
+			} else {
+				birth.Receipt.State, birth.Receipt.Target = "reattached", held.Target
+			}
+		default:
+			// The old generation has ended. Keep its exact worker-owned history,
+			// editor and receipts under the same account/thread state key.
+			input.Worker.Key, err = managedworker.SocketKey(filepath.Dir(manager.recovery.path), held.Socket)
+			reservation = &held
+			if err != nil {
+				birth.Receipt.State, birth.Receipt.Reason = "refused", "the saved worker state key is invalid"
+			}
+			input.Worker.ResumeThread = c.Thread
+			input.Worker.RestoreArchive = request.RestoreArchive
+		}
+	} else if birth.Receipt.State == "unknown" {
+		if err := prepare(); err != nil {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+		}
+	}
+	if birth.Receipt.State == "unknown" {
+		created, err := manager.createLocked(ctx, input, nil, &confirmed)
+		birth.Receipt.Target = created.Target()
+		switch {
+		case err == nil:
+			birth.Receipt.Reason = "waiting for the provider to confirm the conversation"
+		case birth.Receipt.Target != nil || errors.Is(err, ErrCreateDispatchUnknown):
+			birth.Receipt.Reason = "the agent may have started; observe this launch id"
+		default:
+			birth.Receipt.State, birth.Receipt.Reason = "refused", "the agent could not start"
+			var failure *Error
+			if errors.As(err, &failure) {
+				birth.Receipt.Reason = failure.Message
+			}
+		}
+	}
+	if reservation != nil && birth.Receipt.State == "refused" && birth.Receipt.Target == nil {
+		// Still under the same host gate. No provider or tmux contact occurred,
+		// and this reservation has its own lifetime independent of the receipt.
+		if reservation.LaunchID == id && reservation.PID == 0 && reservation.Target == nil {
+			reservation.NotStarted = true
+			if err := manager.writeWriter(*reservation); err != nil {
+				return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
+			}
+		}
+	}
+	if err := manager.writeBirth(birth); err != nil {
+		// The pre-effect reservation survived. Never answer not_sent after contact.
+		return api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}, nil
+	}
+	return manager.observeBirth(ctx, birth), nil
+}

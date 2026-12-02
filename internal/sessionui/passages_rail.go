@@ -21,6 +21,63 @@ type passageCheckout struct {
 	err        error
 }
 
+type passageReviewHandoff struct {
+	view       *passageView
+	generation uint64
+	target     pointerTarget
+	err        error
+}
+
+func (p *passageView) handoffCheckoutReview(target pointerTarget) tea.Cmd {
+	report := p.checkout
+	if report == nil || report.Repository == nil || report.PullRequest == nil {
+		p.notice = listingChanged
+		return nil
+	}
+	pr := report.PullRequest
+	expected := (&sideReport{Report: *report, ref: p.ref}).control(target.kind, pr.URL)
+	expected.source = p.ref
+	if expected != target || pr.Number <= 0 || checkout.PullRequestNumber(pr.URL) != pr.Number {
+		p.notice = listingChanged
+		return nil
+	}
+	ctx, generation := p.ctx, p.gitReview
+	if target.kind == pointerCopyReview {
+		if copyURL := viewerCopy(ctx, target.value); copyURL != nil {
+			p.gitCopyReview = pointerTarget{}
+			return func() tea.Msg {
+				result := copyURL()
+				if copied, ok := result.(passageClipboardError); ok {
+					return passageReviewHandoff{p, generation, target, copied.err}
+				}
+				return result
+			}
+		}
+		p.notice = "clipboard unavailable"
+		return nil
+	}
+	return func() tea.Msg {
+		return passageReviewHandoff{p, generation, target, openDesktopURL(ctx, target.value)}
+	}
+}
+
+func (p *passageView) refreshWorkspace(cwd string) tea.Cmd {
+	if !p.workCurrent || cwd == "" || cwd == p.cwd {
+		return nil
+	}
+	p.cwd = cwd
+	p.retireCheckout()
+	return p.checkoutAfterLatest(true)
+}
+
+func (p *passageView) checkoutAfterLatest(refresh bool) tea.Cmd {
+	if !p.visible() || !refresh && !p.gitTargetMissing {
+		return nil
+	}
+	p.gitTargetMissing = false
+	return p.readCheckout()
+}
+
 func (p *passageView) readCheckout() tea.Cmd {
 	if p.width < compositor.WideColumns || p.gitTargetMissing {
 		return nil
@@ -46,6 +103,7 @@ func (p *passageView) retireCheckout() {
 	p.gitLane.flight, p.gitLane.trailing = 0, false
 	p.gitReview++
 	p.checkout, p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, nil, -1, 0
+	p.gitCopyReview = pointerTarget{}
 	p.gitError, p.gitReadAt = "", time.Time{}
 }
 
@@ -82,9 +140,11 @@ func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 	if _, current := p.gitLane.land(message.generation); !current {
 		return nil
 	}
-	if message.report == nil || p.checkout != nil && message.report.Folder != p.checkout.Folder {
+	if message.report == nil || p.checkout != nil && (message.report.Folder != p.checkout.Folder ||
+		sideBranch(message.report.Repository) != sideBranch(p.checkout.Repository)) {
 		p.gitReview++
 		p.gitFiles, p.gitHeadingY, p.gitShelfWidth = nil, -1, 0
+		p.gitCopyReview = pointerTarget{}
 	}
 	p.checkout, p.gitReadAt, p.gitError = message.report, time.Now(), ""
 	if message.err != nil {
@@ -104,9 +164,12 @@ func (p *passageView) observeCheckoutTarget(peer fleetclient.Peer) tea.Cmd {
 	}
 	for _, row := range peer.Sessions {
 		if row.Ref.Reference == p.ref && peer.OK {
-			if row.CWD != p.cwd || p.gitTargetMissing {
+			if row.CWD != p.inventoryCWD || p.gitTargetMissing {
 				p.retireCheckout()
-				p.cwd, p.gitTargetMissing = row.CWD, false
+				p.inventoryCWD, p.gitTargetMissing = row.CWD, false
+				if !p.workCurrent || p.latest.WorkspaceCWD == "" {
+					p.cwd = row.CWD
+				}
 				return p.readCheckout()
 			}
 			return nil

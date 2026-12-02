@@ -151,10 +151,6 @@ func signSpan(sign api.StatusSign) span {
 		return span{text: "!", role: emberRole, bold: true}
 	case api.SignReady:
 		return span{text: "●", role: mossRole}
-	case api.SignInterrupted:
-		return span{text: "■", role: mutedRole}
-	case api.SignMenu:
-		return span{text: "≡", role: mutedRole}
 	case api.SignWorking:
 		return span{text: "▸", role: frostRole}
 	case api.SignIdle:
@@ -230,8 +226,19 @@ func (m *model) paint() paintedBrowser {
 }
 
 func (m *model) View() tea.View {
+	var scope reviewFocusTarget
+	if r := m.recapFocus; r != nil {
+		if m.rail.client != nil {
+			r.event, r.focused = m.rail.state.FocusEvents, m.rail.state.Focused
+		}
+		defer func() { r.show(scope) }()
+	}
 	if m.managed != nil {
-		return m.managed.View()
+		view := m.managed.View()
+		if !m.terminalLent && !m.rail.state.StageKeys {
+			scope = m.managed.displayedFocusTarget()
+		}
+		return view
 	}
 	painted := m.paint()
 	// A listing that moved under a still pointer underlines nothing. The ink role

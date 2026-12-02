@@ -2,60 +2,55 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 var (
+	errorManagedSessionProtocol  = apiError{api.Error{Code: "ManagedSessionProtocolMismatch", Message: "managed-session/2 is required for this operation."}, http.StatusConflict}
 	errorTerminalTargetChanged   = apiError{api.Error{Code: "TerminalTargetChanged", Message: "the terminal changed. refresh before trying again."}, http.StatusConflict}
 	errorTerminalUnavailable     = apiError{api.Error{Code: "TerminalUnavailable", Message: "the terminal is unavailable. open it to inspect before trying again."}, http.StatusConflict}
 	errorReplyAddressUnavailable = apiError{api.Error{Code: "ReplyAddressUnavailable", Message: "the original terminal process is unavailable."}, http.StatusConflict}
-	errorReplyAddressAmbiguous   = apiError{api.Error{Code: "ReplyAddressAmbiguous", Message: "the reply address matches more than one terminal."}, http.StatusConflict}
-	errorTerminalInputBlocked    = apiError{api.Error{Code: "TerminalInputBlocked", Message: "send unavailable for this screen. open the terminal or use text/keys."}, http.StatusConflict}
 )
 
 type terminalRequest struct {
-	Review         *bool               `json:"review"`
-	IdentityToken  string              `json:"identityToken"`
-	CloseID        string              `json:"closeId,omitempty"`
-	Protocol       int                 `json:"protocol"`
-	PaneID         string              `json:"paneId"`
-	Text           *string             `json:"text"`
-	InitialProfile *string             `json:"initialProfile"`
-	Keys           []string            `json:"keys"`
-	MaxBytes       *int                `json:"maxBytes"`
-	Explain        *bool               `json:"explain"`
-	Foreground     *api.PeerForeground `json:"foreground"`
+	Review        *bool               `json:"review"`
+	IdentityToken string              `json:"identityToken"`
+	CloseID       string              `json:"closeId,omitempty"`
+	Protocol      int                 `json:"protocol"`
+	PaneID        string              `json:"paneId"`
+	Text          *string             `json:"text"`
+	Keys          []string            `json:"keys"`
+	MaxBytes      *int                `json:"maxBytes"`
+	Explain       *bool               `json:"explain"`
+	Foreground    *api.PeerForeground `json:"foreground"`
 }
 
 // shaped reports whether input names a target and only the members operation
 // admits, each within its bounds. It is the only check of those bounds:
-// agentcontrol, sessions and tmux take the values as given. Key names and
-// initialProfile are admitted downstream, where their sets live.
+// agentcontrol, sessions and tmux take the values as given. Key names are admitted by tmux.
 func (input terminalRequest) shaped(operation string) bool {
 	if input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
 		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
-		input.InitialProfile != nil && (operation != "send" || *input.InitialProfile == "") ||
 		input.Foreground != nil && (operation != "address" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	switch operation {
 	case "inspect":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil
-	case "stop", "close", "address":
+	case "close", "address":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "read":
 		return input.Text == nil && input.Keys == nil && input.Explain == nil &&
 			(input.MaxBytes == nil || api.ValidTerminalReadLimit(*input.MaxBytes))
-	case "send", "text":
+	case "text":
 		return input.Keys == nil && input.MaxBytes == nil && input.Explain == nil && input.Text != nil &&
 			api.ValidTerminalText(*input.Text)
 	case "keys":
@@ -115,14 +110,10 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 		}
 	case "address":
 		result, err = gateway.agents.TerminalAddress(ctx, gateway.machine.String(), target, input.Foreground)
-	case "send":
-		result, err = gateway.agents.TerminalSend(ctx, target, valueOf(input.Text), agentruntime.ProfileKey(valueOf(input.InitialProfile)))
 	case "text":
 		result, err = gateway.agents.Text(ctx, target, valueOf(input.Text))
 	case "keys":
 		result, err = gateway.agents.Keys(ctx, target, input.Keys)
-	case "stop":
-		result, err = gateway.agents.TerminalStop(ctx, target)
 	case "close":
 		// Admission is the session lifetime, not the current pane or foreground.
 		deadline, _ := ctx.Deadline()
@@ -140,7 +131,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			stopDeadline = cap
 		}
 		stopContext, cancelStop := context.WithDeadline(ctx, stopDeadline)
-		stopped, stopErr := gateway.agents.TerminalStop(stopContext, target)
+		stopped, stopErr := gateway.agents.Keys(stopContext, target, []string{"ctrl-c"})
 		cancelStop()
 		if stopErr == nil {
 			closed.Interrupt = stopped.Outcome
@@ -171,26 +162,15 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 
 func terminalFailure(err error) apiError {
 	var failure apiError
-	var blocked *agentcontrol.TerminalInputBlockedError
 	switch {
 	case errors.Is(err, sessions.ErrBranchWriteUnknown):
 		failure = branchFailure(err)
 	case errors.Is(err, agentcontrol.ErrReplyUnavailable):
 		failure = errorReplyAddressUnavailable
-	case errors.Is(err, agentcontrol.ErrReplyAmbiguous):
-		failure = errorReplyAddressAmbiguous
+	case errors.Is(err, managedworker.ErrSessionProtocol):
+		failure = errorManagedSessionProtocol
 	case errors.Is(err, sessions.ErrTerminalTargetChanged):
 		failure = errorTerminalTargetChanged
-	case errors.As(err, &blocked):
-		failure = errorTerminalInputBlocked
-		switch blocked.Reason {
-		case "draft":
-			failure.Message = api.InputBlockedDraft
-		case "dialog":
-			failure.Message = api.InputBlockedDialog
-		case "initial_not_ready":
-			failure.Message = api.InputBlockedNotReady
-		}
 	case errors.Is(err, sessions.ErrTerminalUnavailable), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		failure = errorTerminalUnavailable
 	case errors.Is(err, sessions.ErrTerminalWriteUnknown):
@@ -207,34 +187,4 @@ func terminalFailure(err error) apiError {
 		failure = sessionFailure(err)
 	}
 	return failure
-}
-
-func (gateway *Gateway) peerReply(writer http.ResponseWriter, request *http.Request) {
-	digest := request.PathValue("address")
-	if len(digest) != 16 {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	if decoded, err := base64.RawURLEncoding.Strict().DecodeString(digest); err != nil || len(decoded) != 12 {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	input, ok := decodeJSON[struct {
-		Text string `json:"text"`
-	}](writer, request)
-	if !ok {
-		return
-	}
-	if !api.ValidTerminalText(input.Text) {
-		writeError(writer, errorInvalidRequest)
-		return
-	}
-	ctx, cancel := context.WithTimeout(request.Context(), 10*time.Second)
-	defer cancel()
-	result, err := gateway.agents.TerminalReply(ctx, gateway.machine.String(), digest, input.Text)
-	if err != nil {
-		writeError(writer, terminalFailure(err))
-		return
-	}
-	writeJSON(writer, http.StatusOK, result, nil)
 }

@@ -25,7 +25,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 		}
 		citation := segment.Citation
 		if !api.ValidUUID(citation.ID) || citation.Text == "" || !validEditorText(citation.Text) || len(citation.Parts) == 0 ||
-			!sessions.ValidSessionRef(citation.Route) {
+			!sessions.ValidSessionRef(citation.Route) || citation.WorkID != "" && !api.ValidReviewWorkID(citation.WorkID) {
 			return ErrInvalid
 		}
 		var consumed int
@@ -43,7 +43,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 					return ErrInvalid
 				}
 			case "terminal":
-				if source.PaneID == "" {
+				if source.PaneID == "" || citation.WorkID != "" {
 					return ErrInvalid
 				}
 			default:
@@ -107,11 +107,75 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 				out.WriteByte('\n')
 			}
 			markers = append(markers, out.Len())
-			fmt.Fprintf(&out, "[%d]\n> %s\n", number, strings.ReplaceAll(citation.Text, "\n", "\n> "))
+			out.WriteString(renderCitation(number, citation.Text))
 		}
 		if out.Len() > api.ReviewTextLimit {
 			return "", nil, ErrOversize
 		}
 	}
 	return out.String(), markers, nil
+}
+
+func renderCitation(number int, text string) string {
+	return fmt.Sprintf("[%d]\n> %s\n", number, strings.ReplaceAll(text, "\n", "\n> "))
+}
+
+// QueueNoteRecovery projects the editable note from its original home reservation.
+func QueueNoteRecovery(delivery api.ReviewDelivery) (recalled, refused *[]api.ReviewSegment) {
+	receipt, input := delivery.Receipt, delivery.Input
+	if input.Scope != "note" || input.Mode != "queue" || receipt == nil ||
+		input.Home != input.Target.Session.Handle() || delivery.Digest != digest(input) ||
+		receipt.ActionID != delivery.ID || receipt.Digest != delivery.Digest ||
+		receipt.Target != input.Target || receipt.Epoch != input.Epoch ||
+		receipt.ActualRoot != "" || receipt.AcceptedItem != "" {
+		return nil, nil
+	}
+	switch {
+	case receipt.State == "interrupted" && receipt.Reason == "queue_recalled":
+		return deliveryNote(delivery), nil
+	case receipt.State == "refused", receipt.State == "conflict" && receipt.Reason == "target_changed":
+		// The gateway maps a worker's definitive target change refusal to conflict.
+		return nil, deliveryNote(delivery)
+	default:
+		return nil, nil
+	}
+}
+
+// Only sealed marker offsets identify chips. Typed quote markup stays text.
+func deliveryNote(delivery api.ReviewDelivery) *[]api.ReviewSegment {
+	if len(delivery.Markers) != len(delivery.Citations) {
+		return nil
+	}
+	payload := delivery.Input.Payload
+	segments := make([]api.ReviewSegment, 0, 2*len(delivery.Markers)+1)
+	at := 0
+	for i, marker := range delivery.Markers {
+		if marker < at || marker >= len(payload) {
+			return nil
+		}
+		end := marker
+		if marker > 0 {
+			end--
+			if end < at || payload[end] != '\n' {
+				return nil
+			}
+		}
+		if end > at {
+			segments = append(segments, api.ReviewSegment{Text: new(payload[at:end])})
+		}
+		citation := delivery.Citations[i]
+		rendered := renderCitation(i+1, citation.Text)
+		if !strings.HasPrefix(payload[marker:], rendered) {
+			return nil
+		}
+		segments = append(segments, api.ReviewSegment{Citation: &citation})
+		at = marker + len(rendered)
+	}
+	if at < len(payload) {
+		segments = append(segments, api.ReviewSegment{Text: new(payload[at:])})
+	}
+	if ValidateSegments(segments) != nil {
+		return nil
+	}
+	return &segments
 }

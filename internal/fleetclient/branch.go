@@ -227,6 +227,12 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 			machines[target.Ref.Machine] = true
 		}
+		if !plan.TerminalOnly {
+			if failure := client.requireRawTerminal(ctx, resolved{ref: target.Ref}); failure != nil {
+				report.Failure = failure
+				return report
+			}
+		}
 	}
 	id := NewBranchID()
 	firstPrepared := len(plan.Targets)

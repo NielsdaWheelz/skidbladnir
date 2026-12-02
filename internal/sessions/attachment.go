@@ -13,9 +13,8 @@ var (
 	ErrTerminalConfigurationUnsupported = tmuxclient.ErrAttachmentConfigurationUnsupported
 )
 
-// OpenTerminal attaches to the token's lifetime; the attachment's own tmux queue
-// enforces it, and one read classifies a refusal or failure whose session is
-// gone.
+// OpenTerminal attaches while the admitted pane is current in the token's
+// lifetime. The tmux startup queue checks both before attaching.
 func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, input OpenTerminalInput) (*tmuxclient.Attachment, error) {
 	server, err := parseLifetime(input.TmuxID, input.IdentityToken)
 	if err != nil {
@@ -24,10 +23,21 @@ func (manager *Manager) OpenTerminal(lifetimeCtx, startupCtx context.Context, in
 	if err := manager.requireManagedLifetime(startupCtx, server); err != nil {
 		return nil, err
 	}
-	runtime, err := manager.tmux.StartAttachment(lifetimeCtx, startupCtx, tmuxclient.AttachmentSpec{
-		SourceID: input.TmuxID,
-		Columns:  input.Columns, Rows: input.Rows, Server: server,
-	})
+	owners, err := manager.tmux.ReadRawPanes(startupCtx, server)
+	if err != nil {
+		return nil, err
+	}
+	var selected *tmuxclient.RawOwner
+	for _, owner := range owners[input.TmuxID] {
+		if owner.PaneID == input.PaneID && owner.Generation == input.Generation {
+			selected = &owner
+			break
+		}
+	}
+	if selected == nil {
+		return nil, ErrTerminalTargetChanged
+	}
+	runtime, err := manager.tmux.AttachRawPane(lifetimeCtx, startupCtx, input.paneTarget(), *selected, input.Columns, input.Rows)
 	if err != nil {
 		// err itself carries the configuration and cleanup sentinels; a
 		// replacement classification carries cleanup forward.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcli"
 	"github.com/NielsdaWheelz/skidbladnir/internal/install"
+	tmuxclient "github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 	"io"
 	"os"
 	"slices"
@@ -59,6 +60,12 @@ func run(arguments []string, stdin *os.File, stdout, stderr io.Writer) int {
 	case "agent-exec":
 		if err := agentExec(arguments[1:]); err != nil {
 			fmt.Fprintln(stderr, "agent startup failed")
+			return exitFailure
+		}
+		return 0
+	case "terminal-own":
+		if err := tmuxclient.OwnRawTerminal(arguments[1:]); err != nil {
+			fmt.Fprintln(stderr, "terminal startup failed:", err)
 			return exitFailure
 		}
 		return 0

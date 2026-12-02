@@ -118,6 +118,26 @@ func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
 
 func (*checkoutDiff) Init() tea.Cmd { return nil }
 
+func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
+	m.loading = true
+	m.notice = "reading diff…"
+	request := m.request
+	request.Cursor = cursor
+	if request.Kind == "edits" {
+		request.Latest = cursor == ""
+	}
+	return func() tea.Msg {
+		var page api.ReviewPage
+		var err error
+		if request.Epoch != "" {
+			page, err = m.client.ReviewDiff(m.ctx, m.ref, request)
+		} else {
+			err = m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+		}
+		return checkoutMore{m, page, err}
+	}
+}
+
 func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	step := 0
 	switch msg := message.(type) {
@@ -130,6 +150,11 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		if msg.err != nil {
 			m.notice = reviewError(msg.err)
+			return m, nil
+		}
+		if m.request.Kind == "edits" || m.request.Kind == "workspace-diff" && m.book.page.Epoch == "" {
+			m.book = capturedPage(msg.page)
+			m.notice, m.copied, m.drag = "", "", false
 			return m, nil
 		}
 		top, anchor, caret := m.book.top, m.book.anchor, m.book.caret
@@ -154,6 +179,16 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			step = -max(1, m.height-4)
 		case "pgdown":
 			step = max(1, m.height-4)
+		case "[", "]":
+			if m.request.Kind == "edits" && !m.loading {
+				cursor := m.book.page.OlderCursor
+				if msg.String() == "]" {
+					cursor = m.book.page.NewerCursor
+				}
+				if cursor != "" {
+					return m, m.fetch(cursor)
+				}
+			}
 		}
 	case tea.MouseWheelMsg:
 		if msg.Button == tea.MouseWheelUp {
@@ -192,16 +227,8 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	window := m.book.window(max(1, m.width-2), m.book.top, max(1, m.height))
 	at := window.rowOf(m.book.top)
-	if at+step >= len(window)-1 && !m.loading && m.book.page.NewerCursor != "" {
-		m.loading = true
-		m.notice = "reading more of the diff…"
-		request := m.request
-		request.Cursor = m.book.page.NewerCursor
-		return m, func() tea.Msg {
-			var page api.ReviewPage
-			err := m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
-			return checkoutMore{m, page, err}
-		}
+	if m.request.Kind != "edits" && at+step >= len(window)-1 && !m.loading && m.book.page.NewerCursor != "" {
+		return m, m.fetch(m.book.page.NewerCursor)
 	}
 	m.book.top = window[max(0, min(len(window)-1, at+step))].pos()
 	return m, nil
@@ -213,6 +240,28 @@ func (m *checkoutDiff) View() tea.View {
 	}
 	lines := make([]string, m.height)
 	lines[0] = " " + displaytext.SingleLine(m.book.page.TabLabel) + " · git diff"
+	if m.request.Kind == "workspace-diff" {
+		lines[0] = " checkout changes · esc back"
+		lines[1] = " " + displaytext.SingleLine(m.request.WorkspaceCWD)
+	} else if m.request.Kind == "edits" {
+		lines[0] = " native edits · [ older · ] newer · esc back"
+		scope := "conversation"
+		if m.request.WorkID != "" {
+			scope = "work " + m.request.WorkID
+		}
+		if m.request.Turn != "" {
+			scope += " · turn " + m.request.Turn
+		}
+		lines[1] = " " + displaytext.SingleLine(scope)
+	}
+	if len(m.book.page.Blocks) == 0 && m.notice == "" {
+		switch m.request.Kind {
+		case "workspace-diff":
+			lines[2] = " no checkout changes"
+		case "edits":
+			lines[2] = " no retained edits in this window"
+		}
+	}
 	window := m.book.window(m.width-2, m.book.top, m.height-3)
 	from := window.rowOf(m.book.top)
 	m.rows = window[from:min(len(window), from+m.height-3)]
@@ -241,8 +290,17 @@ func (m *checkoutDiff) View() tea.View {
 		lines[m.height-1] = " " + m.notice
 	case m.copied != "":
 		lines[m.height-1] = " " + ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
+	case len(m.book.page.Gaps) != 0:
+		lines[m.height-1] = " omitted · " + displaytext.SingleLine(strings.Join(m.book.page.Gaps, ", "))
+	case m.book.page.OmittedBefore:
+		lines[m.height-1] = " earlier output unavailable"
 	case m.book.page.ClippedAfter:
-		lines[m.height-1] = " output clipped"
+		if m.request.Kind != "edits" {
+			lines[m.height-1] = " output clipped"
+		}
+	}
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, m.width, "")
 	}
 	view := tea.NewView(strings.Join(lines, "\n"))
 	view.AltScreen = true

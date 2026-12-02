@@ -20,6 +20,7 @@ func (client *Client) PrepareAsideContext(ctx context.Context, req api.ReviewCon
 	if err := client.checkContextHosts(ctx, req.Source, req.Destination); err != nil {
 		return manifest, err
 	}
+	req.SessionProtocol = api.ManagedSessionProtocol
 	err := client.Review(ctx, req.Source.Machine, http.MethodPut, "/v1/review-context/"+action, req, &manifest)
 	if err == nil && (manifest.ActionID != action || manifest.Source != req.Source ||
 		manifest.Destination != req.Destination || !reflect.DeepEqual(manifest.Range, req.Range) ||
@@ -31,7 +32,7 @@ func (client *Client) PrepareAsideContext(ctx context.Context, req api.ReviewCon
 
 func (client *Client) ReadAsideContext(ctx context.Context, manifest api.ReviewContextManifest, offset int) (api.ReviewContextPage, error) {
 	var page api.ReviewContextPage
-	if !api.ValidUUID(manifest.ActionID) || offset < 0 || offset >= manifest.Length || offset%api.JobPageSize != 0 {
+	if !api.ValidUUID(manifest.ActionID) || offset < 0 || offset >= manifest.Length || offset%api.ReviewPageSize != 0 {
 		return page, Failed("InvalidRequest", "not_sent").Error
 	}
 	err := client.Review(ctx, manifest.Source.Machine, http.MethodGet,
@@ -41,7 +42,7 @@ func (client *Client) ReadAsideContext(ctx context.Context, manifest api.ReviewC
 	}
 	data, decodeErr := base64.StdEncoding.Strict().DecodeString(page.Page)
 	if decodeErr != nil || !reflect.DeepEqual(page.Manifest, manifest) || page.Offset != offset ||
-		len(data) != min(api.JobPageSize, manifest.Length-offset) ||
+		len(data) != min(api.ReviewPageSize, manifest.Length-offset) ||
 		(page.CitationManifest != nil) != (offset == 0 && manifest.CitationSHA256 != "") {
 		return page, Failed("protocol_error", "not_sent").Error
 	}
@@ -53,7 +54,8 @@ func (client *Client) CancelAsideContext(ctx context.Context, manifest api.Revie
 	if !api.ValidUUID(manifest.ActionID) {
 		return Failed("InvalidRequest", "not_sent").Error
 	}
-	return client.Review(ctx, manifest.Source.Machine, http.MethodDelete, "/v1/review-context/"+manifest.ActionID, nil, nil)
+	body := api.ReviewContextCancel{SessionProtocol: api.ManagedSessionProtocol}
+	return client.Review(ctx, manifest.Source.Machine, http.MethodDelete, "/v1/review-context/"+manifest.ActionID, body, nil)
 }
 
 func (client *Client) OpenPreparedAside(ctx context.Context, manifest api.ReviewContextManifest, aside string) (api.ReviewAsideTurn, error) {
@@ -66,7 +68,7 @@ func (client *Client) OpenPreparedAside(ctx context.Context, manifest api.Review
 	}
 	parent := manifest.Destination.Supervisor
 	path := asideTurnPath(parent.Handle(), aside, manifest.ActionID)
-	request := api.ReviewAsideTurnRequest{Context: &manifest, Mode: "direct"}
+	request := api.ReviewAsideTurnRequest{SessionProtocol: api.ManagedSessionProtocol, Context: &manifest, Mode: "direct"}
 	if manifest.CitationSHA256 != "" {
 		first, err := client.ReadAsideContext(ctx, manifest, 0)
 		if err != nil {
@@ -91,12 +93,13 @@ func (client *Client) stageAsideContext(ctx context.Context, m api.ReviewContext
 			return err
 		}
 		var receipt api.ReviewContextProgress
-		err = client.Review(ctx, m.Destination.Machine, http.MethodPut, path+"?offset="+strconv.Itoa(offset), api.ReviewContextStage{Manifest: m, Page: page.Page}, &receipt)
+		body := api.ReviewContextStage{SessionProtocol: api.ManagedSessionProtocol, Manifest: m, Page: page.Page}
+		err = client.Review(ctx, m.Destination.Machine, http.MethodPut, path+"?offset="+strconv.Itoa(offset), body, &receipt)
 		if err != nil {
 			return err
 		}
 		if receipt.NextOffset < offset+len(page.Data) || receipt.NextOffset > m.Length ||
-			receipt.Sealed != (receipt.NextOffset == m.Length) || !receipt.Sealed && receipt.NextOffset%api.JobPageSize != 0 {
+			receipt.Sealed != (receipt.NextOffset == m.Length) || !receipt.Sealed && receipt.NextOffset%api.ReviewPageSize != 0 {
 			return Failed("protocol_error", "not_sent").Error
 		}
 		offset = receipt.NextOffset

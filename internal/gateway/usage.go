@@ -337,7 +337,7 @@ func (g *Gateway) collectQuota(parent context.Context, active bool) {
 		if machine.Machine == local.Machine {
 			reads.Go(func() { g.observeQuota(ctx, active, "") })
 		} else if target := local.Route(machine); target.Origin != "" {
-			reads.Go(func() { observed[index], _ = g.quotaPeers.ReadHostQuota(ctx, target, active, "") })
+			reads.Go(func() { observed[index], _ = g.peers.ReadHostQuota(ctx, target, active, "") })
 		}
 	}
 	reads.Wait()

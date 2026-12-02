@@ -92,7 +92,39 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	return restartSettings{config: sessions.Config{Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) stopRestartSelection(ctx context.Context, terminal service, selected restartSelection, checkpoint *sessions.RuntimeRestart, settings restartSettings) error {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool) error {
+	manager, err := sessions.New(settings.config)
+	if err != nil {
+		return err
+	}
+	rows, err := manager.RetirementInventory(ctx)
+	if err != nil {
+		return err
+	}
+	var blockers []error
+	for _, row := range rows {
+		if !retire && (!row.Managed || row.Compatible) {
+			continue
+		}
+		target := "detached worker"
+		if row.PaneID != "" {
+			target = "pane " + row.PaneID
+		}
+		if row.Profile != "" {
+			target += " (" + row.Profile + ")"
+		}
+		if row.Thread != "" {
+			target += fmt.Sprintf(" %s account %s thread %s", row.Provider, row.Account, row.Thread)
+		}
+		fmt.Fprintln(i.stdout, target, row.State, row.Reason)
+		if row.State != "ready" || !retire {
+			blockers = append(blockers, fmt.Errorf("%s: %s", target, row.Reason))
+		}
+	}
+	return errors.Join(blockers...)
+}
+
+func (i *installer) stopRestartSelection(ctx context.Context, terminal service, selected restartSelection, checkpoint *sessions.RuntimeRestart, settings restartSettings, reopenGateway *bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	current, err := os.ReadFile(settings.path)
@@ -113,10 +145,15 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 		(observed.Server.PID != selected.process.PID || observed.Server.StartIdentity != selected.process.StartIdentity) {
 		return errors.New("the selected terminal source changed")
 	}
+	if err := checkpoint.Retire(ctx); err != nil {
+		return err
+	}
 	switch observed.State {
 	case terminalservice.Managed:
+		*reopenGateway = false
 		return i.stopObservedTerminal(ctx, terminal, observed)
 	case terminalservice.Absent:
+		*reopenGateway = false
 		return i.stopService(ctx, terminal)
 	case terminalservice.Unmanaged:
 		if observed.Job.PID != 0 {
@@ -133,6 +170,7 @@ func (i *installer) stopRestartSelection(ctx context.Context, terminal service, 
 	// These are parsed epoch/digit values. The tmux queue guards the exact
 	// lifetime; kill-server's deferred signal still requires the quiet interval.
 	condition := fmt.Sprintf("#{&&:#{==:#{%s},%s},#{&&:#{==:#{pid},%s},#{==:#{start_time},%s}}}", tmux.ServerEpochOption, server.Epoch, server.PID, server.StartTime)
+	*reopenGateway = false
 	output, err := client.Output(ctx, "checkpointed-terminal-restart", "if-shell", "-F", condition, "kill-server", "display-message -p -l 'SKID_RESTART_SOURCE_CHANGED'")
 	if err != nil {
 		return fmt.Errorf("terminal shutdown completion is uncertain; the checkpoint is retained: %w", err)

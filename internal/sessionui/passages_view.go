@@ -31,7 +31,10 @@ const (
 	passageNewer
 	passageSeal
 	passageJump
+	passageWorkLatest
 )
+
+type passageRendered struct{ view *passageView }
 
 type passageRead struct {
 	view   *passageView
@@ -68,77 +71,100 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
-	windowGeneration uint64
-	checkout         *checkout.Report
-	diff             *checkoutDiff
-	ground           *ground
-	gitHit           *passageCheckoutHit
-	gitHeadingY      int
-	gitShelfWidth    int
-	gitError         string
-	gitReadAt        time.Time
-	gitLane          lane
-	gitReview        uint64
-	gitTargetMissing bool
-	gitFiles         map[int]api.ReviewFile
-	seekGeneration   uint64
-	journal          string
-	answer           *api.ReviewInteraction
-	answerTarget     api.ReviewTarget
-	answerEpoch      string
-	answerText       string
-	bindings         map[api.ReviewBindingItem]api.ReviewBinding
-	searching        bool
-	jumpBack         bool
-	chips            []passageChip
-	shelfFirst       int
-	shelfRows        int
-	composerY        int
-	browser          *model
-	familyShelf      passageFamilyShelf
-	ctx              context.Context
-	cancel           context.CancelFunc
-	client           *fleetclient.Client
-	ref              fleetclient.Reference
-	name             string
-	profile          string
-	cwd              string
-	previous         *passageHistory
-	leave            func() tea.Msg
-	stateDir         string
-	local            passageEditorState
-	localUnavailable bool
-	note             bool
-	editGeneration   uint64
-	editing          bool
-	sending          bool
-	sendAfterEdit    *passageSendIntent
-	child            *passageChild
-	width            int
-	height           int
-	focus            passageFocus
-	follow           bool
-	book             reading
-	window           api.ReviewPage
-	latest           api.ReviewPage
-	shelf            []api.ReviewCitation
-	row              int
-	notice           string
-	rows             bookRows
-	startX           int
-	startY           int
-	textW            int
-	shelfX           int
-	shelfY           int
-	copyY            int
-	drag             bool
-	save             bool
-	copy             string
-	reading          bool
-	latestReading    bool
-	reveal           *passageReturn
-	seekCancel       context.CancelFunc
-	seekID           *api.ReviewSeek
+	rootPainted       bool
+	readPainted       string
+	readAttempted     string
+	blurred           bool
+	transcript        *passageTranscript
+	work              *passageWorkPanel
+	detail            *passageDetail
+	workCurrent       bool
+	workBusy          bool
+	sideChatBusy      bool
+	workNotice        string
+	windowGeneration  uint64
+	checkout          *checkout.Report
+	diff              *checkoutDiff
+	ground            *ground
+	gitHit            *passageCheckoutHit
+	gitHeadingY       int
+	gitShelfWidth     int
+	gitError          string
+	gitReadAt         time.Time
+	gitLane           lane
+	gitReview         uint64
+	gitTargetMissing  bool
+	gitFiles          map[int]api.ReviewFile
+	gitCopyReview     pointerTarget
+	seekGeneration    uint64
+	journal           string
+	answer            *api.ReviewInteraction
+	answerTarget      api.ReviewTarget
+	answerEpoch       string
+	answerManaged     bool
+	answerText        string
+	answerChoice      int
+	answerBusy        string
+	answerFeedback    string
+	bindings          map[api.ReviewBindingItem]api.ReviewBinding
+	searching         bool
+	jumpBack          bool
+	chips             []passageChip
+	shelfFirst        int
+	shelfRows         int
+	composerY         int
+	browser           *model
+	familyShelf       passageFamilyShelf
+	ctx               context.Context
+	cancel            context.CancelFunc
+	client            *fleetclient.Client
+	ref               fleetclient.Reference
+	name              string
+	profile           string
+	cwd               string
+	inventoryCWD      string
+	previous          *passageHistory
+	leave             func() tea.Msg
+	stateDir          string
+	local             passageEditorState
+	localUnavailable  bool
+	note              bool
+	editGeneration    uint64
+	editing           bool
+	sending           bool
+	queueReadInFlight bool
+	sendAfterEdit     *passageSendIntent
+	attachmentPicker  *passageAttachmentPicker
+	workspacePicker   *passageWorkspacePicker
+	threadPicker      *passageThreadPicker
+	inputHistory      *passageInputHistory
+	child             *passageChild
+	width             int
+	height            int
+	focus             passageFocus
+	follow            bool
+	book              reading
+	window            api.ReviewPage
+	latest            api.ReviewPage
+	shelf             []api.ReviewCitation
+	row               int
+	notice            string
+	rows              bookRows
+	startX            int
+	startY            int
+	textW             int
+	shelfX            int
+	shelfY            int
+	copyY             int
+	drag              bool
+	save              bool
+	copy              string
+	reading           bool
+	latestReading     bool
+	reveal            *passageReturn
+	seekCancel        context.CancelFunc
+	seekRequest       *api.ReviewPageRequest
+	inspectionTop     int
 }
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
@@ -147,6 +173,23 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1}
 	p.readLocal()
 	return p
+}
+
+// Only a rendered full conversation can acknowledge the native revision it saw.
+// List polling, search, background windows and child work never touch read state.
+func (p *passageView) acknowledgeDisplayed() tea.Cmd {
+	revision := p.readPainted
+	page := p.window
+	if !p.visible() || revision == "" || p.blurred || revision == p.readAttempted || revision != page.ReadRevision || page.Conversation == nil ||
+		p.profile == "" || p.cwd == "" || page.Conversation.Provider != "Codex" {
+		return nil
+	}
+	p.readAttempted = revision
+	request := api.AgentConversationAction{Profile: p.profile, CWD: p.cwd, Conversation: *page.Conversation, Operation: "thread.read", Revision: revision}
+	return func() tea.Msg {
+		_, _ = p.client.ChangeConversation(p.ctx, p.ref.Machine, newUUID(), request)
+		return nil
+	}
 }
 
 func (p *passageView) Init() tea.Cmd {
@@ -158,9 +201,24 @@ func (p *passageView) tick() tea.Cmd {
 }
 
 func (p *passageView) read(kind passageReadKind, cursor string, seek *api.ReviewSeek) tea.Cmd {
+	workID := ""
+	if kind != passageLatest {
+		workID = p.window.WorkID
+	}
+	return p.readScoped(kind, cursor, seek, workID)
+}
+
+func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.ReviewSeek, workID string) tea.Cmd {
 	request := pageRequest(p.ref, "conversation", nil, cursor)
 	request.Conversation = p.latest.Conversation
-	ctx := p.ctx
+	request.WorkID = workID
+	if workID != "" {
+		scope := p.latest
+		if p.work == nil && kind != passageJump && p.window.WorkID == workID {
+			scope = p.window
+		}
+		request.Conversation, request.Epoch = scope.Conversation, scope.Epoch
+	}
 	if kind == passageLatest {
 		if p.latestReading {
 			return nil
@@ -168,12 +226,22 @@ func (p *passageView) read(kind passageReadKind, cursor string, seek *api.Review
 		p.latestReading = true
 		request.Latest = true
 		request.Since = p.latest.Revision
+		request.Delta = request.Since != "" && p.candidatePage()
+	} else if kind == passageWorkLatest {
+		request.Latest = true
 	} else if seek != nil {
 		request.Seek = seek
-		ctx, p.seekCancel = context.WithCancel(ctx)
-		p.seekID = seek
 	} else {
 		p.reading = true
+	}
+	return p.readPage(kind, request)
+}
+
+func (p *passageView) readPage(kind passageReadKind, request api.ReviewPageRequest) tea.Cmd {
+	ctx := p.ctx
+	if request.Seek != nil {
+		ctx, p.seekCancel = context.WithCancel(ctx)
+		p.seekRequest = &request
 	}
 	generation := p.windowGeneration
 	return func() tea.Msg {
@@ -192,18 +260,26 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	}
 	if r.kind == passageOlder || r.kind == passageNewer {
 		p.reading = false
-		if r.window != p.windowGeneration {
-			return nil
-		}
+	}
+	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest) && r.window != p.windowGeneration {
+		return nil
 	}
 	if r.req.Seek != nil {
-		if r.req.Seek != p.seekID {
+		if p.seekRequest == nil || r.req.Seek != p.seekRequest.Seek {
 			return nil
 		}
 		p.seekCancel()
-		p.seekID, p.seekCancel = nil, nil
+		p.seekRequest, p.seekCancel = nil, nil
+	}
+	if r.err == nil && (!p.matchesWorkPage(r.page, r.req) ||
+		r.kind == passageWorkLatest && (p.latest.Epoch != r.req.Epoch || p.latest.Conversation == nil ||
+			r.req.Conversation == nil || *p.latest.Conversation != *r.req.Conversation)) {
+		r.err = &fleetclient.Failure{Code: "ReviewWorkScopeUnavailable", Message: "work output identity changed"}
 	}
 	if r.err != nil {
+		if r.kind == passageLatest {
+			p.workCurrent = false
+		}
 		var failure *fleetclient.Failure
 		if errors.As(r.err, &failure) {
 			switch failure.Code {
@@ -214,7 +290,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.notice = "source offline"
 			case "ReviewPositionUnavailable":
 				p.notice = "original position unavailable"
-			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired":
+			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired", "ReviewWorkScopeUnavailable":
 				p.notice = failure.Message
 			default:
 				p.notice = "source offline"
@@ -227,36 +303,95 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	}
 	switch r.kind {
 	case passageLatest:
+		previous, next := p.latest, &r.page
+		p.workCurrent = next.Target != nil && next.Epoch != "" && next.Session == p.ref.SessionRef() &&
+			next.Target.Session == next.Session && next.Target.PaneID == p.ref.PaneID
+		sameLive := p.workCurrent && previous.Target != nil && *next.Target == *previous.Target
+		samePane := next.Session == p.ref.SessionRef() && next.Session == previous.Session &&
+			next.Target == nil && previous.Target == nil && next.Activity == "offline" && previous.Activity == "offline"
+		same := (sameLive || samePane) && next.Conversation != nil && previous.Conversation != nil &&
+			*next.Conversation == *previous.Conversation && next.Epoch != "" && next.Epoch == previous.Epoch
+		if next.Unchanged || next.RetainBlocks != nil || next.BaseRevision != "" {
+			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
+			switch {
+			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
+				p.latest.RecalledNotes = next.RecalledNotes
+				p.latest.Capabilities = next.Capabilities
+				p.latest.WorkspaceCWD = next.WorkspaceCWD
+				p.latest.ReadRevision = next.ReadRevision
+				if p.visible() && p.follow && !p.drag {
+					p.window.ReadRevision = next.ReadRevision
+				}
+				p.recheckDiff()
+				checkout := p.refreshWorkspace(next.WorkspaceCWD)
+				if checkout == nil {
+					checkout = p.checkoutAfterLatest(false)
+				}
+				return tea.Batch(p.tick(), p.flushEditor(), checkout)
+			case p.workCurrent && !next.Unchanged && valid && r.req.Delta && next.BaseRevision == previous.Revision &&
+				next.RetainBlocks != nil && *next.RetainBlocks >= 0 && *next.RetainBlocks <= len(previous.Blocks):
+				next.Blocks = append(slices.Clone(previous.Blocks[:*next.RetainBlocks]), next.Blocks...)
+			default:
+				p.workCurrent = false
+				p.latest.Revision = ""
+				p.notice = "conversation window changed · refreshing"
+				return p.tick()
+			}
+		}
+		if p.notice == "conversation window changed · refreshing" || p.notice == "source offline" {
+			p.notice = ""
+		}
 		if r.page.Editor != nil && p.latest.Editor != nil && r.page.Epoch == p.latest.Epoch &&
 			r.page.Editor.Revision < p.latest.Editor.Revision {
 			r.page.Editor, r.page.EditorRevision = p.latest.Editor, p.latest.EditorRevision
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		var bindings tea.Cmd
-		if p.browser.managed == p && !p.browser.terminalLent && p.follow && !p.drag && !r.page.Unchanged {
+		if p.visible() && p.follow && !p.drag {
 			p.showPage(r.page, true)
 			bindings = p.readBindings()
 		}
-		var checkout tea.Cmd
-		if (finished || p.gitTargetMissing) && p.browser.managed == p && !p.browser.terminalLent {
-			p.gitTargetMissing = false
-			checkout = p.readCheckout()
+		var rendered tea.Cmd
+		if p.visible() && p.follow && r.page.ReadRevision != "" && r.page.ReadRevision != p.readAttempted {
+			rendered = func() tea.Msg { return passageRendered{p} }
 		}
-		return tea.Batch(p.tick(), p.flushEditor(), bindings, checkout)
+		checkout := p.refreshWorkspace(r.page.WorkspaceCWD)
+		if checkout == nil {
+			checkout = p.checkoutAfterLatest(finished)
+		}
+		return tea.Batch(p.tick(), p.flushEditor(), bindings, checkout, rendered)
 	case passageOlder, passageNewer:
 		p.showPage(r.page, r.kind == passageOlder)
 		return p.readBindings()
+	case passageWorkLatest:
+		if p.work != nil {
+			if p.work.id != r.req.WorkID {
+				return nil
+			}
+			p.work = nil
+		}
+		if p.reveal == nil {
+			p.reveal = &passageReturn{p.book, p.window, p.focus, p.follow}
+		}
+		p.showPage(r.page, true)
+		p.follow, p.focus, p.notice = false, passageConversation, ""
+		if len(r.page.Blocks) == 0 && r.page.WorkInspection == nil {
+			p.notice = "no output retained for this work"
+		}
 	case passageSeal, passageJump:
 		switch r.page.SeekState {
 		case "finding":
-			seek := *r.req.Seek
+			request := r.req
+			seek := *request.Seek
 			seek.Continuation = r.page.Continuation
+			request.Seek = &seek
 			p.notice = "finding original…"
-			return p.read(r.kind, "", &seek)
+			return p.readPage(r.kind, request)
 		case "found":
-			if r.kind == passageSeal && r.page.Citation != nil {
+			if r.kind == passageSeal && r.page.Citation != nil && r.page.Citation.WorkID == r.req.WorkID {
 				p.shelf = append(p.shelf, *r.page.Citation)
 				p.row, p.focus = len(p.shelf)-1, passageShelf
 				p.notice = ""
@@ -266,7 +401,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				before := passageReturn{p.book, p.window, p.focus, p.follow}
 				p.showPage(r.page, false)
 				if p.highlight(r.req.Seek.Parts) {
-					p.reveal, p.follow, p.focus = &before, false, passageConversation
+					if p.reveal == nil {
+						p.reveal = &before
+					}
+					p.follow, p.focus = false, passageConversation
 					p.notice = ""
 					return p.readBindings()
 				}
@@ -278,7 +416,25 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	return nil
 }
 
+func (p *passageView) matchesWorkPage(page api.ReviewPage, request api.ReviewPageRequest) bool {
+	if page.WorkID != request.WorkID {
+		return false
+	}
+	if inspect := page.WorkInspection; inspect != nil && (request.WorkID == "" || !request.Latest ||
+		!inspect.Matches(request.WorkID) || len(page.Blocks) != 0 || page.Citation != nil ||
+		page.OlderCursor != "" || page.NewerCursor != "") {
+		return false
+	}
+	return request.WorkID == "" || page.Session == p.ref.SessionRef() &&
+		request.Conversation != nil && page.Conversation != nil && *request.Conversation == *page.Conversation &&
+		(request.Epoch == "" || page.Epoch == request.Epoch) &&
+		!slices.ContainsFunc(page.Blocks, func(block api.ReviewBlock) bool { return block.WorkID != request.WorkID })
+}
+
 func (p *passageView) showPage(page api.ReviewPage, atEnd bool) {
+	if p.window.WorkID != page.WorkID || page.WorkInspection == nil {
+		p.inspectionTop = 0
+	}
 	p.window = page
 	p.book = capturedPage(page)
 	if atEnd && len(p.book.page.Blocks) > 0 {
@@ -352,10 +508,14 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 		return tea.Batch(cancel, p.resolveCitation(citation))
 	}
 	p.notice = "finding original…"
-	return tea.Batch(cancel, p.read(passageJump, "", &api.ReviewSeek{Parts: citation.Parts}))
+	return tea.Batch(cancel, p.readScoped(passageJump, "", &api.ReviewSeek{Parts: citation.Parts}, citation.WorkID))
 }
 
 func (p *passageView) scroll(delta int) tea.Cmd {
+	if p.window.WorkInspection != nil {
+		p.inspectionTop = max(0, p.inspectionTop+delta)
+		return nil
+	}
 	if len(p.book.page.Blocks) == 0 || p.drag {
 		return nil
 	}
@@ -390,6 +550,10 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 	m := msg.Mouse()
 	painted := p.familyShelf.painted
 	p.familyShelf.painted = passageHit{}
+	if p.work != nil || p.answer != nil {
+		p.familyShelf.press = passageHit{}
+		return nil
+	}
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
 		if p.familyShelf.tree != nil && p.onShelf(m.X) {
@@ -470,6 +634,10 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.save = m.Mod&tea.ModAlt != 0
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX)
 		p.book.caret = p.book.anchor
+		if p.selectedDetail() != nil {
+			p.focus, p.follow = passageConversation, false
+			p.book.top = p.rows[0].pos()
+		}
 		p.copy = ""
 	case tea.MouseMotionMsg:
 		if p.drag && len(p.rows) != 0 {
@@ -556,19 +724,59 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageCheckout:
 		return p, p.acceptCheckout(event)
+	case passageReviewHandoff:
+		if event.err != nil && event.generation == p.gitReview {
+			p.gitCopyReview = event.target
+			p.gitCopyReview.kind = pointerVisitReview
+			p.gitCopyReview.source = fleetclient.Reference{}
+			if event.target.kind == pointerCopyReview {
+				p.notice = "could not copy pr url"
+			}
+		}
 	case passageRead:
 		return p, p.accept(event)
+	case passageDetailRead:
+		if p.detail != nil && p.detail == event.detail {
+			p.detail.block = event.block
+			if event.err != nil {
+				p.detail.problem = reviewError(event.err)
+			}
+		}
+	case passageRendered:
+		if event.view == p {
+			return p, p.acknowledgeDisplayed()
+		}
+	case passageTranscriptResult:
+		return p, p.acceptTranscript(event)
+	case tea.BlurMsg:
+		p.blurred = true
+		p.readPainted, p.readAttempted = "", ""
+	case tea.FocusMsg:
+		p.blurred = false
 	case passageTick:
 		if event.view == p {
 			var checkout tea.Cmd
 			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
 				checkout = p.readCheckout()
 			}
-			return p, tea.Batch(p.read(passageLatest, "", nil), checkout)
+			return p, tea.Batch(p.read(passageLatest, "", nil), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
+		}
+	case passageQueueReceipts:
+		if event.view == p {
+			p.settleQueuedAttachments(event)
+		}
+	case passageWorkResult:
+		p.settleWork(event)
+	case passageAnswerResult:
+		if event.view == p {
+			p.settleAnswer(event)
 		}
 	case passageControlAnswer:
 		if event.view == p && event.err != nil {
 			p.notice = reviewError(event.err)
+			if p.work != nil {
+				p.workNotice = p.notice
+			}
 		}
 	case passageBindings:
 		if event.view == p && p.window.Conversation != nil && *p.window.Conversation == event.scope {
@@ -591,12 +799,110 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.settleEdit(event)
 	case passageSendResponse:
 		p.settleDelivery(event)
+	case passageAttachmentPicked:
+		p.acceptAttachment(event)
+	case passageHistoryRead:
+		if h := p.inputHistory; h != nil && h == event.picker && h.search == event.search {
+			h.loading = false
+			h.row, h.list = 0, event.list
+			if event.err != nil {
+				p.notice = reviewError(event.err)
+			}
+		}
+	case passageHistorySaved:
+		if h := p.inputHistory; h != nil && h == event.picker {
+			h.saving = false
+			switch {
+			case event.err != nil:
+				p.notice = reviewError(event.err)
+			case event.result.State != "applied":
+				p.notice = "draft changed · reopen input history"
+			case p.latest.Target == nil || *p.latest.Target != h.target || p.latest.Epoch != h.epoch:
+				p.inputHistory = nil
+			default:
+				p.inputHistory = nil
+				if latest := p.latest.Editor; latest == nil || latest.Revision <= event.result.Editor.Revision {
+					p.latest.Editor, p.latest.EditorRevision = &event.result.Editor, event.result.Editor.Revision
+					p.observeEditor(&event.result.Editor)
+					p.local.Caret = event.result.Caret
+				}
+				p.notice = "previous input restored · edit or send"
+			}
+		}
+	case passageThreadResponse:
+		p.receiveThreadPicker(event)
+		return p, nil
+	case passageWorkspaceResponse:
+		return p, p.acceptWorkspace(event)
+	case passageAttachmentsStaged:
+		return p, p.acceptStagedAttachments(event)
 	case passageChildResponse:
 		return p, p.handleChild(event)
+	case forkTrustResponse:
+		if p.local.Fork == event.fork {
+			p.workBusy = false
+			p.workNotice = event.problem
+			if event.result != nil {
+				previous := event.fork.Trust
+				event.fork.Trust = event.result
+				if !p.persist() {
+					event.fork.Trust = previous
+					p.workNotice = p.notice
+				}
+			}
+		}
+		return p, nil
 	case tea.MouseMsg:
+		if detail := p.detail; detail != nil {
+			if wheel, ok := event.(tea.MouseWheelMsg); ok {
+				switch wheel.Button {
+				case tea.MouseWheelUp:
+					detail.top = max(0, detail.top-3)
+				case tea.MouseWheelDown:
+					detail.top += 3
+				}
+			}
+			return p, nil
+		}
+		if p.inputHistory != nil || p.workspacePicker != nil || p.threadPicker != nil || p.attachmentPicker != nil || p.transcript != nil && p.transcript.mode != "" {
+			return p, nil
+		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		if p.familyShelf.tree == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
+		if p.detail != nil {
+			return p, nil
+		}
+		if p.threadPicker != nil {
+			p.threadPickerText(event.Content)
+			return p, nil
+		}
+		if p.inputHistory != nil {
+			return p, p.typeInputHistory(event.Content)
+		}
+		if p.workspacePicker != nil {
+			p.workspaceType(event.Content)
+			return p, nil
+		}
+		if p.transcript != nil && p.transcript.mode != "" {
+			p.transcriptInsert(event.Content)
+			return p, nil
+		}
+		if picker := p.attachmentPicker; picker != nil {
+			if picker.mime != "" && !picker.loading && !strings.ContainsAny(event.Content, "\r\n\x00") {
+				picker.path += event.Content
+			}
+			return p, nil
+		}
+		if p.answer != nil {
+			p.insertAnswerText(event.Content)
+			return p, nil
+		}
+		if p.work != nil && p.work.confirm != nil {
+			confirm := p.work.confirm
+			confirm.form.insert(confirm.offer, event.Content)
+			return p, nil
+		}
+		if p.familyShelf.tree == nil && p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
 			return p, p.insertText(event.Content)
 		}
 	case tea.KeyPressMsg:
@@ -606,23 +912,86 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if detail := p.detail; detail != nil {
+		switch key.String() {
+		case "esc", "ctrl+]":
+			p.detail = nil
+		case "up":
+			detail.top = max(0, detail.top-1)
+		case "down":
+			detail.top++
+		case "pgup":
+			detail.top = max(0, detail.top-max(1, p.height-7))
+		case "pgdown":
+			detail.top += max(1, p.height-7)
+		}
+		if key.String() != "ctrl+]" {
+			return nil
+		}
+	}
+	if p.threadPicker != nil && key.String() != "ctrl+]" {
+		return p.threadPickerKey(key)
+	}
+	if p.inputHistory != nil && key.String() != "ctrl+]" {
+		return p.inputHistoryKey(key)
+	}
+	if p.workspacePicker != nil && key.String() != "ctrl+]" {
+		return p.workspaceKey(key)
+	}
+	if p.transcript != nil && p.transcript.mode != "" && key.String() != "ctrl+]" {
+		return p.transcriptKey(key)
+	}
+	if p.attachmentPicker != nil && key.String() != "ctrl+]" {
+		return p.attachmentKey(key)
+	}
+	if p.answer != nil && key.String() != "ctrl+]" {
+		return p.answerKey(key)
+	}
+	if p.work != nil && key.String() != "ctrl+]" {
+		return p.workKey(key)
+	}
 	if p.familyShelf.tree != nil {
 		return p.treeKey(key.String())
 	}
 	switch key.String() {
 	case "ctrl+c":
-		return p.interrupt()
+		p.openWork()
+		return nil
+	case "alt+w":
+		if p.answer == nil {
+			p.openWork()
+		}
+		return nil
+	case "alt+t":
+		p.showTranscript()
+		return nil
+	case "alt+d":
+		return p.openPassageDiff("workspace-diff", api.ReviewWork{})
+	case "alt+e":
+		return p.openPassageDiff("edits", api.ReviewWork{})
+	case "alt+,", "alt+.":
+		if state := p.transcript; state != nil {
+			step := 1
+			if key.String() == "alt+," {
+				step = -1
+			}
+			return p.openTranscriptMatch(state.index + step)
+		}
+		return nil
 	case "alt+i":
-		p.showInteraction()
+		p.showInteraction("")
 		return nil
 	case "alt+x":
 		return p.cancelPending()
 	case "alt+enter":
+		if p.local.SideChat != nil {
+			return p.checkSideChat(false)
+		}
 		return p.retryPending()
 	case "alt+u":
 		return p.freshDraft()
 	case "alt+n":
-		if len(p.local.Note) != 0 {
+		if p.canReferenceThreads() || len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0 || len(p.attachmentRecoveries(true)) != 0 {
 			p.note, p.child, p.focus = true, nil, passageEditor
 		}
 		return nil
@@ -631,9 +1000,21 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			return p.ask(api.ReviewCitation{})
 		}
 		return nil
-	}
-	if p.answer != nil {
-		return p.answerKey(key)
+	case "alt+f":
+		if p.focus == passageEditor && p.child == nil {
+			p.openAttachmentPicker()
+		}
+		return nil
+	case "alt+k":
+		if p.focus == passageEditor && p.child == nil {
+			return p.openThreadPicker()
+		}
+		return nil
+	case "alt+p":
+		if p.focus == passageEditor && p.child == nil {
+			return p.openWorkspacePicker()
+		}
+		return nil
 	}
 	if p.child != nil && p.focus == passageEditor {
 		if handled, command := p.childKey(key); handled {
@@ -649,6 +1030,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.leave
 	case "esc":
 		p.sendAfterEdit = nil
+		p.windowGeneration++
 		if p.seekCancel != nil {
 			p.notice = ""
 			return p.cancelSeek()
@@ -659,6 +1041,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		if back := p.reveal; back != nil {
 			p.book, p.window, p.focus, p.follow = back.book, back.window, back.focus, back.follow
 			p.reveal = nil
+			if p.follow {
+				p.showPage(p.latest, true)
+			}
+			p.notice = ""
 			return nil
 		}
 		if p.focus == passageEditor {
@@ -674,15 +1060,24 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		p.focus = passageEditor
 		return nil
 	case "ctrl+up":
+		if p.follow && len(p.rows) != 0 {
+			p.book.caret = p.rows[len(p.rows)-1].pos()
+			p.book.anchor, p.book.top, p.follow = p.book.caret, p.rows[0].pos(), false
+		}
 		p.focus = passageConversation
 		return nil
 	case "ctrl+right":
 		p.focusShelf()
 		return nil
-	case "pgup":
-		return p.scroll(-max(1, len(p.rows)-1))
-	case "pgdown":
-		return p.scroll(max(1, len(p.rows)-1))
+	case "pgup", "pgdown":
+		step := max(1, len(p.rows)-1)
+		if p.window.WorkInspection != nil {
+			step = max(1, p.height-9-p.startY)
+		}
+		if key.String() == "pgup" {
+			step = -step
+		}
+		return p.scroll(step)
 	}
 	switch p.focus {
 	case passageShelf:
@@ -715,7 +1110,23 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.editKey(key)
 	case passageConversation:
 		switch key.String() {
+		case "d":
+			return p.openDetail()
+		case "r":
+			if p.window.WorkID != "" {
+				p.windowGeneration++
+				return p.readScoped(passageWorkLatest, "", nil, p.window.WorkID)
+			}
 		case "up", "down", "left", "right", "shift+up", "shift+down", "shift+left", "shift+right":
+			if p.window.WorkInspection != nil {
+				switch key.String() {
+				case "up":
+					return p.scroll(-1)
+				case "down":
+					return p.scroll(1)
+				}
+				return nil
+			}
 			p.moveCaret(key.String())
 		case "enter":
 			return p.saveSelection()

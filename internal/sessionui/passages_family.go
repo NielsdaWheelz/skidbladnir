@@ -72,6 +72,9 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 	for i, part := range row {
 		if control := part.pointer; control != nil && left < limit {
 			target := control.target
+			if target.kind == pointerVisitReview || target.kind == pointerCopyReview {
+				target.source = p.ref
+			}
 			p.familyShelf.hits = append(p.familyShelf.hits, passageHit{x + left, y, min(control.cells, limit-left), target, nil})
 			if shelf && p.focus == passageShelf && p.familyShelf.selected == target {
 				if p.browser.ground.noColor {
@@ -91,7 +94,7 @@ func (p *passageView) drawFamily(x, y, width int, row line, place func(int, int,
 func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, int, string)) int {
 	title, folder, worktree := defaultLabel(sideFolder(p.cwd, "", "", false), "—"), "", ""
 	var repo *checkout.Repository
-	var parent, compact, sharedCompact line
+	var parent, compact, sharedCompact, review line
 	var children, shared []line
 	if p.browser != nil {
 		parent, children, compact = p.browser.familyLines(p.ref)
@@ -100,6 +103,14 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 		folder = sideFolder(report.Folder, report.Home, "", false)
 		repo = report.Repository
 		if repo != nil {
+			switch {
+			case report.Running != nil && report.Running.Step == "pr":
+				review = sideWords("creating pull request…", quietRole)
+			case report.PullRequest != nil:
+				review = pullRequestLink(&sideReport{Report: *report, ref: p.ref}, p.gitCopyReview)
+			case report.PullRequestOutcomeUnknown:
+				review = sideWords("pr outcome unknown", quietRole)
+			}
 			title = defaultLabel(repo.Branch, repo.Head)
 			if repo.WorktreeOf != "" {
 				worktree = "worktree of " + displaytext.SingleLine(repo.WorktreeOf)
@@ -144,6 +155,9 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 		if worktree != "" {
 			size++
 		}
+		if review != nil {
+			size++
+		}
 		return size
 	}
 	if size() > room && len(children) > 1 {
@@ -166,6 +180,13 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	}
 	if size() > room {
 		parent = nil
+	}
+	if size() > room {
+		review = nil
+	}
+	gitBottom := room
+	if review != nil {
+		gitBottom--
 	}
 
 	y := 0
@@ -202,7 +223,7 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 	for _, row := range children {
 		draw(row)
 	}
-	if y+len(gitRows) < room {
+	if y+len(gitRows) < gitBottom {
 		y++
 	}
 	if len(gitRows) > 0 {
@@ -217,10 +238,11 @@ func (p *passageView) drawCheckoutShelf(width, bottom int, place func(int, int, 
 			}
 			y++
 		}
-		if y < room {
+		if y < gitBottom {
 			y++
 		}
 	}
+	draw(review)
 	return y
 }
 
@@ -285,6 +307,8 @@ func (p *passageView) activateFamily(target pointerTarget) tea.Cmd {
 		return nil
 	}
 	switch target.kind {
+	case pointerVisitReview, pointerCopyReview:
+		return p.handoffCheckoutReview(target)
 	case pointerPassageBack:
 		if p.previous != nil && p.previous.reader.ref == target.ref {
 			return p.back()

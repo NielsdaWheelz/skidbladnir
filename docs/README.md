@@ -29,7 +29,7 @@ for configuration, [§3](architecture.md#3-topology-and-trust) for trust.
 - [Design language](design-language.md): Niðavellir, the visual identity: color,
   shape, ornament, type, motion, and a primary source for every motif.
 - [Terminal observation](architecture.md#terminal-observation): what a terminal's
-  status means and how it is inferred from the screen. The detailed
+  status means and when a managed worker supplies it. The detailed
   [Codex grammar][codex grammar archive] and
   [Claude Code grammar][claude grammar archive] are archived.
 - [Workspace recovery](architecture.md#8-workspace-recovery): how a computer

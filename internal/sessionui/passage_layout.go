@@ -296,7 +296,7 @@ func capturedPage(page api.ReviewPage) reading {
 	blocks := make([]api.ReviewBlock, 0, len(page.Blocks))
 	for _, block := range page.Blocks {
 		if n := len(blocks); n > 0 && (block.Continues(blocks[n-1]) ||
-			block.Source.Kind != "item" && block.StartByte > 0 && block.Source == blocks[n-1].Source &&
+			block.Source.Kind != "item" && block.Source.Kind != "pane-output" && block.StartByte > 0 && block.Source == blocks[n-1].Source &&
 				block.StartByte == blocks[n-1].StartByte+len(blocks[n-1].VisibleText)) {
 			blocks[n-1].VisibleText += block.VisibleText
 		} else {

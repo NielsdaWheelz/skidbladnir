@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,31 +20,42 @@ import (
 )
 
 type passageLocalEdit struct {
-	Draft   []api.ReviewSegment  `json:"draft"`
-	ID      string               `json:"id"`
-	Request api.ReviewEditorEdit `json:"request"`
+	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
+	Draft   []api.ReviewSegment         `json:"draft"`
+	ID      string                      `json:"id"`
+	Request api.ReviewEditorEdit        `json:"request"`
 }
 
 type passageEditorState struct {
-	WaitUnknown  bool                `json:"waitUnknown,omitempty"`
-	LastChild    *passageChildDraft  `json:"lastChild,omitempty"`
-	Base         []api.ReviewSegment `json:"base,omitempty"`
-	FollowUp     []api.ReviewSegment `json:"followUp,omitempty"`
-	FollowCaret  int                 `json:"followCaret,omitempty"`
-	WaitRevision int64               `json:"waitRevision,omitempty"`
-	ID           string              `json:"id"`
-	Revision     int64               `json:"revision"`
+	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
+	SideChat       *passageSideChat                `json:"sideChat,omitempty"`
+	AnswerAttempts map[string]passageAnswerAttempt `json:"answerAttempts,omitempty"`
+	NoteThreads    []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
+	WorkReceipt    *passageWorkReceipt             `json:"workReceipt,omitempty"`
+	Fork           *passageForkResult              `json:"fork,omitempty"`
+	WaitUnknown    bool                            `json:"waitUnknown,omitempty"`
+	LastChild      *passageChildDraft              `json:"lastChild,omitempty"`
+	Base           []api.ReviewSegment             `json:"base,omitempty"`
+	FollowUp       []api.ReviewSegment             `json:"followUp,omitempty"`
+	FollowCaret    int                             `json:"followCaret,omitempty"`
+	WaitRevision   int64                           `json:"waitRevision,omitempty"`
+	ID             string                          `json:"id"`
+	Revision       int64                           `json:"revision"`
 
-	Draft      []api.ReviewSegment        `json:"draft"`
-	Caret      int                        `json:"caret"`
-	Dirty      bool                       `json:"dirty"`
-	Conflict   bool                       `json:"conflict"`
-	Edit       *passageLocalEdit          `json:"edit,omitempty"`
-	Note       []api.ReviewSegment        `json:"note,omitempty"`
-	NoteCaret  int                        `json:"noteCaret,omitempty"`
-	DeliveryID string                     `json:"deliveryId,omitempty"`
-	Child      *passageChildDraft         `json:"child,omitempty"`
-	Delivery   *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
+	Draft                []api.ReviewSegment        `json:"draft"`
+	Caret                int                        `json:"caret"`
+	Dirty                bool                       `json:"dirty"`
+	Conflict             bool                       `json:"conflict"`
+	Edit                 *passageLocalEdit          `json:"edit,omitempty"`
+	Note                 []api.ReviewSegment        `json:"note,omitempty"`
+	NoteCaret            int                        `json:"noteCaret,omitempty"`
+	DeliveryID           string                     `json:"deliveryId,omitempty"`
+	Child                *passageChildDraft         `json:"child,omitempty"`
+	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
+	MainAttachments      []passageAttachment        `json:"mainAttachments,omitempty"`
+	NoteAttachments      []passageAttachment        `json:"noteAttachments,omitempty"`
+	HandledRecalledNotes []string                   `json:"handledRecalledNotes,omitempty"`
+	QueuedAttachments    []passageQueuedAttachments `json:"queuedAttachments,omitempty"`
 }
 
 type passageSendIntent struct {
@@ -147,7 +159,7 @@ type passageEditRange struct {
 
 // passageDelta returns one enclosing replacement in editor coordinates. Chips
 // are indivisible, and shared grapheme clusters are retained as context.
-func passageDelta(before, after []api.ReviewSegment) passageEditRange {
+func passageDelta(before, after []api.ReviewSegment, threads []api.ReviewThreadReference) passageEditRange {
 	atoms := func(segments []api.ReviewSegment) []api.ReviewSegment {
 		out := make([]api.ReviewSegment, 0, passageDraftSize(segments))
 		for _, segment := range segments {
@@ -170,14 +182,40 @@ func passageDelta(before, after []api.ReviewSegment) passageEditRange {
 		end--
 		afterEnd--
 	}
+	// The host binds a new reference only when the edit contains its complete
+	// token. A common prefix or suffix can end inside a same-titled mention.
+	if len(threads) != 0 {
+		offset := 0
+		for _, part := range after {
+			if part.Text != nil {
+				for _, ref := range threads {
+					token := "](t3-context://v1/thread/" + ref.ContextID + ")"
+					at := strings.Index(*part.Text, token)
+					if at < 0 {
+						continue
+					}
+					first := offset + passageSegmentSize(api.ReviewSegment{Text: new((*part.Text)[:at])})
+					last := first + len(token)
+					if start > first && start < last {
+						start = first
+					}
+					if afterEnd > first && afterEnd < last {
+						end += last - afterEnd
+						afterEnd = last
+					}
+				}
+			}
+			offset += passageSegmentSize(part)
+		}
+	}
 	return passageEditRange{start, end, passageJoin(right[start:afterEnd])}
 }
 
 func (p *passageView) reapplyEditor() tea.Cmd {
 	current := p.latest.Editor
 	local := &p.local
-	change := passageDelta(local.Base, local.Draft)
-	remote := passageDelta(local.Base, current.Segments)
+	change := passageDelta(local.Base, local.Draft, nil)
+	remote := passageDelta(local.Base, current.Segments, nil)
 	switch {
 	case remote.end <= change.start:
 		shift := passageDraftSize(remote.segments) - (remote.end - remote.start)
@@ -190,6 +228,7 @@ func (p *passageView) reapplyEditor() tea.Cmd {
 	left, _ := passageSplit(current.Segments, change.start)
 	_, right := passageSplit(current.Segments, change.end)
 	local.Base, local.ID, local.Revision = slices.Clone(current.Segments), current.ID, current.Revision
+	local.MainThreads = slices.Concat(current.ThreadReferences, local.MainThreads)
 	left = passageJoin(append(left, change.segments...))
 	local.Caret = passageDraftSize(left)
 	local.Draft = passageJoin(append(left, right...))
@@ -237,6 +276,28 @@ func (p *passageView) readLocal() {
 		if err != nil || json.Unmarshal(data, &p.local) != nil {
 			p.notice = "could not open local draft"
 			p.localUnavailable = true
+		} else {
+			// A retired selection has no current wire representation. Keep the
+			// original journal available for disposition with its old client.
+			var retired struct {
+				Main     json.RawMessage              `json:"mainTasks"`
+				Note     json.RawMessage              `json:"noteTasks"`
+				Delivery map[string]json.RawMessage   `json:"delivery"`
+				Queue    []map[string]json.RawMessage `json:"queuedAttachments"`
+			}
+			_ = json.Unmarshal(data, &retired)
+			hasSelection := func(field json.RawMessage) bool {
+				return len(field) != 0 && string(field) != "null" && string(field) != "[]"
+			}
+			if hasSelection(retired.Main) || hasSelection(retired.Note) || hasSelection(retired.Delivery["taskReferences"]) ||
+				slices.ContainsFunc(retired.Queue, func(entry map[string]json.RawMessage) bool {
+					return hasSelection(entry["taskReferences"])
+				}) {
+				p.notice = "old reference draft preserved · check it with the previous client"
+				p.local, p.localUnavailable = passageEditorState{}, true
+			} else {
+				p.pruneAttachmentCache()
+			}
 		}
 		return
 	}
@@ -270,6 +331,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 		p.local.WaitRevision, p.local.WaitUnknown = 0, false
 		p.local.ID, p.local.Revision = editor.ID, editor.Revision
 		p.local.Base = slices.Clone(editor.Segments)
+		p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 		p.local.Caret = passageDraftSize(editor.Segments) + p.local.FollowCaret
 		p.local.Draft = passageJoin(append(slices.Clone(editor.Segments), p.local.FollowUp...))
 		p.local.Dirty = len(p.local.FollowUp) != 0
@@ -286,6 +348,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	}
 	p.local.ID, p.local.Revision = editor.ID, editor.Revision
 	p.local.Draft = slices.Clone(editor.Segments)
+	p.local.MainThreads = slices.Clone(editor.ThreadReferences)
 	p.local.Base = slices.Clone(editor.Segments)
 	p.local.Caret = min(p.local.Caret, passageDraftSize(editor.Segments))
 }
@@ -350,7 +413,7 @@ func (p *passageView) insertText(text string) tea.Cmd {
 
 func (p *passageView) flushEditor() tea.Cmd {
 	local, page := &p.local, p.latest
-	if p.editing || !local.Dirty || local.Conflict || local.Delivery != nil || page.Editor == nil ||
+	if !p.candidatePage() || p.editing || !local.Dirty || local.Conflict || local.Delivery != nil || page.Editor == nil ||
 		page.Target == nil || page.Epoch == "" || page.Editor.Pending != "" {
 		return nil
 	}
@@ -360,11 +423,15 @@ func (p *passageView) flushEditor() tea.Cmd {
 			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
 			return nil
 		}
-		change := passageDelta(local.Base, local.Draft)
-		local.Edit = &passageLocalEdit{ID: newUUID(), Draft: slices.Clone(local.Draft), Request: api.ReviewEditorEdit{
+		threads := matchingThreadReferences(local.Draft, local.MainThreads)
+		added := slices.DeleteFunc(slices.Clone(threads), func(ref api.ReviewThreadReference) bool {
+			return slices.Contains(page.Editor.ThreadReferences, ref)
+		})
+		change := passageDelta(local.Base, local.Draft, added)
+		local.Edit = &passageLocalEdit{ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
 			Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
 			ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
-			Segments: change.segments,
+			Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
 		}}
 		if local.Edit.Request.Segments == nil {
 			local.Edit.Request.Segments = []api.ReviewSegment{}
@@ -388,6 +455,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 	// original epoch and range are the worker's replay fingerprint.
 	routed := edit.Request
 	routed.Target = target
+	routed.SessionProtocol = api.ManagedSessionProtocol
 	p.editing = true
 	return func() tea.Msg {
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
@@ -407,12 +475,20 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	result := msg.result
 	switch result.State {
 	case "applied", "same":
+		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
+			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
+			p.local.Conflict = true
+			p.sendAfterEdit = nil
+			p.notice = "thread references did not match the saved draft · review the local draft"
+			break
+		}
 		p.local.Dirty = !slices.EqualFunc(p.local.Draft, msg.edit.Draft, passageSameSegment)
 		p.local.ID, p.local.Revision = result.Editor.ID, result.Editor.Revision
 		p.local.Base = slices.Clone(result.Editor.Segments)
 		p.notice = ""
 		if !p.local.Dirty {
 			p.local.Draft = slices.Clone(result.Editor.Segments)
+			p.local.MainThreads = slices.Clone(result.Editor.ThreadReferences)
 		} else if result.AppliedRevision != 0 && result.Editor.Revision != result.AppliedRevision {
 			p.local.Base = msg.edit.Draft
 			p.local.Conflict = true
@@ -458,6 +534,82 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 	return a.Citation != nil && b.Citation != nil && a.Citation.ID == b.Citation.ID
 }
 
+func (p *passageView) candidatePage() bool {
+	return slices.Contains(p.latest.Capabilities, api.ManagedSessionProtocol)
+}
+
+func modeUnavailableLabel(reason string) string {
+	switch reason {
+	case "send_unverified":
+		return "sending is unverified"
+	case "steer_unverified":
+		return "steering is unverified"
+	case "queue_unverified":
+		return "queueing is unverified"
+	case "previous_queue_unconfirmed":
+		return "previous queue outcome is unknown"
+	case "session_unavailable":
+		return "session is unavailable"
+	case "dialog":
+		return "agent needs an answer"
+	case "busy":
+		return "agent is busy"
+	default:
+		return reason
+	}
+}
+
+func (p *passageView) deliveryHints() string {
+	if !p.workCurrent {
+		return ""
+	}
+	var hints []string
+	if !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability) {
+		hints = append(hints, "ctrl+r history")
+	}
+	files := *p.composerAttachments(p.note)
+	if slices.Contains(p.latest.Modes, "direct") && p.attachmentsFit("direct", files) {
+		label := "enter send"
+		if p.latest.CurrentRoot != "" {
+			label = "enter steer"
+			if p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
+				label = "enter steer if possible"
+			}
+		}
+		hints = append(hints, label)
+	} else if reason := p.latest.UnavailableModes["direct"]; reason != "" {
+		hints = append(hints, modeUnavailableLabel(reason))
+	}
+	if slices.Contains(p.latest.Modes, "queue") && p.attachmentsFit("queue", files) {
+		hints = append(hints, "tab queue")
+	} else if reason := p.latest.UnavailableModes["queue"]; reason != "" && reason != p.latest.UnavailableModes["direct"] {
+		hints = append(hints, modeUnavailableLabel(reason))
+	}
+	if len(files) != 0 || len(p.composerAttachmentTypes()) != 0 || len(p.attachmentRecoveries(p.note)) != 0 {
+		hints = append(hints, "option+f attachments")
+	}
+	notes := p.attachmentRecoveries(true)
+	if p.note {
+		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Refused }) {
+			hints = append(hints, "refused note ready to restore")
+		}
+		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Recalled }) {
+			hints = append(hints, "recalled note ready to restore")
+		}
+	} else {
+		if len(p.attachmentRecoveries(false)) != 0 {
+			hints = append(hints, "queued input ready to restore")
+		}
+		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Refused }) {
+			hints = append(hints, "option+n then option+f restores refused note")
+		}
+		if slices.ContainsFunc(notes, func(entry passageQueuedAttachments) bool { return entry.Recalled }) {
+			hints = append(hints, "option+n recalled note")
+		}
+	}
+	return strings.Join(hints, "  ·  ")
+}
+
 func (p *passageView) submit(mode string) tea.Cmd {
 	if p.child != nil {
 		return p.submitChild()
@@ -466,16 +618,44 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		p.notice = "previous delivery pending · inspect before sending"
 		return p.inspectDelivery()
 	}
+	if p.sending {
+		return nil
+	}
 	if !p.note && (p.local.WaitRevision != 0 || p.latest.Editor != nil && p.latest.Editor.PendingClaimed) {
 		p.notice = "waiting for the session draft · new words saved here"
 		return nil
 	}
-	if p.latest.Target == nil || !slices.Contains(p.latest.Modes, mode) {
-		p.notice = "this session cannot send in that mode"
+	if p.latest.Target == nil || !p.workCurrent || !p.candidatePage() {
+		p.notice = "message controls unavailable"
+		return nil
+	}
+	if p.latest.EnvironmentID != "" {
+		current, _ := p.editorText()
+		if text, side := sideChatQuestion(*current); side {
+			return p.submitSideChat(mode, *current, text)
+		}
+	}
+	if !slices.Contains(p.latest.Modes, mode) {
+		p.notice = cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes[mode]), "this session cannot send in that mode")
 		return nil
 	}
 	current, _ := p.editorText()
-	if len(*current) == 0 {
+	recalled := p.recalledMainInput(p.note)
+	if recalled != nil && len(recalled.ThreadReferences) == 0 {
+		p.notice = "recalled thread selection is unavailable"
+		return nil
+	}
+	threads := matchingThreadReferences(*current, *p.threadReferences(p.note))
+	if len(threads) != 0 && !p.canReferenceThreads() {
+		p.notice = "thread references unavailable in this conversation"
+		return nil
+	}
+	files := *p.composerAttachments(p.note)
+	if len(*current) == 0 && len(files) == 0 {
+		return nil
+	}
+	if !p.attachmentsFit(mode, files) {
+		p.notice = "attachments unavailable in this send mode"
 		return nil
 	}
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
@@ -484,19 +664,35 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
-	req := &api.ReviewDeliveryRequest{Target: target, Session: &target.Session, Scope: "main",
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot}
+	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads}
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
 		req.Segments = slices.Clone(p.local.Note)
+	} else if p.latest.Editor != nil && p.latest.Editor.Revision == p.local.Revision {
+		req.ThreadReferences = slices.Clone(p.latest.Editor.ThreadReferences)
 	}
-	p.local.DeliveryID, p.local.Delivery = newUUID(), req
+	id := newUUID()
+	if len(files) != 0 {
+		if !p.note && (p.latest.Editor == nil || p.latest.Editor.Pending != "" || p.latest.Editor.UnknownAction != "") {
+			p.notice = "check the current draft delivery before sending"
+			return nil
+		}
+		for _, file := range files {
+			req.Attachments = append(req.Attachments, file.Descriptor)
+		}
+		return p.stageAttachments(id, req, slices.Clone(files))
+	}
+	return p.sendDelivery(id, req)
+}
+
+func (p *passageView) sendDelivery(id string, req *api.ReviewDeliveryRequest) tea.Cmd {
+	p.local.DeliveryID, p.local.Delivery = id, req
 	if !p.persist() {
 		p.local.DeliveryID, p.local.Delivery = "", nil
 		return nil
 	}
 	p.notice = "sending…"
-	id := p.local.DeliveryID
 	return p.callDelivery(http.MethodPut, id, req)
 }
 
@@ -534,10 +730,41 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	receipt := msg.delivery.Receipt
+	delivery := p.local.Delivery
+	if msg.delivery.ID != msg.action || receipt.ActionID != msg.action || receipt.Digest == "" ||
+		receipt.Digest != msg.delivery.Digest || receipt.Target != delivery.Target ||
+		delivery.SessionProtocol == api.ManagedSessionProtocol && receipt.Epoch != delivery.Epoch {
+		p.notice = "delivery receipt identity changed · inspect " + p.name
+		return
+	}
+	if input := msg.delivery.Input; (len(delivery.ThreadReferences) != 0 || len(input.ThreadReferences) != 0 ||
+		len(delivery.Attachments) != 0 || delivery.Scope == "note" && receipt.State == "queued") &&
+		(input.Target != delivery.Target || input.Epoch != delivery.Epoch ||
+			input.Scope != delivery.Scope || input.Mode != delivery.Mode ||
+			!slices.Equal(input.Attachments, delivery.Attachments) ||
+			!slices.Equal(input.ThreadReferences, delivery.ThreadReferences) ||
+			receipt.State == "queued" && delivery.Mode != "queue") {
+		p.notice = "delivery input changed · inspect " + p.name
+		return
+	}
+	before, wasNote := p.local, p.note
+	var released []passageAttachment
 	switch receipt.State {
 	case "accepted", "steered", "queued":
+		files := p.composerAttachments(delivery.Scope == "note")
+		if receipt.State == "queued" && (len(delivery.ThreadReferences) != 0 || len(delivery.Attachments) != 0 || delivery.Scope == "note") {
+			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
+				Action: msg.action, Digest: receipt.Digest, Target: delivery.Target, Epoch: delivery.Epoch,
+				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences,
+			})
+		} else if len(delivery.Attachments) != 0 {
+			released = *files
+		}
+		if len(delivery.Attachments) != 0 {
+			*files = nil
+		}
 		if p.local.Delivery.Scope == "note" && slices.EqualFunc(p.local.Note, p.local.Delivery.Segments, passageSameSegment) {
-			p.local.Note, p.local.NoteCaret, p.note = nil, 0, false
+			p.local.Note, p.local.NoteThreads, p.local.NoteCaret, p.note = nil, nil, 0, false
 		}
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision = p.local.Delivery.EditorRevision
@@ -551,8 +778,16 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		} else {
 			p.notice = "sent"
 		}
-	case "refused":
-		p.notice = receipt.Reason
+	case "refused", "failed", "interrupted", "invalid", "conflict":
+		switch receipt.State {
+		case "invalid":
+			p.notice = "invalid request"
+		default:
+			p.notice = "delivery " + receipt.State
+		}
+		if receipt.Reason != "" {
+			p.notice += " · " + modeUnavailableLabel(receipt.Reason)
+		}
 		if len(p.local.FollowUp) > 0 {
 			p.notice += " · ctrl+r to add your new words"
 		}
@@ -570,7 +805,13 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		return
 	}
 	p.local.DeliveryID, p.local.Delivery = "", nil
-	p.persist()
+	if !p.persist() {
+		p.local, p.note = before, wasNote
+		return
+	}
+	for _, file := range released {
+		p.releaseAttachment(file)
+	}
 }
 
 func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
@@ -608,6 +849,7 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 		if p.local.Conflict && p.latest.Editor != nil {
 			return p.reapplyEditor()
 		}
+		return p.openInputHistory()
 	default:
 		if text := key.Text; text != "" && !strings.ContainsRune(text, 0) {
 			return p.insertText(text)
@@ -625,6 +867,7 @@ func (p *passageView) freshDraft() tea.Cmd {
 	}
 	local.WaitUnknown, local.WaitRevision = false, 0
 	local.Base, local.Revision = slices.Clone(editor.Segments), editor.Revision
+	local.MainThreads = nil
 	local.Draft, local.Caret = local.FollowUp, local.FollowCaret
 	local.FollowUp, local.FollowCaret = nil, 0
 	local.Dirty = true

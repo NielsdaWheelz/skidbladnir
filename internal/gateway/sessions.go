@@ -11,7 +11,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
-	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -19,18 +18,14 @@ import (
 // Request members decode null as absent. A pointer marks a member whose
 // absence answers differently from its empty value.
 type createSessionRequest struct {
-	Interface        api.AgentInterface  `json:"interface"`
-	Kind             sessions.LaunchKind `json:"kind"`
-	CWD              *string             `json:"cwd"`
-	Profile          *string             `json:"profile"`
-	OptionalTmuxName *string             `json:"optionalTmuxName"`
-	Objective        *string             `json:"objective"`
-	Group            *string             `json:"group"`
-	Parent           *api.SessionRef     `json:"parent"`
-	Admission        string              `json:"admission"`
-	Protocol         int                 `json:"protocol"`
-	Model            *string             `json:"model"`
-	Effort           *string             `json:"effort"`
+	Kind             string          `json:"kind"`
+	CWD              *string         `json:"cwd"`
+	OptionalTmuxName *string         `json:"optionalTmuxName"`
+	Objective        *string         `json:"objective"`
+	Group            *string         `json:"group"`
+	Parent           *api.SessionRef `json:"parent"`
+	Admission        string          `json:"admission"`
+	Protocol         int             `json:"protocol"`
 }
 
 // identityRequest addresses a session lifetime: shell creation and deletion.
@@ -117,18 +112,7 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorInvalidRequest)
 		return
 	}
-	switch input.Kind {
-	case sessions.LaunchAgent:
-		if input.Profile == nil || !input.Interface.Valid() {
-			writeError(writer, errorInvalidRequest)
-			return
-		}
-	case sessions.LaunchTerminal:
-		if input.Interface != "" || input.Profile != nil || input.Model != nil || input.Effort != nil {
-			writeError(writer, errorInvalidRequest)
-			return
-		}
-	default:
+	if input.Kind != "terminal" {
 		writeError(writer, errorInvalidRequest)
 		return
 	}
@@ -146,19 +130,14 @@ func (gateway *Gateway) createSession(writer http.ResponseWriter, request *http.
 		writeError(writer, errorGroupInvalid)
 		return
 	}
-	create := sessions.CreateInput{
-		Kind:      input.Kind,
-		Interface: input.Interface,
-		Parent:    input.Parent, Admission: input.Admission,
+	create := sessions.TerminalInput{
+		Parent: input.Parent, Admission: input.Admission,
 		CWD:              *input.CWD,
-		Profile:          valueOf(input.Profile),
 		OptionalTmuxName: valueOf(input.OptionalTmuxName),
 		Objective:        valueOf(input.Objective),
 		Group:            label,
-		Model:            input.Model,
-		Effort:           input.Effort,
 	}
-	created, err := gateway.sessions.Create(request.Context(), create)
+	created, err := gateway.sessions.CreateTerminal(request.Context(), create)
 	gateway.completeCreation(request.Context(), writer, created, err, startedAt)
 }
 
@@ -177,10 +156,6 @@ func (gateway *Gateway) createShell(writer http.ResponseWriter, request *http.Re
 }
 
 func (gateway *Gateway) completeCreation(ctx context.Context, writer http.ResponseWriter, created sessions.ObservedSession, err error, startedAt time.Time) {
-	if errors.Is(err, managedworker.ErrPassageProtocol) {
-		writeError(writer, errorPassageWorkerMismatch)
-		return
-	}
 	if errors.Is(err, sessions.ErrCreateDispatchUnknown) {
 		failure := errorInternal
 		failure.Dispatch = "unknown"
@@ -293,7 +268,7 @@ func (gateway *Gateway) setSessionGroup(writer http.ResponseWriter, request *htt
 }
 
 func apiProfile(profile agentruntime.Profile) api.Profile {
-	wire := api.Profile{Managed: profile.Managed, Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
+	wire := api.Profile{Managed: profile.Provider != "", Key: string(profile.Key), Label: profile.Label, Provider: profile.Provider.String()}
 	// An absent account home omits this profile's quota scope without hiding its terminal launch.
 	if scope, err := agentruntime.AccountScope(profile); err == nil {
 		wire.AccountScope = scope
@@ -302,9 +277,8 @@ func apiProfile(profile agentruntime.Profile) api.Profile {
 }
 
 func apiSession(session sessions.Session) api.Session {
-	wire := api.Session{Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
+	wire := api.Session{RawPanes: session.RawPanes, Parent: session.Parent, ParentRevision: session.ParentRevision, ParentUnresolved: session.ParentUnresolved, Previous: session.Previous,
 		TerminalStatus:  session.TerminalStatus,
-		TerminalFooter:  session.TerminalFooter,
 		Connection:      session.Connection,
 		TmuxID:          session.TmuxID,
 		ActivePaneID:    session.ActivePaneID,
@@ -318,14 +292,10 @@ func apiSession(session sessions.Session) api.Session {
 		CWD:             session.CWD,
 		ActiveCommand:   session.ActiveCommand,
 		AttachedClients: session.AttachedClients,
-		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil && session.Connection == nil),
+		Status:          api.PresentStatus(session.TerminalStatus, session.Agent != nil),
 	}
 	if agent := session.Agent; agent != nil {
-		iface := api.InterfaceNative
-		if agent.WorkerSocket != "" {
-			iface = api.InterfaceManaged
-		}
-		wire.Agent = &api.Agent{Interface: iface, PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
+		wire.Agent = &api.Agent{SessionProtocol: api.ManagedSessionProtocol, PaneID: session.ActivePaneID, StartIdentity: string(agent.StartIdentity), Provider: agent.Provider.String(), PID: int64(agent.PID), Profile: string(agent.Profile), Label: session.AgentLabel}
 	}
 	return wire
 }

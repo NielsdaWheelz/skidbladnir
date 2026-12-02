@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -17,17 +18,19 @@ import (
 )
 
 type rail struct {
-	client    *compositor.Client
-	state     compositor.State
-	visit     *visit
-	closing   *closingVisit
-	moving    bool
-	mutations sync.WaitGroup
-	err       error
+	client        *compositor.Client
+	state         compositor.State
+	visit         *visit
+	rawSelections map[api.SessionRef]fleetclient.RawTerminalTarget
+	closing       *closingVisit
+	moving        bool
+	mutations     sync.WaitGroup
+	err           error
 }
 
 type visit struct {
 	ref            fleetclient.Reference
+	generation     string
 	id, name, host string
 	returnTo       *passageView
 }
@@ -140,17 +143,57 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
-	if m.rail.visit != nil {
-		m.rail.visit.returnTo = nil // An onward visit supersedes the reader that opened this stage.
+	if selected, ok := m.rail.rawSelections[ref.SessionRef()]; ok {
+		for _, pane := range row.Session.RawPanes {
+			if row.Session.RawTerminal(pane) == selected {
+				return m.openRawPane(row, pane)
+			}
+		}
+		return m.chooseRawPane(row)
 	}
 	if managedSession(row.Session) {
+		if m.rail.visit != nil {
+			m.rail.visit.returnTo = nil
+		}
 		return m.openManaged(row)
 	}
+	if len(row.Session.RawPanes) == 1 {
+		return m.openRawPane(row, row.Session.RawPanes[0])
+	}
+	return m.chooseRawPane(row)
+}
+
+func (m *model) chooseRawPane(row *fleetclient.Row) tea.Cmd {
+	if len(row.Session.RawPanes) == 0 {
+		m.fail("no skid-owned shell pane is available. use ssh or mosh for unmanaged shells.")
+		return nil
+	}
+	chooser := fold{kind: foldRawPane, request: fleetclient.Request{Ref: row.Session.Ref.Reference}, rawPanes: row.Session.RawPanes}
+	if refusal := m.foldRoom(chooser); refusal != "" {
+		m.fail(refusal)
+		return nil
+	}
+	m.fold = chooser
+	return nil
+}
+
+func (m *model) openRawPane(row *fleetclient.Row, pane api.RawPane) tea.Cmd {
+	target := row.Session.RawTerminal(pane)
+	if current := m.rail.visit; current != nil {
+		if current.ref == target.Reference && current.generation == target.Generation {
+			return m.returnStageKeys(current.id)
+		}
+		current.returnTo = nil // An onward visit supersedes the reader that opened this stage.
+	}
+	if m.rail.rawSelections == nil {
+		m.rail.rawSelections = make(map[api.SessionRef]fleetclient.RawTerminalTarget)
+	}
+	m.rail.rawSelections[target.SessionRef()] = target
 	if m.rail.client == nil {
-		return m.directTerminal(ref)
+		return m.directTerminal(target)
 	}
 	candidate := visit{
-		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
+		ref: target.Reference, generation: target.Generation, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
 	}
 	if m.managed != nil {
 		candidate.returnTo = m.managed
@@ -161,7 +204,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	client := m.rail.client
 	return m.moveKeys(func() movementResult {
 		// The returned id is the attempted start, even if tmux reported an error.
-		candidate.id, _ = client.Visit(ref.Encode())
+		candidate.id, _ = client.Visit(target.Encode())
 		return movementResult{attempt: &candidate}
 	})
 }
@@ -192,6 +235,10 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if state.Live {
 		m.width = compositor.RailColumns
 	}
+	var resized tea.Cmd
+	if p := m.managed; p != nil && (p.width != state.Columns || p.height != state.Rows) {
+		_, resized = p.Update(tea.WindowSizeMsg{Width: state.Columns, Height: state.Rows})
+	}
 	if attempt != nil && state.Visit == attempt.id {
 		if match := m.rail.closing; match != nil && match.visit.id != attempt.id && match.closed {
 			m.rail.closing = nil
@@ -218,7 +265,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 				return m.resumeReader(p)
 			}
 		}
-		return nil
+		return resized
 	}
 	m.rail.visit = nil
 	subject := current.subject()
@@ -241,7 +288,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	if attempt != nil && state.Visit != attempt.id {
 		m.fail(m.notice + " attach failed for " + attempt.subject() + ".")
 	}
-	refresh := m.refresh(true)
+	refresh := tea.Batch(resized, m.refresh(true))
 	p := current.returnTo
 	if attempt != nil && state.Visit != attempt.id && attempt.returnTo != nil {
 		p = attempt.returnTo

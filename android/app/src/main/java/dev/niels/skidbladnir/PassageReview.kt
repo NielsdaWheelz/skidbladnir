@@ -9,8 +9,12 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private const val CHANGED_PANE_NOTICE = "The requested conversation is no longer at this pane"
 
 /**
  * The displayed text of one conversation window. Offsets are utf-16 in [text]; each block's bytes are
@@ -31,9 +35,18 @@ internal class Reading(val blocks: List<ReviewBlock>) {
         }
     }
 
-    private fun ReviewBlock.continues(previous: ReviewBlock) = startByte > 0 &&
-        startByte == previous.startByte + previous.visibleText.encodeToByteArray().size &&
-        listOf("kind", "provider", "account", "thread", "projection", "turn", "item", "itemKind").all { source[it] == previous.source[it] }
+    private fun ReviewBlock.continues(previous: ReviewBlock): Boolean {
+        if (startByte <= 0 || startByte != previous.startByte + previous.visibleText.encodeToByteArray().size) return false
+        if (source.word("kind") == "pane-output") {
+            return source == previous.source && id == previous.id && workId == previous.workId
+        }
+        return listOf("kind", "provider", "account", "thread", "nativeThread", "projection", "turn", "item", "itemKind")
+            .all { source[it] == previous.source[it] }
+    }
+
+    fun detail(start: Int, end: Int): ReviewItemDetail? = windows.singleOrNull {
+        start >= it.start && start < it.end && end <= it.end
+    }?.block?.detail
 
     /** The anchors a utf-16 selection covers, snapped outward to grapheme boundaries; null if any part is unfinished. */
     fun anchors(start: Int, end: Int): List<ReviewAnchor>? = windows.mapNotNull { w ->
@@ -92,6 +105,14 @@ internal data class Reveal(val window: ConversationPage?, val follow: Boolean, v
  * The controller keeps one per session lifetime until the process ends, so the shelf survives child visits.
  */
 internal class ConversationReader(private val api: ReviewGateway, val pane: PaneRef) {
+    data class ItemDetail(val conversation: ReviewConversation, val epoch: String, val block: ReviewBlock)
+    private var expanded by mutableStateOf<ItemDetail?>(null)
+    val itemDetail get() = expanded?.takeIf { latest?.conversation == it.conversation && latest?.epoch == it.epoch }
+
+    private val pollLock = Mutex()
+    private var refreshWindow = false
+    var workCurrent by mutableStateOf(false)
+        private set
     var latest by mutableStateOf<ConversationPage?>(null)
         private set
     var window by mutableStateOf<ConversationPage?>(null)
@@ -110,35 +131,105 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         private set
     var scrollPosition = 0
     var composer = Composer.Main
+    var composerFocused = false
+    var restoreTranscriptFocus = false
     val reading get() = Reading(window?.blocks.orEmpty())
 
-    private fun request(scope: ReviewConversation? = latest?.conversation, build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
+    private fun request(scope: ReviewConversation? = latest?.conversation, workId: String? = null, epoch: String? = null,
+        build: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) = buildJsonObject {
         put("target", pane.wire()); put("kind", "conversation")
         scope?.let { put("conversation", productJson.encodeToJsonElement(it)) }
+        workId?.let { put("workId", it) }
+        epoch?.let { put("epoch", it) }
         build()
     }
 
     private suspend fun read(body: JsonObject): ConversationPage = try {
-        api.read(pane.lifetime.machine, "POST", listOf("review-pages"), body)
+        val page = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), body)
+        val work = body.word("workId")
+        val epoch = body.word("epoch")
+        val wanted = body.objectAt("conversation")
+        val inspection = page.workInspection
+        if (page.workId != work || inspection != null && (work == null || body.word("latest") != "true" ||
+            !inspection.matches(work) || page.blocks.isNotEmpty() || page.citation != null ||
+            page.olderCursor != null || page.newerCursor != null) || work != null && (page.session != pane.lifetime ||
+            page.conversation == null || !page.conversation.provider.equals(wanted?.word("provider"), ignoreCase = true) ||
+            page.conversation.account != wanted?.word("account") || page.conversation.thread != wanted?.word("thread") ||
+            epoch != null && page.epoch != epoch || page.blocks.any { it.workId != work })) {
+            throw ReviewCallFailure(409, "work output identity changed", "ReviewWorkScopeUnavailable")
+        }
+        page
     } catch (e: ReviewCallFailure) {
         notice = when (e.wireCode) {
             "ReviewPositionUnavailable" -> "original position unavailable"
-            "PassageProtocolMismatch", "PassageWorkerMismatch", "ManagedViewIncompatible", "ReviewWindowExpired", "ReviewSourceBusy" -> e.message
+            "PassageProtocolMismatch", "PassageWorkerMismatch", "ManagedViewIncompatible", "ReviewWindowExpired",
+            "ReviewSourceBusy", "ReviewWorkScopeUnavailable" -> e.message
             else -> "source offline"
         }
         throw e
     }
 
-    suspend fun poll() {
-        val page = read(request { put("latest", true); latest?.revision?.let { put("since", it) } })
-        if (page.unchanged && latest != null) return
-        latest = page
-        if (follow && reveal == null) window = page
-        if (notice == "source offline") notice = null
+    fun park() { workCurrent = false }
+
+    suspend fun poll(expected: ReviewConversation? = latest?.conversation, fullPage: Boolean = false) = pollLock.withLock {
+        val prior = latest
+        val since = prior?.revision?.takeUnless { fullPage || refreshWindow }
+        val delta = !since.isNullOrEmpty() && MANAGED_SESSION_PROTOCOL in prior?.capabilities.orEmpty()
+        val page = try {
+            read(request(expected) {
+                put("latest", true)
+                since?.let { put("since", it) }
+                if (delta) put("delta", true)
+            })
+        } catch (failure: ReviewCallFailure) {
+            workCurrent = false
+            throw failure
+        } catch (failure: IllegalArgumentException) {
+            workCurrent = false
+            throw failure
+        }
+        workCurrent = page.session == pane.lifetime && page.target?.word("paneId") == pane.paneId &&
+            page.target.objectAt("session") == productJson.encodeToJsonElement(pane.lifetime) && !page.epoch.isNullOrEmpty()
+        val retainedPane = page.session == pane.lifetime && page.target == null && page.activity == "offline"
+        if (!(workCurrent || retainedPane) || expected != null && page.conversation != expected) {
+            workCurrent = false
+            throw ReviewCallFailure(null, CHANGED_PANE_NOTICE)
+        }
+        if (notice == "source offline" || notice == "Conversation window changed · refreshing" || notice == CHANGED_PANE_NOTICE) {
+            notice = null
+        }
+        val same = (workCurrent || retainedPane) && prior != null && !since.isNullOrEmpty() &&
+            prior.target == page.target && prior.epoch == page.epoch && prior.conversation == page.conversation
+        val retain = page.retainBlocks
+        val next = if (page.unchanged || retain != null || page.baseRevision != null) {
+            when {
+                same && page.unchanged && page.revision == since && retain == null && page.baseRevision == null -> {
+                    if (prior!!.recalledNotes != page.recalledNotes || prior.workspaceCwd != page.workspaceCwd ||
+                        prior.capabilities != page.capabilities || prior.environmentId != page.environmentId) {
+                        latest = prior.copy(recalledNotes = page.recalledNotes, workspaceCwd = page.workspaceCwd,
+                            capabilities = page.capabilities, environmentId = page.environmentId)
+                    }
+                    return@withLock
+                }
+                same && !page.unchanged && delta && page.baseRevision == since &&
+                    retain != null && retain in 0..prior!!.blocks.size ->
+                    page.copy(blocks = prior.blocks.take(retain) + page.blocks)
+                else -> {
+                    refreshWindow = true
+                    workCurrent = false
+                    notice = "Conversation window changed · refreshing"
+                    return@withLock
+                }
+            }
+        } else page
+        refreshWindow = false
+        latest = next
+        if (follow && reveal == null) window = next
     }
 
     /** Resolve sent messages in view to their citations; an unbound send stays plain until observed. */
     suspend fun bind() {
+        if (window?.workId != null) return
         val conversation = latest?.conversation ?: return
         val wanted = window?.blocks.orEmpty().mapNotNull { it.item() }.filter { it !in bindings }.distinct().take(16)
         if (wanted.isEmpty()) return
@@ -154,7 +245,10 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             for (aside in asides) {
                 val action = aside.receipt.actionId
                 api.request(host, "PUT", listOf("reviews", aside.home.reviewHandle, "asides", aside.asideId, "turns", action, "receipt"),
-                    productJson.encodeToJsonElement(aside.receipt) as JsonObject)
+                    buildJsonObject {
+                        put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+                        put("receipt", productJson.encodeToJsonElement(aside.receipt))
+                    })
             }
             responses += fetch(host, asides.map { it.receipt.actionId }.distinct())
         }
@@ -171,24 +265,74 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         if (on) window = latest
     }
 
+    suspend fun openItemDetail(selected: ReviewItemDetail, page: ConversationPage) {
+        val conversation = page.conversation ?: return
+        val epoch = page.epoch ?: return
+        if (!workCurrent || latest?.conversation != conversation || latest?.epoch != epoch || page.session != pane.lifetime) return
+        val result = read(request(conversation, epoch = epoch) {
+            put("detail", productJson.encodeToJsonElement(selected))
+        })
+        val block = result.blocks.singleOrNull()
+        if (result.session != pane.lifetime || result.conversation != conversation || result.epoch != epoch ||
+            block == null || block.detail != selected || latest?.conversation != conversation || latest?.epoch != epoch) {
+            throw ReviewCallFailure(409, "Selected item changed")
+        }
+        expanded = ItemDetail(conversation, epoch, block)
+    }
+
+    fun closeItemDetail() {
+        expanded = null
+    }
+
     suspend fun older() = window?.olderCursor?.let { page(it) }
     suspend fun newer() {
-        val cursor = window?.newerCursor
+        val current = window
+        val cursor = current?.newerCursor
+        if (cursor == null && current?.workId != null) {
+            val page = read(request(current.conversation, current.workId, current.epoch) { put("latest", true) })
+            if (window === current) {
+                if (latest?.conversation != current.conversation || latest?.epoch != current.epoch) {
+                    throw ReviewCallFailure(409, "Work changed · select it again")
+                }
+                window = page
+            }
+            return
+        }
         if (cursor == null) { follow = reveal == null; if (follow) window = latest; return }
         page(cursor)
     }
 
     private suspend fun page(cursor: String) {
+        val current = window ?: return
         follow = false
-        window = read(request { put("cursor", cursor) })
+        val page = read(request(current.conversation, current.workId, current.epoch.takeIf { current.workId != null }) { put("cursor", cursor) })
+        if (window === current) window = page
+    }
+
+    suspend fun openWorkOutput(workId: String, selected: ConversationPage, caller: Any?) {
+        val conversation = selected.conversation ?: throw ReviewCallFailure(409, "Conversation identity unavailable")
+        val epoch = selected.epoch?.takeIf(String::isNotBlank)
+            ?: throw ReviewCallFailure(409, "Work changed · select it again")
+        fun stillSelected() = latest?.let { page ->
+            page.conversation == conversation && page.epoch == epoch && page.work.count { it.id == workId } == 1
+        } == true
+        if (!stillSelected()) throw ReviewCallFailure(409, "Work changed · select it again")
+        val page = read(request(conversation, workId, epoch) { put("latest", true) })
+        if (!stillSelected()) throw ReviewCallFailure(409, "Work changed · select it again")
+        if (reveal == null) reveal = Reveal(window, follow, caller)
+        window = page
+        follow = false
+        highlight = null
+        notice = null
     }
 
     // A seek returns within a second; "finding" hands back a continuation for the next bounded step.
-    private suspend fun seek(seek: ReviewSeek, conversation: ReviewConversation? = latest?.conversation): ConversationPage {
+    private suspend fun seek(seek: ReviewSeek, conversation: ReviewConversation?, workId: String?,
+        epoch: String? = null): ConversationPage {
         var step = seek
         try {
             while (true) {
-                val page = read(request(conversation) { put("seek", productJson.encodeToJsonElement(step)) })
+                val page = read(request(conversation, workId, epoch) { put("seek", productJson.encodeToJsonElement(step)) })
                 if (page.seekState != "finding") return page
                 notice = "finding original…"
                 step = step.copy(continuation = page.continuation ?: throw ReviewCallFailure(null, "original position unavailable"))
@@ -198,7 +342,9 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
                 withContext(NonCancellable) {
                     withTimeoutOrNull(500) {
                         try {
-                            read(request(conversation) { put("seek", productJson.encodeToJsonElement(ReviewSeek(emptyList(), continuation = token, cancel = true))) })
+                            read(request(conversation, workId, epoch) {
+                                put("seek", productJson.encodeToJsonElement(ReviewSeek(emptyList(), continuation = token, cancel = true)))
+                            })
                         } catch (_: ReviewCallFailure) { Unit }
                     }
                 }
@@ -209,6 +355,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
 
     /** Seal a touch or drag selection from finished replies into a shelf row. The clipboard is untouched. */
     suspend fun save(start: Int, end: Int, replace: String? = null): ReviewCitation? {
+        val current = window ?: return null
         val parts = reading.anchors(start, end)
         if (parts == null) { notice = "wait for the reply to finish"; return null }
         if (parts.isEmpty()) return null
@@ -217,8 +364,10 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             return null
         }
         notice = "saving passage…"
-        val citation = seek(ReviewSeek(parts, seal = true)).citation
+        val citation = seek(ReviewSeek(parts, seal = true), current.conversation, current.workId,
+            current.epoch.takeIf { current.workId != null }).citation
         if (citation == null) { notice = "original position unavailable"; return null }
+        if (citation.workId != current.workId) throw ReviewCallFailure(409, "Passage scope changed")
         val index = shelf.indexOfFirst { it.id == replace }
         if (index >= 0) {
             shelf = shelf.mapIndexed { i, old -> if (i == index) citation else old }
@@ -241,12 +390,27 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         val source = citation.parts.firstOrNull()?.source ?: throw ReviewCallFailure(410, "original position unavailable", "ReviewPositionUnavailable")
         val scope = ReviewConversation(source.word("provider") ?: "", source.word("account") ?: "", source.word("thread") ?: "")
         notice = "finding original…"
-        val page = seek(ReviewSeek(citation.parts), scope)
+        val epoch = latest?.epoch.takeIf { citation.workId != null && latest?.conversation == scope }
+        val page = seek(ReviewSeek(citation.parts), scope, citation.workId, epoch)
         if (Reading(page.blocks).locate(citation.parts) == null) throw ReviewCallFailure(410, "original position unavailable", "ReviewPositionUnavailable")
         if (reveal == null) reveal = Reveal(window, follow, caller)
         window = page
         follow = false
         highlight = citation.parts
+        notice = null
+    }
+
+    fun revealTranscript(scope: TranscriptScope, page: ConversationPage, part: ReviewAnchor, caller: Any?) {
+        val found = Reading(page.blocks)
+        val range = found.locate(listOf(part))?.singleOrNull()
+        if (window.transcriptScope(pane) != scope || range == null ||
+            found.text.substring(range.first, range.last + 1) != part.text) {
+            throw ReviewCallFailure(410, "Transcript match unavailable")
+        }
+        if (reveal == null) reveal = Reveal(window, follow, caller)
+        window = page
+        follow = false
+        highlight = listOf(part)
         notice = null
     }
 

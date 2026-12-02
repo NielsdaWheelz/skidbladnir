@@ -1,0 +1,9 @@
+# claude memory and instruction sources
+
+the android source picker and editor passed on a disposable emulator with the signed claude-work2 fixture. the app selected a rule whose path contained spaces and an apostrophe, opened its ordinary editor terminal, and saved the exact bytes. the fixture read the file back and confirmed the original conversation draft. the physical handset journey remains unrun.
+
+- `claude.memory.inspect` reads the running conversation's native memory dialog. it shows the effective status, native file order, descriptions, missing defaults, and memory folders. the picker retains the selected account, workspace and inspection id.
+- `claude.memory.set` requires an explicit account confirmation. claude writes the user preference and reads its saved source back. skid displays the separately observed effective status. shared project settings and safe mode can disable the control. an environment override can keep a different effective value after a successful save.
+- `claude.memory.open` rechecks the selected native path before opening it. selection can create the two native defaults or a reported memory directory. an ordinary host terminal runs the configured editor with the path as one argument. the user enters that terminal from sessions. a graphical editor that detaches opens on its host.
+
+the signed local controls require the admitted account, executable, sdk and connected worker. claude evaluates the current model and policy for each dialog. a model change can consequently alter the actions it offers. local fixture evidence covers work and work2, two models, granted and vetoed settings, exact file edits, missing defaults, directory browsing, and replay on the original ids. the desktop picker and public terminal handoff passed. work fixture · work2 desktop fixture · [native settings precedence](https://code.claude.com/docs/en/memory#view-and-edit-with-memory)

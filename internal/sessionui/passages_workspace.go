@@ -1,0 +1,185 @@
+package sessionui
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+)
+
+type passageWorkspacePicker struct {
+	target  api.ReviewTarget
+	epoch   string
+	note    bool
+	caret   int
+	draft   []api.ReviewSegment
+	editor  *[]api.ReviewSegment
+	typed   string
+	loading bool
+	list    api.ReviewWorkspace
+	row     int
+}
+
+type passageWorkspaceResponse struct {
+	view   *passageView
+	picker *passageWorkspacePicker
+	result api.ReviewWorkspace
+	err    error
+}
+
+func (p *passageView) canReferenceWorkspace() bool {
+	return p.workCurrent && p.latest.Target != nil && p.latest.Epoch != "" &&
+		slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceCapability)
+}
+
+func (p *passageView) openWorkspacePicker() tea.Cmd {
+	if !p.canReferenceWorkspace() || p.localUnavailable {
+		p.notice = "workspace references unavailable in this conversation"
+		return nil
+	}
+	draft, caret := p.editorText()
+	p.sendAfterEdit = nil
+	p.workspacePicker = &passageWorkspacePicker{
+		target: *p.latest.Target, epoch: p.latest.Epoch, note: p.note, caret: *caret,
+		draft: slices.Clone(*draft), editor: draft,
+	}
+	return p.workspaceRequest(".", "")
+}
+
+func (p *passageView) workspaceRequest(directory, selection string) tea.Cmd {
+	picker := p.workspacePicker
+	picker.loading = true
+	p.notice = ""
+	in := api.ReviewWorkspaceRequest{
+		Target: picker.target, Epoch: picker.epoch, Directory: directory, Path: selection,
+	}
+	return func() tea.Msg {
+		out, err := p.client.ReviewWorkspace(p.ctx, in)
+		return passageWorkspaceResponse{p, picker, out, err}
+	}
+}
+
+func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
+	picker := p.workspacePicker
+	switch key.String() {
+	case "esc", "alt+p":
+		p.workspacePicker = nil
+		p.notice = ""
+	case "backspace":
+		_, width := utf8.DecodeLastRuneInString(picker.typed)
+		picker.typed = picker.typed[:len(picker.typed)-width]
+	case "up":
+		picker.row = max(picker.row-1, 0)
+	case "down":
+		picker.row = max(0, min(picker.row+1, len(picker.list.Entries)-1))
+	case "left":
+		if !picker.loading && picker.list.Parent != "" {
+			return p.workspaceRequest(picker.list.Parent, "")
+		}
+	case "enter", "right", "tab":
+		if picker.loading {
+			return nil
+		}
+		if picker.typed != "" {
+			return p.workspaceRequest("", picker.typed)
+		}
+		if len(picker.list.Entries) != 0 {
+			entry := picker.list.Entries[picker.row]
+			if entry.Kind == "directory" && key.String() != "tab" {
+				return p.workspaceRequest(entry.Path, "")
+			}
+			return p.workspaceRequest("", entry.Path)
+		}
+	default:
+		p.workspaceType(key.Key().Text)
+	}
+	return nil
+}
+
+func (p *passageView) workspaceType(text string) {
+	picker := p.workspacePicker
+	if !strings.ContainsFunc(text, displaytext.IsControl) && len(picker.typed)+len(text) <= 4096 {
+		picker.typed += text
+	}
+}
+
+func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
+	picker := p.workspacePicker
+	if picker != event.picker {
+		return nil
+	}
+	picker.loading = false
+	draft, caret := p.editorText()
+	if !p.canReferenceWorkspace() || *p.latest.Target != picker.target || p.latest.Epoch != picker.epoch ||
+		p.note != picker.note || p.child != nil || draft != picker.editor || *caret != picker.caret ||
+		!slices.EqualFunc(*draft, picker.draft, passageSameSegment) {
+		p.workspacePicker = nil
+		p.notice = "draft or workspace changed · reopen workspace references"
+		return nil
+	}
+	if event.err != nil {
+		p.notice = reviewError(event.err)
+		return nil
+	}
+	if event.result.Directory != "" && event.result.Insert == "" {
+		picker.list, picker.row = event.result, 0
+		return nil
+	}
+	text := event.result.Insert
+	if text == "" || strings.ContainsFunc(text, displaytext.IsControl) {
+		p.notice = "workspace reference unavailable"
+		return nil
+	}
+	left, right := passageSplit(*draft, *caret)
+	if len(left) != 0 {
+		if last := left[len(left)-1].Text; last != nil {
+			r, _ := utf8.DecodeLastRuneInString(*last)
+			if !unicode.IsSpace(r) {
+				text = " " + text
+			}
+		} else {
+			text = " " + text
+		}
+	}
+	if len(right) != 0 {
+		if first := right[0].Text; first != nil {
+			r, _ := utf8.DecodeRuneInString(*first)
+			if !unicode.IsSpace(r) {
+				text += " "
+			}
+		} else {
+			text += " "
+		}
+	}
+	p.workspacePicker = nil
+	return p.insertText(text)
+}
+
+func (p *passageView) paintWorkspace(stage func(int, string)) {
+	picker := p.workspacePicker
+	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
+	stage(3, "relative path  "+displaytext.SingleLine(picker.typed))
+	count := max(1, p.height-7)
+	start := min(max(0, picker.row-count+1), len(picker.list.Entries))
+	for index, row := range picker.list.Entries[start:min(start+count, len(picker.list.Entries))] {
+		prefix := "  "
+		if start+index == picker.row {
+			prefix = "> "
+		}
+		name := row.Path
+		if row.Kind == "directory" {
+			name += "/"
+		}
+		stage(4+index, prefix+displaytext.SingleLine(name))
+	}
+	stage(p.height-2, "↑↓ select · ← parent · enter opens or inserts · tab inserts · esc closes")
+	if picker.loading {
+		stage(p.height-1, "reading workspace…")
+	} else {
+		stage(p.height-1, p.notice)
+	}
+}

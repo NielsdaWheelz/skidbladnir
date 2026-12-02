@@ -5,15 +5,17 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+const workerProtocolUnavailable = "matching managed session worker unavailable."
 
 func (g *Gateway) reviewActor(ctx context.Context, t sessions.TerminalTarget) (sessions.Session, api.ReviewTarget, error) {
 	session, err := g.sessions.ResolveTerminal(ctx, t)
@@ -47,11 +49,20 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, errorMachineIdentityMismatch)
 		return
 	}
-	// The managed main and note execution claims are reachable only after
-	// the owning gateway has reserved the immutable message.
-	if input.Scope != "native" && input.Scope != "child" {
+	// Managed messages must go through the home reservation.
+	if input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
 		reviewError(w, review.ErrInvalid)
 		return
+	}
+	if input.SessionProtocol != api.ManagedSessionProtocol {
+		reviewError(w, managedworker.ErrSessionProtocol)
+		return
+	}
+	if discard && input.Scope == "child" {
+		if _, err := g.managedActor(r.Context(), input.Target); err != nil {
+			reviewError(w, err)
+			return
+		}
 	}
 	if discard {
 		receipt, err := g.reviews.DiscardInput(id, input)
@@ -59,21 +70,49 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	receipt, err := g.submitReviewInput(r.Context(), id, input)
-	if err != nil && !errors.Is(err, review.ErrInvalid) && !errors.Is(err, review.ErrStale) && !errors.Is(err, review.ErrOversize) && !errors.Is(err, managedworker.ErrPassageProtocol) {
+	if err == nil {
+		err = reviewInputWriteError(receipt)
+	}
+	if err != nil && !errors.Is(err, review.ErrInvalid) && !errors.Is(err, review.ErrStale) && !errors.Is(err, review.ErrOversize) &&
+		!errors.Is(err, managedworker.ErrPassageProtocol) && !errors.Is(err, managedworker.ErrSessionProtocol) {
 		w.(*trackedResponseWriter).dispatch = "unknown"
 	}
 	reviewResult(w, receipt, err)
 }
 
-func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.ReviewInput) (api.ReviewReceipt, error) {
-	if input.Target.Thread != "" {
-		if _, err := g.managedActor(ctx, input.Target); err != nil {
-			return api.ReviewReceipt{}, err
+func reviewInputWriteError(receipt api.ReviewReceipt) error {
+	switch receipt.State {
+	case "invalid":
+		return review.ErrInvalid
+	case "conflict":
+		if receipt.Reason == workerProtocolUnavailable {
+			return managedworker.ErrSessionProtocol
 		}
+		return review.ErrStale
+	}
+	return nil
+}
+
+func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.ReviewInput) (api.ReviewReceipt, error) {
+	if input.SessionProtocol != api.ManagedSessionProtocol {
+		return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
+	}
+	switch err := g.reviews.ReplayInput(id, input); {
+	case err == nil:
+		return g.currentReviewInput(ctx, id, false)
+	case !errors.Is(err, review.ErrMissing):
+		return api.ReviewReceipt{}, err
+	}
+	socket, err := g.managedActor(ctx, input.Target)
+	if err != nil {
+		return api.ReviewReceipt{}, err
 	}
 	receipt, owned, err := g.reviews.ClaimInput(id, input)
-	if err != nil || !owned {
+	if err != nil {
 		return receipt, err
+	}
+	if !owned {
+		return g.currentReviewInput(ctx, id, false)
 	}
 	// Once the claim commits, finish this single bounded call even if the client leaves.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -81,66 +120,100 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	t := input.Target
 	session, actual, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.Session.TmuxID, IdentityToken: t.Session.IdentityToken, PaneID: t.PaneID})
 	actual.Thread = t.Thread // the worker itself compares its thread under the input lock
-	switch {
-	case err != nil || actual != t || session.Agent == nil:
-		receipt.State, receipt.Reason = "refused", "destination changed. reopen the terminal."
-	case session.Agent.WorkerSocket == "":
-		if input.Scope != "native" || input.Mode != "insert" || t.Thread != "" {
-			receipt.State, receipt.Reason = "refused", "this terminal has no independent send."
-		} else {
-			receipt.State, receipt.Reason = g.nativeReviewInsert(ctx, session, input)
-		}
-	case input.Scope == "native":
-		receipt.State, receipt.Reason = "refused", "destination is a managed conversation."
-	default:
-		if err := g.reviews.BindWorker(id, session.Agent.WorkerSocket); err != nil {
-			receipt.State, receipt.Reason = "refused", "worker binding could not be saved."
-			return g.reviews.FinishInput(receipt)
-		}
-		if input.SealedInput != nil {
-			if err := g.verifyAsideInput(id, input, session.Agent.WorkerSocket); err != nil {
-				receipt.State, receipt.Reason = "refused", "sealed input unavailable or destination changed."
-				return g.reviews.FinishInput(receipt)
-			}
-		}
-		out, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{
-			WantResult: input.WantResult, Op: "review-input", ActionID: id, Thread: t.Thread,
-			Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
-			EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
-			Home: input.Home, SealedInput: input.SealedInput,
-		})
-		var netErr *net.OpError
-		if errors.As(err, &netErr) && netErr.Op == "dial" {
-			receipt.State, receipt.Reason = "refused", "worker unavailable."
-		} else if err != nil {
-			// A lost socket answer can hide a durable provider receipt. Only
-			// observe the action; sending the payload again would be a replay.
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			out, err = managedworker.Call(readCtx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: t.Thread})
-			cancel()
-			// An unavailable receipt leaves the durable claim available for another read.
-			if err == nil {
-				setWorkerReceipt(&receipt, out)
-			}
-		} else {
-			setWorkerReceipt(&receipt, out)
-		}
+	if err != nil || actual != t || session.Agent == nil || session.Agent.WorkerSocket != socket {
+		receipt.State, receipt.Reason = "conflict", "destination changed. reopen the terminal."
+		return g.reviews.FinishInput(receipt)
 	}
-	return g.reviews.FinishInput(receipt)
+	return g.submitWorkerReviewInput(ctx, socket, input, receipt)
 }
 
-func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Session, in api.ReviewInput) (string, string) {
-	err := g.agents.NativeReviewInsert(ctx, session, in.EditorRevision, in.Payload)
-	if err == nil {
-		return "inserted", ""
+// The execution claim and pane identity are established before reaching this socket.
+func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt) (api.ReviewReceipt, error) {
+	id, thread := receipt.ActionID, receipt.Target.Thread
+	if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
+		receipt.State, receipt.Reason = "conflict", workerProtocolUnavailable
+		saved, saveErr := g.reviews.FinishInput(receipt)
+		if saveErr != nil {
+			return saved, saveErr
+		}
+		return saved, managedworker.ErrSessionProtocol
 	}
-	if errors.Is(err, sessions.ErrTerminalWriteUnknown) {
-		return "unknown", "inspect the terminal before trying again"
+	if err := g.reviews.BindWorker(id, socket); err != nil {
+		receipt.State, receipt.Reason = "refused", "worker binding could not be saved."
+		return g.reviews.FinishInput(receipt)
 	}
-	if errors.Is(err, agentcontrol.ErrNativePasteUnverifiable) {
-		return "refused", "the native prompt cannot display this paste in full. use copy or a managed prompt."
+	if input.SealedInput != nil {
+		if err := g.verifyAsideInput(id, input, socket); err != nil {
+			receipt.State, receipt.Reason = "refused", "sealed input unavailable or destination changed."
+			return g.reviews.FinishInput(receipt)
+		}
 	}
-	return "refused", "open the native prompt and check its caret"
+	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot), input.Attachments); err != nil {
+		receipt.State, receipt.Reason = "conflict", "sealed attachments unavailable or destination changed."
+		return g.reviews.FinishInput(receipt)
+	}
+	if len(input.ThreadReferences) != 0 {
+		controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+		if err != nil || !threadReferenceScope(controls, thread, input.Epoch) {
+			receipt.State, receipt.Reason = "conflict", "thread_reference_unavailable"
+			return g.reviews.FinishInput(receipt)
+		}
+	}
+	request := managedworker.Request{
+		ThreadReferences: input.ThreadReferences,
+		WantResult:       input.WantResult, Op: "review-input", ActionID: id, Thread: thread,
+		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
+		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
+		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
+		Home: input.Home, SealedInput: input.SealedInput,
+		Attachments: input.Attachments,
+	}
+	if action := input.Action; action != nil {
+		request.Op, request.Operation, request.TargetID, request.Arguments = "review-action", action.Operation, action.TargetID, action.Arguments
+	}
+	if err := g.sessions.CheckConversationWriter(ctx, receipt.Target); err != nil {
+		receipt.State, receipt.Reason = "conflict", "conversation writer could not be verified."
+		return g.reviews.FinishInput(receipt)
+	}
+	out, err := managedworker.Call(ctx, socket, request)
+	var netErr *net.OpError
+	switch {
+	case errors.As(err, &netErr) && netErr.Op == "dial":
+		receipt.State, receipt.Reason = "refused", "worker unavailable."
+	case err != nil:
+		// A lost socket answer can hide a durable provider receipt. Observe
+		// the action without another mutation.
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		out, err = managedworker.Call(readCtx, socket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: thread})
+		cancel()
+		if err != nil {
+			out = managedworker.Response{}
+		}
+		setWorkerReceipt(&receipt, out)
+	default:
+		setWorkerReceipt(&receipt, out)
+	}
+	saved, err := g.reviews.FinishInput(receipt)
+	if err != nil {
+		return saved, errors.Join(review.ErrDeliveryUnknown, err)
+	}
+	return saved, nil
+}
+
+func (g *Gateway) verifyReviewAttachments(ctx context.Context, socket, id string, target api.ReviewTarget, epoch, operation string, attachments []api.ReviewAttachment) error {
+	if len(attachments) == 0 {
+		return nil
+	}
+	types, err := attachmentTypes(ctx, socket, target.Thread, epoch)
+	if err != nil {
+		return err
+	}
+	for _, attachment := range attachments {
+		if !slices.Contains(types[operation], attachment.MediaType) {
+			return managedworker.ErrAttachmentUnavailable
+		}
+	}
+	return g.reviews.VerifyAttachments(socket, id, target, epoch, attachments)
 }
 
 // A read after gateway restart can recover an authoritative worker receipt.
@@ -148,19 +221,23 @@ func (g *Gateway) nativeReviewInsert(ctx context.Context, session sessions.Sessi
 func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResult bool) (api.ReviewReceipt, error) {
 	claim, active, err := g.reviews.Input(id, requireResult)
 	receipt := claim.Receipt
-	needsBinding := (receipt.State == "accepted" || receipt.State == "steered") && receipt.AcceptedItem == ""
-	claudeDirect := receipt.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" && claim.Socket != ""
-	canProveUnknown := receipt.State == "unknown" && claudeDirect
-	if err != nil || active || (receipt.State != "claimed" && receipt.State != "queued" && !needsBinding && !canProveUnknown) {
+	if err != nil || active {
 		return receipt, err
+	}
+	if receipt.Epoch == "" {
+		// Settle an old native insert claim without touching its terminal.
+		if claim.Mode == "insert" && receipt.State == "claimed" {
+			receipt.State, receipt.Reason = "unknown", "delivery unknown. inspect the destination."
+			return g.reviews.FinishInput(receipt)
+		}
+		return receipt, nil
+	}
+	if receipt.State != "claimed" && receipt.State != "queued" && (receipt.State != "unknown" || claim.Socket == "") {
+		return receipt, nil
 	}
 	if claim.Socket == "" {
 		// A managed input cannot contact the worker before binding its socket.
-		// A native paste has no independent actor receipt after gateway loss.
 		receipt.State, receipt.Reason = "refused", "worker was never contacted."
-		if claim.Mode == "insert" && receipt.Target.Thread == "" {
-			receipt.State, receipt.Reason = "unknown", "delivery unknown. inspect the destination."
-		}
 		return g.reviews.FinishInput(receipt)
 	}
 	t := receipt.Target
@@ -171,8 +248,7 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	var out managedworker.Response
 	if errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity {
 		out, err = managedworker.DepartedReceipt(g.stateDir, claim.Socket, id, t.Thread)
-		recoverClaude := out.State == "unknown" && claudeDirect
-		if err == nil && (needsBinding || recoverClaude) && out.AcceptedItem == "" {
+		if err == nil && (out.State == "unknown" || !workerReceiptMatches(receipt, out)) {
 			// A resumed launch can prove the prior item's association from history.
 			// This observation has no dispatch authority.
 			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -184,41 +260,62 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 				resumed, observeErr := managedworker.Call(readCtx, claim.Socket, managedworker.Request{
 					Op: "review-receipt", ActionID: id, Thread: t.Thread,
 				})
-				if observeErr == nil && (resumed.State == receipt.State && resumed.ActualRoot == receipt.ActualRoot ||
-					recoverClaude && (resumed.State == "steered" || resumed.State == "accepted") &&
-						resumed.ActualRoot != "" && resumed.AcceptedItem != "") {
+				if observeErr == nil && workerReceiptMatches(receipt, resumed) {
 					out = resumed
 				}
 			}
 			cancel()
-		}
-		if err == nil && out.State == "missing" && receipt.State == "claimed" {
-			// The departed worker durably recorded each action before provider contact.
-			out.State, out.Reason = "refused", "worker ended before receipt of this input."
 		}
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		out, err = managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: t.Thread})
 	}
-	if err != nil {
-		return receipt, err
+	if err != nil || !workerReceiptMatches(receipt, out) {
+		if receipt.State != "claimed" {
+			return receipt, nil
+		}
+		out = managedworker.Response{}
 	}
 	setWorkerReceipt(&receipt, out)
 	return g.reviews.FinishInput(receipt)
 }
 
+func workerReceiptMatches(receipt api.ReviewReceipt, out managedworker.Response) bool {
+	return api.ValidUUID(receipt.Epoch) && api.ValidSHA256(receipt.Digest) &&
+		out.ActionID == receipt.ActionID && out.Digest == receipt.Digest &&
+		out.Thread == receipt.Target.Thread && out.Epoch == receipt.Epoch
+}
+
 func setWorkerReceipt(receipt *api.ReviewReceipt, out managedworker.Response) {
-	switch out.State {
-	case "claimed":
-		// A read during queue drain still proves custody.
-		if receipt.State != "queued" {
-			receipt.State = "claimed"
+	if workerReceiptMatches(*receipt, out) {
+		if receipt.NativeID == "" && out.NativeID != "" {
+			receipt.NativeID = out.NativeID
 		}
-		return
-	case "accepted", "steered", "queued", "inserted", "refused":
-		receipt.State, receipt.ActualRoot, receipt.AcceptedItem, receipt.Reason = out.State, out.ActualRoot, out.AcceptedItem, out.Reason
-		return
+		if receipt.SavedForkRoot == "" && api.ValidUUID(out.SavedForkRoot) && out.SavedForkRoot != receipt.Target.Thread {
+			receipt.SavedForkRoot = out.SavedForkRoot
+		}
+		switch out.State {
+		case "claimed":
+			// A read during queue drain still proves custody.
+			if receipt.State != "queued" {
+				receipt.State = "claimed"
+			}
+			return
+		case "unknown":
+			receipt.State, receipt.Reason = out.State, out.Reason
+			return
+		case "accepted", "steered", "queued", "refused", "invalid", "conflict", "applied", "failed", "interrupted":
+			receipt.State, receipt.ActualRoot, receipt.AcceptedItem, receipt.Reason = out.State, out.ActualRoot, out.AcceptedItem, out.Reason
+			receipt.NativeID = out.NativeID
+			if out.State == "refused" {
+				switch out.Reason {
+				case "target_changed", "editor_changed", "turn_changed", "turn_ended":
+					receipt.State = "conflict"
+				}
+			}
+			return
+		}
 	}
 	receipt.State, receipt.ActualRoot, receipt.AcceptedItem, receipt.Reason = "unknown", "", "", "delivery unknown. inspect the destination."
 }

@@ -8,21 +8,26 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
 import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
 import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import java.io.IOException
@@ -30,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -50,7 +56,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
  * main draft or a private note, and the child question. Touch saves a selection when it is released.
  */
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun ConversationScreen(target: SessionTarget, controller: SkidbladnirController, modifier: Modifier = Modifier) {
+@Composable internal fun ConversationScreen(target: SessionTarget, controller: SkidbladnirController,
+    onAttachmentPick: (ReviewAttachmentPick) -> Unit, onTranscriptPick: (ConversationReader, LocalTranscript) -> Boolean,
+    covered: Boolean,
+    modifier: Modifier = Modifier) {
     val reader = controller.reader(target)
     val drafts = controller.drafts(target)
     val scope = rememberCoroutineScope()
@@ -59,13 +68,32 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val act: (suspend () -> Unit) -> Unit = { block ->
         if (!busy) { busy = true; scope.launch { try { guarded(report, block) } finally { busy = false } } }
     }
+    var workShown by rememberSaveable { mutableStateOf(false) }
     var composer by rememberSaveable { mutableStateOf(reader.composer) }
     var question by remember(target.lifetime) { mutableStateOf<ChildQuestion?>(null) }
+    var workspacePick by remember(drafts) { mutableStateOf<WorkspaceReferencePick?>(null) }
+    var threadPick by remember(drafts) { mutableStateOf<ThreadReferencePick?>(null) }
+    var inputHistory by remember(drafts) { mutableStateOf<InputHistoryPick?>(null) }
+    var changes by remember(reader) { mutableStateOf<PassageChanges?>(null) }
     val scroll = rememberScrollState(reader.scrollPosition)
     val shelfFocus = remember { FocusRequester() }
+    val composerFocus = remember { FocusRequester() }
+    LaunchedEffect(reader) {
+        if (reader.restoreTranscriptFocus) {
+            reader.restoreTranscriptFocus = false
+            composerFocus.requestFocus()
+        }
+    }
     val activeComposer by rememberUpdatedState(composer)
+    val activePane by rememberUpdatedState(target.pane)
+    fun workspaceCurrent() = reader.workCurrent && drafts.pane == activePane
+    fun historyCurrent(pick: InputHistoryPick) = workspaceCurrent() && composer == Composer.Main && drafts.inputHistoryCurrent(pick)
+    fun openHistory() {
+        if (!busy && workspaceCurrent() && composer == Composer.Main) inputHistory = drafts.inputHistoryPick()
+    }
     DisposableEffect(reader) {
         onDispose {
+            reader.park()
             reader.scrollPosition = scroll.value
             reader.composer = activeComposer
         }
@@ -73,24 +101,62 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val focus = LocalFocusManager.current
     val name = target.session.tmuxName
 
-    LaunchedEffect(target.lifetime) {
+    LaunchedEffect(reader) {
         while (true) {
             guarded({ if (reader.notice == null || reader.notice == "source offline") reader.notice = it }) {
                 reader.poll()
-                reader.latest?.let(drafts::observe)
-                drafts.flush()
+                if (reader.workCurrent) {
+                    reader.latest?.let(drafts::observe)
+                    drafts.flush()
+                }
                 reader.bind()
             }
+            guarded(report) { drafts.observeQueuedAttachments() }
             delay(1000)
         }
     }
     // Committed words coalesce after a typing pause; an active composition stays with the input method.
-    LaunchedEffect(drafts.main.value.text, drafts.main.composition) { delay(400); guarded(report) { drafts.flush() } }
+    LaunchedEffect(reader.workCurrent, drafts.main.value.text, drafts.main.composition) {
+        delay(400)
+        if (reader.workCurrent) guarded(report) { drafts.flush() }
+    }
+    if (reader.latest == null && reader.window == null && !drafts.hasSavedDraft) {
+        Column(modifier.fillMaxSize().background(Ink).padding(12.dp)) {
+            Text(reader.notice ?: "Opening conversation…", color = Muted)
+            DraftRecoveryEntry(controller.draftRecovery)
+        }
+        return
+    }
 
     val reading = reader.reading
     val highlighted = reader.highlight?.let(reading::locate).orEmpty()
-    val markers = remember(reading.text, reader.bindings) { reading.markers(reader.bindings) }
+    val markers = remember(reader.window, reader.bindings) {
+        if (reader.window?.workId == null) reading.markers(reader.bindings) else emptyList()
+    }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val page = reader.window
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val itemDetail = reader.itemDetail
+    ReportPassageFocus(controller, reader, covered || workShown || itemDetail != null || changes != null || question != null ||
+        workspacePick != null || threadPick != null || inputHistory != null)
+    val painted = layout?.let { reading.text.isNotEmpty() && it.layoutInput.text.text == reading.text } == true
+    val revision = page?.readRevision
+    var lastViewed by remember(reader, windowFocused) { mutableStateOf<String?>(null) }
+    LaunchedEffect(revision, painted, workShown, itemDetail, windowFocused, reader.follow) {
+        if (!windowFocused || !painted || !reader.follow || workShown || itemDetail != null || page?.workId != null ||
+            page?.session != target.lifetime || revision.isNullOrEmpty() || lastViewed == revision) return@LaunchedEffect
+        val conversation = page.conversation?.takeIf { it.provider == "Codex" } ?: return@LaunchedEffect
+        val profile = target.session.agent?.profile?.encoded ?: return@LaunchedEffect
+        val cwd = target.session.cwd ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (reader.window?.readRevision != revision) return@LaunchedEffect
+        lastViewed = revision
+        guarded(report) {
+            val host = controller.reviewGateway.paired(target.machineHandle)
+            val action = SavedConversationAction(profile, cwd, conversation, "thread.read", revision)
+            GatewayClient.changeConversation(host, java.util.UUID.randomUUID().toString(), action)
+        }
+    }
     LaunchedEffect(reader.window, scroll.maxValue) { if (reader.follow) scroll.scrollTo(scroll.maxValue) }
     LaunchedEffect(highlighted, layout) {
         val first = highlighted.firstOrNull() ?: return@LaunchedEffect
@@ -103,14 +169,16 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         if (citation.route == target.lifetime) reader.jump(citation, Caller(scroll.value, composer))
         else controller.jumpAcross(citation, target)
     }
-    BackHandler(enabled = reader.reveal != null) {
+    fun back() {
         when (val caller = reader.back()) {
             is Caller -> { composer = caller.composer; scope.launch { scroll.scrollTo(caller.scroll) } }
             is SessionTarget -> controller.openTerminal(caller)
         }
     }
+    BackHandler(enabled = reader.reveal != null, onBack = ::back)
 
     var selection by remember(reader.window) { mutableStateOf(TextRange.Zero) }
+    var positioned by remember(reader.window) { mutableStateOf(false) }
     var lastSaved by remember(reader.window) { mutableStateOf<TextRange?>(null) }
     var releaseId by remember(reader.window) { mutableStateOf<String?>(null) }
     var releaseJob by remember(reader.window) { mutableStateOf<Job?>(null) }
@@ -136,72 +204,262 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
     }
 
-    Column(modifier.fillMaxSize().background(Ink)) {
+    val rootChanges = reader.changes(target.pane)
+    val readerChanges = if (page?.workId == null) rootChanges else reader.changes(target.pane, page.workId)
+    val workAvailable = reader.latest.hasWork() || drafts.workPending != null || drafts.fork != null || rootChanges != null
+    Column(modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { event ->
+        if (workAvailable && event.isAltPressed && event.key == Key.W) {
+            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) workShown = true
+            true
+        } else false
+    }) {
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp)) {
-            reader.window?.olderCursor?.let { TextButton(enabled = !busy, onClick = { act { reader.older() } }) { Text("Earlier") } }
-            val text = remember(reading.text, highlighted) {
-                buildAnnotatedString {
-                    append(reading.text)
-                    for (w in reading.windows) {
-                        val kind = w.block.source.word("itemKind").orEmpty()
-                        val style = when {
-                            !w.block.sealed -> SpanStyle(color = Muted, fontStyle = FontStyle.Italic)
-                            kind.contains("user", ignoreCase = true) -> SpanStyle(color = Gold)
-                            kind.contains("message", ignoreCase = true) -> SpanStyle(color = Bone)
-                            else -> SpanStyle(color = Muted, fontFamily = NidavellirType.Data)
-                        }
-                        addStyle(style, w.start, w.end)
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            DraftRecoveryEntry(controller.draftRecovery)
+            if (workAvailable) TextButton(onClick = { workShown = true }) { Text("Work") }
+            if (readerChanges != null) TextButton(onClick = { changes = readerChanges }) { Text("Changes") }
+            if (page != null && positioned) {
+                reading.detail(selection.min, selection.max)?.let { detail ->
+                    TextButton(enabled = !busy && reader.workCurrent, onClick = { act { reader.openItemDetail(detail, page) } }) {
+                        Text("Item details")
                     }
-                    for ((range, _) in markers) addStyle(SpanStyle(color = Gold, textDecoration = TextDecoration.Underline), range.first, range.last + 1)
-                    for (range in highlighted) addStyle(SpanStyle(background = Gold, color = Ink), range.first, range.last + 1)
                 }
             }
-            CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides releaseToolbar) {
-                BasicTextField(TextFieldValue(text, selection), { next ->
-                    // A tap on a sent message's citation number jumps to its original.
-                    val tapped = next.selection.takeIf { it.collapsed && it != selection }?.start
-                        ?.let { at -> markers.firstOrNull { (range, _) -> at in range }?.second }
-                    if (tapped != null) jump(tapped) else {
-                        // Pin the window while words are selected; output keeps arriving in the latest page.
-                        if (!next.selection.collapsed) reader.keepFollowing(false)
-                        else {
-                            releaseJob?.cancel()
-                            lastSaved = null
-                            releaseId = null
+            val selected = if (selection.collapsed) null else reading.text.substring(selection.min, selection.max)
+            TranscriptControls(reader, controller.reviewGateway, selected, onTranscriptPick) { pin, page, part ->
+                reader.revealTranscript(pin, page, part, Caller(scroll.value, composer))
+            }
+        }
+        itemDetail?.let { detail ->
+            AlertDialog(
+                onDismissRequest = reader::closeItemDetail,
+                title = { Text("Item details") },
+                text = {
+                    SelectionContainer {
+                        Box(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(detail.block.visibleText, color = Bone, fontFamily = NidavellirType.Data)
                         }
-                        selection = next.selection
                     }
-                }, readOnly = true,
-                    onTextLayout = { layout = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
+                },
+                confirmButton = { TextButton(onClick = reader::closeItemDetail) { Text("Close") } },
+            )
+        }
+        page?.workId?.let { workId ->
+            TextButton(onClick = ::back) { Text("Back to conversation") }
+            val title = when (page.workInspection?.kind) {
+                "workflow" -> "Workflow inspection"
+                "phase" -> "Phase inspection"
+                else -> "Work output · $workId"
+            }
+            Text(title, Modifier.padding(horizontal = 12.dp), color = Gold)
+            if (page.workInspection == null && page.blocks.isEmpty()) {
+                Text("No output retained for this work", Modifier.padding(horizontal = 12.dp), color = Muted)
+            }
+        }
+        if (reader.window?.omittedBefore == true) Text("Unavailable text before this window",
+            Modifier.padding(horizontal = 12.dp), color = Gold, style = MaterialTheme.typography.labelMedium)
+        if (reader.window?.gaps.orEmpty().isNotEmpty()) Text("Conversation incomplete · " +
+            reader.window?.gaps.orEmpty().joinToString { it.replace('_', ' ') },
+            Modifier.padding(horizontal = 12.dp), color = Gold, style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp)) {
+            val inspection = page?.workInspection
+            if (inspection != null) {
+                WorkInspection(inspection)
+            } else {
+                reader.window?.olderCursor?.let { TextButton(enabled = !busy, onClick = { act { reader.older() } }) { Text("Earlier") } }
+                val text = remember(reading.text, highlighted) {
+                    buildAnnotatedString {
+                        append(reading.text)
+                        for (w in reading.windows) {
+                            val kind = w.block.source.word("itemKind").orEmpty()
+                            val style = when {
+                                !w.block.sealed -> SpanStyle(color = Muted, fontStyle = FontStyle.Italic)
+                                kind.contains("user", ignoreCase = true) -> SpanStyle(color = Gold)
+                                kind.contains("message", ignoreCase = true) -> SpanStyle(color = Bone)
+                                else -> SpanStyle(color = Muted, fontFamily = NidavellirType.Data)
+                            }
+                            addStyle(style, w.start, w.end)
+                        }
+                        for ((range, _) in markers) addStyle(SpanStyle(color = Gold, textDecoration = TextDecoration.Underline), range.first, range.last + 1)
+                        for (range in highlighted) addStyle(SpanStyle(background = Gold, color = Ink), range.first, range.last + 1)
+                    }
+                }
+                CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides releaseToolbar) {
+                    BasicTextField(TextFieldValue(text, selection), { next ->
+                        // A tap on a sent message's citation number jumps to its original.
+                        val tapped = next.selection.takeIf { it.collapsed && it != selection }?.start
+                            ?.let { at -> markers.firstOrNull { (range, _) -> at in range }?.second }
+                        if (tapped != null) jump(tapped) else {
+                            // Pin the window while words are selected; output keeps arriving in the latest page.
+                            if (!next.selection.collapsed) reader.keepFollowing(false)
+                            else {
+                                releaseJob?.cancel()
+                                lastSaved = null
+                                releaseId = null
+                            }
+                            positioned = true
+                            selection = next.selection
+                        }
+                    }, readOnly = true,
+                        onTextLayout = { layout = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
+                }
             }
             if (reader.window?.newerCursor != null || !reader.follow) {
-                TextButton(enabled = !busy, onClick = { act { reader.newer() } }) { Text(if (reader.window?.newerCursor != null) "Later" else "Follow live") }
+                TextButton(enabled = !busy, onClick = { act { reader.newer() } }) {
+                    Text(when {
+                        reader.window?.newerCursor != null -> "Later"
+                        inspection != null -> "Refresh inspection"
+                        reader.window?.workId != null -> "Latest work output"
+                        else -> "Follow live"
+                    })
+                }
             }
         }
         if (reader.shelf.isNotEmpty()) Shelf(reader, shelfFocus, enabled = !busy,
-            quote = { c -> composer = Composer.Main; act { drafts.quoteMain(c); drafts.flush() } },
+            quote = { c -> composer = Composer.Main; act {
+                drafts.quoteMain(c)
+                if (reader.workCurrent) drafts.flush()
+            } },
             note = { c -> composer = Composer.Note; drafts.quoteNote(c) },
             ask = { c -> question = ChildQuestion(controller.reviewGateway, target.pane, drafts.childDraft, c, drafts::saveChild) },
             jump = ::jump)
-        reader.latest?.interaction?.let { prompt -> InteractionPrompt(prompt, enabled = !busy) { answer ->
-            act {
-                val page = requireNotNull(reader.latest)
-                controller.reviewGateway.request(target.machineHandle, "PUT",
-                    listOf("sessions", target.session.tmuxId, "managed", "interactions", prompt.id, "answer"), buildJsonObject {
-                        put("target", requireNotNull(page.target)); put("epoch", requireNotNull(page.epoch)); put("answer", answer)
-                    })
-                reader.poll()
+        reader.latest?.let { page ->
+            val managed = MANAGED_SESSION_PROTOCOL in page.capabilities
+            val actor = page.target
+            val attempts = drafts.answerAttempts.filter { it.belongsTo(actor) }
+            val feedback = drafts.answerFeedback?.takeIf { it.belongsTo(actor) }
+            feedback?.let {
+                Text(it.text, Modifier.padding(horizontal = 12.dp), color = Gold)
             }
-        } }
-        ComposerPanel(drafts, composer, name, busy, onComposer = { composer = it }, act = act, jump = ::jump,
+            for (attempt in attempts) {
+                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(when {
+                            !attempt.recorded -> "Answer outcome unknown"
+                            reader.workCurrent && managed && page.epoch != null && page.epoch != attempt.epoch ->
+                                "Answer recorded · full response unconfirmed after worker replacement"
+                            else -> "Answer recorded · full response unconfirmed"
+                        }, color = Gold)
+                        if (attempts.size > 1) Text(attempt.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted)
+                    }
+                    TextButton(enabled = !busy && reader.workCurrent && managed, onClick = {
+                        act {
+                            val current = reader.latest
+                            val live = current?.target
+                            if (reader.workCurrent && live != null && MANAGED_SESSION_PROTOCOL in current.capabilities) {
+                                drafts.interactionAnswer(attempt, live, submit = false)
+                            }
+                        }
+                    }) { Text("Check answer") }
+                }
+            }
+            val prompts = page.interactions().filterNot { prompt ->
+                attempts.any { it.id == prompt.id } || feedback?.resolved == true && feedback.id == prompt.id
+            }
+            key(actor, page.epoch, managed) {
+                InteractionPrompts(prompts, enabled = !busy && reader.workCurrent, managed = managed) { prompt, answer, note ->
+                    act {
+                        val current = reader.latest
+                        val epoch = page.epoch
+                        if (!managed || !reader.workCurrent || current == null || actor == null || epoch == null ||
+                            !prompt.answerUnavailableReason.isNullOrEmpty() || prompt !in current.interactions() ||
+                            current.target != actor || current.epoch != epoch || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
+                            throw ReviewCallFailure(null, "Request changed · review it again")
+                        }
+                        drafts.interactionAnswer(InteractionAnswerAttempt(prompt.id, prompt.requestId?.ifEmpty { null },
+                            java.util.UUID.randomUUID().toString(), actor, epoch, answer, note,
+                            prompt.message.lineSequence().first()), actor, submit = true)
+                    }
+                }
+            }
+        }
+        val openWorkspacePicker: (() -> Unit)? = if (workspaceCurrent() && drafts.workspaceReferencePick(composer == Composer.Note) != null) {
+            { if (workspaceCurrent()) workspacePick = drafts.workspaceReferencePick(composer == Composer.Note) }
+        } else null
+        val openThreadPicker: (() -> Unit)? = if (workspaceCurrent() && drafts.threadReferencePick(composer == Composer.Note) != null) {
+            { if (workspaceCurrent()) threadPick = drafts.threadReferencePick(composer == Composer.Note) }
+        } else null
+        val sideChatSource = drafts.sideChatSource()
+        val openSideChat: (suspend (SideChatCommand?) -> Unit)? =
+            if (workspaceCurrent() && (sideChatSource != null || drafts.sideChatPending)) {
+                { command ->
+                    if (workspaceCurrent()) controller.openSideChat(target, drafts.sideChat(sideChatSource, command))
+                }
+            } else null
+        if (drafts.referenceDrainRequired) Text("Old reference draft preserved · check it with the previous client", color = Gold)
+        else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment, reader.workCurrent, onComposer = { composer = it },
+            act = act, jump = ::jump, onAttachmentPick = onAttachmentPick,
+            onWorkspacePick = openWorkspacePicker, onThreadPick = openThreadPicker, onSideChat = openSideChat,
+            onHistory = ::openHistory.takeIf { workspaceCurrent() && composer == Composer.Main && drafts.inputHistoryPick() != null },
+            cwd = reader.latest?.workspaceCwd?.takeIf { workspaceCurrent() && it.isNotBlank() },
+            fieldFocus = Modifier.focusRequester(composerFocus).onFocusChanged { reader.composerFocused = it.isFocused },
             escape = { if (reader.shelf.isEmpty()) focus.clearFocus() else shelfFocus.requestFocus() })
+        inputHistory?.let { pick ->
+            InputHistoryDialog(controller.reviewGateway, target.machineHandle, pick, historyCurrent(pick),
+                ready = !busy && drafts.inputHistoryReady, onClose = { inputHistory = null }, onRestore = { text ->
+                    if (inputHistory !== pick || busy || !historyCurrent(pick)) {
+                        throw ReviewCallFailure(null, "Conversation or draft changed · reopen history")
+                    }
+                    drafts.restoreInputHistory(pick, text)
+                    inputHistory = null
+                    scope.launch {
+                        withFrameNanos { }
+                        composerFocus.requestFocus()
+                    }
+                })
+        }
+        workspacePick?.let { pick ->
+            val current = workspaceCurrent() && (composer == Composer.Note) == pick.note && drafts.workspaceReferencePick(pick.note) == pick
+            WorkspaceReferenceDialog(controller.reviewGateway, drafts.pane.lifetime.machine, pick, current,
+                onClose = { workspacePick = null }, onInsert = { text ->
+                    if (workspacePick !== pick || !workspaceCurrent() || (composer == Composer.Note) != pick.note) {
+                        throw ReviewCallFailure(null, "Conversation or draft changed · reopen the picker")
+                    }
+                    drafts.insertWorkspaceReference(pick, text)
+                    workspacePick = null
+                })
+        }
+        threadPick?.let { pick ->
+            val current = workspaceCurrent() && (composer == Composer.Note) == pick.note && drafts.threadReferencePick(pick.note) == pick
+            ThreadReferenceDialog(controller.reviewGateway, drafts.pane.lifetime.machine, pick, current,
+                onClose = { threadPick = null }, onSelect = { row ->
+                    if (threadPick !== pick || !workspaceCurrent() || (composer == Composer.Note) != pick.note) {
+                        throw ReviewCallFailure(null, "Conversation changed · reopen the picker")
+                    }
+                    drafts.insertThreadReference(pick, row)
+                    threadPick = null
+                    scope.launch {
+                        withFrameNanos { }
+                        composerFocus.requestFocus()
+                    }
+                })
+        }
         if (drafts.childDraft != null && question == null) {
             TextButton(onClick = {
                 question = ChildQuestion(controller.reviewGateway, target.pane, drafts.childDraft, null, drafts::saveChild)
             }) { Text("Continue question") }
         }
+    }
+    if (workShown) PassageWorkDialog(reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
+        host = controller.machineLabel(target.machineHandle), openFork = { controller.openClaimedFork(target, it) },
+        rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it },
+        openOutput = { workId, selected -> act {
+            try {
+                reader.openWorkOutput(workId, selected, Caller(scroll.value, composer))
+                workShown = false
+                scroll.scrollTo(0)
+            } catch (failure: ReviewCallFailure) {
+                drafts.workNotice = failure.message
+            }
+        } }) { workShown = false }
+    changes?.let { pick ->
+        val exactTurn = if (pick.workId == null) reader.latest?.currentRoot else {
+            page?.takeIf { it.workId == pick.workId && it.epoch == pick.epoch }?.blocks
+                ?.lastOrNull { it.source.word("kind") == "item" }?.source?.word("turn")
+        }
+        PassageChangesDialog(controller.reviewGateway, pick, reader.changes(target.pane, pick.workId) == pick,
+            exactTurn?.takeIf(String::isNotBlank)) { changes = null }
     }
     question?.let { q -> AsidePanel(q, target, controller, onDismiss = { question = null }) }
 }
@@ -237,62 +495,267 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
 }
 
-@Composable private fun InteractionPrompt(prompt: ReviewInteraction, enabled: Boolean, answer: (String) -> Unit) {
-    var words by remember(prompt.id) { mutableStateOf("") }
-    Column(Modifier.fillMaxWidth().background(DeepSurface).padding(12.dp)) {
-        Text(prompt.message, color = Gold)
-        prompt.instructions?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
-        OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth(), label = { Text("Answer") })
-        TextButton(enabled = enabled && words.isNotBlank(), onClick = { answer(words) }) { Text("Answer") }
+@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, enabled: Boolean, managed: Boolean,
+    answer: (ReviewInteraction, String, String) -> Unit) {
+    if (prompts.isEmpty()) return
+    var open by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var fingerprint by rememberSaveable { mutableStateOf<String?>(null) }
+    var choice by rememberSaveable { mutableStateOf<String?>(null) }
+    var words by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var note by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    fun fingerprintOf(request: ReviewInteraction) = reviewDigest(productJson.encodeToString(request))
+    fun select(request: ReviewInteraction) {
+        val fresh = fingerprintOf(request)
+        if (fresh != fingerprint) {
+            words = TextFieldValue()
+            note = TextFieldValue()
+            choice = null
+        }
+        selected = request.id
+        fingerprint = fresh
     }
+    val current = prompts.firstOrNull { it.id == selected }
+    val currentFingerprint = remember(current) { current?.let(::fingerprintOf) }
+    val prompt = current?.takeIf { currentFingerprint == fingerprint }
+    val stale = selected != null && prompt == null
+    LaunchedEffect(stale) {
+        if (stale) fingerprint = null
+    }
+    val answerAvailable = managed && prompt != null && prompt.answerUnavailableReason.isNullOrEmpty()
+    val freeText = answerAvailable && prompt?.allowsText == true
+    val selectedChoice = prompt?.choices?.firstOrNull { it == choice }
+    val response = selectedChoice ?: words.text.takeIf { freeText }
+    val selectedNote = note.text.takeIf { selectedChoice != null && prompt?.allowsNote == true }.orEmpty()
+    fun submit(request: ReviewInteraction, value: String, detail: String) {
+        open = false
+        answer(request, value, detail)
+        words = TextFieldValue()
+        note = TextFieldValue()
+        choice = null
+        selected = null
+        fingerprint = null
+    }
+    val label = if (prompts.size == 1) "Agent needs an answer" else "Agent requests (${prompts.size})"
+    TextButton(enabled = enabled, onClick = {
+        prompts.singleOrNull()?.let(::select)
+        open = true
+    }) { Text(label) }
+    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Agent requests") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (stale) Text("Request changed · select it again", color = Gold)
+                if (prompts.size > 1 || stale) for (request in prompts) TextButton(onClick = { select(request) }) {
+                    Text(listOfNotNull(request.workId, request.message.lineSequence().firstOrNull()).joinToString(" · "),
+                        maxLines = 2)
+                }
+                if (prompt != null) {
+                    prompt.workId?.let { Text("Work $it", color = Gold) }
+                    Text(prompt.message)
+                    prompt.instructions?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
+                    for (option in prompt.choices) FilterChip(selected = choice == option, onClick = {
+                        if (choice != option) note = TextFieldValue()
+                        choice = option
+                    },
+                        enabled = answerAvailable, label = { Text(option) })
+                    if (answerAvailable && selectedChoice != null && prompt.allowsNote) {
+                        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Optional note") })
+                    }
+                    if (freeText) OutlinedTextField(if (choice == null) words else TextFieldValue(), {
+                        words = it
+                        choice = null
+                        note = TextFieldValue()
+                    },
+                        Modifier.fillMaxWidth(), label = { Text(if (prompt.choices.isEmpty()) "Your answer" else "Custom answer") })
+                    else if (prompt.choices.isEmpty() && answerAvailable) Text("No answer options available", color = Muted)
+                    if (!managed) Text("Reconnect to the live conversation to answer", color = Gold)
+                    prompt.answerUnavailableReason?.let { Text(it, color = Gold) }
+                }
+            }
+        },
+        confirmButton = {
+            if (answerAvailable) Row {
+                if (prompt.allowsSkip) TextButton(enabled = enabled, onClick = { submit(prompt, "", "") }) { Text("Skip question") }
+                TextButton(enabled = enabled && response != null && response.isNotBlank() &&
+                    '\u0000' !in response && '\u0000' !in selectedNote &&
+                    response.encodeToByteArray().size + selectedNote.encodeToByteArray().size <= REVIEW_PAYLOAD_BYTES,
+                    onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text("Answer") }
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } })
 }
 
-@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean,
-    onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit, escape: () -> Unit) {
+@Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
+    onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
+    onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
+    onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, escape: () -> Unit) {
     val page = drafts.page
-    val modes = page?.modes.orEmpty()
-    val busyAgent = page?.activity == "working"
+    val modes = if (live) page?.modes.orEmpty() else emptyList()
+    val unavailable = if (live) page?.unavailableModes.orEmpty() else emptyMap()
     val note = composer == Composer.Note
     val field = if (note) drafts.note else drafts.main
-    var outcome by remember { mutableStateOf<String?>(null) }
+    val files = drafts.attachments(note)
+    val threadReferences = drafts.threadReferences(note)
+    val referencesCurrent = drafts.threadReferencesCurrent(note)
+    val types = drafts.attachmentTypes(note)
+    val unsettled = if (note) drafts.notePending else drafts.mainPending
+    val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
+        sideChatQuestion(field.segments.firstOrNull()?.text) != null
+    val directLabel = when {
+        sideCommand -> "Open side chat"
+        page?.currentRoot.isNullOrEmpty() -> "Send"
+        page?.conversation?.provider.equals("Claude", ignoreCase = true) -> "Steer if possible"
+        else -> "Steer"
+    }
+    val recoveries = drafts.attachmentRecoveries(note)
+    var outcome by rememberSaveable { mutableStateOf<String?>(null) }
+    var sendingFiles by remember { mutableStateOf(false) }
+    var sideChatCommands by remember { mutableStateOf(false) }
     val send: (String) -> Unit = { mode -> act {
-        val receipt = if (note) drafts.sendNote(mode) else drafts.sendMain(mode)
-        outcome = receiptLabel(receipt, name)
+        if (sideCommand) {
+            if (mode == "direct" && onSideChat != null) onSideChat(drafts.sideChatCommand(note))
+            return@act
+        }
+        sendingFiles = files.isNotEmpty() && !unsettled
+        try {
+            val receipt = if (note) drafts.sendNote(mode) else drafts.sendMain(mode)
+            outcome = receiptLabel(receipt, name)
+        } finally {
+            sendingFiles = false
+        }
     } }
-    val canSend = !busy && field.value.text.isNotBlank()
-    val direct = { send("direct") }.takeIf { canSend && "direct" in modes }
-    val queue = { send("queue") }.takeIf { canSend && busyAgent && "queue" in modes }
+    val canSend = live && !busy && !unsettled && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
+    fun supports(mode: String) = mode in modes && files.all { it.descriptor.mediaType in page?.attachmentTypesFor(mode).orEmpty() }
+    val direct = { send("direct") }.takeIf { canSend &&
+        if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
+    val queue = { send("queue") }.takeIf { canSend && !sideCommand && supports("queue") }
     Column(Modifier.fillMaxWidth().background(RaisedSurface).padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = !note, onClick = { onComposer(Composer.Main) }, label = { Text("message to $name") })
-            FilterChip(selected = note, onClick = { onComposer(Composer.Note) }, label = { Text("note to $name") })
+            val pendingNotes = if (note) emptyList() else drafts.attachmentRecoveries(true)
+            val status = when {
+                pendingNotes.any { it.refused } -> " · refused"
+                pendingNotes.any { it.recalled } -> " · recalled"
+                else -> ""
+            }
+            FilterChip(selected = note, onClick = { onComposer(Composer.Note) },
+                label = { Text("note to $name$status") })
         }
+        cwd?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+            overflow = TextOverflow.StartEllipsis) }
         if (!note && drafts.base?.pending != null) Text("sending · words you type now stay on this phone", color = Muted,
             style = MaterialTheme.typography.labelSmall)
         SegmentField(field, if (note) "private note · the main draft stays as it is" else "shared draft",
             onChange = {
                 try { if (note) drafts.editNote(it) else drafts.editMain(it) }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
-            }, onCitation = jump, modifier = Modifier.passageKeys(direct, queue, escape))
+            }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
+            threadReferences = threadReferences)
         drafts.lost.forEachIndexed { index, lost ->
             Column(Modifier.fillMaxWidth().background(DeepSurface).padding(8.dp)) {
                 Text("not saved · written at revision ${lost.baseRevision}", color = Gold, style = MaterialTheme.typography.labelSmall)
                 Text(lost.segments.joinToString("") { it.text ?: "[${it.citation!!.text.take(24)}]" }, color = Bone)
                 Row {
-                    TextButton(onClick = { drafts.reapply(index) }) { Text("Reapply at caret") }
+                    TextButton(onClick = { act { drafts.reapply(index) } }) { Text("Reapply at caret") }
                     TextButton(onClick = { drafts.discardLost(index) }) { Text("Discard") }
                 }
             }
         }
-        val unsettled = if (note) drafts.notePending else drafts.mainPending
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            if ("direct" in modes || unsettled) Button(enabled = direct != null || unsettled && !busy, onClick = { send("direct") }) {
-                Text(if (unsettled) "Check delivery" else if (busyAgent) "Steer" else "Send")
+        if (files.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (file in files) {
+                    InputChip(selected = false, enabled = !busy && !unsettled, onClick = { act { drafts.removeAttachment(note, file) } },
+                        label = { Text("Remove ${file.descriptor.name}") })
+                }
             }
-            if ("queue" in modes && busyAgent) TextButton(enabled = queue != null, onClick = { send("queue") }) { Text("Queue") }
-            if (unsettled) TextButton(onClick = { drafts.abandon(note); outcome = null }) { Text("Start fresh") }
-            if (modes.isEmpty()) Text("this agent accepts no message now", Modifier.padding(12.dp), color = Muted)
+            if (modes.none(::supports)) Text("attachments unavailable in this turn", color = Muted)
         }
-        outcome?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
+        if (threadReferences.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (reference in threadReferences) {
+                    InputChip(selected = false, enabled = !busy && !unsettled,
+                        onClick = { act { drafts.removeThreadReference(note, reference) } },
+                        label = { Text("Remove thread · ${reference.label}") })
+                }
+            }
+        }
+        if (!referencesCurrent) Text("Selected threads are unavailable in this conversation or epoch", color = Gold)
+        if (recoveries.isNotEmpty()) {
+            val notice = recoveries.map {
+                when {
+                    note && it.recalled -> "note recalled"
+                    note -> "note refused"
+                    it.recalled -> "queue recalled"
+                    else -> "queue refused"
+                }
+            }.distinct().joinToString(" · ")
+            val blocked = when {
+                recoveries.any { drafts.canRestoreQueuedAttachments(note, it) } -> ""
+                files.isNotEmpty() || threadReferences.isNotEmpty() -> " · remove current attachments and threads to restore"
+                note && field.segments.isNotEmpty() -> " · clear the current note to restore"
+                else -> ""
+            }
+            Text(notice + blocked, color = Gold, style = MaterialTheme.typography.labelSmall)
+            Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())) {
+                for (entry in recoveries) {
+                    val recoveredThreads = drafts.recoveryThreadReferences(note, entry)
+                    val canRestore = drafts.canRestoreQueuedAttachments(note, entry)
+                    val label = (entry.files.map { it.descriptor.name } + recoveredThreads.map { it.label }).joinToString(" + ")
+                    val noteSuffix = if (label.isEmpty()) "" else " · $label"
+                    val action = when {
+                        note && entry.recalled -> "Restore recalled note$noteSuffix"
+                        note -> "Restore refused note$noteSuffix"
+                        entry.recalled -> "Restore recalled $label"
+                        else -> "Restore $label"
+                    }
+                    TextButton(enabled = !busy && !unsettled && canRestore, onClick = {
+                        act { drafts.restoreQueuedAttachments(note, entry) }
+                    }) { Text(action) }
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if ("direct" in modes || "direct" in unavailable || unsettled || sideCommand) Button(enabled = direct != null || unsettled && !busy, onClick = { send("direct") }) {
+                Text(if (unsettled) "Check delivery" else directLabel)
+            }
+            if ("queue" in modes || "queue" in unavailable) TextButton(enabled = queue != null, onClick = { send("queue") }) { Text("Queue") }
+            if (live && types.isNotEmpty() && !unsettled) TextButton(enabled = !busy && files.size < ATTACHMENT_COUNT, onClick = {
+                drafts.attachmentPick(note)?.let(onAttachmentPick)
+            }) { Text("Attach file") }
+            if (unsettled) TextButton(enabled = !busy, onClick = { drafts.abandon(note); outcome = null }) { Text("Start fresh") }
+            if (modes.isEmpty() && unavailable.isEmpty() && !unsettled) {
+                Text("message controls unavailable", Modifier.padding(12.dp), color = Muted)
+            }
+        }
+        if (onHistory != null || onWorkspacePick != null || onThreadPick != null || onSideChat != null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("History") }
+            if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Reference workspace file") }
+            if (onThreadPick != null) TextButton(enabled = !busy, onClick = onThreadPick) {
+                Text("Reference thread")
+            }
+            if (onSideChat != null) {
+                if (drafts.sideChatPending) TextButton(enabled = !busy, onClick = {
+                    act { onSideChat(null) }
+                }) { Text("Check side chat") }
+                else Box {
+                    TextButton(enabled = !busy, onClick = { sideChatCommands = true }) { Text("Side chat") }
+                    DropdownMenu(expanded = sideChatCommands, onDismissRequest = { sideChatCommands = false }) {
+                        for (alias in listOf("/side", "/btw")) {
+                            DropdownMenuItem(text = { Text(alias) }, onClick = {
+                                sideChatCommands = false
+                                act { onSideChat(null) }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        for ((mode, label) in listOf("direct" to directLabel, "queue" to "Queue")) {
+            val reason = unavailable[mode]?.takeIf { it.isNotBlank() && mode !in modes } ?: continue
+            Text("$label · ${reason.modeUnavailableLabel()}", color = Muted, style = MaterialTheme.typography.labelSmall)
+        }
+        (if (sendingFiles) "sending attachments…" else outcome)?.let {
+            Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }

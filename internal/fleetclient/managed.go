@@ -1,0 +1,616 @@
+package fleetclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
+	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+func newActionID() string { return api.NewUUID() }
+
+type ManagedLaunch struct {
+	api.AgentLaunchReceipt
+	Machine          string   `json:"machine"`
+	Handle           string   `json:"handle,omitempty"`
+	Ref              Ref      `json:"ref,omitzero"`
+	InspectionRef    Ref      `json:"inspectionRef,omitzero"`
+	AdmissionFailure *Failure `json:"admissionFailure,omitempty"`
+}
+
+type ManagedView struct {
+	EnvironmentID       string                      `json:"environmentId,omitempty"`
+	Target              *api.ReviewTarget           `json:"target,omitempty"`
+	Epoch               string                      `json:"epoch,omitempty"`
+	Work                []api.ReviewWork            `json:"work,omitempty"`
+	AvailableActions    []api.ReviewAvailableAction `json:"availableActions,omitempty"`
+	Commands            []api.ReviewCommand         `json:"commands,omitempty"`
+	CurrentRoot         string                      `json:"currentRoot,omitempty"`
+	Capabilities        []string                    `json:"capabilities,omitempty"`
+	AttachmentTypes     map[string][]string         `json:"attachmentTypes,omitempty"`
+	Revision            string                      `json:"revision,omitempty"`
+	Model               string                      `json:"model,omitempty"`
+	Activity            string                      `json:"activity,omitempty"`
+	Modes               []string                    `json:"modes,omitempty"`
+	UnavailableModes    map[string]string           `json:"unavailableModes,omitempty"`
+	Gaps                []string                    `json:"gaps,omitempty"`
+	PendingInteractions []api.ReviewInteraction     `json:"pendingInteractions,omitempty"`
+	RecalledInput       *api.ReviewRecalledInput    `json:"recalledInput,omitempty"`
+}
+
+func (client *Client) managedPeer(request Request) (peer, bool) {
+	if id := request.MachineID.String(); id != "" {
+		return client.peerByMachine(id)
+	}
+	if request.Operation != "start" {
+		if id, err := machine.Parse(request.Machine); err == nil {
+			return client.peerByMachine(id.String())
+		}
+	}
+	return client.peerByLabel(request.Machine)
+}
+
+func (client *Client) checkManagedSession(ctx context.Context, machine string) error {
+	var support api.PassageSupport
+	if err := client.Review(ctx, machine, http.MethodGet, "/v1/passage-protocol", nil, &support); err != nil {
+		var failure *Failure
+		if !errors.As(err, &failure) {
+			return err
+		}
+		// Older gateways answer an unrecognized route with this admission error.
+		_, missingRoute := auth.AdmissionInvalid.Response()
+		if !failure.fromGateway || failure.Code != string(auth.AdmissionInvalid) || failure.Message != missingRoute {
+			failure.Dispatch = "not_sent" // this probe never submits the operation
+			return failure
+		}
+	} else if strings.TrimSpace(support.Gateway) == "" {
+		return Failed("protocol_error", "not_sent").Error
+	}
+	if support.ManagedGateway != api.ManagedSessionProtocol || support.ManagedWorker != api.ManagedSessionProtocol {
+		return Failed("ManagedSessionProtocolMismatch", "not_sent").Error
+	}
+	return nil
+}
+
+func reviewFailure(err error) Result {
+	var failure *Failure
+	if errors.As(err, &failure) {
+		return Result{Error: failure}
+	}
+	return Failed("protocol_error", "unknown")
+}
+
+func (client *Client) managedStart(ctx context.Context, request Request) Result {
+	host, found := client.managedPeer(request)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
+	}
+	path := "/v1/agent-sessions/" + request.ID
+	read := func(ctx context.Context) (api.AgentLaunchReceipt, error) {
+		var receipt api.AgentLaunchReceipt
+		err := client.Review(ctx, host.Machine, http.MethodGet, path, nil, &receipt)
+		return receipt, err
+	}
+	var receipt api.AgentLaunchReceipt
+	var err error
+	observedBirth := request.Observe
+	parent := request.Parent
+	admission := strings.ReplaceAll(request.ID, "-", "")
+	if request.Observe {
+		receipt, err = read(ctx)
+	} else {
+		if err := client.checkManagedSession(ctx, host.Machine); err != nil {
+			return reviewFailure(err)
+		}
+		cwd := request.CWD
+		if cwd == "" && request.ResumeFrom == "" {
+			cwd = "~"
+		}
+		if request.ParentHandle != "" {
+			resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
+			if failure != nil {
+				return Result{Error: failure}
+			}
+			exact := resolved.ref.SessionRef()
+			parent = &exact
+		}
+		body := api.AgentLaunchRequest{
+			SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
+			Model: request.Model, Effort: request.Effort, Parent: parent,
+			Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree,
+			SelectedRetained: request.SelectedRetained,
+			ExpectedAccount:  request.ExpectedAccount,
+			ResumeFrom:       request.ResumeFrom,
+
+			AdditionalDirectories: request.AdditionalDirectories,
+			TrustAdditionalDirs:   request.TrustAdditionalDirs,
+		}
+		if request.Name != "" {
+			body.OptionalTmuxName = &request.Name
+		}
+		if request.Objective != "" {
+			body.Objective = &request.Objective
+		}
+		if !request.Group.IsUnassigned() {
+			body.Group = new(request.Group.String())
+		}
+		if parent != nil {
+			body.Admission = admission
+			encoded, err := api.EncodeJSON(body)
+			if err != nil || len(encoded) > MaximumInputBytes {
+				return Failed("input_limit", "not_sent")
+			}
+			if parent.Machine != host.Machine {
+				if err := client.checkManagedSession(ctx, parent.Machine); err != nil {
+					return reviewFailure(err)
+				}
+				if failure := client.checkBranchWriter(ctx, parent.Machine); failure != nil {
+					return Result{Error: failure}
+				}
+			}
+			if failure := client.checkBranchWriter(ctx, host.Machine); failure != nil {
+				return Result{Error: failure}
+			}
+			_, readErr := read(ctx)
+			if asideFailure(readErr, "AgentLaunchNotFound") {
+				reserved := client.branch(ctx, *parent, api.BranchRequest{Action: "reserve", ID: admission, Machine: host.Machine})
+				if !reserved.OK {
+					return reserved
+				}
+				slot := reserved.Value.(api.BranchReservation)
+				if slot.ID != admission || slot.Parent != *parent || slot.Machine != host.Machine ||
+					slot.Disposition != api.BranchReserved || slot.Grant != nil || slot.BirthRevision != "" || slot.Registration != nil {
+					return Failed("BranchUnresolved", "not_sent")
+				}
+			} else if readErr != nil {
+				return reviewFailure(readErr)
+			}
+		}
+		err = client.Review(ctx, host.Machine, http.MethodPut, path, body, &receipt)
+		if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
+			// A failed transport says nothing about birth. Probe its original id.
+			probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			if observed, readErr := read(probe); readErr == nil {
+				receipt, err = observed, nil
+				observedBirth = true
+			}
+			cancel()
+		}
+		for err == nil && receipt.LaunchID == request.ID &&
+			(receipt.State == "claimed" || receipt.State == "unknown") {
+			timer := time.NewTimer(300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			if observed, readErr := read(ctx); readErr == nil {
+				receipt = observed
+				observedBirth = true
+			}
+		}
+	}
+	if err != nil {
+		return reviewFailure(err)
+	}
+	if receipt.LaunchID != request.ID {
+		return Failed("protocol_error", "unknown")
+	}
+	out := ManagedLaunch{AgentLaunchReceipt: receipt, Machine: host.Machine}
+	if out.Terminal != nil {
+		if out.State != "refused" {
+			return Failed("protocol_error", "unknown")
+		}
+		ref := Reference{Machine: host.Machine, TmuxID: out.Terminal.TmuxID, IdentityToken: out.Terminal.IdentityToken, PaneID: out.Terminal.PaneID}
+		if !ref.valid() {
+			return Failed("protocol_error", "unknown")
+		}
+		out.InspectionRef = Ref{ref}
+	}
+	switch out.State {
+	case "created", "reattached":
+		if out.Target == nil {
+			return Failed("protocol_error", "unknown")
+		}
+		ref := Reference{Machine: host.Machine, TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken, PaneID: out.Target.PaneID}
+		if !ref.valid() {
+			return Failed("protocol_error", "unknown")
+		}
+		out.Ref, out.Handle = Ref{ref}, ref.Handle()
+		if parent != nil && out.State == "reattached" {
+			out.AdmissionFailure = Failed("BranchChanged", "not_sent").Error
+		} else if parent != nil {
+			out.AdmissionFailure = client.completeLaunchChild(ctx, *parent, admission, ref.SessionRef(), observedBirth)
+		}
+	case "refused":
+		if out.Target != nil {
+			return Failed("protocol_error", "unknown")
+		}
+		if parent != nil {
+			if !out.InspectionRef.IsZero() {
+				out.AdmissionFailure = client.completeLaunchChild(ctx, *parent, admission, out.InspectionRef.SessionRef(), observedBirth)
+			} else if !observedBirth {
+				out.AdmissionFailure = client.completeAdmission(ctx, *parent, admission, nil)
+			}
+		}
+	case "claimed", "unknown":
+		out.Target = nil
+	default:
+		return Failed("protocol_error", "unknown")
+	}
+	return success(out)
+}
+
+func (client *Client) completeLaunchChild(ctx context.Context, parent api.SessionRef, admission string, child api.SessionRef, observe bool) *Failure {
+	if observe {
+		// A launch GET does not name its parent. Only the child's recorded birth proves the slot.
+		proof := client.branch(ctx, child, api.BranchRequest{Action: "inspect"})
+		if !proof.OK {
+			return proof.Error
+		}
+		node := proof.Value.(api.BranchNode)
+		if node.Target.TmuxID != child.TmuxID || node.Target.IdentityToken != child.IdentityToken ||
+			node.BirthAdmission != admission || node.Relationship.Revision != admission || !api.SameParent(node.Relationship.Parent, &parent) {
+			return Failed("BranchChanged", "not_sent").Error
+		}
+	}
+	return client.completeAdmission(ctx, parent, admission, &child)
+}
+
+func sameConversation(target api.ReviewTarget, expected *api.ReviewConversation) bool {
+	return expected == nil || expected.MatchesAccount(target.Foreground.Provider, target.Account) && expected.Thread == target.Thread
+}
+
+func managedTargetMatches(ref Reference, target api.ReviewTarget) bool {
+	return target.Session == ref.SessionRef() && target.PaneID == ref.PaneID &&
+		api.ValidPeerForeground(target.Foreground) && target.Profile != "" && target.Account != "" && target.Thread != ""
+}
+
+func (client *Client) managedView(ctx context.Context, ref Reference, expected *api.ReviewConversation, epoch string) (ManagedView, error) {
+	out, err := client.managedPage(ctx, ref, expected, epoch)
+	if out.Editor != nil {
+		out.ManagedView.RecalledInput = out.Editor.RecalledInput
+	}
+	return out.ManagedView, err
+}
+
+type managedPage struct {
+	ManagedView
+	Editor *api.ReviewEditor `json:"editor"`
+}
+
+func (client *Client) managedPage(ctx context.Context, ref Reference, expected *api.ReviewConversation, epoch string) (managedPage, error) {
+	in := api.ReviewPageRequest{
+		Kind: "conversation", Latest: true, Conversation: expected, Epoch: epoch,
+		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+	}
+	var out managedPage
+	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
+		return managedPage{}, err
+	}
+	if out.Target == nil || !managedTargetMatches(ref, *out.Target) ||
+		!sameConversation(*out.Target, expected) || !api.ValidUUID(out.Epoch) || epoch != "" && out.Epoch != epoch {
+		return managedPage{}, Failed("ReviewStale", "not_sent").Error
+	}
+	return out, nil
+}
+
+func (client *Client) managedWorkPage(ctx context.Context, ref Reference, request Request) Result {
+	in := api.ReviewPageRequest{
+		Kind: "conversation", Latest: true, Conversation: request.Conversation, WorkID: request.WorkID, Epoch: request.Epoch,
+		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID},
+	}
+	var out api.ReviewPage
+	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
+		return reviewFailure(err)
+	}
+	if in.Conversation == nil || out.Conversation == nil || *out.Conversation != *in.Conversation ||
+		out.Session != ref.SessionRef() || out.WorkID != in.WorkID || !api.ValidUUID(out.Epoch) || in.Epoch != "" && out.Epoch != in.Epoch ||
+		out.Target != nil || out.Editor != nil || out.Interaction != nil || out.CurrentRoot != "" ||
+		len(out.AvailableActions) != 0 || len(out.Commands) != 0 || len(out.PendingInteractions) != 0 || len(out.Modes) != 0 ||
+		slices.ContainsFunc(out.Blocks, func(b api.ReviewBlock) bool { return b.WorkID != in.WorkID }) {
+		return Failed("ReviewStale", "not_sent")
+	}
+	return success(out)
+}
+
+func managedInputPath(id string) string { return "/v1/review-input/" + id }
+
+func (client *Client) managedWrite(ctx context.Context, request Request, ref Reference) Result {
+	inputPath := managedInputPath(request.ID)
+	threadReferences, err := commandLineThreadReferences(request.ID, request.ThreadReferences)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	for _, reference := range threadReferences {
+		if request.Text != "" {
+			request.Text += " "
+		}
+		request.Text += ThreadReferenceLink(reference)
+	}
+	if len(request.ThreadRecords) != 0 {
+		threadReferences = request.ThreadRecords
+	}
+	matchesTarget := func(target api.ReviewTarget) bool {
+		return managedTargetMatches(ref, target) && sameConversation(target, request.Conversation) &&
+			(request.ReviewForeground == nil || target.Foreground == *request.ReviewForeground) &&
+			(request.ReviewTarget == nil || target == *request.ReviewTarget)
+	}
+	validReceipt := func(r api.ReviewReceipt) bool {
+		if r.ActionID != request.ID || !api.ValidSHA256(r.Digest) || !api.ValidUUID(r.Epoch) ||
+			request.Epoch != "" && r.Epoch != request.Epoch ||
+			r.NativeID != "" && request.Operation == "send" && request.Mode == "direct" ||
+			!matchesTarget(r.Target) {
+			return false
+		}
+		switch r.State {
+		case "accepted", "steered":
+			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue") &&
+				r.ActualRoot != "" && r.AcceptedItem != ""
+		case "queued":
+			return request.Operation == "send" && request.Mode != "direct" && r.ActualRoot == "" && r.AcceptedItem == ""
+		case "applied":
+			return request.Operation == "action" && r.NativeID != "" && r.ActualRoot == "" && r.AcceptedItem == ""
+		case "claimed", "unknown", "refused", "failed", "interrupted", "invalid", "conflict":
+			return r.ActualRoot == "" && r.AcceptedItem == ""
+		default:
+			return false
+		}
+	}
+	observe := func(ctx context.Context) (api.ReviewReceipt, error) {
+		var out api.ReviewReceipt
+		err := client.Review(ctx, ref.Machine, http.MethodGet, inputPath, nil, &out)
+		if err == nil && !validReceipt(out) {
+			err = Failed("protocol_error", "not_sent").Error
+		}
+		return out, err
+	}
+	if request.Observe {
+		out, err := observe(ctx)
+		if err != nil {
+			return reviewFailure(err)
+		}
+		return success(out)
+	}
+	if err := client.checkManagedSession(ctx, ref.Machine); err != nil {
+		return reviewFailure(err)
+	}
+	deliveryPath := "/v1/reviews/" + ref.Handle() + "/deliveries/" + request.ID
+	var attachments []api.ReviewAttachment
+	for _, file := range request.Attachments {
+		attachments = append(attachments, file.Descriptor)
+	}
+	if request.Operation == "send" {
+		var prior api.ReviewDelivery
+		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &prior)
+		if err == nil {
+			if prior.ID != request.ID || !api.ValidSHA256(prior.Digest) || !matchesTarget(prior.Input.Target) ||
+				request.Epoch != "" && prior.Input.Epoch != request.Epoch ||
+				prior.Input.Payload != request.Text ||
+				prior.Input.Mode != request.Mode || prior.Input.WantResult != request.WantResult ||
+				!slices.Equal(prior.Input.Attachments, attachments) ||
+				!slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
+				prior.Input.Scope != "note" || prior.Input.Home != ref.Handle() || len(prior.Citations) != 0 ||
+				prior.Input.SessionProtocol != api.ManagedSessionProtocol {
+				return Failed("ReviewStale", "not_sent")
+			}
+			encoded, err := api.EncodeJSON(prior.Input)
+			proof := sha256.Sum256(encoded)
+			if err != nil || prior.Digest != hex.EncodeToString(proof[:]) {
+				return Failed("protocol_error", "unknown")
+			}
+			out, err := observe(ctx)
+			if err != nil {
+				return Failed("delivery_unresolved", "unknown")
+			}
+			if out.Digest != prior.Digest || out.Epoch != prior.Input.Epoch || out.Target != prior.Input.Target {
+				return Failed("protocol_error", "unknown")
+			}
+			return success(out)
+		}
+		if !asideFailure(err, "ReviewNotFound") {
+			return reviewFailure(err)
+		}
+	}
+	view, err := client.managedView(ctx, ref, request.Conversation, request.Epoch)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	if !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) {
+		return Failed("ManagedSessionProtocolMismatch", "not_sent")
+	}
+	if !matchesTarget(*view.Target) {
+		return Failed("ReviewStale", "not_sent")
+	}
+	if len(threadReferences) != 0 {
+		if !api.ValidT3ID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ReviewThreadReferencesCapability) {
+			return Failed("ReviewThreadReferencesUnavailable", "not_sent")
+		}
+		if !api.ValidReviewThreadReferences(request.Text, threadReferences) ||
+			slices.ContainsFunc(threadReferences, func(ref api.ReviewThreadReference) bool {
+				return ref.EnvironmentID == view.EnvironmentID && ref.ThreadID == view.Target.Thread
+			}) {
+			return Failed("invalid_input", "not_sent")
+		}
+	}
+	if len(attachments) != 0 {
+		if !slices.Contains(view.Capabilities, api.ReviewAttachmentsCapability) {
+			return Failed("ReviewAttachmentsUnavailable", "not_sent")
+		}
+		for _, descriptor := range attachments {
+			if !descriptor.Valid(view.Target.Foreground.Provider) {
+				return Failed("invalid_attachment", "not_sent")
+			}
+			if !slices.Contains(view.AttachmentTypes[api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot)], descriptor.MediaType) {
+				return Failed("ReviewAttachmentsUnavailable", "not_sent")
+			}
+		}
+		for index, file := range request.Attachments {
+			if err := client.UploadReviewAttachment(ctx, *view.Target, view.Epoch, request.ID, index, file); err != nil {
+				// Only staging ran. The input id has made no provider contact.
+				return Failed(reviewFailure(err).Error.Code, "not_sent")
+			}
+		}
+	}
+	var out api.ReviewReceipt
+	input := api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Target: *view.Target, Epoch: view.Epoch, Attachments: attachments}
+	if request.Operation == "send" {
+		input.Scope, input.Home = "note", ref.Handle()
+		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
+		input.ThreadReferences = threadReferences
+		body := api.ReviewDeliveryRequest{
+			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, Scope: input.Scope,
+			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: attachments,
+			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
+		}
+		if input.Payload != "" {
+			body.Segments = []api.ReviewSegment{{Text: &input.Payload}}
+		}
+		var delivery api.ReviewDelivery
+		err = client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
+		if err == nil {
+			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest {
+				err = Failed("protocol_error", "unknown").Error
+			} else {
+				out = *delivery.Receipt
+			}
+		}
+	} else {
+		var action api.ReviewAction
+		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {
+			return Failed("invalid_input", "not_sent")
+		}
+		input.Action = &action
+		body := struct {
+			SessionProtocol string           `json:"sessionProtocol"`
+			Target          api.ReviewTarget `json:"target"`
+			Epoch           string           `json:"epoch"`
+			Action          api.ReviewAction `json:"action"`
+		}{input.SessionProtocol, input.Target, input.Epoch, action}
+		err = client.Review(ctx, ref.Machine, http.MethodPut, inputPath, body, &out)
+	}
+	encoded, _ := api.EncodeJSON(input)
+	digest := sha256.Sum256(encoded)
+	if err != nil && reviewFailure(err).Error.Dispatch == "unknown" {
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		if observed, readErr := observe(read); readErr == nil {
+			out, err = observed, nil
+		}
+		cancel()
+	}
+	if err != nil {
+		return reviewFailure(err)
+	}
+	if !validReceipt(out) || out.Target != *view.Target || out.Epoch != view.Epoch || out.Digest != hex.EncodeToString(digest[:]) {
+		return Failed("protocol_error", "unknown")
+	}
+	return success(out)
+}
+
+type ManagedResult struct {
+	ActionID   string                `json:"actionId"`
+	ActualRoot string                `json:"actualRoot"`
+	State      api.ReviewResultState `json:"state"`
+	Reason     string                `json:"reason,omitempty"`
+	Length     int                   `json:"length" required:"true"`
+	SHA256     string                `json:"sha256"`
+	Answer     string                `json:"answer" required:"true"`
+}
+
+// Verify the seal against the same bytes Jarvis will retain before ack.
+func (result ManagedResult) valid(id string) bool {
+	return result.ActionID == id && result.State.Terminal() && result.ActualRoot != "" &&
+		result.Length == len(result.Answer) && result.Length <= api.ReviewResultLimit &&
+		(result.State != api.ReviewResultAnswered || result.Length != 0) && utf8.ValidString(result.Answer) &&
+		!strings.ContainsRune(result.Answer, 0) && result.digestMatches()
+}
+
+func (result ManagedResult) digestMatches() bool {
+	digest := sha256.Sum256([]byte(result.Answer))
+	return hex.EncodeToString(digest[:]) == result.SHA256
+}
+
+func (client *Client) readManagedResult(ctx context.Context, host, id string) (ManagedResult, error) {
+	var seal api.ReviewAsideResult
+	path := managedInputPath(id) + "/result?offset="
+	var answer bytes.Buffer
+	for {
+		var page api.ReviewAsidePage
+		read, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := client.Review(read, host, http.MethodGet, path+strconv.Itoa(answer.Len()), nil, &page)
+		cancel()
+		if err != nil {
+			return ManagedResult{}, err
+		}
+		if answer.Len() == 0 {
+			seal = page.Result()
+		}
+		content, err := base64.StdEncoding.Strict().DecodeString(page.Page)
+		if err != nil || page.ActionID != id || page.Offset != answer.Len() || page.Result() != seal ||
+			page.Length < page.Offset || page.Length > api.ReviewResultLimit ||
+			len(content) != min(api.ReviewPageSize, page.Length-page.Offset) {
+			return ManagedResult{}, Failed("result_invalid", "not_sent").Error
+		}
+		answer.Write(content)
+		if answer.Len() == seal.Length {
+			break
+		}
+	}
+	result := ManagedResult{
+		ActionID: id, ActualRoot: seal.ActualRoot, State: seal.State, Reason: seal.Reason,
+		Length: seal.Length, SHA256: seal.SHA256, Answer: answer.String(),
+	}
+	if !result.valid(id) {
+		return ManagedResult{}, Failed("result_invalid", "not_sent").Error
+	}
+	return result, nil
+}
+
+func (client *Client) managedResult(ctx context.Context, request Request) Result {
+	host, found := client.managedPeer(request)
+	if !found {
+		return Failed("machine_unknown", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	var result ManagedResult
+	if request.Text != "" {
+		if err := strictjson.Decode([]byte(request.Text), &result); err != nil || !result.valid(request.ID) {
+			return Failed("result_invalid", "not_sent")
+		}
+	} else {
+		var err error
+		result, err = client.readManagedResult(ctx, host.Machine, request.ID)
+		if err != nil {
+			return reviewFailure(err)
+		}
+	}
+	if request.Operation == "result" {
+		return success(result)
+	}
+	seal := api.ReviewAsideResult{
+		ActualRoot: result.ActualRoot, State: result.State, Reason: result.Reason,
+		Length: result.Length, SHA256: result.SHA256,
+	}
+	ack := api.ReviewInputResultAck{SessionProtocol: api.ManagedSessionProtocol, ReviewAsideResult: seal}
+	if err := client.Review(ctx, host.Machine, http.MethodDelete, managedInputPath(request.ID)+"/result", ack, nil); err != nil {
+		return reviewFailure(err)
+	}
+	return success(map[string]string{"actionId": request.ID, "state": "acknowledged"})
+}

@@ -146,8 +146,6 @@ internal fun signFace(sign: SessionSign): SignFace = when (sign) {
     SessionSign.Request -> SignFace("?", Ember, FontWeight.Bold)
     SessionSign.Error -> SignFace("!", Ember, FontWeight.Bold)
     SessionSign.Ready -> SignFace("●", Moss)
-    SessionSign.Interrupted -> SignFace("■", Muted)
-    SessionSign.Menu -> SignFace("≡", Muted)
     SessionSign.Working -> SignFace("▸", Frost)
     SessionSign.Idle -> SignFace("·", Muted)
     SessionSign.Unknown -> SignFace("—", Muted)

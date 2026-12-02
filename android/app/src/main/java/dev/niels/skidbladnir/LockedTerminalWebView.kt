@@ -61,7 +61,6 @@ internal class LockedTerminalWebView(
     context: Context,
     nominalTextSizeSp: Int,
     private val attempt: TerminalAttachment,
-    onInsert: ((ScreenCapture) -> Unit)?,
     private val onModifiersChanged: (TerminalModifiers) -> Unit,
 ) : WebView(context), TerminalPage {
     private val assetLoader = WebViewAssetLoader.Builder()
@@ -69,7 +68,7 @@ internal class LockedTerminalWebView(
         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
         .build()
     private val main = Handler(Looper.getMainLooper())
-    private val selectionToolbar = TerminalSelectionToolbar(this, onInsert?.let { insert -> { capture -> if (attempt.owns(this)) insert(capture) } })
+    private val selectionToolbar = TerminalSelectionToolbar(this)
     private var pagePort: WebMessagePortCompat? = null
     private var ready = false
     private var unavailable = false

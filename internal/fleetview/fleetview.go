@@ -23,8 +23,6 @@ func QueueRank(sign api.StatusSign) int {
 		return 1
 	case api.SignReady:
 		return 2
-	case api.SignInterrupted:
-		return 3
 	default:
 		return -1
 	}
@@ -133,11 +131,6 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 	switch failure.Code {
 	case "TerminalTargetChanged", "SessionIdentityMismatch", "SessionNotFound":
 		return "the terminal changed. refresh before trying again."
-	case "TerminalInputBlocked":
-		if failure.TerminalInputMessage != "" {
-			return failure.TerminalInputMessage
-		}
-		return "send unavailable for this screen. open the terminal or use text/keys."
 	case "TerminalUnavailable":
 		return "terminal action unavailable. open the terminal or refresh before trying again."
 	case "ParentUnavailable":

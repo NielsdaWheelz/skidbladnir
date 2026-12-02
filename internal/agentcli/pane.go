@@ -132,7 +132,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 
 func runStage(ctx context.Context, config, outcome, encodedRef string, input, output *os.File) int {
 	var result terminalclient.Result
-	ref, err := fleetclient.DecodeReference(encodedRef)
+	target, err := fleetclient.DecodeRawTerminalTarget(encodedRef)
 	if err != nil {
 		result.Err = &fleetclient.Failure{Code: "invalid_input", Dispatch: "not_sent"}
 	} else if _, client, err := openFleet(config); err != nil {
@@ -141,7 +141,7 @@ func runStage(ctx context.Context, config, outcome, encodedRef string, input, ou
 		// Tmux 3.8's server_client_check_pane_resize defers a follow-up pane
 		// resize ioctl for 250 ms. Wait past that interval for the final size.
 		const settle = 275 * time.Millisecond
-		result = terminalclient.RunStage(ctx, client, ref, input, output, settle)
+		result = terminalclient.RunStage(ctx, client, target, input, output, settle)
 	}
 	data, err := json.Marshal(stageOutcome(result))
 	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {

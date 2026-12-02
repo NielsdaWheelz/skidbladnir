@@ -12,34 +12,54 @@ type ReviewAsideSetup struct {
 }
 
 type ReviewAsideTurnRequest struct {
+	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
 	CitationManifest *ReviewCitationManifest `json:"citationManifest,omitempty"`
 	Context          *ReviewContextManifest  `json:"context,omitempty"`
 	Mode             string                  `json:"mode"`
 }
 
 type ReviewAsideLaunch struct {
-	Context *ReviewContextManifest `json:"context,omitempty"`
-	Setup   ReviewAsideSetup       `json:"setup"`
+	SideChatFrom *ReviewSideChatFrom    `json:"sideChatFrom,omitempty"`
+	Context      *ReviewContextManifest `json:"context,omitempty"`
+	Setup        ReviewAsideSetup       `json:"setup"`
+}
+
+// The client supplies its own protocol at the write. The home launch and its
+// digest describe the same sealed conversation intent on every reader.
+type ReviewAsideLaunchRequest struct {
+	SideChatFrom    *ReviewSideChatFrom    `json:"sideChatFrom,omitempty"`
+	SessionProtocol string                 `json:"sessionProtocol"`
+	Context         *ReviewContextManifest `json:"context,omitempty"`
+	Setup           ReviewAsideSetup       `json:"setup"`
 }
 
 type ReviewAsideChild struct {
-	ContextAction  string            `json:"contextAction,omitempty"`
-	Destination    *ReviewAsideSetup `json:"destination,omitempty"`
-	EffectiveModel string            `json:"effectiveModel,omitempty"`
-	Supervisor     *SessionRef       `json:"supervisor,omitempty"`
-	Ready          *ReviewTarget     `json:"ready,omitempty"`
-	AsideID        string            `json:"asideId"`
-	Digest         string            `json:"digest"`
-	State          string            `json:"state"`
-	Child          *Target           `json:"child,omitempty"`
-	Reason         string            `json:"reason,omitempty"`
+	SideChatFrom   *ReviewSideChatFrom `json:"sideChatFrom,omitempty"`
+	Terminal       *Target             `json:"terminal,omitempty"`
+	ContextAction  string              `json:"contextAction,omitempty"`
+	Destination    *ReviewAsideSetup   `json:"destination,omitempty"`
+	EffectiveModel string              `json:"effectiveModel,omitempty"`
+	Supervisor     *SessionRef         `json:"supervisor,omitempty"`
+	Ready          *ReviewTarget       `json:"ready,omitempty"`
+	ReadyEpoch     string              `json:"readyEpoch,omitempty"`
+	AsideID        string              `json:"asideId"`
+	Digest         string              `json:"digest"`
+	State          string              `json:"state"`
+	Child          *Target             `json:"child,omitempty"`
+	Reason         string              `json:"reason,omitempty"`
 }
 
 type ReviewAsideBinding struct {
+	SessionProtocol  string             `json:"sessionProtocol,omitempty"`
 	AdmissionPending bool               `json:"admissionPending,omitempty"`
 	Acknowledged     *ReviewAsideResult `json:"acknowledged,omitempty"`
 	Launch           ReviewAsideChild   `json:"launch"`
 	Target           *ReviewTarget      `json:"target,omitempty"`
+}
+
+type ReviewAsideReceiptRequest struct {
+	SessionProtocol string        `json:"sessionProtocol,omitempty"`
+	ReviewReceipt   ReviewReceipt `json:"receipt"`
 }
 
 // ReviewAsideProgress is the home receipt for a relayed answer page.
@@ -68,24 +88,65 @@ type ReviewAsideTurn struct {
 	Result           *ReviewAsideResult     `json:"result,omitempty"`
 }
 
-type ReviewAsideResult struct {
-	ActualRoot string   `json:"actualRoot"`
-	State      JobState `json:"state"`
-	Reason     string   `json:"reason,omitempty"`
-	Length     int      `json:"length" required:"true"`
-	SHA256     string   `json:"sha256"`
+const (
+	ReviewPageSize    = 32 * 1024
+	ReviewResultLimit = 16 * 1024 * 1024
+)
+
+type ReviewResultState string
+
+const (
+	ReviewResultAnswered    ReviewResultState = "answered"
+	ReviewResultFailed      ReviewResultState = "failed"
+	ReviewResultInterrupted ReviewResultState = "interrupted"
+	ReviewResultUnknown     ReviewResultState = "unknown"
+)
+
+func (state ReviewResultState) Terminal() bool {
+	return state == ReviewResultAnswered || state == ReviewResultFailed || state == ReviewResultInterrupted || state == ReviewResultUnknown
 }
 
-// Page is base64, as in JobResult. A flat document admits strict JSON decoding on relay.
+type ReviewAsideResult struct {
+	ActualRoot string            `json:"actualRoot"`
+	State      ReviewResultState `json:"state"`
+	Reason     string            `json:"reason,omitempty"`
+	Length     int               `json:"length" required:"true"`
+	SHA256     string            `json:"sha256"`
+}
+
+type ReviewInputResultAck struct {
+	SessionProtocol   string            `json:"sessionProtocol,omitempty"`
+	ReviewAsideResult ReviewAsideResult `json:"result"`
+}
+
+type ReviewAsideResultWrite struct {
+	SessionProtocol string          `json:"sessionProtocol,omitempty"`
+	ReviewAsidePage ReviewAsidePage `json:"page"`
+}
+
+// ReviewResultBinding completes an action page's exact accepted input identity.
+type ReviewResultBinding struct {
+	Digest       string `json:"digest"`
+	Thread       string `json:"thread"`
+	Epoch        string `json:"epoch"`
+	AcceptedItem string `json:"acceptedItem"`
+}
+
+func (r ReviewReceipt) ResultBinding() ReviewResultBinding {
+	return ReviewResultBinding{Digest: r.Digest, Thread: r.Target.Thread, Epoch: r.Epoch, AcceptedItem: r.AcceptedItem}
+}
+
+// Page is base64. Binding is present for a result sealed by the execution worker.
 type ReviewAsidePage struct {
-	JobID      string   `json:"job_id"`
-	ActualRoot string   `json:"actualRoot"`
-	State      JobState `json:"state"`
-	Reason     string   `json:"reason,omitempty"`
-	Length     int      `json:"length" required:"true"`
-	SHA256     string   `json:"sha256"`
-	Offset     int      `json:"offset" required:"true"`
-	Page       string   `json:"page" required:"true"`
+	Binding    *ReviewResultBinding `json:"binding,omitempty"`
+	ActionID   string               `json:"job_id"`
+	ActualRoot string               `json:"actualRoot"`
+	State      ReviewResultState    `json:"state"`
+	Reason     string               `json:"reason,omitempty"`
+	Length     int                  `json:"length" required:"true"`
+	SHA256     string               `json:"sha256"`
+	Offset     int                  `json:"offset" required:"true"`
+	Page       string               `json:"page" required:"true"`
 }
 
 func (p ReviewAsidePage) Result() ReviewAsideResult {

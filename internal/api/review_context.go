@@ -11,7 +11,7 @@ type ReviewContextRange struct {
 }
 
 func (s ReviewSource) IsReply() bool {
-	return s.ItemKind == "assistant" || s.ItemKind == "agentMessage"
+	return s.ItemKind == "assistant" || s.ItemKind == "agentMessage" || s.ItemKind == "assistant_message"
 }
 
 type ReviewContextBounds struct {
@@ -38,8 +38,13 @@ type ReviewContextManifest struct {
 }
 
 type ReviewContextStage struct {
-	Manifest ReviewContextManifest `json:"manifest"`
-	Page     string                `json:"page"`
+	SessionProtocol string                `json:"sessionProtocol,omitempty"`
+	Manifest        ReviewContextManifest `json:"manifest"`
+	Page            string                `json:"page"`
+}
+
+type ReviewContextCancel struct {
+	SessionProtocol string `json:"sessionProtocol,omitempty"`
 }
 
 type ReviewContextPage struct {
@@ -64,10 +69,11 @@ type ReviewSealedInput struct {
 }
 
 type ReviewContextPrepare struct {
-	Source      SessionRef          `json:"source"`
-	Range       *ReviewContextRange `json:"range,omitempty"`
-	Destination ReviewAsideSetup    `json:"destination"`
-	Question    []ReviewSegment     `json:"question"`
+	SessionProtocol string              `json:"sessionProtocol,omitempty"`
+	Source          SessionRef          `json:"source"`
+	Range           *ReviewContextRange `json:"range,omitempty"`
+	Destination     ReviewAsideSetup    `json:"destination"`
+	Question        []ReviewSegment     `json:"question"`
 }
 
 // ReviewModels lists provider-observed choices from an existing managed worker.

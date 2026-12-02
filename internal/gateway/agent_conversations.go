@@ -1,0 +1,99 @@
+package gateway
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
+)
+
+func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
+	input, ok := decodeJSON[api.AgentConversationsRequest](w, r)
+	if !ok {
+		return
+	}
+	if input.Profile == "" || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	page, err := g.sessions.AgentConversations(r.Context(), input)
+	switch {
+	case errors.Is(err, workdir.Invalid):
+		writeError(w, errorInvalidRequest)
+	case errors.Is(err, sessions.ErrRetainedUnavailable), errors.Is(err, workdir.Unavailable):
+		writeError(w, apiError{api.Error{Code: "AgentConversationsUnavailable", Message: err.Error()}, http.StatusServiceUnavailable})
+	case err != nil:
+		writeError(w, errorInternal)
+	default:
+		writeJSON(w, http.StatusOK, page, nil)
+	}
+}
+
+func (g *Gateway) agentWorktrees(w http.ResponseWriter, r *http.Request) {
+	input, ok := decodeJSON[api.AgentWorktreesRequest](w, r)
+	if !ok {
+		return
+	}
+	page, err := g.sessions.AgentWorktrees(r.Context(), input)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, page, nil)
+	case errors.Is(err, workdir.Invalid):
+		writeError(w, errorInvalidRequest)
+	case errors.Is(err, sessions.ErrWorktreeAccountChanged):
+		writeError(w, apiError{api.Error{Code: "WorktreeAccountChanged", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, sessions.ErrRetainedUnavailable), errors.Is(err, workdir.Unavailable):
+		writeError(w, apiError{api.Error{Code: "AgentWorktreesUnavailable", Message: "the worktrees for this account and folder are unavailable."}, http.StatusServiceUnavailable})
+	default:
+		writeError(w, errorInternal)
+	}
+}
+
+func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request) {
+	action, ok := decodeJSON[api.AgentConversationAction](w, r)
+	if !ok {
+		return
+	}
+	receipt, err := g.sessions.ConversationAction(r.Context(), r.PathValue("id"), action)
+	switch {
+	case errors.Is(err, sessions.ErrConversationActionInvalid):
+		writeError(w, errorInvalidRequest)
+	case errors.Is(err, sessions.ErrConversationActionConflict):
+		writeError(w, apiError{api.Error{Code: "ConversationActionConflict", Message: err.Error()}, http.StatusConflict})
+	case err != nil:
+		writeError(w, errorInternal)
+	default:
+		writeJSON(w, http.StatusOK, receipt, nil)
+	}
+}
+
+func (g *Gateway) agentWorktreeRemoval(w http.ResponseWriter, r *http.Request) {
+	var selection *api.AgentWorktreeRemoval
+	if r.Method == http.MethodPut {
+		input, ok := decodeJSON[api.AgentWorktreeRemoval](w, r)
+		if !ok {
+			return
+		}
+		selection = &input
+	}
+	receipt, err := g.sessions.WorktreeRemoval(r.Context(), r.PathValue("id"), selection)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, receipt, nil)
+	case errors.Is(err, sessions.ErrWorktreeRemovalInvalid):
+		writeError(w, errorInvalidRequest)
+	case errors.Is(err, sessions.ErrWorktreeRemovalConflict):
+		writeError(w, apiError{api.Error{Code: "WorktreeRemovalConflict", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, os.ErrNotExist):
+		writeError(w, apiError{api.Error{Code: "WorktreeRemovalNotFound", Message: "no checkout removal with this id is recorded here."}, http.StatusNotFound})
+	default:
+		failure := errorInternal
+		failure.Dispatch = "unknown"
+		writeError(w, failure)
+	}
+}

@@ -1,0 +1,75 @@
+package sessions
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
+)
+
+var ErrWorktreeAccountChanged = errors.New("the selected worktree account changed")
+
+func (manager *Manager) AgentWorktrees(ctx context.Context, input api.AgentWorktreesRequest) (api.AgentWorktreePage, error) {
+	var page api.AgentWorktreePage
+	if input.Profile == "" || !api.ValidSHA256(input.Account) || input.CWD == "" ||
+		input.After != "" && !validWorkspacePath(input.After) {
+		return page, workdir.Invalid
+	}
+	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
+	if !found || profile.Provider != agentruntime.ProviderCodex {
+		return page, ErrRetainedUnavailable
+	}
+	account := profile
+	if profile.AuthHome != "" {
+		account.Home = profile.AuthHome
+	}
+	scope, err := agentruntime.AccountScope(account)
+	if err != nil || scope != input.Account {
+		return page, ErrWorktreeAccountChanged
+	}
+	cwd, err := manager.workdir.ParseStart(input.CWD)
+	if err != nil {
+		return page, err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil || workdir.CheckStart(cwd) != nil {
+		return page, workdir.Unavailable
+	}
+	args := []string{"--worktrees", "--cwd", cwd, "--after", input.After}
+	if err = manager.retainedCommand(ctx, profile, "worktree.list", scope, args, &page); err != nil ||
+		page.Account != scope || page.CWD != cwd || page.Worktrees == nil || len(page.Worktrees) > 24 {
+		return api.AgentWorktreePage{}, ErrRetainedUnavailable
+	}
+	previous := input.After
+	for _, row := range page.Worktrees {
+		if !validWorkspacePath(row.Root) || row.Root <= previous ||
+			len(row.Head) != 40 && len(row.Head) != 64 || strings.Trim(row.Head, "0123456789abcdef") != "" {
+			return api.AgentWorktreePage{}, ErrRetainedUnavailable
+		}
+		switch row.State {
+		case "unowned", "unavailable":
+			if row.Owner != nil {
+				return api.AgentWorktreePage{}, ErrRetainedUnavailable
+			}
+		case "archived", "resumable":
+			if row.Owner == nil || row.Owner.Archived != (row.State == "archived") ||
+				!validRetainedRow(*row.Owner, profile.Provider, scope) {
+				return api.AgentWorktreePage{}, ErrRetainedUnavailable
+			}
+		default:
+			return api.AgentWorktreePage{}, ErrRetainedUnavailable
+		}
+		if row.Registration != "" && (!api.ValidWorktreeRegistration(row.Registration) || row.State == "unavailable") {
+			return api.AgentWorktreePage{}, ErrRetainedUnavailable
+		}
+		previous = row.Root
+	}
+	if page.Next != "" && (len(page.Worktrees) != 24 || page.Next != previous) {
+		return api.AgentWorktreePage{}, ErrRetainedUnavailable
+	}
+	return page, nil
+}

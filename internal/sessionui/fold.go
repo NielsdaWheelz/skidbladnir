@@ -23,7 +23,9 @@ const (
 	foldRename
 	foldGroup
 	foldDraft
+	foldConversations
 	foldTerminal
+	foldRawPane
 	foldKeys
 	foldDetails
 	foldQuota
@@ -35,6 +37,9 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
+	conversations *conversationPicker
+	rawPanes      []api.RawPane
+	rawIndex      int
 	lost          *lostDraft
 	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
 }
@@ -57,6 +62,8 @@ func (m *model) reconcileRowLoss(lostMachine string) {
 			}
 		case foldDraft:
 			m.fold.seeded = false
+		case foldConversations:
+			m.fold.conversations.draft.seeded = false
 		}
 	}
 	if editor := m.metadata; editor != nil && m.parkedWrite == nil && !m.fold.metadata() && m.rowForReference(editor.request.Ref) == nil {
@@ -109,8 +116,12 @@ func (m *model) foldRoom(f fold) string {
 		if !f.seeded {
 			count++
 		}
+	case foldConversations:
+		count, cells, action = 3, len("saved conversations"), "for saved conversations"
 	case foldTerminal:
 		count, cells, action = 5, len("directory  ")+8, "for the terminal chooser"
+	case foldRawPane:
+		count, cells, action = 2, len("choose shell pane"), "to choose a shell pane"
 	default:
 		panic("size predicate without an effect")
 	}
@@ -169,7 +180,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldKeys || f.kind == foldDraft && !f.seeded
+	return f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldRawPane || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -268,6 +279,15 @@ func (m *model) foldLines(capacity, columns int) []line {
 	case m.fold.kind == foldDraft:
 		background = m.ground.forge
 		lines = m.draftLines(capacity, width)
+	case m.fold.kind == foldConversations:
+		background = m.ground.forge
+		lines = m.conversationLines(capacity, width)
+	case m.fold.kind == foldRawPane:
+		pane := m.fold.rawPanes[m.fold.rawIndex]
+		lines = []line{
+			{{text: fmt.Sprintf("choose shell pane · %d/%d", m.fold.rawIndex+1, len(m.fold.rawPanes)), bold: true}},
+			{{text: fmt.Sprintf("%d:%d  %s  %s", pane.WindowIndex, pane.PaneIndex, pane.Command, pane.CWD), role: goldRole}},
+		}
 	case m.fold.kind == foldTerminal:
 		lines = []line{
 			{{text: "new terminal", bold: true}},
@@ -358,40 +378,61 @@ func sessionFormField(name, value string, width int, focused, choice, keepTail b
 }
 
 func (m *model) draftLines(capacity, width int) []line {
+	if trust := m.form.trust; trust != nil {
+		if trust.view == nil {
+			return []line{{{text: "checking the selected workspace…"}}}
+		}
+		details := trust.view.lines(m.form.machine.Label, "enter "+m.draftCreateLabel(), width, capacity, &m.form.trustOffset)
+		var result []line
+		for _, text := range details {
+			result = append(result, line{{text: text}})
+		}
+		return result
+	}
 	var title []line
 	if !m.fold.seeded {
 		title = []line{{{text: "new session", bold: true}}}
 		capacity--
 	}
-	agentInterface := string(m.form.agentInterface)
-	if agentInterface == "" || m.form.agentInterface == api.InterfaceAuto {
-		agentInterface = "auto · native"
-		if m.managedAvailable() {
-			agentInterface = "auto · managed"
-		}
-	}
-	if m.form.launch.kind == fleetclient.LaunchTerminal {
-		agentInterface = "—"
-	}
 	nameDraft := m.form.name
 	if nameDraft != "" {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
-	names := [...]string{"machine", "launch", "interface", "name", "directory", "group", "parent"}
-	values := [...]string{m.form.machine.Label, m.form.launch.label(), agentInterface, nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery}
+	names := [...]string{"machine", "launch", "name", "directory", "group", "parent", "extra dirs"}
+	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
+	if selected := m.form.retained; selected != nil {
+		values[formLaunch] += " · " + retainedLabel(selected.row)
+	}
 	room := width - 11
 	lines := make([]line, 0, formCreate+2)
 	note := ""
 	noteRole := quietRole
 	for field, name := range names {
+		if scope, _ := m.retainedScope(); field == formAdditionalDirectories && scope.provider == "" {
+			continue
+		}
 		value := cmp.Or(displaytext.SingleLine(values[field]), "—")
 		focused := m.field == field
 		switch field {
+		case formAdditionalDirectories:
+			if len(m.form.additionalDirectories) != 0 {
+				kept := strings.Join(m.form.additionalDirectories, " · ")
+				if values[field] != "" {
+					kept += " · " + values[field]
+				}
+				value = displaytext.SingleLine(kept)
+			}
+			if m.form.trustAdditionalDirs {
+				value += " · trust for this launch"
+			}
 		case formName:
 			if focused && m.form.name == "" {
 				note = "—: follows the title"
 			}
 		case formDirectory:
+			if m.form.newWorktree {
+				value += " · new worktree"
+			}
 			if focused {
 				note = m.directoryStatus()
 				if choice, _, selected := m.directorySelection.current(m.searchDirectories); selected {
@@ -436,8 +477,14 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formLaunch, field >= formName))
 	}
-	lines = append(lines, line{{text: "create", bold: m.field == formCreate}})
+	button := m.draftCreateLabel()
+	if m.form.agentLaunch != nil {
+		button = "check launch"
+	}
+	lines = append(lines, line{{text: button, bold: m.field == formCreate}})
 	switch {
+	case m.busy && m.pending.Observe:
+		note = "checking launch…"
 	case m.busy:
 		note, noteRole = "creating session…", quietRole
 	case m.noticeFailure:

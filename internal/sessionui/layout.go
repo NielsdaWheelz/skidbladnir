@@ -13,7 +13,6 @@ import (
 const (
 	groupColumn = iota
 	profileColumn
-	modelColumn
 	placeColumn
 	columnCount
 
@@ -221,7 +220,7 @@ func (m *model) fitColumns(room int) tableColumns {
 	target := min(m.extent.name, 40)
 	columns := tableColumns{width: [columnCount]int{
 		groupColumn: min(m.extent.group, 16), profileColumn: min(max(len("unknown"), m.extent.profile), 16),
-		modelColumn: 20, placeColumn: 24,
+		placeColumn: 24,
 	}}
 
 	first := profileColumn
@@ -266,10 +265,6 @@ func (m *model) rowCells(row fleetclient.Row) [placeColumn]string {
 		cells[profileColumn] = displaytext.SingleLine(agent.Profile)
 		if cells[profileColumn] == "" {
 			cells[profileColumn] = "unknown"
-		}
-		cells[modelColumn] = "—"
-		if current.Kind == "local" && row.Session.TerminalFooter != nil {
-			cells[modelColumn] = displaytext.SingleLine(string(*row.Session.TerminalFooter))
 		}
 	}
 	return cells

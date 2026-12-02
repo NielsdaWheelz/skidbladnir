@@ -21,11 +21,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 
 class MainActivity : ComponentActivity() {
     private lateinit var dashboardEntry: DashboardEntryState
     private lateinit var controller: SkidbladnirController
     private lateinit var scanner: FleetScanner
+    private var attachmentPick: ReviewAttachmentPick? = null
+    private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val pick = attachmentPick
+        attachmentPick = null
+        if (pick != null) controller.returnFromAttachmentPicker(pick, uri)
+    }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         applicationContext.notificationOwner().refresh()
     }
@@ -35,6 +42,9 @@ class MainActivity : ComponentActivity() {
         dashboardEntry = DashboardEntryState()
         dashboardEntry.install(savedStateRegistry)
         controller = SkidbladnirController(applicationContext, dashboardEntry)
+        attachmentPick = savedInstanceState?.getString("attachmentPick")?.let {
+            runCatching { productJson.decodeFromString<ReviewAttachmentPick>(it) }.getOrNull()
+        }
         controller.inspectingClose = savedInstanceState?.getLong("inspectedClose")?.takeIf { id ->
             controller.closeActions.details.any { it.id == id }
         }
@@ -56,6 +66,12 @@ class MainActivity : ComponentActivity() {
                     SkidbladnirApp(controller, dashboardEntry, scanner,
                         onTailscale = { openOrInstallTailscale(this) },
                         onNotificationSetup = ::notificationSetup,
+                        onAttachmentPick = { pick ->
+                            if (attachmentPick == null) {
+                                attachmentPick = pick
+                                attachmentPicker.launch(pick.types.toTypedArray())
+                            }
+                        },
                     )
                 }
             }
@@ -127,6 +143,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         controller.inspectingClose?.let { outState.putLong("inspectedClose", it) }
+        attachmentPick?.let { outState.putString("attachmentPick", productJson.encodeToString(it)) }
         super.onSaveInstanceState(outState)
     }
 
@@ -148,8 +165,10 @@ internal fun SkidbladnirApp(
     scanner: FleetScanner,
     onTailscale: () -> Unit,
     onNotificationSetup: () -> android.content.DialogInterface,
+    onAttachmentPick: (ReviewAttachmentPick) -> Unit,
 ) {
     val state = controller.state
+    val onTranscriptPick = rememberTranscriptPicker(controller)
     controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {
         CloseReport(it, controller)
     }
@@ -182,6 +201,7 @@ internal fun SkidbladnirApp(
         is SkidbladnirUiState.FleetConnect -> FleetConnectScreen(
             state = state,
             tailscaleInstalled = tailscaleInstalled(context),
+            draftRecovery = controller.draftRecovery,
             onConnect = controller::requestFleetScan,
             onTailscale = onTailscale,
         )
@@ -195,6 +215,8 @@ internal fun SkidbladnirApp(
             state = state,
             controller = controller,
             onDetach = controller::detachToSessions,
+            onAttachmentPick = onAttachmentPick,
+            onTranscriptPick = onTranscriptPick,
         )
     }
 }

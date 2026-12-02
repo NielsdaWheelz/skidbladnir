@@ -1,7 +1,6 @@
 package review
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -71,19 +70,19 @@ func validContextRange(source api.SessionRef, r *api.ReviewContextRange) bool {
 	if !validTarget(r.Target) || source != r.Target.Session || r.Target.Thread == "" || len(r.Candidates) == 0 {
 		return false
 	}
-	projection := r.Candidates[0].Projection
 	for _, item := range r.Candidates {
-		if !validContextItem(item, r.Target, projection) {
+		if !validContextItem(item, r.Target) {
 			return false
 		}
 	}
-	return r.Start == nil || validContextItem(*r.Start, r.Target, projection)
+	return r.Start == nil || validContextItem(*r.Start, r.Target)
 }
 
-func validContextItem(item api.ReviewSource, target api.ReviewTarget, projection int) bool {
+func validContextItem(item api.ReviewSource, target api.ReviewTarget) bool {
 	return item.Kind == "item" && item.Thread == target.Thread &&
+		item.NativeThread != item.Thread && len(item.NativeThread) <= 256 &&
 		strings.EqualFold(item.Provider, target.Foreground.Provider) && item.Account == target.Account &&
-		projection > 0 && item.Projection == projection &&
+		item.Projection > 0 &&
 		item.Turn != "" && item.Item != "" && item.ItemKind != "" && item.Cutoff != ""
 }
 
@@ -99,15 +98,14 @@ func ValidContextManifest(m api.ReviewContextManifest) bool {
 	if bounds == nil || m.MissingBefore != bounds.MissingBefore {
 		return false
 	}
-	projection := rangeSpec.Candidates[0].Projection
-	return validContextItem(bounds.First, rangeSpec.Target, projection) &&
-		validContextItem(bounds.Last, rangeSpec.Target, projection) && bounds.Last.IsReply() &&
+	return validContextItem(bounds.First, rangeSpec.Target) &&
+		validContextItem(bounds.Last, rangeSpec.Target) && bounds.Last.IsReply() &&
 		(rangeSpec.Start == nil || bounds.First == *rangeSpec.Start && !bounds.MissingBefore) &&
 		slices.ContainsFunc(rangeSpec.Candidates, func(item api.ReviewSource) bool {
 			if item.IsReply() {
 				return item == bounds.Last
 			}
-			return bounds.Last.Turn == item.Turn && bounds.Last.Cutoff == item.Cutoff
+			return bounds.Last.NativeThread == item.NativeThread && bounds.Last.Turn == item.Turn && bounds.Last.Cutoff == item.Cutoff
 		})
 }
 
@@ -223,7 +221,7 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 			markers[i] += int(start)
 		}
 		m.CitationSHA256 = digest(citations)
-		encoded, err := api.EncodeJSON(api.ReviewAsideTurnRequest{Context: &m, Mode: "direct", CitationManifest: citations})
+		encoded, err := api.EncodeJSON(api.ReviewAsideTurnRequest{SessionProtocol: api.ManagedSessionProtocol, Context: &m, Mode: "direct", CitationManifest: citations})
 		if err != nil {
 			return zero, err
 		}
@@ -232,8 +230,8 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 		}
 	}
 	// A preview cannot be actionable if its largest serialized page exceeds the ordinary request envelope.
-	pageBytes := base64.StdEncoding.EncodedLen(min(m.Length, api.JobPageSize))
-	encoded, err := api.EncodeJSON(api.ReviewContextStage{Manifest: m, Page: strings.Repeat("A", pageBytes)})
+	pageBytes := base64.StdEncoding.EncodedLen(min(m.Length, api.ReviewPageSize))
+	encoded, err := api.EncodeJSON(api.ReviewContextStage{SessionProtocol: api.ManagedSessionProtocol, Manifest: m, Page: strings.Repeat("A", pageBytes)})
 	if err != nil {
 		return zero, err
 	}
@@ -286,7 +284,7 @@ func (s *Store) ContextPage(action string, offset int) (page api.ReviewContextPa
 	if err != nil {
 		return page, err
 	}
-	data := make([]byte, min(api.JobPageSize, record.Manifest.Length-offset))
+	data := make([]byte, min(api.ReviewPageSize, record.Manifest.Length-offset))
 	_, err = f.ReadAt(data, int64(offset))
 	if err = errors.Join(err, f.Close()); err != nil {
 		return page, err
@@ -338,15 +336,14 @@ func (d *document) pendingContext(action string) bool {
 }
 
 func validContextOffset(offset int) bool {
-	return offset >= 0 && offset%api.JobPageSize == 0
+	return offset >= 0 && offset%api.ReviewPageSize == 0
 }
 
 func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewContextStage) (out api.ReviewContextProgress, err error) {
 	m := stage.Manifest
-	data, decodeErr := base64.StdEncoding.Strict().DecodeString(stage.Page)
-	if decodeErr != nil || base64.StdEncoding.EncodeToString(data) != stage.Page || !api.ValidUUID(aside) || aside == action || m.ActionID != action || !ValidContextManifest(m) ||
-		m.Destination.Machine != s.machine || !validContextOffset(offset) || offset >= m.Length ||
-		len(data) != min(api.JobPageSize, m.Length-offset) {
+	data, decodeErr := decodeSealedPage(offset, m.Length, stage.Page)
+	if decodeErr != nil || !api.ValidUUID(aside) || aside == action || m.ActionID != action || !ValidContextManifest(m) ||
+		m.Destination.Machine != s.machine {
 		return out, ErrInvalid
 	}
 	s.mu.Lock()
@@ -391,72 +388,17 @@ func (s *Store) StageContext(aside, action string, offset int, stage api.ReviewC
 	} else if record.Canceled || !reflect.DeepEqual(record.Manifest, m) {
 		return out, ErrStale
 	}
-	f, err := os.OpenFile(path+".input", os.O_CREATE|os.O_RDWR, 0600)
+	out, err = stageSealedPage(path+".input", offset, m.Length, m.SHA256, data, record.Sealed)
 	if err != nil {
 		return out, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return out, err
-	}
-	if info.Size() > int64(m.Length) || record.Sealed && info.Size() != int64(m.Length) {
-		return out, ErrStale
-	}
-	next := int(info.Size())
-	if !record.Sealed && next != m.Length {
-		next -= next % api.JobPageSize
-		if int64(next) != info.Size() {
-			if err := f.Truncate(int64(next)); err != nil {
-				return out, err
-			}
-		}
-	}
-	switch {
-	case offset > next:
-		return out, ErrStale
-	case offset < next:
-		prior := make([]byte, len(data))
-		if _, err := f.ReadAt(prior, int64(offset)); err != nil {
-			return out, err
-		}
-		if !bytes.Equal(data, prior) {
-			return out, ErrStale
-		}
-	default:
-		if _, err := f.WriteAt(data, int64(offset)); err != nil {
-			return out, err
-		}
-		next += len(data)
-	}
-	if err := f.Sync(); err != nil {
-		return out, err
-	}
-	if next == m.Length && !record.Sealed {
-		if err := privatefile.Sync(path + ".input"); err != nil {
-			return out, err
-		}
-		reopened, err := privatefile.Open(path + ".input")
-		if err != nil {
-			return out, err
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, reopened)
-		if err = errors.Join(err, reopened.Close()); err != nil {
-			return out, err
-		}
-		if n != int64(m.Length) || hex.EncodeToString(h.Sum(nil)) != m.SHA256 {
-			if err := errors.Join(f.Truncate(0), f.Sync()); err != nil {
-				return out, err
-			}
-			return out, ErrContextChecksum
-		}
+	if out.Sealed && !record.Sealed {
 		record.Sealed = true
 		if err := saveContext(path, record); err != nil {
 			return out, err
 		}
 	}
-	return api.ReviewContextProgress{NextOffset: next, Sealed: record.Sealed}, renewContext(path)
+	return out, renewContext(path)
 }
 
 func (s *Store) VerifyStagedContext(aside string, m api.ReviewContextManifest) error {

@@ -45,16 +45,16 @@ type Result struct {
 
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
-func Run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File) Result {
-	return run(ctx, client, ref, input, output, false, 0)
+func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
+	return run(ctx, client, target, input, output, false, 0)
 }
 
 // RunStage forwards input unchanged and sends later resizes only after the size settles and changes.
-func RunStage(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, settle time.Duration) Result {
-	return run(ctx, client, ref, input, output, true, settle)
+func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration) Result {
+	return run(ctx, client, target, input, output, true, settle)
 }
 
-func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, input, output *os.File, stage bool, settle time.Duration) (result Result) {
+func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -70,7 +70,7 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 	acknowledged := make(chan error, 1)
 	readCtx, stopRead := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopRead()
-	go func() { acknowledged <- acknowledgeVisit(readCtx, client, ref.Encode(), presented) }()
+	go func() { acknowledged <- acknowledgeVisit(readCtx, client, target.Reference.Encode(), presented) }()
 	defer func() {
 		cancel()
 		select {
@@ -80,7 +80,7 @@ func run(ctx context.Context, client *fleetclient.Client, ref fleetclient.Refere
 		}
 		result.NotificationErr = <-acknowledged
 	}()
-	connection, failure := client.OpenTerminal(ctx, ref)
+	connection, failure := client.OpenTerminal(ctx, target)
 	if failure != nil {
 		return Result{Err: failure}
 	}

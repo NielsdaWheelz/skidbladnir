@@ -90,6 +90,7 @@ func serveStandalone(stdout io.Writer) (result error) {
 	}
 	manager, err := sessions.New(sessions.Config{
 		WorkerExecutable: filepath.Join(home, ".local", "share", "dev-server", "skid-worker", "bin", "provider-runtime-worker"),
+		LaunchRouter:     filepath.Join(home, ".local", "share", "dev-server", "skid-agent-launch"),
 		Machine:          handle, CheckpointPath: filepath.Join(state, "workspace.json"), TmuxPath: tmux, ShellPath: local.Settings.Shell, Workdir: workingDirectories, Profiles: profiles})
 	if err != nil {
 		return err

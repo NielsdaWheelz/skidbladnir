@@ -120,6 +120,15 @@ func (s *Store) claim(id string, active map[string]bool, prepare func(*document)
 }
 
 func (s *Store) write(d *document) error {
+	// Never rewrite a store that contains an input this wire schema cannot
+	// reproduce. Its original bytes are needed for old-owner disposition.
+	for _, review := range d.Reviews {
+		for _, entry := range review.Deliveries {
+			if entry.Delivery.Digest != digest(entry.Delivery.Input) {
+				return errors.New("passage actions require disposition with their previous writer")
+			}
+		}
+	}
 	b, err := json.Marshal(d)
 	if err != nil {
 		return err

@@ -2,7 +2,6 @@ package sessionui
 
 import (
 	tea "charm.land/bubbletea/v2"
-	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminal"
 )
@@ -40,13 +39,18 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	if p == nil {
 		p = openPassageView(m.ctx, m.client, ref, name)
 		p.browser, p.ground = m, &m.ground
+		p.cwd, p.inventoryCWD = cwd, cwd
 		m.managedViews[ref] = p
 		if m.readerTTY == nil {
 			p.leave = func() tea.Msg { return passageLeave{p} }
 		}
 	}
-	p.name, p.cwd, p.profile = name, cwd, profile
+	p.name, p.profile = name, profile
 	return p
+}
+
+func (p *passageView) visible() bool {
+	return p.browser != nil && p.browser.managed == p && !p.browser.terminalLent
 }
 
 func (m *model) closeReaders() {
@@ -62,6 +66,10 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		old.retireCheckout()
 	}
 	m.managed = p
+	p.readPainted = ""
+	if p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
+		p.showPage(p.latest, true)
+	}
 	width, height := m.width, m.height
 	if m.rail.client != nil {
 		width, height = m.rail.state.Columns, m.rail.state.Rows
@@ -78,7 +86,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 }
 
 func managedSession(s fleetclient.Session) bool {
-	return s.Agent != nil && s.Agent.Interface == api.InterfaceManaged
+	return s.Agent != nil
 }
 
 func (m *model) openManaged(row *fleetclient.Row) tea.Cmd {
@@ -120,8 +128,9 @@ func (m *model) followCitation(result passageSourceResolved) tea.Cmd {
 	}
 	next.previous = history
 	if next.latest.Conversation == nil {
-		next.latest = result.page
+		next.latest.Conversation = result.page.Conversation
 	}
+	p.sendAfterEdit = nil
 	next.follow, next.focus, next.jumpBack, next.reveal = false, passageConversation, true, nil
 	p.notice = ""
 	return tea.Batch(m.resumeReader(next), next.readBindings())
@@ -169,10 +178,42 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			next.book, next.window, next.focus, next.follow = position.book, position.window, position.focus, position.follow
 			return m.resumeReader(next), true
 		}
+	case passageSideChatResult:
+		return event.view.settleSideChat(event), true
 	case passageOpened:
-		if p == event.from && !m.terminalLent {
+		source := event.from
+		if event.forkID != "" {
+			if source.local.Fork == nil || source.local.Fork.ID != event.forkID {
+				return nil, true
+			}
+			source.workBusy = false
+			if event.err != nil {
+				if event.forkNotSent && source.local.Fork.Opening {
+					source.local.Fork.Opening = false
+					if !source.persist() {
+						source.local.Fork.Opening = true
+						source.workNotice = source.notice
+						return nil, true
+					}
+				}
+				source.workNotice = reviewError(event.err)
+				return nil, true
+			}
+			if !source.visible() {
+				source.workNotice = "conversation ready · open result to visit"
+				return nil, true
+			}
+			source.work, source.workNotice = nil, ""
+		}
+		if source.visible() {
 			next := m.reader(event.ref, event.name, event.cwd, event.profile)
-			next.previous, next.jumpBack = p.history(), false
+			if next.latest.Conversation == nil {
+				next.latest.Conversation = event.conversation
+			}
+			if next != source {
+				next.previous, next.jumpBack = source.history(), false
+			}
+			source.sendAfterEdit = nil
 			return m.resumeReader(next), true
 		}
 	case passageSourceResolved:
@@ -197,6 +238,18 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		return m.restoreReaderTerminal(event), true
 	case passageRead:
 		owner = event.view
+	case passageDetailRead:
+		owner = event.view
+	case passageRendered:
+		owner = event.view
+	case passageTranscriptResult:
+		owner = event.view
+	case passageWorkResult:
+		owner = event.view
+	case passageAnswerResult:
+		owner = event.view
+	case passageQueueReceipts:
+		owner = event.view
 	case passageTick:
 		if event.view == p && !m.terminalLent {
 			owner = p
@@ -209,11 +262,27 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case passageChildResponse:
 		owner = event.view
+	case forkTrustResponse:
+		owner = event.view
+	case passageHistoryRead:
+		owner = event.view
+	case passageHistorySaved:
+		owner = event.view
+	case passageThreadResponse:
+		owner = event.view
+	case passageWorkspaceResponse:
+		owner = event.view
+	case passageAttachmentPicked:
+		owner = event.view
+	case passageAttachmentsStaged:
+		owner = event.view
 	case passageBindings:
 		owner = event.view
 	case passageControlAnswer:
 		owner = event.view
 	case passageCheckout:
+		owner = event.view
+	case passageReviewHandoff:
 		owner = event.view
 	case tea.WindowSizeMsg:
 		if m.readerTTY != nil {
@@ -222,10 +291,24 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if p == nil {
 			return nil, false
 		}
+		if m.rail.client != nil {
+			return nil, false // readRail owns the outer dimensions.
+		}
 		if !m.terminalLent {
 			owner = p
 		}
-	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg, tea.BlurMsg, tea.FocusMsg,
+	case tea.BlurMsg, tea.FocusMsg:
+		if m.readerTTY != nil && m.recapFocus != nil && !m.terminalLent {
+			m.recapFocus.event++
+			_, m.recapFocus.focused = message.(tea.FocusMsg)
+		}
+		if p == nil {
+			return nil, false
+		}
+		if !m.terminalLent {
+			owner = p
+		}
+	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg,
 		passageClipboardError, checkoutMore:
 		if p == nil {
 			return nil, false

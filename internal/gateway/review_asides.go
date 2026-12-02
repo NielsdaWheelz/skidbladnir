@@ -2,29 +2,23 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
-	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 // putAsideTurn binds the three home-side writes to their store operation.
-func putAsideTurn[T any](apply func(string, string, string, T) (api.ReviewAsideTurn, error)) http.HandlerFunc {
+func putAsideTurn[T any](protocol func(T) string, apply func(string, string, string, T) (api.ReviewAsideTurn, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, ok := decodeJSON[T](w, r)
-		if !ok {
+		if !ok || !requireManagedReviewProtocol(w, protocol(body)) {
 			return
 		}
 		turn, err := apply(r.PathValue("r"), r.PathValue("s"), r.PathValue("a"), body)
@@ -44,12 +38,40 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 	var child api.ReviewAsideChild
 	var err error
 	if r.Method == http.MethodPut {
-		l, ok := decodeJSON[api.ReviewAsideLaunch](w, r)
-		if !ok {
+		req, ok := decodeJSON[api.ReviewAsideLaunchRequest](w, r)
+		if !ok || !requireManagedReviewProtocol(w, req.SessionProtocol) {
 			return
+		}
+		l := api.ReviewAsideLaunch{Setup: req.Setup, Context: req.Context, SideChatFrom: req.SideChatFrom}
+		if req.SideChatFrom != nil {
+			if req.Context != nil || req.Setup != (api.ReviewAsideSetup{}) {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
+			existing, _, existingErr := g.reviews.AsideChild(id)
+			switch {
+			case existingErr == nil:
+				if existing.SideChatFrom == nil || *existing.SideChatFrom != *req.SideChatFrom || existing.Destination == nil {
+					reviewError(w, review.ErrStale)
+					return
+				}
+				l.Setup = *existing.Destination
+			case errors.Is(existingErr, review.ErrMissing):
+				l.Setup, err = g.sideChatSetup(ctx, *req.SideChatFrom)
+			default:
+				err = existingErr
+			}
+			if err != nil {
+				reviewError(w, err)
+				return
+			}
 		}
 		if g.sessions.InstalledPassageProtocol(ctx) != api.PassageProtocol {
 			reviewError(w, managedworker.ErrPassageProtocol)
+			return
+		}
+		if g.sessions.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol {
+			reviewError(w, managedworker.ErrSessionProtocol)
 			return
 		}
 		var owns bool
@@ -64,11 +86,17 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err == nil && (r.Method == http.MethodGet || child.State == "launching") {
+	if err == nil && (r.Method == http.MethodGet || child.State == "launching" || child.State == "unknown") {
 		var abandoned bool
 		child, abandoned, err = g.reviews.AsideChild(id)
-		if err == nil && abandoned {
+		if err == nil && (abandoned || child.State == "unknown") {
 			child, err = g.recoverAsideChild(ctx, child)
+		}
+	}
+	if err == nil && child.SideChatFrom != nil && (child.State == "created" || child.State == "refused") {
+		err = g.completeSideChatAdmission(ctx, child)
+		if err != nil {
+			w.(*trackedResponseWriter).dispatch = "unknown"
 		}
 	}
 	if err == nil && child.Child != nil {
@@ -77,87 +105,94 @@ func (g *Gateway) reviewAsideLaunch(w http.ResponseWriter, r *http.Request) {
 	reviewResult(w, child, err)
 }
 
-// A crash between tmux birth and its receipt is recoverable only when the
-// branch admission and its managed socket still identify the same worker.
+// A new aside and a resumed observer use the same durable birth. Recheck the
+// recorded parent admission before handing the newly confirmed agent to a sender.
 func (g *Gateway) recoverAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
-	inventory, err := g.sessions.List(ctx)
-	if err != nil {
+	birth, err := g.sessions.AgentLaunch(ctx, child.AsideID)
+	if errors.Is(err, os.ErrNotExist) {
+		if child.SideChatFrom != nil && child.State == "unknown" && child.Reason != "" {
+			return child, nil
+		}
+		birth = api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "unknown", Reason: "launch unknown. inspect the supervisor."}
+	} else if err != nil {
 		return child, err
 	}
-	socket := managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID))
-	admission := strings.ReplaceAll(child.AsideID, "-", "")
-	var target *api.Target
-	for _, session := range inventory.Sessions {
-		if session.Agent == nil || session.Agent.WorkerSocket != socket || session.ParentUnresolved ||
-			session.ParentRevision != admission || child.Supervisor == nil || !api.SameParent(session.Parent, child.Supervisor) {
-			continue
-		}
-		birth, err := g.sessions.InspectBranch(ctx, session.TmuxID, session.IdentityToken)
+	if birth.State == "created" {
+		node, err := g.sessions.InspectBranch(ctx, birth.Target.TmuxID, birth.Target.IdentityToken)
 		if err != nil {
 			return child, err
 		}
-		if birth.BirthAdmission == admission && birth.Target.IdentityToken == session.IdentityToken && birth.Target.PaneID == session.ActivePaneID {
-			if target != nil {
-				target = nil
-				break
-			}
-			target = &birth.Target
+		admission := strings.ReplaceAll(child.AsideID, "-", "")
+		if node.BirthAdmission != admission || node.Relationship.Revision != admission || child.Supervisor == nil || !api.SameParent(node.Relationship.Parent, child.Supervisor) || node.Target != *birth.Target {
+			return child, nil
 		}
 	}
-	return g.reviews.RecoverAsideChild(child.AsideID, target)
+	return g.reviews.SettleAsideBirth(birth, false)
 }
 
-func asideWorkerKey(id string) []byte {
-	sum := sha256.Sum256([]byte("review aside " + id))
-	return sum[:16]
-}
 func (g *Gateway) createReviewAside(ctx context.Context, child api.ReviewAsideChild, l api.ReviewAsideLaunch) (api.ReviewAsideChild, error) {
-	setup := l.Setup
-	input := sessions.CreateInput{
-		Kind: sessions.LaunchAgent, Profile: setup.Profile, CWD: setup.CWD, Interface: api.InterfaceManaged,
-		Worker: &sessions.WorkerLaunch{Key: asideWorkerKey(child.AsideID)}, OptionalTmuxName: "ask-" + child.AsideID,
-		Parent: &setup.Supervisor, Admission: strings.ReplaceAll(child.AsideID, "-", ""),
-	}
-	if setup.Model != "" {
-		input.Model = &setup.Model
-	}
-	if setup.Effort != "" {
-		input.Effort = &setup.Effort
-	}
-	profile, ok := g.sessions.Profile(agentruntime.ProfileKey(setup.Profile))
-	account, accountErr := agentruntime.AccountScope(profile)
-	if !ok || !profile.Managed || profile.Provider.String() != setup.Provider || accountErr != nil || account != setup.Account {
-		child.State, child.Reason = "refused", "the selected managed profile or account changed."
-		return child, g.reviews.FinishAsideLaunch(child)
-	}
-	observed, err := g.sessions.Create(ctx, input)
-	if target := observed.Target(); target != nil {
-		child.Child, child.State = target, "created"
-	} else {
-		var sessionErr *sessions.Error
-		switch {
-		case errors.Is(err, sessions.ErrCreateDispatchUnknown):
-			child.State, child.Reason = "unknown", "launch unknown. inspect the parent session."
-		case errors.As(err, &sessionErr):
-			child.State, child.Reason = "refused", sessionErr.Message
-		default:
-			child.State, child.Reason = "refused", "child could not be started."
+	if l.SideChatFrom != nil {
+		parent := l.Setup.Supervisor
+		admission := strings.ReplaceAll(child.AsideID, "-", "")
+		reservation, err := g.sessions.Branch(ctx, parent.TmuxID, api.BranchRequest{
+			Action: "reserve", ID: admission, IdentityToken: parent.IdentityToken, Machine: parent.Machine,
+		}, nil)
+		branch, ok := reservation.(api.BranchReservation)
+		if err != nil || !ok || branch.Disposition != api.BranchReserved {
+			// The launch claim cannot be spent a second time. An uncertain
+			// reservation must never allow a pane birth on a later observation.
+			reason := "side chat parent admission unconfirmed"
+			var failure *sessions.Error
+			if errors.As(err, &failure) {
+				reason = string(failure.Code)
+			}
+			return g.reviews.SettleAsideBirth(api.AgentLaunchReceipt{
+				LaunchID: child.AsideID, State: "unknown", Reason: reason,
+			}, true)
 		}
 	}
-	return child, g.reviews.FinishAsideLaunch(child)
+	receipt, err := g.sessions.LaunchAside(ctx, child.AsideID, l.Setup, l.SideChatFrom)
+	switch {
+	case errors.Is(err, sessions.ErrAgentLaunchConflict), errors.Is(err, sessions.ErrAgentLaunchProtocol):
+		receipt = api.AgentLaunchReceipt{LaunchID: child.AsideID, State: "refused", Reason: err.Error()}
+	case err != nil:
+		return child, err
+	}
+	return g.reviews.SettleAsideBirth(receipt, true)
+}
+
+func (g *Gateway) completeSideChatAdmission(ctx context.Context, child api.ReviewAsideChild) error {
+	parent := child.SideChatFrom.Target.Session
+	admission := strings.ReplaceAll(child.AsideID, "-", "")
+	request := api.BranchRequest{Action: "complete", ID: admission, IdentityToken: parent.IdentityToken}
+	pane := child.Child
+	if pane == nil {
+		pane = child.Terminal
+	}
+	if pane != nil {
+		request.Registration = &api.BranchRegistration{
+			Child:    api.SessionRef{Machine: parent.Machine, TmuxID: pane.TmuxID, IdentityToken: pane.IdentityToken},
+			Revision: admission,
+		}
+	}
+	// This only settles an already confirmed birth or refusal, even on GET.
+	// No observation reserves a parent or starts a pane.
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_, err := g.sessions.Branch(settle, parent.TmuxID, request, nil)
+	return err
 }
 
 func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideChild) (api.ReviewAsideChild, error) {
-	socket := managedworker.SocketPath(g.stateDir, asideWorkerKey(child.AsideID))
-	marker := filepath.Join(managedworker.ResultDirectory(g.stateDir), "launch-"+filepath.Base(socket)+".failed")
+	socket := g.sessions.AgentLaunchSocket(child.AsideID)
 	if child.State == "created" && child.Ready == nil {
 		t := child.Child
 		var ready *api.ReviewTarget
-		var model, reason string
-		if _, err := os.Stat(marker); err == nil {
-			reason = "child worker failed before readiness. inspect the child terminal."
-		} else if !errors.Is(err, os.ErrNotExist) {
+		var epoch, model, reason string
+		if failed, err := g.sessions.LaunchFailure(child.AsideID, socket); err != nil {
 			return child, err
+		} else if failed != "" {
+			reason = "child opened · question not sent. " + failed
 		} else {
 			session, target, err := g.reviewActor(ctx, sessions.TerminalTarget{TmuxID: t.TmuxID, IdentityToken: t.IdentityToken, PaneID: t.PaneID})
 			var typed *sessions.Error
@@ -168,7 +203,8 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 				return child, nil
 			default:
 				status, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
-				if err != nil || status.Thread == "" || status.State == "unavailable" {
+				if err != nil || status.Thread == "" || !api.ValidUUID(status.Epoch) || status.State == "unavailable" ||
+					managedworker.CheckSessionProtocol(ctx, socket) != nil {
 					return child, nil
 				}
 				target.Thread = status.Thread
@@ -186,114 +222,14 @@ func (g *Gateway) observeAsideChild(ctx context.Context, child api.ReviewAsideCh
 					reason = "child opened · question not sent. the provider did not confirm the selected model."
 					break
 				}
-				model, ready = actual.Model, &target
+				epoch, model, ready = status.Epoch, actual.Model, &target
 			}
 		}
 		var err error
-		child, err = g.reviews.SettleAsideStartup(child.AsideID, ready, model, reason)
+		child, err = g.reviews.SettleAsideStartup(child.AsideID, ready, epoch, model, reason)
 		if err != nil {
 			return child, err
 		}
 	}
-	if child.State != "created" || child.Ready != nil {
-		if _, err := os.Stat(marker); err == nil {
-			if err := privatefile.Remove(marker); err != nil {
-				return child, err
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return child, err
-		}
-	}
 	return child, nil
-}
-
-func (g *Gateway) reviewAsideResult(w http.ResponseWriter, r *http.Request) {
-	offset, valid := resultPageOffset(r.URL.RawQuery)
-	if !valid {
-		reviewError(w, review.ErrInvalid)
-		return
-	}
-	h, id, action := r.PathValue("r"), r.PathValue("s"), r.PathValue("a")
-	if r.Method == http.MethodPut {
-		req, ok := decodeJSON[api.ReviewAsidePage](w, r)
-		if !ok {
-			return
-		}
-		if offset != req.Offset {
-			reviewError(w, review.ErrInvalid)
-			return
-		}
-		v, err := g.reviews.PutAsidePage(h, id, action, req)
-		reviewResult(w, v, err)
-		return
-	}
-	p, err := g.reviews.AsidePage(h, id, action, offset)
-	reviewResult(w, p, err)
-}
-func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
-	offset, valid := resultPageOffset(r.URL.RawQuery)
-	if !valid {
-		reviewError(w, review.ErrInvalid)
-		return
-	}
-	id := r.PathValue("a")
-	receipt, err := g.currentReviewInput(r.Context(), id, true)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
-	if receipt.ActualRoot == "" {
-		reviewError(w, review.ErrStale)
-		return
-	}
-	if r.Method == http.MethodDelete {
-		m, ok := decodeJSON[api.ReviewAsideResult](w, r)
-		if !ok {
-			return
-		}
-		if err := g.reviews.AckAsideResult(receipt, m); err != nil {
-			if errors.Is(err, jobs.ErrPending) {
-				writeJobError(w, err)
-			} else {
-				reviewError(w, err)
-			}
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	live := g.register(ctx.Value(deviceContextKey{}).(string), "", "", cancel)
-	if live == nil {
-		cancel()
-		writeError(w, errorUnauthenticated)
-		return
-	}
-	defer g.unregister(live, nil)
-	defer cancel()
-	// Workers publish a per-action immutable file by rename. Poll only for a
-	// held read, without registering a delegated job waiter or touching input.
-	ticks := time.NewTicker(350 * time.Millisecond)
-	defer ticks.Stop()
-	for {
-		p, err := g.reviews.InputResult(receipt, offset)
-		if err == nil {
-			v := api.ReviewAsidePage{
-				JobID: id, ActualRoot: receipt.ActualRoot, State: p.State, Reason: p.Reason,
-				Length: p.Length, SHA256: p.SHA256, Offset: p.Offset, Page: base64.StdEncoding.EncodeToString(p.Page),
-			}
-			reviewResult(w, v, nil)
-			return
-		}
-		if !errors.Is(err, jobs.ErrPending) {
-			writeJobError(w, err)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			writeJobError(w, jobs.ErrPending)
-			return
-		case <-ticks.C:
-		}
-	}
 }

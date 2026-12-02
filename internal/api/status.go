@@ -1,52 +1,46 @@
 package api
 
-import (
-	"strings"
-	"unicode/utf8"
-
-	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-)
-
-// TerminalStatus is one screen observation of a terminal's current foreground.
-// Activity, interaction and notice are independent facts; none claims task
-// success, completion or cancellation. Inventory freshness is its only clock.
+// TerminalStatus describes one managed-worker observation, or the reason
+// the worker's state is unknown. Activity and interaction do not settle work.
 type TerminalStatus struct {
 	Activity    Activity     `json:"activity"`
 	Interaction Interaction  `json:"interaction"`
-	Notice      Notice       `json:"notice"`
 	Source      StatusSource `json:"source"`
 	Reason      StatusReason `json:"reason"`
+	Attention   Attention    `json:"attention,omitzero"`
 }
 
 type Activity string
 
 const (
-	ActivityStarting Activity = "starting"
-	ActivityWorking  Activity = "working"
-	ActivityIdle     Activity = "idle"
-	ActivityUnknown  Activity = "unknown"
+	ActivityWorking Activity = "working"
+	ActivityIdle    Activity = "idle"
+	ActivityUnknown Activity = "unknown"
 )
 
 type Interaction string
 
 const (
-	InteractionNone         Interaction = "none"
-	InteractionPermission   Interaction = "permission"
-	InteractionQuestion     Interaction = "question"
-	InteractionConfirmation Interaction = "confirmation"
-	InteractionSetup        Interaction = "setup"
-	InteractionInput        Interaction = "input"
-	InteractionMenu         Interaction = "menu"
-	InteractionUnknown      Interaction = "unknown"
+	InteractionNone       Interaction = "none"
+	InteractionPermission Interaction = "permission"
+	InteractionQuestion   Interaction = "question"
+	InteractionUnknown    Interaction = "unknown"
 )
 
-type Notice string
+func (interaction Interaction) Request() bool {
+	return interaction == InteractionPermission || interaction == InteractionQuestion
+}
 
-const (
-	NoticeNone        Notice = "none"
-	NoticeInterrupted Notice = "interrupted"
-	NoticeError       Notice = "error"
-)
+func (interaction Interaction) RequestText() string {
+	switch interaction {
+	case InteractionPermission:
+		return "needs permission"
+	case InteractionQuestion:
+		return "needs answer"
+	default:
+		panic("request without content")
+	}
+}
 
 type StatusSource string
 
@@ -59,179 +53,65 @@ type StatusReason string
 
 const (
 	ReasonRecognized           StatusReason = "recognized"
-	ReasonPartial              StatusReason = "partial"
-	ReasonLayoutUnknown        StatusReason = "layout_unknown"
-	ReasonEvidenceClipped      StatusReason = "evidence_clipped"
-	ReasonEvidenceConflict     StatusReason = "evidence_conflict"
 	ReasonProviderUnrecognized StatusReason = "provider_unrecognized"
 	ReasonRemoteContext        StatusReason = "remote_context"
-	ReasonForegroundChanged    StatusReason = "foreground_changed"
 	ReasonObservationTimeout   StatusReason = "observation_timeout"
-	ReasonCaptureFailed        StatusReason = "capture_failed"
 	ReasonProcessFailed        StatusReason = "process_failed"
+	ReasonWorkerStatusFailed   StatusReason = "worker_status_failed"
+	ReasonWorkerUnavailable    StatusReason = "worker_unavailable"
 )
 
-// Failed reports the reasons of a failed observation stage, the only reasons
-// of an unavailable status.
-func (reason StatusReason) Failed() bool {
-	switch reason {
-	case ReasonObservationTimeout, ReasonCaptureFailed, ReasonProcessFailed:
-		return true
-	default:
-		return false
-	}
-}
-
-// Valid admits exactly the closed interaction set.
-func (interaction Interaction) Valid() bool {
-	switch interaction {
-	case InteractionNone, InteractionPermission, InteractionQuestion, InteractionConfirmation,
-		InteractionSetup, InteractionInput, InteractionMenu, InteractionUnknown:
-		return true
-	default:
-		return false
-	}
-}
-
-// Request reports an interaction that asks the human for a response, the one
-// owner of the request set; a menu is navigation, not a request.
-func (interaction Interaction) Request() bool {
-	switch interaction {
-	case InteractionPermission, InteractionQuestion, InteractionConfirmation, InteractionSetup, InteractionInput:
-		return true
-	case InteractionNone, InteractionMenu, InteractionUnknown:
-		return false
-	}
-	panic("invalid terminal interaction") // justify-defect: callers ask only of a Known status.
-}
-
-// Known reports that every dimension is a value of its closed set, the check a
-// consumer of a peer's status makes before branching on it; Valid also checks
-// the combination.
-func (status TerminalStatus) Known() bool {
-	switch status.Activity {
-	case ActivityStarting, ActivityWorking, ActivityIdle, ActivityUnknown:
-	default:
-		return false
-	}
-	switch status.Notice {
-	case NoticeNone, NoticeInterrupted, NoticeError:
-	default:
-		return false
-	}
-	switch status.Source {
-	case SourceTerminal, SourceUnavailable:
-	default:
-		return false
-	}
-	switch status.Reason {
-	case ReasonRecognized, ReasonPartial, ReasonLayoutUnknown, ReasonEvidenceClipped, ReasonEvidenceConflict,
-		ReasonProviderUnrecognized, ReasonRemoteContext, ReasonForegroundChanged,
-		ReasonObservationTimeout, ReasonCaptureFailed, ReasonProcessFailed:
-	default:
-		return false
-	}
-	return status.Interaction.Valid()
-}
-
-// RequestText names a request; it panics outside the request set: only
-// admitted requests reach copy.
-func (interaction Interaction) RequestText() string {
-	switch interaction {
-	case InteractionPermission:
-		return "needs permission"
-	case InteractionQuestion:
-		return "needs answer"
-	case InteractionSetup:
-		return "needs setup"
-	case InteractionConfirmation:
-		return "needs review"
-	case InteractionInput:
-		return "needs input"
-	default:
-		panic("request without content")
-	}
-}
-
-// Text names an attention notice; it panics outside them: only admitted
-// notices reach copy.
-func (notice Notice) Text() string {
-	switch notice {
-	case NoticeInterrupted:
-		return "interruption shown"
-	case NoticeError:
-		return "error shown"
-	default:
-		panic("notice without content")
-	}
-}
-
-// Valid admits exactly the closed combinations. Only a failed stage is
-// unavailable; recognized, partial and layout_unknown count the classified
-// dimensions; clipping and conflict must have cost at least one dimension.
+// Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
-	if !status.Known() {
-		return false
-	}
-	activity := status.Activity != ActivityUnknown
-	interaction := status.Interaction != InteractionUnknown
-	terminal := status.Source == SourceTerminal
-	if status.Reason.Failed() {
-		return status.Source == SourceUnavailable && !activity && !interaction && status.Notice == NoticeNone
-	}
+	attention := status.Attention
 	switch status.Reason {
-	case ReasonProviderUnrecognized, ReasonRemoteContext, ReasonForegroundChanged:
-		return terminal && !activity && !interaction && status.Notice == NoticeNone
 	case ReasonRecognized:
-		return terminal && activity && interaction
-	case ReasonPartial:
-		return terminal && activity != interaction
-	case ReasonLayoutUnknown:
-		return terminal && !activity && !interaction
-	case ReasonEvidenceClipped, ReasonEvidenceConflict:
-		return terminal && (!activity || !interaction)
+		return status.Source == SourceTerminal &&
+			(status.Activity == ActivityIdle || status.Activity == ActivityWorking) &&
+			(status.Interaction == InteractionNone || status.Interaction.Request()) &&
+			attention.valid()
+	case ReasonWorkerUnavailable:
+		return status.Source == SourceUnavailable && status.Activity == ActivityUnknown &&
+			status.Interaction == InteractionUnknown && attention.valid() && attention.Kind != ""
+	case ReasonProviderUnrecognized, ReasonRemoteContext:
+		if status.Source != SourceTerminal {
+			return false
+		}
+	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
+		if status.Source != SourceUnavailable {
+			return false
+		}
 	default:
 		return false
 	}
+	return status.Activity == ActivityUnknown && status.Interaction == InteractionUnknown && attention == (Attention{})
 }
 
-// UnknownStatus classifies neither activity nor interaction. The reason
-// selects the source: a failed stage is unavailable; every other reason is a
-// successful terminal sample.
+// UnknownStatus records an unknown observation without a worker report.
 func UnknownStatus(reason StatusReason) TerminalStatus {
-	source := SourceTerminal
-	if reason.Failed() {
+	var source StatusSource
+	switch reason {
+	case ReasonProviderUnrecognized, ReasonRemoteContext:
+		source = SourceTerminal
+	case ReasonObservationTimeout, ReasonProcessFailed, ReasonWorkerStatusFailed:
 		source = SourceUnavailable
-	}
-	status := TerminalStatus{Activity: ActivityUnknown, Interaction: InteractionUnknown, Notice: NoticeNone, Source: source, Reason: reason}
-	if !status.Valid() {
+	default:
 		panic("unknown terminal status requires an unclassifying reason") // justify-defect: callers pass a constant reason.
 	}
-	return status
-}
-
-// TerminalFooter is literal displayed provider text, not an execution setting.
-type TerminalFooter string
-
-func (footer TerminalFooter) Valid() bool {
-	text := string(footer)
-	return len(text) > 0 && len(text) <= 1024 && utf8.ValidString(text) && strings.TrimSpace(text) == text &&
-		!strings.ContainsFunc(text, displaytext.ReplacedOnDisplay)
+	return TerminalStatus{Activity: ActivityUnknown, Interaction: InteractionUnknown, Source: source, Reason: reason}
 }
 
 // StatusSign identifies the status at a glance. Clients choose its glyph and ink.
 type StatusSign string
 
 const (
-	SignRequest     StatusSign = "request"
-	SignError       StatusSign = "error"
-	SignInterrupted StatusSign = "interrupted"
-	SignMenu        StatusSign = "menu"
-	SignWorking     StatusSign = "working"
-	SignIdle        StatusSign = "idle"
-	SignUnknown     StatusSign = "unknown"
-	SignTerminal    StatusSign = "terminal"
-	SignReady       StatusSign = "ready" // client overlay only
+	SignRequest  StatusSign = "request"
+	SignError    StatusSign = "error"
+	SignWorking  StatusSign = "working"
+	SignIdle     StatusSign = "idle"
+	SignUnknown  StatusSign = "unknown"
+	SignTerminal StatusSign = "terminal"
+	SignReady    StatusSign = "ready" // client overlay only
 )
 
 // StatusPresentation is the host's sign and wording of one observation.
@@ -246,42 +126,33 @@ type StatusPresentation struct {
 
 // PresentStatus renders a status. A local agent has no remote connection.
 func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
-	if !status.Known() {
-		panic("unknown terminal status") // justify-defect: agentcontrol produces only Valid statuses and fleetclient admits only Known ones.
+	if !status.Valid() {
+		panic("invalid terminal status") // justify-defect: producers and fleet clients enforce Valid.
 	}
-	const menu = "menu open"
 	working := status.Activity == ActivityWorking
 	var view StatusPresentation
+	attentionLabel, attentionDetail := status.Attention.labelDetail()
 	switch {
+	case localAgent && attentionLabel != "" && !status.Interaction.Request():
+		view.Sign, view.Label, view.Detail, view.WorkContinues = SignError, attentionLabel, attentionDetail, working
 	case status.Source == SourceUnavailable:
 		view.Sign, view.Label = SignUnknown, "status unavailable"
 	case !localAgent:
 		view.Sign, view.Label = SignTerminal, "terminal"
 	case status.Interaction.Request():
 		view.Sign, view.Label, view.WorkContinues = SignRequest, status.Interaction.RequestText(), working
-		if status.Notice != NoticeNone {
-			view.Detail = status.Notice.Text()
+		if attentionLabel != "" {
+			view.Detail = status.Attention.Text()
 		}
-	case status.Notice != NoticeNone:
-		view.Sign = SignInterrupted
-		if status.Notice == NoticeError {
-			view.Sign = SignError
-		}
-		view.Label, view.WorkContinues = status.Notice.Text(), working
-		if status.Interaction == InteractionMenu {
-			view.Detail = menu
-		}
-	case status.Interaction == InteractionMenu:
-		view.Sign, view.Label, view.WorkContinues = SignMenu, menu, working
-	case status.Activity == ActivityStarting || working:
-		view.Sign, view.Label = SignWorking, string(status.Activity)
+	case working:
+		view.Sign, view.Label = SignWorking, "working"
 	case status.Activity == ActivityIdle && status.Interaction == InteractionNone:
 		view.Sign, view.Label = SignIdle, "idle"
 	default:
 		view.Sign, view.Label = SignUnknown, "status unknown"
 	}
-	if localAgent && status.Source == SourceTerminal {
-		view.Evidence = "inferred from terminal"
+	if localAgent && (status.Source == SourceTerminal || attentionLabel != "") {
+		view.Evidence = "worker status"
 	}
 	if view.WorkContinues {
 		if view.Detail != "" {
@@ -291,25 +162,17 @@ func PresentStatus(status TerminalStatus, localAgent bool) StatusPresentation {
 	}
 	switch status.Reason {
 	case ReasonRecognized:
-		view.Reason = "terminal controls recognized"
-	case ReasonPartial:
-		view.Reason = "some terminal controls were not recognized"
-	case ReasonLayoutUnknown:
-		view.Reason = "terminal layout not recognized"
-	case ReasonEvidenceClipped:
-		view.Reason = "required screen region clipped"
-	case ReasonEvidenceConflict:
-		view.Reason = "current screen signals conflict"
+		view.Reason = "worker status available"
 	case ReasonProviderUnrecognized:
-		view.Reason = "foreground program not recognized as a local agent"
+		view.Reason = "ordinary terminal"
 	case ReasonRemoteContext:
 		view.Reason = "remote shell; agent status unknown"
-	case ReasonForegroundChanged:
-		view.Reason = "foreground changed during observation"
 	case ReasonObservationTimeout:
 		view.Reason = "terminal observation timed out"
-	case ReasonCaptureFailed:
-		view.Reason = "terminal screen could not be captured"
+	case ReasonWorkerStatusFailed:
+		view.Reason = "worker status could not be read"
+	case ReasonWorkerUnavailable:
+		view.Reason = "worker reported " + attentionLabel
 	case ReasonProcessFailed:
 		view.Reason = "foreground process could not be identified"
 	}

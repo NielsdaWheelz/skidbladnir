@@ -1,0 +1,48 @@
+package fleetclient
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+)
+
+func (client *Client) SearchConversations(ctx context.Context, machine, profile, cwd, query string) Result {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var page api.AgentConversationPage
+	in := api.AgentConversationsRequest{Profile: profile, CWD: cwd, Query: query}
+	if err := client.Review(ctx, machine, http.MethodPost, api.AgentConversationsPath, in, &page); err != nil {
+		return reviewFailure(err)
+	}
+	return success(page)
+}
+
+func (client *Client) threadReferences(ctx context.Context, ref Reference, query string) Result {
+	view, err := client.managedView(ctx, ref, nil, "")
+	if err != nil {
+		return reviewFailure(err)
+	}
+	if !api.ValidT3ID(view.EnvironmentID) || !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) ||
+		!slices.Contains(view.Capabilities, api.ReviewThreadReferencesCapability) {
+		return Failed("ReviewThreadReferencesUnavailable", "not_sent")
+	}
+	out, err := client.ReviewThreadReferences(ctx, *view.Target, view.Epoch, query)
+	if err != nil {
+		return reviewFailure(err)
+	}
+	return success(out)
+}
+
+func (client *Client) ChangeConversation(ctx context.Context, machine, id string, in api.AgentConversationAction) (api.AgentConversationActionReceipt, error) {
+	var receipt api.AgentConversationActionReceipt
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	err := client.Review(ctx, machine, http.MethodPut, api.AgentConversationActionsPath+id, in, &receipt)
+	if err == nil && (receipt.ActionID != id || (receipt.State != "applied" && receipt.State != "observed" && receipt.State != "unknown" && receipt.State != "refused" && receipt.State != "conflict")) {
+		return api.AgentConversationActionReceipt{}, Failed("invalid_response", "unknown").Error
+	}
+	return receipt, err
+}

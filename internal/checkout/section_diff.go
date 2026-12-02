@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,9 +11,23 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+var ErrNotRepository = errors.New("the workspace is outside a git checkout")
+
+// CurrentDiff reads the checkout containing the already verified workspace.
+func (service *Service) CurrentDiff(ctx context.Context, workspace string) ([]api.ReviewBlock, bool, error) {
+	return service.sectionDiff(ctx, workspace, "", api.ReviewCheckout{Section: "uncommitted"})
+}
+
 // SectionDiff freezes an admitted checkout section or a commit still listed in it.
 // Each history walk uses the full object names resolved by the new observation.
 func (service *Service) SectionDiff(ctx context.Context, folder, worktree string, target api.ReviewCheckout) ([]api.ReviewBlock, bool, error) {
+	if worktree == "" {
+		return nil, false, ErrRowChanged
+	}
+	return service.sectionDiff(ctx, folder, worktree, target)
+}
+
+func (service *Service) sectionDiff(ctx context.Context, folder, worktree string, target api.ReviewCheckout) ([]api.ReviewBlock, bool, error) {
 	if !target.Valid() {
 		return nil, false, ErrRowChanged
 	}
@@ -26,13 +41,21 @@ func (service *Service) SectionDiff(ctx context.Context, folder, worktree string
 		return nil, false, err
 	}
 	repo := report.Repository
-	if report.Folder != worktree || repo == nil {
+	current := worktree == ""
+	if !current && (report.Folder != worktree || repo == nil) {
 		return nil, false, ErrRowChanged
 	}
+	if repo == nil {
+		return nil, false, ErrNotRepository
+	}
+	worktree = report.Folder
 	source := api.ReviewSource{Kind: "checkout", Scope: target.Section, Worktree: worktree, BaseOID: repo.baseOID}
 	var out diffOutput
 	if target.Section == "uncommitted" {
 		if repo.Changed == 0 {
+			if current {
+				return []api.ReviewBlock{}, false, nil
+			}
 			return nil, false, ErrRowChanged
 		}
 		base, err := service.diffBase(ctx, worktree, repo.baseOID)

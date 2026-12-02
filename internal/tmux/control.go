@@ -25,9 +25,10 @@ const (
 )
 
 type PaneTarget struct {
-	SessionID string
-	PaneID    string
-	Server    ServerIdentity
+	Generation string // set for a single-shell raw session
+	SessionID  string
+	PaneID     string
+	Server     ServerIdentity
 }
 
 type Capture struct {
@@ -37,7 +38,11 @@ type Capture struct {
 }
 
 func (target PaneTarget) condition() string {
-	return andFormatConditions(append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}"))
+	conditions := append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}")
+	if target.Generation != "" {
+		conditions = append(conditions, "#{==:#{session_name},"+formatLiteral(target.Generation)+"}", "#{==:#{session_windows},1}", "#{==:#{window_panes},1}")
+	}
+	return andFormatConditions(conditions)
 }
 
 // refusal is the else branch of a guard that extends target.condition(). It
@@ -95,18 +100,6 @@ func (client Client) Paste(ctx context.Context, target PaneTarget, text string, 
 	})
 }
 
-// PasteEditor sends only the bracketed paste. The frame proving focus and
-// caret must still be current when tmux writes the buffer.
-func (client Client) PasteEditor(ctx context.Context, target PaneTarget, text string, inspect func() (EditorState, error)) error {
-	return client.withPasteBuffer(ctx, target, text, func(paste string) error {
-		state, err := inspect()
-		if err != nil {
-			return err
-		}
-		return client.write(ctx, target, paste, "#{==:"+editorFormat+","+formatLiteral(state.stamp)+"}")
-	})
-}
-
 func (client Client) withPasteBuffer(ctx context.Context, target PaneTarget, text string, send func(string) error) error {
 	var entropy [16]byte
 	rand.Read(entropy[:]) // never fails since go 1.24
@@ -153,12 +146,12 @@ func (client Client) Keys(ctx context.Context, target PaneTarget, keys []string)
 	return client.write(ctx, target, "send-keys -t "+commandToken(target.PaneID)+" "+strings.Join(encoded, " "))
 }
 
-func (client Client) write(ctx context.Context, target PaneTarget, branch string, conditions ...string) error {
+func (client Client) write(ctx context.Context, target PaneTarget, branch string) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
 	// A dead pane is positively unavailable; a different active pane/lifetime is stale.
-	condition := andFormatConditions(append([]string{target.condition(), "#{==:#{pane_dead},0}"}, conditions...))
+	condition := andFormatConditions([]string{target.condition(), "#{==:#{pane_dead},0}"})
 	var output strings.Builder
 	command := client.command(ctx, nil, "if-shell", "-F", "-t", target.SessionID, condition, branch+" ; display-message -p -l '"+inputWrittenMarker+"'", target.refusal(inputUnavailableMarker))
 	command.Stdout = &output

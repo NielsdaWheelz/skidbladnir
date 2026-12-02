@@ -1,7 +1,12 @@
 package sessionui
 
 import (
+	"errors"
+	"maps"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -13,59 +18,274 @@ type passageControlAnswer struct {
 	err  error
 }
 
-func (p *passageView) interrupt() tea.Cmd {
-	target := p.ref
-	return func() tea.Msg {
-		result := p.client.Execute(p.ctx, fleetclient.Request{Operation: "stop", Ref: target})
-		if !result.OK {
-			return passageControlAnswer{p, result.Error}
-		}
-		return passageControlAnswer{view: p}
+func (p *passageView) pageInteractions() []api.ReviewInteraction {
+	if len(p.latest.PendingInteractions) != 0 {
+		return p.latest.PendingInteractions
 	}
+	if p.latest.Interaction != nil {
+		return []api.ReviewInteraction{*p.latest.Interaction}
+	}
+	return nil
 }
 
-func (p *passageView) showInteraction() {
-	current := p.latest.Interaction
-	if current == nil || p.latest.Target == nil || p.latest.Epoch == "" {
+type passageAnswerAttempt struct {
+	InteractionID string                      `json:"interactionId"`
+	RequestID     string                      `json:"requestId,omitempty"`
+	Label         string                      `json:"label,omitempty"`
+	WorkID        string                      `json:"workId,omitempty"`
+	Answer        api.ReviewInteractionAnswer `json:"answer"`
+	Recorded      bool                        `json:"recorded,omitempty"`
+}
+
+type passageAnswerResult struct {
+	view    *passageView
+	attempt passageAnswerAttempt
+	receipt api.ReviewInteractionReceipt
+	submit  bool
+	err     error
+}
+
+func sameAnswerConversation(original, current api.ReviewTarget) bool {
+	return original.Thread != "" && original.Session == current.Session && original.PaneID == current.PaneID &&
+		original.Thread == current.Thread && original.Account == current.Account && original.Profile == current.Profile &&
+		original.Foreground.Provider == current.Foreground.Provider
+}
+
+func (p *passageView) answerPanels() []api.ReviewInteraction {
+	prompts := slices.Clone(p.pageInteractions())
+	for _, id := range slices.Sorted(maps.Keys(p.local.AnswerAttempts)) {
+		attempt := p.local.AnswerAttempts[id]
+		if p.latest.Target != nil && sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) &&
+			!slices.ContainsFunc(prompts, func(prompt api.ReviewInteraction) bool { return prompt.ID == attempt.InteractionID }) {
+			prompts = append(prompts, api.ReviewInteraction{ID: attempt.InteractionID, WorkID: attempt.WorkID, Message: attempt.Label})
+		}
+	}
+	return prompts
+}
+
+func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
+	p.answer = &prompt
+	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
+	p.answerManaged = p.candidatePage()
+	p.answerText, p.answerChoice, p.answerFeedback = "", -1, ""
+}
+
+func (p *passageView) showInteraction(work string) {
+	if !p.workCurrent || p.latest.Target == nil || p.latest.Epoch == "" {
 		return
 	}
-	p.answer = current
-	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
-	p.answerText = ""
+	for _, prompt := range p.answerPanels() {
+		if work == "" || prompt.WorkID == work {
+			p.selectAnswer(prompt)
+			return
+		}
+	}
 }
 
-func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
-	switch key.String() {
-	case "esc":
-		p.answer = nil
-	case "backspace":
-		p.answerText = p.answerText[:prevByte(p.answerText, len(p.answerText))]
-	case "enter":
-		if p.answerText == "" {
-			return nil
-		}
-		path := "/v1/sessions/" + p.ref.TmuxID + "/managed/interactions/" + p.answer.ID + "/answer"
-		answer := api.ReviewInteractionAnswer{Target: p.answerTarget, Epoch: p.answerEpoch, Answer: p.answerText}
-		p.answer = nil
-		return func() tea.Msg {
-			err := p.client.Review(p.ctx, p.ref.Machine, http.MethodPut, path, answer, nil)
-			return passageControlAnswer{p, err}
-		}
-	default:
-		if key.Text != "" {
-			p.answerText += key.Text
+func (p *passageView) answerAttempt() *passageAnswerAttempt {
+	if p.answer != nil {
+		if attempt, ok := p.local.AnswerAttempts[p.answer.ID]; ok && sameAnswerConversation(attempt.Answer.Target, p.answerTarget) {
+			return &attempt
 		}
 	}
 	return nil
 }
 
+func (p *passageView) checkAnswer(attempt *passageAnswerAttempt) tea.Cmd {
+	if attempt == nil || p.answerBusy != "" || !p.workCurrent || !p.candidatePage() ||
+		p.latest.Target == nil || !sameAnswerConversation(attempt.Answer.Target, *p.latest.Target) {
+		return nil
+	}
+	return p.requestAnswer(*attempt, false)
+}
+
+func (p *passageView) requestAnswer(attempt passageAnswerAttempt, submit bool) tea.Cmd {
+	p.answerBusy = attempt.Answer.ActionID
+	method := http.MethodPut
+	body := attempt.Answer
+	if !submit {
+		method = http.MethodPost
+		// The live actor may have reopened the same conversation. The receipt still
+		// matches the original epoch, action, interaction, choice and note.
+		body.Target = *p.latest.Target
+	}
+	path := "/v1/sessions/" + body.Target.Session.TmuxID + "/managed/interactions/" + attempt.InteractionID + "/answer"
+	return func() tea.Msg {
+		var receipt api.ReviewInteractionReceipt
+		err := p.client.Review(p.ctx, body.Target.Session.Machine, method, path, body, &receipt)
+		return passageAnswerResult{p, attempt, receipt, submit, err}
+	}
+}
+
+func (p *passageView) settleAnswer(result passageAnswerResult) {
+	attempt := result.attempt
+	if p.answerBusy != attempt.Answer.ActionID {
+		return
+	}
+	p.answerBusy = ""
+	receipt := result.receipt
+	notice := ""
+	resolved := false
+	var failure *fleetclient.Failure
+	if result.submit && errors.As(result.err, &failure) && failure.Dispatch == "not_sent" {
+		notice, resolved = "answer refused · "+reviewError(result.err), true
+		if failure.Code == "ManagedSessionProtocolMismatch" {
+			notice = "update skid on the execution host before answering"
+		}
+	} else if result.err == nil && receipt.ActionID == attempt.Answer.ActionID &&
+		receipt.InteractionID == attempt.InteractionID && receipt.Epoch == attempt.Answer.Epoch {
+		switch {
+		case api.RecordedInteractionAnswer(receipt.State, receipt.NativeID) && receipt.Reason == "" &&
+			(attempt.RequestID == "" || receipt.NativeID == attempt.RequestID):
+			attempt.Recorded = true
+			switch receipt.State {
+			case "submitted":
+				notice, resolved = "answer submitted · native response written", true
+			case "closed":
+				notice, resolved = "answer recorded · native request closed before submission", true
+			}
+		case receipt.State == "refused" && receipt.Reason != "":
+			notice, resolved = "answer refused · "+receipt.Reason, true
+		}
+	}
+	if resolved {
+		delete(p.local.AnswerAttempts, attempt.InteractionID)
+	} else {
+		p.local.AnswerAttempts[attempt.InteractionID] = attempt
+	}
+	if !p.persist() && resolved {
+		p.local.AnswerAttempts[attempt.InteractionID] = attempt
+		p.notice = "could not save answer receipt"
+	}
+	if p.answer != nil && p.answer.ID == attempt.InteractionID && sameAnswerConversation(attempt.Answer.Target, p.answerTarget) {
+		p.answerFeedback = notice
+	}
+}
+
+func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
+	choices := p.answer.Choices
+	switch key.String() {
+	case "esc", "alt+i":
+		p.answer = nil
+		p.answerText, p.answerFeedback = "", ""
+	case "r":
+		if p.answerAttempt() != nil || p.answerFeedback != "" {
+			return p.checkAnswer(p.answerAttempt())
+		}
+		p.insertAnswerText(key.Text)
+	case "ctrl+n":
+		prompts := p.answerPanels()
+		if n := len(prompts); n != 0 && p.latest.Target != nil && *p.latest.Target == p.answerTarget && p.latest.Epoch == p.answerEpoch {
+			i := slices.IndexFunc(prompts, func(prompt api.ReviewInteraction) bool { return prompt.ID == p.answer.ID })
+			p.selectAnswer(prompts[(i+1)%n])
+		}
+	case "up":
+		if len(choices) != 0 {
+			next := max(0, p.answerChoice-1)
+			if next != p.answerChoice {
+				p.answerText, p.answerChoice = "", next
+			}
+		}
+	case "down":
+		if len(choices) != 0 {
+			last := len(choices) - 1
+			if p.answer.AllowsText {
+				last++
+			}
+			next := min(last, p.answerChoice+1)
+			if next != p.answerChoice {
+				p.answerText, p.answerChoice = "", next
+			}
+		}
+	case "backspace":
+		if p.editingAnswerText() {
+			p.answerText = p.answerText[:prevByte(p.answerText, len(p.answerText))]
+		}
+	case "enter", "alt+s":
+		if p.answerBusy != "" || p.answerAttempt() != nil || p.answerFeedback != "" {
+			return nil
+		}
+		if !p.workCurrent || p.latest.Target == nil || *p.latest.Target != p.answerTarget || p.latest.Epoch != p.answerEpoch ||
+			p.candidatePage() != p.answerManaged ||
+			!slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return reflect.DeepEqual(prompt, *p.answer) }) {
+			p.answer = nil
+			p.notice = "request changed · review it again"
+			if p.work != nil {
+				p.workNotice = p.notice
+			}
+			return nil
+		}
+		if !p.answerManaged || p.answer.AnswerUnavailableReason != "" {
+			return nil
+		}
+		var text, note string
+		if key.String() == "alt+s" {
+			if !p.answer.AllowsSkip {
+				return nil
+			}
+		} else if p.answerChoice >= 0 && p.answerChoice < len(choices) {
+			text = choices[p.answerChoice]
+			if p.answer.AllowsNote {
+				note = p.answerText
+			}
+		} else if p.editingAnswerText() {
+			text = p.answerText
+		}
+		if key.String() == "enter" && strings.TrimSpace(text) == "" {
+			return nil
+		}
+		label, _, _ := strings.Cut(p.answer.Message, "\n")
+		attempt := passageAnswerAttempt{
+			InteractionID: p.answer.ID, RequestID: p.answer.RequestID, Label: label, WorkID: p.answer.WorkID,
+			Answer: api.ReviewInteractionAnswer{ActionID: newUUID(), SessionProtocol: api.ManagedSessionProtocol,
+				Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note},
+		}
+		if p.local.AnswerAttempts == nil {
+			p.local.AnswerAttempts = make(map[string]passageAnswerAttempt)
+		}
+		p.local.AnswerAttempts[attempt.InteractionID] = attempt
+		if !p.persist() {
+			delete(p.local.AnswerAttempts, attempt.InteractionID)
+			p.answerFeedback = "answer refused · could not save the original action"
+			return nil
+		}
+		p.answerText = ""
+		return p.requestAnswer(attempt, true)
+	default:
+		p.insertAnswerText(key.Text)
+	}
+	return nil
+}
+
+func (p *passageView) editingAnswerText() bool {
+	if !p.answerManaged || p.answer.AnswerUnavailableReason != "" || p.answerAttempt() != nil || p.answerFeedback != "" {
+		return false
+	}
+	choices := len(p.answer.Choices)
+	return p.editingChoiceNote() || p.answer.AllowsText && (choices == 0 || p.answerChoice == choices)
+}
+
+func (p *passageView) editingChoiceNote() bool {
+	return p.answerManaged && p.answer.AllowsNote && p.answerChoice >= 0 && p.answerChoice < len(p.answer.Choices)
+}
+
+func (p *passageView) insertAnswerText(text string) {
+	limit := api.ReviewTextLimit
+	if p.editingChoiceNote() {
+		limit -= len(p.answer.Choices[p.answerChoice])
+	}
+	if p.editingAnswerText() && len(p.answerText)+len(text) <= limit && !strings.ContainsRune(text, 0) {
+		p.answerText += text
+	}
+}
+
 func (p *passageView) cancelPending() tea.Cmd {
 	page := p.latest
-	if page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed {
+	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed {
 		return nil
 	}
 	path := "/v1/sessions/" + p.ref.TmuxID + "/managed/pending/" + page.Editor.Pending
-	input := api.ReviewPendingCancel{Target: *page.Target, Epoch: page.Epoch, EditorRevision: page.Editor.Revision}
+	input := api.ReviewPendingCancel{SessionProtocol: api.ManagedSessionProtocol, Target: *page.Target, Epoch: page.Epoch, EditorRevision: page.Editor.Revision}
 	return func() tea.Msg {
 		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodDelete, path, input, nil)
 		return passageControlAnswer{p, err}
@@ -74,16 +294,9 @@ func (p *passageView) cancelPending() tea.Cmd {
 
 func (p *passageView) retryPending() tea.Cmd {
 	page := p.latest
-	if page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
+	if !p.candidatePage() || page.Target == nil || page.Editor == nil || page.Editor.Pending == "" || page.Editor.PendingClaimed || p.local.Delivery != nil {
 		return nil
 	}
-	editor, target := page.Editor, *page.Target
-	request := &api.ReviewDeliveryRequest{Target: target, Session: &target.Session, Scope: "main", Epoch: page.Epoch,
-		Mode: editor.PendingMode, ObservedRoot: editor.PendingRoot, EditorRevision: editor.Revision}
-	p.local.Delivery, p.local.DeliveryID = request, editor.Pending
-	if !p.persist() {
-		p.local.Delivery, p.local.DeliveryID = nil, ""
-		return nil
-	}
-	return p.callDelivery(http.MethodPut, p.local.DeliveryID, request)
+	p.notice = "check delivery " + page.Editor.Pending + " before sending again"
+	return nil
 }

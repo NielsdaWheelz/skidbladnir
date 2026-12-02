@@ -21,36 +21,62 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
-	Operation      string
-	Name           string
-	Handle         string
-	Machine        string
-	MachineID      machine.Handle  // start by captured identity
-	Parent         *api.SessionRef // exact selection, independent of pane
-	ParentEdit     *api.ParentEdit
-	ParentGrant    *api.ParentGrant
-	ParentHandle   string     // explicit CLI selection to resolve
-	Ref            Reference  // the exact captured target; zero means resolve Handle
-	ReplyTo        Reference  // an explicit return destination
-	PeerSource     PeerSource // automatic return destination
-	ReplyAddress   ReplyAddress
-	Kind           LaunchKind
-	Interface      api.AgentInterface
-	Profile        string
-	Model          *string
-	Effort         *string
-	CWD            string
-	Text           string
-	Keys           []string
-	TerminalOnly   bool
-	Explain        bool
-	State          string
-	WaitTimeout    time.Duration
-	MaxBytes       int
-	Group          group.Label
-	GroupFilter    *group.Label // nil lists all groups; the empty label selects unassigned
-	ExpectedNaming *Naming
-	Naming         *Naming
+	Operation        string
+	TrustVerb        string
+	TrustLaunchID    string
+	ID               string
+	AnswerActionID   string
+	Epoch            string
+	Mode             string
+	Observe          bool
+	WantResult       bool
+	Objective        string
+	Conversation     *api.ReviewConversation
+	RestoreArchive   bool
+	SelectedRetained bool
+	ForkFrom         *api.AgentConversation
+	NewWorktree      bool
+	ResumeFrom       string
+	ExpectedAccount  string
+	HistoryScope     string
+	WorkID           string
+	ReviewForeground *api.PeerForeground
+	ReviewTarget     *api.ReviewTarget
+	EnvironmentID    string
+	Attachments      []*ReviewAttachmentFile
+	ThreadReferences []api.ReviewThreadRef
+	ThreadRecords    []api.ReviewThreadReference
+	Name             string
+	Handle           string
+	Machine          string
+	MachineID        machine.Handle  // start by captured identity
+	Parent           *api.SessionRef // exact selection, independent of pane
+	ParentEdit       *api.ParentEdit
+	ParentGrant      *api.ParentGrant
+	ParentHandle     string     // explicit CLI selection to resolve
+	Ref              Reference  // the exact captured target; zero means resolve Handle
+	ReplyTo          Reference  // an explicit return destination
+	PeerSource       PeerSource // automatic return destination
+	ReplyAddress     ReplyAddress
+	Kind             LaunchKind
+	Profile          string
+	Model            *string
+	Effort           *string
+	CWD              string
+	Text             string
+	Keys             []string
+	TerminalOnly     bool
+	Explain          bool
+	State            string
+	WaitTimeout      time.Duration
+	MaxBytes         int
+	Group            group.Label
+	GroupFilter      *group.Label // nil lists all groups; the empty label selects unassigned
+	ExpectedNaming   *Naming
+	Naming           *Naming
+
+	AdditionalDirectories []string
+	TrustAdditionalDirs   bool
 }
 
 type Reference struct {

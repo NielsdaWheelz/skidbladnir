@@ -13,8 +13,6 @@ import (
 	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
-	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -38,9 +36,10 @@ type asideTurn struct {
 	Acknowledged  bool
 }
 
-func (t *asideTurn) input(target api.ReviewTarget, id, model string) api.ReviewInput {
+func (t *asideTurn) input(target api.ReviewTarget, id, model, epoch string) api.ReviewInput {
 	return api.ReviewInput{
 		Target: target, Mode: "direct", WantResult: true, Scope: "child",
+		SessionProtocol: api.ManagedSessionProtocol, Epoch: epoch,
 		SealedInput: &api.ReviewSealedInput{AsideID: id, Manifest: t.Context, EffectiveModel: model},
 	}
 }
@@ -80,8 +79,8 @@ func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsi
 	}
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child
-		if a.Target != nil {
-			input := t.input(*a.Target, id, a.Receipt.EffectiveModel)
+		if a.Target != nil && api.ValidUUID(a.Receipt.ReadyEpoch) {
+			input := t.input(*a.Target, id, a.Receipt.EffectiveModel, a.Receipt.ReadyEpoch)
 			out.Input = &input
 			out.InputDigest = digest(input)
 		}
@@ -90,7 +89,14 @@ func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsi
 }
 
 func validateLaunch(l api.ReviewAsideLaunch) error {
-	if l.Context == nil || !ValidContextManifest(*l.Context) || l.Context.Destination != l.Setup {
+	if from := l.SideChatFrom; from != nil {
+		if l.Context != nil || !api.ValidUUID(from.Epoch) || !api.ValidT3ID(from.EnvironmentID) ||
+			!api.ValidT3ID(from.Target.Thread) || from.Target.Session != l.Setup.Supervisor ||
+			from.Target.Account != l.Setup.Account || from.Target.Profile != l.Setup.Profile ||
+			from.Target.Foreground.Provider != l.Setup.Provider || l.Setup.CWD == "" {
+			return ErrInvalid
+		}
+	} else if l.Context == nil || !ValidContextManifest(*l.Context) || l.Context.Destination != l.Setup {
 		return ErrInvalid
 	}
 	data, _ := api.EncodeJSON(l)
@@ -118,13 +124,17 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 			out = prior
 			return false, nil
 		}
-		if err := s.verifyStagedContext(id, *l.Context); err != nil {
-			return false, err
+		var contextAction string
+		if l.Context != nil {
+			if err := s.verifyStagedContext(id, *l.Context); err != nil {
+				return false, err
+			}
+			contextAction = l.Context.ActionID
 		}
 		if d.AsideLaunches == nil {
 			d.AsideLaunches = make(map[string]api.ReviewAsideChild)
 		}
-		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor, ContextAction: l.Context.ActionID, Destination: &l.Setup}
+		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor, ContextAction: contextAction, SideChatFrom: l.SideChatFrom, Destination: &l.Setup}
 		d.AsideLaunches[id] = out
 		return true, nil
 	})
@@ -143,36 +153,38 @@ func (s *Store) AsideChild(id string) (out api.ReviewAsideChild, abandoned bool,
 	return
 }
 
-func (s *Store) RecoverAsideChild(id string, target *api.Target) (out api.ReviewAsideChild, err error) {
+// SettleAsideBirth records the owner's result or observes its original launch
+// after a gateway restart. A provisional pane cannot receive the question.
+func (s *Store) SettleAsideBirth(birth api.AgentLaunchReceipt, owner bool) (out api.ReviewAsideChild, err error) {
+	id := birth.LaunchID
 	err = s.update(func(d *document) error {
-		out = d.AsideLaunches[id]
-		if out.State != "launching" || s.launching[id] {
+		var found bool
+		if out, found = d.AsideLaunches[id]; !found {
+			return ErrMissing
+		}
+		if owner && !s.launching[id] {
+			return ErrStale
+		}
+		if !owner && (s.launching[id] || out.State != "launching" && out.State != "unknown") {
 			return nil
 		}
-		out.State, out.Reason = "unknown", "launch unknown. inspect the supervisor."
-		if target != nil {
-			out.State, out.Reason, out.Child = "created", "", target
+		switch birth.State {
+		case "created":
+			out.Child = birth.Target
+		case "unknown", "refused":
+			out.Child = nil
+		default:
+			return ErrInvalid
 		}
+		delete(s.launching, id)
+		out.State, out.Reason, out.Terminal = birth.State, birth.Reason, birth.Terminal
 		d.AsideLaunches[id] = out
 		return nil
 	})
+	if err == nil && out.State == "refused" && out.ContextAction != "" {
+		err = s.cleanupStagedContext(out.ContextAction, out.AsideID)
+	}
 	return
-}
-func (s *Store) FinishAsideLaunch(child api.ReviewAsideChild) error {
-	if err := s.update(func(d *document) error {
-		if !s.launching[child.AsideID] {
-			return ErrStale
-		}
-		delete(s.launching, child.AsideID)
-		d.AsideLaunches[child.AsideID] = child
-		return nil
-	}); err != nil {
-		return err
-	}
-	if child.State == "refused" {
-		return s.cleanupStagedContext(child.ContextAction, child.AsideID)
-	}
-	return nil
 }
 
 func validAsideCitations(context api.ReviewContextManifest, manifest *api.ReviewCitationManifest) bool {
@@ -295,12 +307,16 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 		}
 		if a.Receipt != nil {
 			prior := *a.Receipt
+			if prior.State == "unknown" {
+				// Only the disposition of this same immutable birth may resolve.
+				prior.State, prior.Reason, prior.Child, prior.Terminal = l.State, l.Reason, l.Child, l.Terminal
+			}
 			// Readiness is observed after durable creation; the terminal cannot change.
 			if prior.State == "created" && prior.Ready == nil {
 				if l.State == "refused" {
 					prior.State, prior.Reason = l.State, l.Reason
 				}
-				prior.Ready, prior.EffectiveModel = l.Ready, l.EffectiveModel
+				prior.Ready, prior.ReadyEpoch, prior.EffectiveModel = l.Ready, l.ReadyEpoch, l.EffectiveModel
 			}
 			if !reflect.DeepEqual(prior, l) {
 				return ErrStale
@@ -308,7 +324,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 		}
 		switch l.State {
 		case "created":
-			if l.Child == nil || !tmux.ValidID(l.Child.PaneID, '%') {
+			if l.Child == nil || l.Terminal != nil || !tmux.ValidID(l.Child.PaneID, '%') {
 				return ErrInvalid
 			}
 			child := api.SessionRef{Machine: a.launch().Setup.Machine, TmuxID: l.Child.TmuxID, IdentityToken: l.Child.IdentityToken}
@@ -321,13 +337,13 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 					a.Target != nil && *a.Target != *b.Target {
 					return ErrStale
 				}
-				if err := validateInput(t.input(*b.Target, id, l.EffectiveModel)); err != nil {
+				if err := validateInput(t.input(*b.Target, id, l.EffectiveModel, l.ReadyEpoch)); err != nil {
 					return err
 				}
 
 			}
 		case "refused", "unknown":
-			if b.Target != nil || l.Ready != nil || (l.State == "unknown" && l.Child != nil) {
+			if b.Target != nil || l.Ready != nil || (l.State == "unknown" && (l.Child != nil || l.Terminal != nil)) {
 				return ErrInvalid
 			}
 		default:
@@ -362,7 +378,8 @@ func (s *Store) AsideReceipt(handle, id, action string, r api.ReviewReceipt) (ou
 			return err
 		}
 		out = a.view(id, t, c.Revision)
-		if out.Input == nil || r.ActionID != action || r.Target != out.Input.Target || r.Digest != out.InputDigest || !advance(t.Receipt, r) {
+		if out.Input == nil || r.ActionID != action || r.Target != out.Input.Target || r.Digest != out.InputDigest ||
+			r.Epoch != out.Input.Epoch || !advance(t.Receipt, r) {
 			return ErrStale
 		}
 		if !validReceipt("direct", r) {
@@ -385,14 +402,14 @@ func (s *Store) answerPath(handle, action string) string {
 func pageData(p api.ReviewAsidePage) ([]byte, error) {
 	if !p.State.Terminal() || p.ActualRoot == "" || len(p.Reason) > 256 ||
 		!api.ValidSHA256(p.SHA256) ||
-		p.Length < 0 || p.Offset < 0 || p.Offset%api.JobPageSize != 0 || p.Offset > p.Length || p.Offset > 0 && p.Offset == p.Length {
+		p.Length < 0 || p.Offset < 0 || p.Offset%api.ReviewPageSize != 0 || p.Offset > p.Length || p.Offset > 0 && p.Offset == p.Length {
 		return nil, ErrInvalid
 	}
-	if p.Length > api.JobAnswerLimit {
+	if p.Length > api.ReviewResultLimit {
 		return nil, ErrOversize
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(p.Page)
-	if err != nil || len(data) != min(api.JobPageSize, p.Length-p.Offset) {
+	if err != nil || len(data) != min(api.ReviewPageSize, p.Length-p.Offset) {
 		return nil, ErrInvalid
 	}
 	return data, nil
@@ -412,7 +429,10 @@ func (s *Store) PutAsidePage(handle, id, action string, p api.ReviewAsidePage) (
 			return err
 		}
 		meta := p.Result()
-		if t.Receipt == nil || t.Receipt.ActualRoot != p.ActualRoot || p.JobID != action || t.Transfer != nil && *t.Transfer != meta || p.Offset > t.NextOffset {
+		if t.Receipt == nil || t.Receipt.ActualRoot != p.ActualRoot || p.ActionID != action ||
+			!api.ValidUUID(t.Receipt.Epoch) || !api.ValidSHA256(t.Receipt.Digest) || t.Receipt.AcceptedItem == "" ||
+			p.Binding == nil || *p.Binding != t.Receipt.ResultBinding() ||
+			t.Transfer != nil && *t.Transfer != meta || p.Offset > t.NextOffset {
 			return ErrStale
 		}
 		path := s.answerPath(handle, action)
@@ -485,89 +505,23 @@ func (s *Store) AsidePage(handle, id, action string, offset int) (p api.ReviewAs
 			return ErrMissing
 		}
 		m := t.Transfer
-		if offset < 0 || offset > m.Length || offset%api.JobPageSize != 0 {
-			return ErrInvalid
-		}
 		f, err := privatefile.Open(s.answerPath(handle, action))
 		if err != nil {
 			return err
 		}
-		data := make([]byte, min(api.JobPageSize, m.Length-offset))
-		_, err = f.ReadAt(data, int64(offset))
-		if err = errors.Join(err, f.Close()); err != nil {
-			return err
+		p, err = resultPage(f, 0, action, *m, offset)
+		if t.Receipt != nil && api.ValidUUID(t.Receipt.Epoch) {
+			binding := t.Receipt.ResultBinding()
+			p.Binding = &binding
 		}
-		p = api.ReviewAsidePage{
-			JobID: action, ActualRoot: m.ActualRoot, State: m.State, Reason: m.Reason,
-			Length: m.Length, SHA256: m.SHA256, Offset: offset, Page: base64.StdEncoding.EncodeToString(data),
-		}
-		return nil
+		return errors.Join(err, f.Close())
 	})
 	return
 }
 
-// A result belongs to the accepting action even when two actions share a root.
-func (s *Store) workerResultPath(action string) string {
-	return filepath.Join(managedworker.ResultDirectory(filepath.Dir(s.path)), "review-"+action+".result")
-}
-
-func (s *Store) InputResult(receipt api.ReviewReceipt, offset int) (api.JobResult, error) {
-	// Sample the file first. A concurrent acknowledgement takes precedence over
-	// both a stale page and apparent worker loss after the unlink.
-	page, err := jobs.ReadReviewResult(s.workerResultPath(receipt.ActionID), receipt, offset)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.resultRetirements == nil {
-		d, err := s.load()
-		if err != nil {
-			return api.JobResult{}, err
-		}
-		s.resultRetirements = d.Retired
-	}
-	if s.resultRetirements["aside-result/"+receipt.ActionID] != "" {
-		return api.JobResult{}, jobs.ErrAcknowledged
-	}
-	return page, err
-}
-
-// Confirm a matching acknowledgement's durability before unlink: an earlier
-// rename may be visible even if syncing the review document directory failed.
-func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResult) error {
-	action := receipt.ActionID
-	path := s.workerResultPath(action)
-	page, resultErr := jobs.ReadReviewResult(path, receipt, 0)
-	err := s.read(func(d *document) error {
-		claim, ok := d.Inputs[action]
-		if !ok || !claim.WantResult || claim.Receipt.ActualRoot == "" {
-			return ErrStale
-		}
-		key := "aside-result/" + action
-		fingerprint := digest(m)
-		if prior := d.Retired[key]; prior != "" {
-			if prior != fingerprint {
-				return ErrStale
-			}
-			return privatefile.Sync(s.path)
-		}
-		if resultErr != nil {
-			return resultErr
-		}
-		if m.ActualRoot != claim.Receipt.ActualRoot || m.State != page.State || m.Reason != page.Reason || m.SHA256 != page.SHA256 || m.Length != page.Length {
-			return ErrStale
-		}
-		s.resultRetirements = nil // the rename may become visible even if the directory sync fails
-		d.Retired[key] = fingerprint
-		return s.write(d)
-	})
-	if err != nil {
-		return err
-	}
-	return privatefile.Remove(path)
-}
-
 // SettleAsideStartup races the ready observation against a definite failure.
 // The first durable observation owns the outcome and every reader gets it.
-func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, model, reason string) (out api.ReviewAsideChild, err error) {
+func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, epoch, model, reason string) (out api.ReviewAsideChild, err error) {
 	err = s.update(func(d *document) error {
 		out = d.AsideLaunches[id]
 		if out.State != "created" || out.Ready != nil {
@@ -576,12 +530,12 @@ func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, model, re
 		if ready == nil {
 			out.State, out.Reason = "refused", reason
 		} else {
-			out.Ready, out.EffectiveModel = ready, model
+			out.Ready, out.ReadyEpoch, out.EffectiveModel = ready, epoch, model
 		}
 		d.AsideLaunches[id] = out
 		return nil
 	})
-	if err == nil && out.State == "refused" {
+	if err == nil && out.State == "refused" && out.ContextAction != "" {
 		err = s.cleanupStagedContext(out.ContextAction, out.AsideID)
 	}
 	return

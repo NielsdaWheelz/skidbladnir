@@ -88,7 +88,7 @@ internal fun SessionCard(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 StatusSign(status.sign, status.workContinues, Modifier.alignByBaseline())
                                 when {
-                                    needsInputView || session.parent != null ->
+                                    needsInputView || session.parent != null || status.sign == SessionSign.Error ->
                                         Text(
                                             text = buildAnnotatedString {
                                                 withStyle(SpanStyle(color = signFace(status.sign).ink, fontWeight = FontWeight.Bold)) {

@@ -1,10 +1,16 @@
 package sessions
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,8 +22,50 @@ import (
 )
 
 var (
-	sessionNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	sessionNamePattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	errAdditionalDirectoryTrust = errors.New(api.AdditionalDirectoryTrustRequired)
 )
+
+func validWorkspacePath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && len(path) <= 4096 && !strings.ContainsFunc(path, displaytext.IsControl)
+}
+
+func validAdditionalDirectories(paths []string) bool {
+	for _, path := range paths {
+		if !utf8.ValidString(path) || !validWorkspacePath(path) {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveAdditionalDirectories(paths []string) ([]string, error) {
+	var roots []string
+	var directories []os.FileInfo
+	invalid := newSessionError(ErrorLaunchOptionsInvalid, "use distinct existing absolute directories on the selected machine")
+	for _, path := range paths {
+		if !utf8.ValidString(path) || !filepath.IsAbs(path) || len(path) > 4096 || strings.ContainsFunc(path, displaytext.IsControl) {
+			return nil, invalid
+		}
+		root, err := filepath.EvalSymlinks(path)
+		if err != nil || !validWorkspacePath(root) {
+			return nil, invalid
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() || slices.ContainsFunc(directories, func(other os.FileInfo) bool {
+			return os.SameFile(info, other)
+		}) {
+			return nil, invalid
+		}
+		directories = append(directories, info)
+		roots = append(roots, root)
+	}
+	return roots, nil
+}
+
+func validLaunchOption(value string, maximum int) bool {
+	return value != "" && len(value) <= maximum && utf8.ValidString(value) && strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
+}
 
 func validateTmuxName(name string) error {
 	if !sessionNamePattern.MatchString(name) {
@@ -38,7 +86,7 @@ func newSessionError(code ErrorCode, message string) *Error {
 	return &Error{Code: code, Message: message}
 }
 
-func (manager *Manager) validateCreate(input CreateInput) (string, agentruntime.Profile, error) {
+func (manager *Manager) validateCreate(input createInput) (string, agentruntime.Profile, error) {
 	cwd, err := manager.workdir.ParseStart(input.CWD)
 	if err != nil {
 		return "", agentruntime.Profile{}, mapWorkingDirectoryError(err)
@@ -47,25 +95,12 @@ func (manager *Manager) validateCreate(input CreateInput) (string, agentruntime.
 		return "", agentruntime.Profile{}, mapWorkingDirectoryError(err)
 	}
 	var profile agentruntime.Profile
-	switch input.Kind {
-	case LaunchAgent:
+	if input.Worker != nil {
 		var found bool
 		profile, found = manager.Profile(agentruntime.ProfileKey(input.Profile))
 		if !found {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "Choose an available profile.")
 		}
-		if (input.Worker != nil || input.Interface == api.InterfaceManaged) && !profile.Managed {
-			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "This profile does not support managed workers.")
-		}
-	case LaunchTerminal:
-		if input.Model != nil || input.Effort != nil {
-			return "", agentruntime.Profile{}, newSessionError(ErrorLaunchOptionsInvalid, "terminal launches do not accept model or effort options.")
-		}
-		if input.Profile != "" {
-			panic("terminal launch carries agent options") // justify-defect: creation ingress forbids terminal agent options.
-		}
-	default:
-		panic("unknown launch kind") // justify-defect: creation ingress admits the closed launch union.
 	}
 	if input.OptionalTmuxName != "" {
 		if err := validateTmuxName(input.OptionalTmuxName); err != nil {
@@ -79,50 +114,130 @@ func (manager *Manager) validateCreate(input CreateInput) (string, agentruntime.
 	return cwd, profile, nil
 }
 
-// launchCommand keeps configured shell text unchanged unless native options
-// require its single forwarding command to receive literal arguments.
-func launchCommand(profile agentruntime.Profile, model, effort *string) (string, error) {
-	if model == nil && effort == nil {
-		return profile.Command, nil
-	}
+// A managed launch can only invoke the deployment router. Its read-only check
+// resolves and qualifies the native executable and the worker for this account.
+// Its launch operation rechecks that same pair immediately before dispatch.
+// The returned command excludes additional-directory consent. The caller
+// attaches that decision only to the dispatch it authorizes.
+func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, homeTrustLaunch string) (string, error) {
+	var options []string
 	for _, option := range []struct {
 		name    string
 		value   *string
 		maximum int
-	}{{"model", model, 255}, {"effort", effort, 64}} {
+	}{{"model", request.Model, 255}, {"effort", request.Effort, 64}} {
 		if option.value == nil {
 			continue
 		}
 		value := *option.value
-		if value == "" || len(value) > option.maximum || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.ContainsFunc(value, unicode.IsControl) {
+		if !validLaunchOption(value, option.maximum) {
 			return "", newSessionError(ErrorLaunchOptionsInvalid, "use a "+option.name+" of 1–"+strconv.Itoa(option.maximum)+" UTF-8 bytes, without controls or edge whitespace.")
 		}
+		options = append(options, "--"+option.name, value)
 	}
 	if profile.Provider != agentruntime.ProviderCodex && profile.Provider != agentruntime.ProviderClaude {
-		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require a codex or claude profile.")
+		return "", newSessionError(ErrorProfileUnknown, "this profile requires a codex or claude provider and an account home.")
 	}
-	if profile.Command == "" || strings.ContainsAny(profile.Command, "\\\"'`$;&|<>(){}[]*?!~=#") || strings.ContainsFunc(profile.Command, func(value rune) bool {
-		return unicode.IsSpace(value) || unicode.IsControl(value)
-	}) {
-		return "", newSessionError(ErrorLaunchOptionsInvalid, "model and effort options require one plain profile command that forwards native provider arguments.")
+	if !validAdditionalDirectories(request.AdditionalDirectories) {
+		return "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")
 	}
-	var arguments []string
-	if model != nil {
-		arguments = append(arguments, "--model", *model)
+	for _, path := range request.AdditionalDirectories {
+		options = append(options, "--add-dir", path)
 	}
-	if effort != nil {
-		if profile.Provider == agentruntime.ProviderCodex {
-			// A JSON string is a TOML basic string; encoding happens before shell quoting.
-			encoded, _ := json.Marshal(*effort)
-			arguments = append(arguments, "-c", "model_reasoning_effort="+string(encoded))
-		} else {
-			arguments = append(arguments, "--effort", *effort)
-		}
+	if request.TrustAdditionalDirs && (profile.Provider != agentruntime.ProviderClaude || len(request.AdditionalDirectories) == 0) {
+		return "", newSessionError(ErrorLaunchOptionsInvalid, "session trust requires selected additional Claude directories")
 	}
+	if homeTrustLaunch != "" {
+		options = append(options, "--home-trust-launch", homeTrustLaunch)
+	}
+	if request.NewWorktree {
+		options = append(options, "--worktree")
+	}
+	if request.ForkFrom != nil {
+		options = append(options, "--fork-from", request.ForkFrom.Thread)
+	}
+	home := profile.AuthHome
+	if home == "" {
+		home = profile.Home
+	}
+	provider := strings.ToLower(profile.Provider.String())
+	checkOptions := options
+	if profile.Provider == agentruntime.ProviderClaude {
+		checkOptions = append([]string{"--workspace", cwd}, options...)
+	}
+	if request.TrustAdditionalDirs {
+		checkOptions = append(checkOptions, "--trust-additional-dirs")
+	}
+	resolved, err := manager.qualifiedProfile(ctx, profile, request.Conversation != nil, checkOptions)
+	if err != nil {
+		return "", err
+	}
+	arguments := []string{manager.launchRouter, "launch", profile.Command, provider, home, resolved[0], resolved[1]}
+	arguments = append(arguments, options...)
 	for index, argument := range arguments {
 		arguments[index] = quoteLaunchArgument(argument)
 	}
-	return profile.Command + " " + strings.Join(arguments, " "), nil
+	return strings.Join(arguments, " "), nil
+}
+
+func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentruntime.Profile, resume bool, options []string) ([]string, error) {
+	setup := newSessionError(ErrorProfileUnknown, "managed launch setup required: the profile router must qualify the native executable and worker")
+	if !filepath.IsAbs(manager.launchRouter) || !sessionNamePattern.MatchString(profile.Command) {
+		return nil, setup
+	}
+	home := profile.AuthHome
+	if home == "" {
+		home = profile.Home
+	}
+	provider := strings.ToLower(profile.Provider.String())
+	// The router verifies both protocols and hashes the complete native executable.
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	probe := []string{"check", profile.Command, provider, home}
+	if resume {
+		probe = append(probe, "--resume")
+	}
+	probe = append(probe, options...)
+	output, err := exec.CommandContext(check, manager.launchRouter, probe...).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && slices.Contains(options, "--add-dir") {
+		var message string
+		switch exit.ExitCode() {
+		case 80:
+			message = "additional directories are unavailable for this profile and launch settings"
+		case 81:
+			return nil, errAdditionalDirectoryTrust
+		case 82:
+			message = "the selected additional directories could not be resolved at launch"
+		}
+		if message != "" {
+			return nil, newSessionError(ErrorLaunchOptionsInvalid, message)
+		}
+	}
+	if errors.As(err, &exit) && exit.ExitCode() == 79 && slices.Contains(options, "--worktree") {
+		return nil, newSessionError(ErrorLaunchOptionsInvalid, "worktree creation is unavailable for the selected profile and launch settings")
+	}
+	if errors.As(err, &exit) && exit.ExitCode() == 77 && profile.Provider == agentruntime.ProviderClaude {
+		return nil, newSessionError(ErrorLaunchOptionsInvalid, "workspace trust required: approve this folder in the selected Claude account before starting the session")
+	}
+	if err != nil || len(output) > 8192 || !strings.HasSuffix(string(output), "\n") {
+		return nil, setup
+	}
+	resolved := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+	if len(resolved) != 2 {
+		return nil, setup
+	}
+	for _, path := range resolved {
+		p, err := filepath.EvalSymlinks(path)
+		if err != nil || p != path || !filepath.IsAbs(path) || strings.ContainsFunc(path, unicode.IsControl) {
+			return nil, setup
+		}
+	}
+	worker, err := filepath.EvalSymlinks(manager.workerExecutable)
+	if err != nil || worker != resolved[1] {
+		return nil, setup
+	}
+	return resolved, nil
 }
 
 func quoteLaunchArgument(value string) string {

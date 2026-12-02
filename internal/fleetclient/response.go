@@ -13,12 +13,11 @@ import (
 )
 
 type Agent struct {
-	Interface     api.AgentInterface `json:"interface"`
-	PID           int64              `json:"pid"`
-	StartIdentity string             `json:"startIdentity"`
-	Provider      string             `json:"provider"`
-	Profile       string             `json:"profile,omitempty"`
-	Label         string             `json:"-"` // the host's configured label for Profile
+	PID           int64  `json:"pid"`
+	StartIdentity string `json:"startIdentity"`
+	Provider      string `json:"provider"`
+	Profile       string `json:"profile,omitempty"`
+	Label         string `json:"-"` // the host's configured label for Profile
 }
 type ExecutionContext struct {
 	Kind    string            `json:"kind"`
@@ -28,25 +27,26 @@ type ExecutionContext struct {
 	Agent   *api.ContextAgent `json:"agent,omitempty"`
 }
 type Session struct {
-	TerminalStatus   api.TerminalStatus  `json:"terminalStatus"`
-	TerminalFooter   *api.TerminalFooter `json:"terminalFooter,omitempty"`
-	ActivePaneID     string              `json:"activePaneId"`
-	Name             string              `json:"name"`
-	NameMode         string              `json:"nameMode"`
-	TerminalHandle   string              `json:"terminalHandle"`
-	Ref              Ref                 `json:"ref"`
-	CWD              string              `json:"cwd,omitempty"`
-	ActiveCommand    string              `json:"activeCommand,omitempty"`
-	Parent           *api.SessionRef     `json:"parent,omitempty"`
-	Previous         []api.SessionRef    `json:"-"`
-	ParentUnresolved bool                `json:"parentUnresolved,omitempty"`
-	Revision         string              `json:"parentRevision,omitempty"`
-	LaunchProfile    string              `json:"launchProfile,omitempty"`
-	AttachedClients  int                 `json:"attachedClients"`
-	Agent            *Agent              `json:"agent,omitempty"`
-	Connection       *api.Connection     `json:"connection,omitempty"`
-	Execution        *ExecutionContext   `json:"execution,omitempty"`
-	Group            group.Label         `json:"group,omitzero"`
+	unqualifiedAgent bool
+	TerminalStatus   api.TerminalStatus `json:"terminalStatus"`
+	ActivePaneID     string             `json:"activePaneId"`
+	RawPanes         []api.RawPane      `json:"rawPanes,omitempty"`
+	Name             string             `json:"name"`
+	NameMode         string             `json:"nameMode"`
+	TerminalHandle   string             `json:"terminalHandle"`
+	Ref              Ref                `json:"ref"`
+	CWD              string             `json:"cwd,omitempty"`
+	ActiveCommand    string             `json:"activeCommand,omitempty"`
+	Parent           *api.SessionRef    `json:"parent,omitempty"`
+	Previous         []api.SessionRef   `json:"-"`
+	ParentUnresolved bool               `json:"parentUnresolved,omitempty"`
+	Revision         string             `json:"parentRevision,omitempty"`
+	LaunchProfile    string             `json:"launchProfile,omitempty"`
+	AttachedClients  int                `json:"attachedClients"`
+	Agent            *Agent             `json:"agent,omitempty"`
+	Connection       *api.Connection    `json:"connection,omitempty"`
+	Execution        *ExecutionContext  `json:"execution,omitempty"`
+	Group            group.Label        `json:"group,omitzero"`
 }
 
 type Peer struct {
@@ -82,26 +82,33 @@ type Inventory struct {
 	Peers   []Peer `json:"peers"`
 }
 type ObservedSession struct {
-	Label      string  `json:"label"`
-	Machine    string  `json:"machine"`
-	ObservedAt string  `json:"observedAt"`
-	Session    Session `json:"session"`
+	ManagedError *Failure     `json:"managedError,omitempty"`
+	Managed      *ManagedView `json:"managed,omitempty"`
+	Label        string       `json:"label"`
+	Machine      string       `json:"machine"`
+	ObservedAt   string       `json:"observedAt"`
+	Session      Session      `json:"session"`
 	// Diagnostics explain Session.TerminalStatus; only info --explain has them.
 	Diagnostics *api.Diagnostics `json:"diagnostics,omitempty"`
 }
 
 // StartResult keeps creation and optional terminal input as independent facts.
 type StartResult struct {
-	Label                string           `json:"label"`
-	Machine              string           `json:"machine"`
-	Creation             string           `json:"creation"`
-	Prompt               string           `json:"prompt"`
-	ReplyAddressIncluded *bool            `json:"replyAddressIncluded,omitempty"`
-	Target               Ref              `json:"target,omitzero"`
-	Handle               string           `json:"handle,omitempty"`
-	Terminal             *ObservedSession `json:"terminal,omitempty"`
-	Failure              *Failure         `json:"failure,omitempty"`
-	AdmissionFailure     *Failure         `json:"admissionFailure,omitempty"`
+	LaunchID             string             `json:"launchId,omitempty"`
+	LaunchReason         string             `json:"launchReason,omitempty"`
+	InspectionRef        Ref                `json:"inspectionRef,omitzero"`
+	InputID              string             `json:"inputId,omitempty"`
+	Input                *api.ReviewReceipt `json:"input,omitempty"`
+	Label                string             `json:"label"`
+	Machine              string             `json:"machine"`
+	Creation             string             `json:"creation"`
+	Prompt               string             `json:"prompt"`
+	ReplyAddressIncluded *bool              `json:"replyAddressIncluded,omitempty"`
+	Target               Ref                `json:"target,omitzero"`
+	Handle               string             `json:"handle,omitempty"`
+	Terminal             *ObservedSession   `json:"terminal,omitempty"`
+	Failure              *Failure           `json:"failure,omitempty"`
+	AdmissionFailure     *Failure           `json:"admissionFailure,omitempty"`
 }
 
 type GroupResult struct {
@@ -125,15 +132,20 @@ func knownProfileProvider(provider string) bool {
 func clientSession(wire api.Session, machine string) (Session, bool) {
 	ref := Reference{Machine: machine, TmuxID: wire.TmuxID, IdentityToken: wire.IdentityToken, PaneID: wire.ActivePaneID}
 	label, err := group.Parse(wire.Group)
-	if !ref.valid() || err != nil || !wire.TerminalStatus.Known() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
+	if !ref.valid() || err != nil || !wire.TerminalStatus.Valid() || wire.NameMode != api.NameAutomatic && wire.NameMode != api.NameManual {
 		return Session{}, false
 	}
-	row := Session{TerminalStatus: wire.TerminalStatus, TerminalFooter: wire.TerminalFooter, ActivePaneID: wire.ActivePaneID, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
+	row := Session{TerminalStatus: wire.TerminalStatus, ActivePaneID: wire.ActivePaneID, RawPanes: wire.RawPanes, Name: wire.TmuxName, NameMode: string(wire.NameMode), TerminalHandle: ref.Handle(), Ref: Ref{ref}, CWD: wire.CWD, ActiveCommand: wire.ActiveCommand, LaunchProfile: wire.LaunchProfile, AttachedClients: wire.AttachedClients, Connection: wire.Connection, Group: label, Parent: wire.Parent, ParentUnresolved: wire.ParentUnresolved, Previous: wire.Previous, Revision: wire.ParentRevision}
 	if agent := wire.Agent; agent != nil {
-		if agent.Provider != "Codex" && agent.Provider != "Claude" {
+		if agent.SessionProtocol != api.ManagedSessionProtocol {
+			row.unqualifiedAgent = true
+			return row, true
+		}
+		foreground := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		if wire.Connection != nil || agent.PaneID != wire.ActivePaneID || agent.Profile == "" || !api.ValidPeerForeground(foreground) {
 			return Session{}, false
 		}
-		row.Agent = &Agent{Interface: agent.Interface, Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		row.Agent = &Agent{Provider: agent.Provider, Profile: agent.Profile, Label: agent.Label, PID: agent.PID, StartIdentity: agent.StartIdentity}
 	}
 	return row, true
 }
@@ -210,18 +222,6 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "directory_search":
 		return decodeValue[workdir.SearchResult](encoded)
-	case "job_submit":
-		var wire *api.JobReceipt
-		if json.Unmarshal(encoded, &wire) != nil || wire == nil || wire.State != api.JobAccepted && !wire.State.Terminal() {
-			return nil, false
-		}
-		return projectJob(*wire, target.Machine), true
-	case "job_result":
-		var wire *api.JobResult
-		if json.Unmarshal(encoded, &wire) != nil || wire == nil || !wire.State.Terminal() {
-			return nil, false
-		}
-		return jobResult{projectJob(wire.JobReceipt, target.Machine), wire.Length, wire.SHA256, wire.Offset, wire.Page}, true
 	case "branch_inspect":
 		return decodeValue[api.BranchNode](encoded)
 	case "branch_capability":
@@ -254,7 +254,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 			return nil, false
 		}
 		return value, true
-	case "terminal_send", "terminal_keys", "terminal_text", "terminal_stop", "peer_reply":
+	case "terminal_keys", "terminal_text":
 		var value api.WriteResult
 		if json.Unmarshal(encoded, &value) != nil || value.Outcome != "written" && value.Outcome != "unknown" {
 			return nil, false
@@ -268,7 +268,7 @@ func decodeResponse(operation string, encoded []byte, target peer) (any, bool) {
 		return value, true
 	case "terminal_inspect", "terminal_explain":
 		var value api.Inspect
-		if json.Unmarshal(encoded, &value) != nil || !value.TerminalStatus.Known() {
+		if json.Unmarshal(encoded, &value) != nil || !value.TerminalStatus.Valid() {
 			return nil, false
 		}
 		return value, true

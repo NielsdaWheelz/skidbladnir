@@ -1,0 +1,138 @@
+package dev.niels.skidbladnir
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+
+private const val IMAGE_LIMIT = 1 shl 30
+private const val CLAUDE_LIMIT = 32 shl 20
+internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
+
+@Serializable internal data class ReviewAttachment(
+    val kind: String, val mediaType: String, val name: String, val length: Int, val sha256: String,
+)
+@Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int)
+@Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
+    val source: ReviewAttachmentSource? = null)
+@Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,
+    val provider: String?, val target: JsonObject, val epoch: String)
+@Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
+
+private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")
+
+internal fun ConversationPage.attachmentTypesFor(mode: String): List<String> {
+    if (MANAGED_SESSION_PROTOCOL !in capabilities || mode !in modes) return emptyList()
+    val operation = if (mode == "direct") (if (currentRoot.isNullOrEmpty()) "send" else "steer") else mode
+    return attachmentTypes[operation].orEmpty().filter { it in mediaTypes }
+}
+
+private fun attachmentType(header: ByteArray): String? {
+    fun starts(text: String, offset: Int = 0) = text.encodeToByteArray().let { signature ->
+        header.size >= offset + signature.size && signature.indices.all { header[offset + it] == signature[it] }
+    }
+    val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    return when {
+        header.size >= png.size && png.indices.all { header[it] == png[it] } -> "image/png"
+        header.size >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte() -> "image/jpeg"
+        starts("GIF87a") || starts("GIF89a") -> "image/gif"
+        starts("RIFF") && starts("WEBPVP8", 8) -> "image/webp"
+        starts("%PDF-") -> "application/pdf"
+        else -> null
+    }
+}
+
+/** Keep the selected bytes private with the local draft, including after the document provider closes. */
+internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: File, id: String,
+    allowed: List<String>, provider: String?): PickedAttachment = withContext(Dispatchers.IO) {
+    try {
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: throw ReviewCallFailure(null, "selected file has no name")
+        if (name.isEmpty() || name in setOf(".", "..") || name.encodeToByteArray().size > 255 ||
+            name.any { it.isISOControl() || it == '/' || it == '\\' }) throw ReviewCallFailure(null, "invalid attachment name")
+        val selected = resolver.openInputStream(uri) ?: throw ReviewCallFailure(null, "could not open selected file")
+        selected.use { input ->
+            val header = input.readNBytes(16)
+            val mediaType = attachmentType(header)?.takeIf { it in allowed }
+                ?: throw ReviewCallFailure(null, "selected file type is unavailable")
+            val limit = if (provider.equals("Codex", ignoreCase = true)) IMAGE_LIMIT else CLAUDE_LIMIT
+            val digest = MessageDigest.getInstance("SHA-256")
+            var size = header.size
+            path.parentFile!!.mkdirs()
+            FileOutputStream(path).use { output ->
+                output.write(header)
+                digest.update(header)
+                val buffer = ByteArray(CONTEXT_PAGE_BYTES)
+                while (true) {
+                    ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    size += count
+                    if (size > limit) throw ReviewCallFailure(null, "selected file is too large")
+                    output.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
+                }
+                output.fd.sync()
+            }
+            val kind = if (mediaType == "application/pdf") "document" else "image"
+            PickedAttachment(id, ReviewAttachment(kind, mediaType, name, size,
+                digest.digest().joinToString("") { "%02x".format(it) }))
+        }
+    } catch (_: SecurityException) {
+        throw ReviewCallFailure(null, "selected file could not be read")
+    }
+}
+
+internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, action: String, target: JsonObject,
+    epoch: String, index: Int, attachment: ReviewAttachment, path: File) = withContext(Dispatchers.IO) {
+    RandomAccessFile(path, "r").use { file ->
+        if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(null, "attachment changed · select it again")
+        val wire = productJson.encodeToJsonElement(attachment)
+        var offset = 0
+        while (offset < attachment.length) {
+            ensureActive()
+            val page = ByteArray(minOf(CONTEXT_PAGE_BYTES, attachment.length - offset))
+            file.readFully(page)
+            val result = read<AttachmentProgress>(machine, "PUT", listOf("review-input", action, "attachments", "$index"),
+                buildJsonObject {
+                    put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+                    put("target", target)
+                    put("epoch", epoch)
+                    put("attachment", wire)
+                    put("page", Base64.getEncoder().encodeToString(page))
+                }, query = mapOf("offset" to "$offset"))
+            val next = offset + page.size
+            if (result.nextOffset !in next..attachment.length || result.sealed != (result.nextOffset == attachment.length) ||
+                !result.sealed && result.nextOffset % CONTEXT_PAGE_BYTES != 0) {
+                throw ReviewCallFailure(null, "attachment upload acknowledgement is invalid")
+            }
+            offset = next
+        }
+    }
+}
+
+internal suspend fun ReviewGateway.stageRecalledAttachment(machine: MachineHandle, action: String, target: JsonObject,
+    epoch: String, index: Int, part: ReviewAttachment, source: ReviewAttachmentSource) {
+    val result = read<AttachmentProgress>(machine, "PUT", listOf("review-input", action, "attachments", "$index"),
+        buildJsonObject {
+            put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
+            put("target", target)
+            put("epoch", epoch)
+            put("attachment", productJson.encodeToJsonElement(part))
+            put("source", productJson.encodeToJsonElement(source))
+        })
+    if (!result.sealed || result.nextOffset != part.length) throw ReviewCallFailure(null, "recalled attachment was not sealed")
+}

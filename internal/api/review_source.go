@@ -2,6 +2,7 @@ package api
 
 import (
 	"strings"
+	"unicode"
 )
 
 // ReviewFile identifies one displayed checkout row. The host admits it again before reading git.
@@ -29,7 +30,13 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
+	Epoch        string              `json:"epoch,omitempty"`
+	WorkID       string              `json:"workId,omitempty"`
+	Turn         string              `json:"turn,omitempty"`
+	WorkspaceCWD string              `json:"workspaceCwd,omitempty"`
 	Latest       bool                `json:"latest,omitempty"`
+	Delta        bool                `json:"delta,omitempty"`
 	Conversation *ReviewConversation `json:"conversation,omitempty"`
 	Seek         *ReviewSeek         `json:"seek,omitempty"`
 	Since        string              `json:"since,omitempty"`
@@ -65,11 +72,14 @@ type ReviewAnchor struct {
 }
 
 type ReviewCitation struct {
-	ID    string         `json:"id"`
-	Text  string         `json:"text"`
-	Parts []ReviewAnchor `json:"parts"`
-	Route SessionRef     `json:"route"`
+	ID     string         `json:"id"`
+	Text   string         `json:"text"`
+	Parts  []ReviewAnchor `json:"parts"`
+	Route  SessionRef     `json:"route"`
+	WorkID string         `json:"workId,omitempty"`
 }
+
+const ReviewSeekPartsLimit = 64
 
 type ReviewSeek struct {
 	Seal         bool           `json:"seal,omitempty"`
@@ -79,81 +89,219 @@ type ReviewSeek struct {
 }
 
 type ReviewInteraction struct {
-	ID           string `json:"id"`
-	Kind         string `json:"kind"`
-	Message      string `json:"message"`
-	Instructions string `json:"instructions,omitempty"`
+	ID                      string   `json:"id"`
+	Kind                    string   `json:"kind"`
+	Message                 string   `json:"message"`
+	Instructions            string   `json:"instructions,omitempty"`
+	RequestID               string   `json:"requestId,omitempty"`
+	WorkID                  string   `json:"workId,omitempty"`
+	Choices                 []string `json:"choices,omitempty"`
+	AllowsText              bool     `json:"allowsText,omitempty"`
+	AllowsNote              bool     `json:"allowsNote,omitempty"`
+	AllowsSkip              bool     `json:"allowsSkip,omitempty"`
+	AnswerUnavailableReason string   `json:"answerUnavailableReason,omitempty"`
 }
+
+// ReviewProjectionVersion identifies the worker's public projection contract.
+func ReviewProjectionVersion(provider string) int {
+	if strings.EqualFold(provider, "codex") {
+		return 3
+	}
+	return 1
+}
+
+// ReviewItemProjectionVersion identifies the bytes and offsets of one item kind.
+func ReviewItemProjectionVersion(provider, kind string) int {
+	if strings.EqualFold(provider, "codex") && kind != "commandExecution" && kind != "fileChange" {
+		return 2
+	}
+	return ReviewProjectionVersion(provider)
+}
+
+const ReviewProjectionUnverified = "provider_projection_unverified"
 
 // A source describes the words as displayed. A stored copy supplies no fork or write authority.
 type ReviewSource struct {
-	Kind       string `json:"kind"`
-	PaneID     string `json:"paneId,omitempty"`
-	Scope      string `json:"scope,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	Thread     string `json:"thread,omitempty"`
-	Account    string `json:"account,omitempty"`
-	Projection int    `json:"projection,omitempty"`
-	Turn       string `json:"turn,omitempty"`
-	Item       string `json:"item,omitempty"`
-	ItemKind   string `json:"itemKind,omitempty"`
-	Cutoff     string `json:"cutoff,omitempty"`
-	Worktree   string `json:"worktree,omitempty"`
-	BaseOID    string `json:"baseOid,omitempty"` // absent on an unborn branch
-	OldPath    string `json:"oldPath,omitempty"`
-	NewPath    string `json:"newPath,omitempty"`
-	Hunk       string `json:"hunk,omitempty"`
-	OldStart   int    `json:"oldStart,omitempty"`
-	OldCount   int    `json:"oldCount,omitempty"`
-	NewStart   int    `json:"newStart,omitempty"`
-	NewCount   int    `json:"newCount,omitempty"`
-	AsideID    string `json:"asideId,omitempty"`
-	ExchangeID string `json:"exchangeId,omitempty"`
+	Kind         string `json:"kind"`
+	PaneID       string `json:"paneId,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Thread       string `json:"thread,omitempty"`
+	NativeThread string `json:"nativeThread,omitempty"`
+	Account      string `json:"account,omitempty"`
+	Projection   int    `json:"projection,omitempty"`
+	Turn         string `json:"turn,omitempty"`
+	Item         string `json:"item,omitempty"`
+	ItemKind     string `json:"itemKind,omitempty"`
+	Cutoff       string `json:"cutoff,omitempty"`
+	Worktree     string `json:"worktree,omitempty"`
+	BaseOID      string `json:"baseOid,omitempty"` // absent on an unborn branch
+	OldPath      string `json:"oldPath,omitempty"`
+	NewPath      string `json:"newPath,omitempty"`
+	Hunk         string `json:"hunk,omitempty"`
+	OldStart     int    `json:"oldStart,omitempty"`
+	OldCount     int    `json:"oldCount,omitempty"`
+	NewStart     int    `json:"newStart,omitempty"`
+	NewCount     int    `json:"newCount,omitempty"`
+	AsideID      string `json:"asideId,omitempty"`
+	ExchangeID   string `json:"exchangeId,omitempty"`
+}
+
+// ReviewItemDetail identifies the observed version of one upstream item.
+type ReviewItemDetail struct {
+	SourceThreadID string `json:"sourceThreadId"`
+	SourceItemID   string `json:"sourceItemId"`
+	Revision       string `json:"revision"`
+}
+
+func (d ReviewItemDetail) Valid() bool {
+	for _, value := range [...]string{d.SourceThreadID, d.SourceItemID, d.Revision} {
+		if value == "" || strings.TrimSpace(value) != value || strings.ContainsFunc(value, unicode.IsControl) {
+			return false
+		}
+	}
+	return true
 }
 
 type ReviewBlock struct {
-	StartByte   int          `json:"startByte,omitempty"` // offset of this visible window in the frozen block
-	ID          string       `json:"id"`
-	Source      ReviewSource `json:"source"`
-	VisibleText string       `json:"visibleText"`
-	Sealed      bool         `json:"sealed,omitempty"`
-	MoreInItem  bool         `json:"moreInItem,omitempty"`
+	Detail      *ReviewItemDetail `json:"detail,omitempty"`
+	StartByte   int               `json:"startByte,omitempty"` // offset of this visible window in the frozen block
+	ID          string            `json:"id"`
+	WorkID      string            `json:"workId,omitempty"`
+	Source      ReviewSource      `json:"source"`
+	VisibleText string            `json:"visibleText"`
+	Sealed      bool              `json:"sealed,omitempty"`
+	MoreInItem  bool              `json:"moreInItem,omitempty"`
 }
 
-// Continues reports whether adjoining windows show consecutive bytes of the same native item.
+func (b ReviewBlock) IsNativeEdit() bool {
+	s := b.Source
+	return s.Kind == "item" &&
+		(s.Provider == "codex" && s.ItemKind == "fileChange" || s.Provider == "claude" && s.ItemKind == "file_change")
+}
+
+// Continues reports whether adjoining windows show consecutive bytes of one item or pane print.
 func (b ReviewBlock) Continues(previous ReviewBlock) bool {
 	p, s := previous.Source, b.Source
-	return b.StartByte > 0 && b.StartByte == previous.StartByte+len(previous.VisibleText) &&
-		s.Kind == "item" && p.Kind == "item" && s.Provider == p.Provider && s.Thread == p.Thread &&
-		s.Account == p.Account && s.Projection == p.Projection &&
+	if b.StartByte <= 0 || b.StartByte != previous.StartByte+len(previous.VisibleText) {
+		return false
+	}
+	if s.Kind == "pane-output" {
+		return s == p && b.ID == previous.ID && b.WorkID == previous.WorkID
+	}
+	return s.Kind == "item" && p.Kind == "item" && s.Provider == p.Provider && s.Thread == p.Thread &&
+		s.NativeThread == p.NativeThread && s.Account == p.Account && s.Projection == p.Projection &&
 		s.Turn == p.Turn && s.Item == p.Item && s.ItemKind == p.ItemKind
 }
 
+// ReviewWorkInspection is the native workflow dashboard scope. Its script,
+// result and progress are not transcript blocks or citation sources.
+type ReviewWorkInspection struct {
+	ID        string                `json:"id"`
+	RunID     string                `json:"runId"`
+	Kind      string                `json:"kind"`
+	ArchiveID string                `json:"archiveId,omitempty"`
+	Work      []ReviewInspectedWork `json:"work"`
+	Script    string                `json:"script,omitempty"`
+	Result    string                `json:"result,omitempty"`
+	Error     string                `json:"error,omitempty"`
+	Logs      []string              `json:"logs,omitempty"`
+	Omissions []string              `json:"omissions,omitempty"`
+}
+
+type ReviewInspectedWork struct {
+	ReviewWork
+	NativeID string `json:"nativeId,omitempty"`
+	Output   string `json:"output,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Matches checks the exact selected row and parentage of every member.
+func (w ReviewWorkInspection) Matches(scope string) bool {
+	if w.ID != scope || !ValidReviewWorkID(w.RunID) || len(w.Work) == 0 {
+		return false
+	}
+	root := w.Work[0]
+	if root.ID != scope || root.Kind != w.Kind {
+		return false
+	}
+	switch w.Kind {
+	case "workflow":
+		if scope != w.RunID || root.ParentID != "" {
+			return false
+		}
+	case "phase":
+		if root.ParentID != w.RunID || !strings.HasPrefix(scope, w.RunID+"/phase/") ||
+			w.Script != "" || w.Result != "" || w.Error != "" || len(w.Logs) != 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	kinds := map[string]string{scope: w.Kind}
+	for _, row := range w.Work[1:] {
+		if !ValidReviewWorkID(row.ID) || kinds[row.ID] != "" {
+			return false
+		}
+		switch row.Kind {
+		case "phase":
+			if w.Kind != "workflow" || row.ParentID != scope || !strings.HasPrefix(row.ID, w.RunID+"/phase/") {
+				return false
+			}
+		case "subagent":
+			kind := kinds[row.ParentID]
+			if kind != "phase" && kind != "workflow" || !strings.HasPrefix(row.ID, w.RunID+"/agent/") {
+				return false
+			}
+		default:
+			return false
+		}
+		kinds[row.ID] = row.Kind
+	}
+	return true
+}
+
 type ReviewPage struct {
-	Target         *ReviewTarget       `json:"target,omitempty"`
-	Conversation   *ReviewConversation `json:"conversation,omitempty"`
-	OlderCursor    string              `json:"olderCursor,omitempty"`
-	NewerCursor    string              `json:"newerCursor,omitempty"`
-	Epoch          string              `json:"epoch,omitempty"`
-	Revision       string              `json:"revision,omitempty"`
-	Reset          bool                `json:"reset,omitempty"`
-	Unchanged      bool                `json:"unchanged,omitempty"`
-	CurrentRoot    string              `json:"currentRoot,omitempty"`
-	Model          string              `json:"model,omitempty"`
-	Activity       string              `json:"activity,omitempty"`
-	Modes          []string            `json:"modes,omitempty"`
-	EditorRevision int64               `json:"editorRevision,omitempty"`
-	Editor         *ReviewEditor       `json:"editor,omitempty"`
-	Interaction    *ReviewInteraction  `json:"interaction,omitempty"`
-	SeekState      string              `json:"seekState,omitempty"`
-	Continuation   string              `json:"continuation,omitempty"`
-	Citation       *ReviewCitation     `json:"citation,omitempty"`
-	Capabilities   []string            `json:"capabilities"`
-	Session        SessionRef          `json:"session"`
-	WorkspaceLabel string              `json:"workspaceLabel,omitempty"`
-	TabLabel       string              `json:"tabLabel"`
-	ClippedBefore  bool                `json:"clippedBefore"`
-	OmittedBefore  bool                `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
-	ClippedAfter   bool                `json:"clippedAfter"`
-	Blocks         []ReviewBlock       `json:"blocks"`
+	EnvironmentID       string                  `json:"environmentId,omitempty"`
+	WorkInspection      *ReviewWorkInspection   `json:"workInspection,omitempty"`
+	ReadRevision        string                  `json:"readRevision,omitempty"`
+	RecalledNotes       []string                `json:"recalledNotes,omitempty"`
+	WorkID              string                  `json:"workId,omitempty"`
+	Turn                string                  `json:"turn,omitempty"`
+	AttachmentTypes     map[string][]string     `json:"attachmentTypes,omitempty"`
+	Work                []ReviewWork            `json:"work,omitempty"`
+	AvailableActions    []ReviewAvailableAction `json:"availableActions,omitempty"`
+	Commands            []ReviewCommand         `json:"commands,omitempty"`
+	Target              *ReviewTarget           `json:"target,omitempty"`
+	Conversation        *ReviewConversation     `json:"conversation,omitempty"`
+	OlderCursor         string                  `json:"olderCursor,omitempty"`
+	NewerCursor         string                  `json:"newerCursor,omitempty"`
+	Epoch               string                  `json:"epoch,omitempty"`
+	Revision            string                  `json:"revision,omitempty"`
+	BaseRevision        string                  `json:"baseRevision,omitempty"`
+	RetainBlocks        *int                    `json:"retainBlocks,omitempty"`
+	Gaps                []string                `json:"gaps,omitempty"`
+	Reset               bool                    `json:"reset,omitempty"`
+	Unchanged           bool                    `json:"unchanged,omitempty"`
+	CurrentRoot         string                  `json:"currentRoot,omitempty"`
+	Model               string                  `json:"model,omitempty"`
+	Activity            string                  `json:"activity,omitempty"`
+	Modes               []string                `json:"modes,omitempty"`
+	UnavailableModes    map[string]string       `json:"unavailableModes,omitempty"`
+	EditorRevision      int64                   `json:"editorRevision,omitempty"`
+	Editor              *ReviewEditor           `json:"editor,omitempty"`
+	Interaction         *ReviewInteraction      `json:"interaction,omitempty"`
+	PendingInteractions []ReviewInteraction     `json:"pendingInteractions,omitempty"`
+	SeekState           string                  `json:"seekState,omitempty"`
+	Continuation        string                  `json:"continuation,omitempty"`
+	Citation            *ReviewCitation         `json:"citation,omitempty"`
+	Capabilities        []string                `json:"capabilities"`
+	Session             SessionRef              `json:"session"`
+	WorkspaceLabel      string                  `json:"workspaceLabel,omitempty"`
+	WorkspaceCWD        string                  `json:"workspaceCwd,omitempty"`
+	TabLabel            string                  `json:"tabLabel"`
+	ClippedBefore       bool                    `json:"clippedBefore"`
+	OmittedBefore       bool                    `json:"omittedBefore,omitempty"` // an unrepresentable grapheme separates this window from the preceding one
+	ClippedAfter        bool                    `json:"clippedAfter"`
+	Blocks              []ReviewBlock           `json:"blocks"`
 }

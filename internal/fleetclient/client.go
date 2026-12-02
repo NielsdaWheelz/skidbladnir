@@ -20,22 +20,23 @@ import (
 )
 
 const (
-	MaximumInputBytes     = api.RequestBodyLimit
-	MaximumControlBytes   = 64 * 1024
-	MaximumInventoryBytes = 1024 * 1024
-	Timeout               = 15 * time.Second
+	MaximumInputBytes         = api.RequestBodyLimit
+	MaximumControlBytes       = 64 * 1024
+	MaximumInventoryBytes     = 1024 * 1024
+	Timeout                   = 15 * time.Second
+	MaximumManagedResultBytes = 6*api.ReviewResultLimit + 4096
 )
 
 type Failure struct {
-	fromGateway          bool                    // decoded from an error response to this request
-	ParentEditAborted    bool                    `json:"-"` // the child returned a durable abort for this exact edit
-	ReviewEditor         *api.ReviewEditorResult `json:"-"`
-	PendingGrant         *api.ParentGrant        `json:"-"`
-	TerminalInputMessage string                  `json:"-"`
-	Message              string                  `json:"-"`
-	Code                 string                  `json:"code"`
-	Dispatch             string                  `json:"dispatch"`
-	Target               Ref                     `json:"target,omitzero"`
+	fromGateway       bool                    // decoded from an error response to this request
+	ParentEditAborted bool                    `json:"-"` // the child returned a durable abort for this exact edit
+	ReviewEditor      *api.ReviewEditorResult `json:"-"`
+	PendingGrant      *api.ParentGrant        `json:"-"`
+	Message           string                  `json:"-"`
+	Code              string                  `json:"code"`
+	Dispatch          string                  `json:"dispatch"`
+	ActionID          string                  `json:"actionId,omitempty"`
+	Target            Ref                     `json:"target,omitzero"`
 }
 
 func (failure *Failure) Error() string { return failure.Code }
@@ -73,13 +74,28 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	if request.Operation == "wait" {
 		return client.wait(ctx, request)
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	if request.Operation == "result" || request.Operation == "ack" {
+		return client.managedResult(ctx, request)
+	}
+	timeout := Timeout
+	if request.Operation == "workspace-trust" && request.TrustVerb == "grant" {
+		timeout = workspaceTrustGrantTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch request.Operation {
+	case "workspace-trust":
+		return client.workspaceTrust(ctx, request)
 	case "list":
 		return client.list(ctx, request.Machine, request.GroupFilter)
 	case "start":
-		return client.start(ctx, request)
+		if request.ID != "" {
+			return client.managedStart(ctx, request)
+		}
+		if request.Kind == LaunchAgent {
+			return client.startManaged(ctx, request)
+		}
+		return client.startTerminal(ctx, request)
 	case "close":
 		plan, failure := client.previewClose(ctx, request)
 		if failure != nil {
@@ -101,19 +117,75 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return Result{Error: failure}
 	}
 	if request.Operation == "info" {
+		if request.WorkID != "" {
+			return client.managedWorkPage(ctx, resolved.ref, request)
+		}
 		return client.info(ctx, resolved, request.Explain)
 	}
+	switch request.Operation {
+	case "answer":
+		return client.answerInteraction(ctx, resolved.ref, request)
+	case "side-chat":
+		return client.sideChat(ctx, resolved.ref, request)
+	case "input-history":
+		return client.inputHistory(ctx, resolved.ref, request)
+	case "conversations":
+		return client.threadReferences(ctx, resolved.ref, request.Text)
+	case "worktrees":
+		return client.sessionWorktrees(ctx, resolved)
+	case "workspace-reference":
+		return client.workspaceReference(ctx, resolved.ref, request)
+	case "draft-edit":
+		return client.replaceDraft(ctx, resolved.ref, request)
+	}
+	if request.ID != "" {
+		return client.managedWrite(ctx, request, resolved.ref)
+	}
+	if request.Operation == "send" {
+		selection := resolved.observed
+		if selection.Machine == "" {
+			exact, failure := client.resolve(ctx, Request{Operation: "info", Ref: resolved.ref})
+			if failure != nil {
+				return Result{Error: failure}
+			}
+			selection = exact.observed
+		}
+		agent := selection.Session.Agent
+		if agent == nil {
+			return Failed("ManagedSessionProtocolMismatch", "not_sent")
+		}
+		text, _, failure := client.withReplyAddress(ctx, request)
+		if failure != nil {
+			return Result{Error: failure}
+		}
+		request.ID, request.Mode, request.Text = newActionID(), "direct", text
+		actor := api.PeerForeground{Provider: agent.Provider, PID: agent.PID, StartIdentity: agent.StartIdentity}
+		if api.ValidPeerForeground(actor) {
+			request.ReviewForeground = &actor
+		}
+		result := client.managedWrite(ctx, request, resolved.ref)
+		if result.Error != nil && result.Error.Dispatch == "unknown" {
+			result.Error.ActionID = request.ID
+			result.Error.Target = Ref{resolved.ref}
+		}
+		return result
+	}
 	ref := resolved.ref
+	switch request.Operation {
+	case "text", "keys", "stop":
+		if failure := client.requireRawTerminal(ctx, resolved); failure != nil {
+			return Result{Error: failure}
+		}
+	}
 	body := map[string]any{"identityToken": ref.IdentityToken}
 	operation := request.Operation
-	var replyAddressIncluded *bool
 	switch {
 	case operation == "group":
 		body["group"] = request.Group.String()
 	case operation == "rename":
 		body["expectedNaming"], body["naming"] = request.ExpectedNaming, request.Naming
 	case operation == "shell":
-	default: // read, send, text, keys, stop: the selected pane's terminal
+	default: // operations on the exact selected pane
 		body["paneId"] = ref.PaneID
 		operation = "terminal_" + operation
 		switch request.Operation {
@@ -121,16 +193,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			if request.MaxBytes != 0 {
 				body["maxBytes"] = request.MaxBytes
 			}
-		case "send":
-			text, included, failure := client.withReplyAddress(ctx, request)
-			if failure != nil {
-				return Result{Error: failure}
-			}
-			body["text"], replyAddressIncluded = text, &included
 		case "text":
 			body["text"] = request.Text
 		case "keys":
 			body["keys"] = request.Keys
+		case "stop":
+			operation = "terminal_keys"
+			body["keys"] = []string{"ctrl-c"}
 		}
 	}
 	encoded, _ := json.Marshal(body)
@@ -140,10 +209,6 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	result := client.call(ctx, resolved.peer, operation, ref.TmuxID, encoded)
 	switch {
 	case !result.OK:
-	case operation == "terminal_send":
-		written := result.Value.(api.WriteResult)
-		written.ReplyAddressIncluded = replyAddressIncluded
-		result = success(written)
 	case operation == "group":
 		result = success(GroupResult{Group: request.Group.String()})
 	}
@@ -274,7 +339,7 @@ type resolved struct {
 // reference needs no inventory except for info, which reports the row.
 func (client *Client) resolve(ctx context.Context, request Request) (resolved, *Failure) {
 	ref := request.Ref
-	if !ref.IsZero() && request.Operation != "info" {
+	if !ref.IsZero() && (request.Operation != "info" || request.WorkID != "") {
 		selected, ok := client.peerByMachine(ref.Machine)
 		if !ok {
 			return resolved{}, Failed("machine_unknown", "not_sent").Error
@@ -300,7 +365,7 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 	matches := []ObservedSession{}
 	for _, peer := range listed.Peers {
 		for _, row := range peer.Sessions {
-			if ref.IsZero() && row.TerminalHandle != request.Handle || !ref.IsZero() && !row.Ref.SessionEqual(ref) {
+			if ref.IsZero() && row.TerminalHandle != request.Handle || !ref.IsZero() && row.Ref.Reference != ref {
 				continue
 			}
 			matches = append(matches, ObservedSession{Label: peer.Label, Machine: peer.Machine, ObservedAt: peer.ObservedAt.Format(time.RFC3339Nano), Session: row})
@@ -353,7 +418,13 @@ func (client *Client) info(ctx context.Context, resolved resolved, explain bool)
 		value := inspected.Value.(api.Inspect)
 		observed.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		observed.Session.TerminalStatus, observed.Diagnostics = value.TerminalStatus, value.Diagnostics
-		observed.Session.TerminalFooter = nil
+	}
+	if observed.Session.Agent != nil {
+		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
+			observed.Managed = &view
+		} else {
+			observed.ManagedError = reviewFailure(err).Error
+		}
 	}
 	return success(observed)
 }
@@ -366,8 +437,13 @@ func (client *Client) ResolveTerminal(ctx context.Context, request Request) (Ref
 	return resolved.ref, failure
 }
 
-// OpenTerminal shares the configured transport and identity binding with control calls.
-func (client *Client) OpenTerminal(ctx context.Context, ref Reference) (*websocket.Conn, *Failure) {
+// OpenTerminal dials a captured shell generation. The upgrade must affirm the
+// same binding before the caller can resize the terminal or send input.
+func (client *Client) OpenTerminal(ctx context.Context, target RawTerminalTarget) (*websocket.Conn, *Failure) {
+	ref := target.Reference
+	if !target.valid() {
+		return nil, Failed("TerminalTargetChanged", "not_sent").Error
+	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	selected, ok := client.peerByMachine(ref.Machine)
@@ -378,6 +454,8 @@ func (client *Client) OpenTerminal(ctx context.Context, ref Reference) (*websock
 	headers.Set("Authorization", "Bearer "+selected.Bearer)
 	headers.Set("Skidbladnir-Machine", selected.Machine)
 	headers.Set("Skidbladnir-Session-Identity", ref.IdentityToken)
+	headers.Set("Skidbladnir-Pane-Id", ref.PaneID)
+	headers.Set("Skidbladnir-Pane-Generation", target.Generation)
 	connection, response, err := websocket.Dial(ctx, strings.Replace(selected.Origin, "https://", "wss://", 1)+"/v1/sessions/"+ref.TmuxID+"/terminal", &websocket.DialOptions{HTTPClient: client.http, HTTPHeader: headers, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -392,7 +470,28 @@ func (client *Client) OpenTerminal(ctx context.Context, ref Reference) (*websock
 		}
 		return nil, &Failure{Code: "terminal_unavailable", Dispatch: "not_sent"}
 	}
+	if !slices.Equal(response.Header.Values("Skidbladnir-Pane-Id"), []string{ref.PaneID}) ||
+		!slices.Equal(response.Header.Values("Skidbladnir-Pane-Generation"), []string{target.Generation}) {
+		connection.CloseNow()
+		return nil, Failed("TerminalTargetChanged", "not_sent").Error
+	}
 	return connection, nil
+}
+
+// A cold legacy agent row cannot authorize a raw fallback. The current
+// gateway separately checks the actual foreground at terminal admission.
+func (client *Client) requireRawTerminal(ctx context.Context, target resolved) *Failure {
+	if target.observed.Machine == "" {
+		observed, failure := client.resolve(ctx, Request{Operation: "info", Ref: target.ref})
+		if failure != nil {
+			return failure
+		}
+		target = observed
+	}
+	if row := target.observed.Session; row.Agent != nil || row.unqualifiedAgent {
+		return Failed("ManagedSessionProtocolMismatch", "not_sent").Error
+	}
+	return nil
 }
 
 func (client *Client) peerByLabel(label string) (peer, bool) {
@@ -433,11 +532,8 @@ var routes = map[string]wireRoute{
 	"terminal_address":     {http.MethodPost, "/v1/sessions/{id}/terminal/address", false, http.StatusOK},
 	"checkout":             {http.MethodPost, "/v1/sessions/{id}/checkout", false, http.StatusOK},
 	"checkout_steps":       {http.MethodPost, "/v1/sessions/{id}/checkout/steps", true, http.StatusNoContent},
-	"peer_reply":           {http.MethodPost, "/v1/peer-replies/{id}", true, http.StatusOK},
-	"terminal_send":        {http.MethodPost, "/v1/sessions/{id}/terminal/send", true, http.StatusOK},
 	"terminal_text":        {http.MethodPost, "/v1/sessions/{id}/terminal/text", true, http.StatusOK},
 	"terminal_keys":        {http.MethodPost, "/v1/sessions/{id}/terminal/keys", true, http.StatusOK},
-	"terminal_stop":        {http.MethodPost, "/v1/sessions/{id}/terminal/stop", true, http.StatusOK},
 	"close":                {http.MethodPost, "/v1/sessions/{id}/terminal/close", true, http.StatusOK},
 	"branch_capability":    {http.MethodGet, "/v1/sessions", false, http.StatusOK},
 	"branch_status":        {http.MethodPost, "/v1/sessions/{id}/branch", false, http.StatusOK},
@@ -454,9 +550,6 @@ var routes = map[string]wireRoute{
 	"group":                {http.MethodPut, "/v1/sessions/{id}/group", true, http.StatusNoContent},
 	"shell":                {http.MethodPost, "/v1/sessions/{id}/shell", true, http.StatusCreated},
 	"start":                {http.MethodPost, "/v1/sessions", true, http.StatusCreated},
-	"job_submit":           {http.MethodPut, "/v1/jobs/{id}", true, http.StatusOK},
-	"job_result":           {http.MethodGet, "/v1/jobs/{id}", false, http.StatusOK},
-	"job_ack":              {http.MethodDelete, "/v1/jobs/{id}", true, http.StatusNoContent},
 }
 
 func (client *Client) call(ctx context.Context, target peer, operation, id string, body []byte) Result {
@@ -499,36 +592,12 @@ func (route wireRoute) dispatch() string {
 // exchange performs one authenticated request to the selected machine. Its caller
 // owns the successful document. Dispatch uncertainty belongs here at the transport.
 func (client *Client) exchange(ctx context.Context, target peer, operation string, route wireRoute, body []byte, limit int) ([]byte, *Failure) {
-	dispatch := "not_sent"
-	if target.Origin == "" || ctx.Err() != nil {
-		return nil, Failed("unavailable", dispatch).Error
-	}
-	var reader io.Reader
-	if body != nil {
-		// No GetBody: net/http cannot replay a possibly delivered mutation.
-		reader = io.NopCloser(bytes.NewReader(body))
-	}
-	request, err := http.NewRequestWithContext(ctx, route.method, target.Origin+route.path, reader)
-	if err != nil {
-		return nil, Failed("invalid_input", dispatch).Error
-	}
-	request.Header.Set("Authorization", "Bearer "+target.Bearer)
-	request.Header.Set("Skidbladnir-Machine", target.Machine)
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
-	if reader != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	dispatch = route.dispatch()
-	httpClient := *client.http
-	if operation == "job_result" || operation == "review_held" {
-		httpClient.Timeout = 0 // the caller's deadline bounds the held result request
-	}
-	response, err := httpClient.Do(request)
-	if err != nil {
-		return nil, Failed("unavailable", dispatch).Error
+	response, failure := client.openResponse(ctx, target, operation, route, body, "application/json")
+	if failure != nil {
+		return nil, failure
 	}
 	defer response.Body.Close()
+	dispatch := route.dispatch()
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
 	if err != nil {
 		return nil, Failed("unavailable", dispatch).Error
@@ -555,6 +624,39 @@ func (client *Client) exchange(ctx context.Context, target peer, operation strin
 	return encoded, nil
 }
 
+func (client *Client) openResponse(ctx context.Context, target peer, operation string, route wireRoute, body []byte, accept string) (*http.Response, *Failure) {
+	dispatch := "not_sent"
+	if target.Origin == "" || ctx.Err() != nil {
+		return nil, Failed("unavailable", dispatch).Error
+	}
+	var reader io.Reader
+	if body != nil {
+		// No GetBody: net/http cannot replay a possibly delivered mutation.
+		reader = io.NopCloser(bytes.NewReader(body))
+	}
+	request, err := http.NewRequestWithContext(ctx, route.method, target.Origin+route.path, reader)
+	if err != nil {
+		return nil, Failed("invalid_input", dispatch).Error
+	}
+	request.Header.Set("Authorization", "Bearer "+target.Bearer)
+	request.Header.Set("Skidbladnir-Machine", target.Machine)
+	request.Header.Set("Accept", accept)
+	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
+	if reader != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	dispatch = route.dispatch()
+	httpClient := *client.http
+	if operation == "review_held" || operation == "workspace-trust" {
+		httpClient.Timeout = 0 // the caller supplies the request deadline
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		return nil, Failed("unavailable", dispatch).Error
+	}
+	return response, nil
+}
+
 // decodeFailure reads one gateway error envelope. dispatch is the call's default: the body's own
 // dispatch wins, else a known rejection was not sent. Only creation carries a created target.
 func decodeFailure(operation string, encoded []byte, dispatch, machine string) *Failure {
@@ -579,9 +681,6 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		}
 		failure.ReviewEditor = &editor
 	}
-	if envelope.Code == "TerminalInputBlocked" {
-		failure.TerminalInputMessage = envelope.Message
-	}
 	if target := envelope.Target; target != nil && (operation == "start" || operation == "shell") {
 		ref := Reference{Machine: machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 		if !ref.valid() {
@@ -594,7 +693,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 
 func knownRejection(code string) bool {
 	switch code {
-	case "JobConflict", "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "TerminalInputBlocked", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing", "BranchProtocolMismatch", "PassageProtocolMismatch", "PassageWorkerMismatch", "ParentEditConflict", "ParentEditPending":
+	case "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing", "BranchProtocolMismatch", "PassageProtocolMismatch", "PassageWorkerMismatch", "ManagedSessionProtocolMismatch", "AgentSessionProtocolMismatch", "AgentLaunchConflict", "WorktreeRemovalConflict", "WorkspaceTrustConflict", "WorkspaceTrustUnavailable", "ReviewStale", "ParentEditConflict", "ParentEditPending":
 		return true
 	default:
 		return false
@@ -608,13 +707,23 @@ func (result Result) Encode(operation string) ([]byte, error) {
 		encoded = read.EncodeWithin(MaximumControlBytes, func(r api.ReadResult) any { return success(r) })
 	} else {
 		var err error
-		if encoded, err = json.Marshal(result); err != nil {
+		if encoded, err = api.EncodeJSON(result); err != nil {
 			return nil, err
 		}
 	}
 	limit := MaximumControlBytes
 	if operation == "list" {
 		limit = MaximumInventoryBytes
+	}
+	if operation == "info" {
+		// The CLI joins an inventory row and its managed review page.
+		limit = MaximumInventoryBytes + api.ReviewResponseLimit
+	}
+	if operation == "result" {
+		limit = MaximumManagedResultBytes
+	}
+	if _, scoped := result.Value.(api.ReviewPage); scoped || operation == "workspace-reference" || operation == "draft-edit" || operation == "conversations" || operation == "worktrees" {
+		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
 	}
 	if operation != "close" && len(encoded)+1 > limit {
 		return nil, errOutputLimit
@@ -626,10 +735,39 @@ func (result Result) ExitCode(operation string) int {
 	if !result.OK {
 		return 1
 	}
+	switch value := result.Value.(type) {
+	case ManagedSideChat:
+		if value.Handle == "" {
+			return 1
+		}
+		return 0
+	case ManagedLaunch:
+		if (value.State != "created" && value.State != "reattached") || value.AdmissionFailure != nil {
+			return 1
+		}
+		return 0
+	case api.AgentWorkspaceTrustView:
+		if value.State == "refused" || value.State == "unknown" {
+			return 1
+		}
+		return 0
+	case api.ReviewReceipt:
+		switch value.State {
+		case "applied", "accepted", "steered", "queued":
+			return 0
+		default:
+			return 1
+		}
+	case api.ReviewInteractionReceipt:
+		if !api.RecordedInteractionAnswer(value.State, value.NativeID) {
+			return 1
+		}
+		return 0
+	}
 	switch operation {
 	case "start":
 		value := result.Value.(StartResult)
-		if value.Creation != "created" || value.Prompt != "not_requested" && value.Prompt != "written" || value.Failure != nil || value.AdmissionFailure != nil {
+		if value.Creation != "created" || value.Prompt != "not_requested" && value.Prompt != "accepted" && value.Prompt != "steered" || value.Failure != nil || value.AdmissionFailure != nil {
 			return 1
 		}
 	case "list":

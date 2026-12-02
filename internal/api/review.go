@@ -1,11 +1,21 @@
 package api
 
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
 const PassageProtocolHeader = "Skidbladnir-Passage-Protocol"
 const PassageProtocol = "1"
+const ManagedSessionProtocol = "managed-session/2"
 
 type PassageSupport struct {
-	Gateway string `json:"gateway"`
-	Worker  string `json:"worker,omitempty"`
+	Gateway        string `json:"gateway"`
+	Worker         string `json:"worker,omitempty"`
+	ManagedGateway string `json:"managedGateway,omitempty"`
+	ManagedWorker  string `json:"managedWorker,omitempty"`
 }
 
 // ReviewTextLimit bounds a selection or expanded input in UTF-8 bytes.
@@ -28,55 +38,122 @@ type ReviewTarget struct {
 }
 
 type ReviewControls struct {
-	Epoch              string             `json:"epoch,omitempty"`
-	Editor             *ReviewEditor      `json:"editor,omitempty"`
-	PendingInteraction *ReviewInteraction `json:"pendingInteraction,omitempty"`
-	Target             ReviewTarget       `json:"target"`
-	Activity           string             `json:"activity"`
-	CurrentRoot        string             `json:"currentRoot,omitempty"`
-	EditorRevision     int64              `json:"editorRevision,omitempty"`
-	AvailableModes     []string           `json:"availableModes"`
+	EnvironmentID       string                  `json:"environmentId,omitempty"`
+	Capabilities        []string                `json:"capabilities,omitempty"`
+	SessionProtocol     string                  `json:"sessionProtocol,omitempty"`
+	Epoch               string                  `json:"epoch,omitempty"`
+	Editor              *ReviewEditor           `json:"editor,omitempty"`
+	PendingInteraction  *ReviewInteraction      `json:"pendingInteraction,omitempty"`
+	PendingInteractions []ReviewInteraction     `json:"pendingInteractions,omitempty"`
+	Target              ReviewTarget            `json:"target"`
+	Activity            string                  `json:"activity"`
+	CurrentRoot         string                  `json:"currentRoot,omitempty"`
+	EditorRevision      int64                   `json:"editorRevision,omitempty"`
+	AvailableModes      []string                `json:"availableModes"`
+	UnavailableModes    map[string]string       `json:"unavailableModes,omitempty"`
+	Work                []ReviewWork            `json:"work,omitempty"`
+	AvailableActions    []ReviewAvailableAction `json:"availableActions,omitempty"`
+	Commands            []ReviewCommand         `json:"commands,omitempty"`
+}
+
+// ReviewCommand describes a discovered native command. Execution requires a qualified action.
+type ReviewCommand struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	ArgumentHint string `json:"argumentHint,omitempty"`
+}
+
+type ReviewWork struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	ParentID string `json:"parentId,omitempty"`
+	State    string `json:"state"`
+	Label    string `json:"label,omitempty"`
+}
+
+func ValidReviewWorkID(id string) bool {
+	return id != "" && len(id) <= 256 && !strings.ContainsRune(id, 0)
+}
+
+type ReviewAvailableAction struct {
+	Operation string             `json:"operation"`
+	Target    string             `json:"target,omitempty"`
+	Choices   []string           `json:"choices,omitempty"`
+	Reason    string             `json:"reason,omitempty"`
+	Label     string             `json:"label,omitempty"`
+	Scope     string             `json:"scope,omitempty"`
+	Current   string             `json:"current,omitempty"`
+	Forms     []ReviewActionForm `json:"forms,omitempty"`
+}
+
+type ReviewAction struct {
+	Operation string          `json:"operation"`
+	TargetID  string          `json:"targetId,omitempty"`
+	Arguments ReviewArguments `json:"arguments,omitempty"`
+}
+
+type ReviewArguments map[string]json.RawMessage
+
+func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return errors.New("review action arguments must be an object")
+	}
+	return json.Unmarshal(data, (*map[string]json.RawMessage)(a))
 }
 
 type ReviewDeliveryRequest struct {
-	Scope          string          `json:"scope,omitempty"`
-	Epoch          string          `json:"epoch,omitempty"`
-	Segments       []ReviewSegment `json:"segments,omitempty"`
-	Session        *SessionRef     `json:"session,omitempty"`
-	Target         ReviewTarget    `json:"target"`
-	Mode           string          `json:"mode"`
-	ObservedRoot   string          `json:"observedRoot,omitempty"`
-	EditorRevision int64           `json:"editorRevision,omitempty"`
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
+	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
+	WantResult       bool                    `json:"wantResult,omitempty"`
+	Scope            string                  `json:"scope,omitempty"`
+	Epoch            string                  `json:"epoch,omitempty"`
+	Segments         []ReviewSegment         `json:"segments,omitempty"`
+	Session          *SessionRef             `json:"session,omitempty"`
+	Target           ReviewTarget            `json:"target"`
+	Mode             string                  `json:"mode"`
+	ObservedRoot     string                  `json:"observedRoot,omitempty"`
+	EditorRevision   int64                   `json:"editorRevision,omitempty"`
 }
 
 type ReviewInput struct {
-	SealedInput    *ReviewSealedInput `json:"sealedInput,omitempty"`
-	Scope          string             `json:"scope,omitempty"`
-	Epoch          string             `json:"epoch,omitempty"`
-	Home           string             `json:"home,omitempty"`
-	WantResult     bool               `json:"wantResult,omitempty"`
-	Target         ReviewTarget       `json:"target"`
-	Mode           string             `json:"mode"`
-	ObservedRoot   string             `json:"observedRoot,omitempty"`
-	EditorRevision int64              `json:"editorRevision,omitempty"`
-	Payload        string             `json:"payload"`
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
+	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
+	Action           *ReviewAction           `json:"action,omitempty"`
+	SealedInput      *ReviewSealedInput      `json:"sealedInput,omitempty"`
+	Scope            string                  `json:"scope,omitempty"`
+	Epoch            string                  `json:"epoch,omitempty"`
+	Home             string                  `json:"home,omitempty"`
+	WantResult       bool                    `json:"wantResult,omitempty"`
+	Target           ReviewTarget            `json:"target"`
+	Mode             string                  `json:"mode"`
+	ObservedRoot     string                  `json:"observedRoot,omitempty"`
+	EditorRevision   int64                   `json:"editorRevision,omitempty"`
+	Payload          string                  `json:"payload"`
 }
 
 type ReviewReceipt struct {
-	AcceptedItem string       `json:"acceptedItem,omitempty"`
-	ActionID     string       `json:"actionId"`
-	Target       ReviewTarget `json:"target"`
-	Digest       string       `json:"digest"`
-	State        string       `json:"state"`
-	ActualRoot   string       `json:"actualRoot,omitempty"`
-	Reason       string       `json:"reason,omitempty"`
+	Epoch         string       `json:"epoch,omitempty"`
+	NativeID      string       `json:"nativeId,omitempty"`
+	SavedForkRoot string       `json:"savedForkRoot,omitempty"`
+	AcceptedItem  string       `json:"acceptedItem,omitempty"`
+	ActionID      string       `json:"actionId"`
+	Target        ReviewTarget `json:"target"`
+	Digest        string       `json:"digest"`
+	State         string       `json:"state"`
+	ActualRoot    string       `json:"actualRoot,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
 }
 
 type ReviewDelivery struct {
-	Markers   []int            `json:"markers,omitempty"`
-	Citations []ReviewCitation `json:"citations,omitempty"`
-	ID        string           `json:"id"`
-	Digest    string           `json:"digest"`
-	Input     ReviewInput      `json:"input"`
-	Receipt   *ReviewReceipt   `json:"receipt,omitempty"`
+	RecalledNote *[]ReviewSegment `json:"recalledNote,omitempty"`
+	RefusedNote  *[]ReviewSegment `json:"refusedNote,omitempty"`
+	Markers      []int            `json:"markers,omitempty"`
+	Citations    []ReviewCitation `json:"citations,omitempty"`
+	ID           string           `json:"id"`
+	Digest       string           `json:"digest"`
+	Input        ReviewInput      `json:"input"`
+	Receipt      *ReviewReceipt   `json:"receipt,omitempty"`
 }

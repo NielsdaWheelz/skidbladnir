@@ -23,6 +23,7 @@ import (
 
 type Manager struct {
 	workerExecutable string
+	launchRouter     string
 	tmux             tmuxclient.Client
 	workdir          *workdir.Service
 	settings         atomic.Pointer[runtimeSettings]
@@ -53,6 +54,7 @@ func New(config Config) (*Manager, error) {
 	}
 	manager := &Manager{
 		workerExecutable: config.WorkerExecutable,
+		launchRouter:     config.LaunchRouter,
 		tmux:             tmux,
 		workdir:          config.Workdir,
 		mutations:        make(chan struct{}, 1),
@@ -111,11 +113,11 @@ func (manager *Manager) acquire(ctx context.Context) error {
 }
 func (manager *Manager) release() { <-manager.mutations }
 
-// List returns one admitted lifetime's sessions (tmux-exec-budget.md a1) and
+// List returns one admitted lifetime's sessions and
 // the one settings snapshot their launch profiles and agents name. The
 // inventory's B and E records prove that lifetime for every row and token, and
 // List proves it only through normalization: agentcontrol.Inventory proves it
-// through enrichment (a2). Epoch admission runs only for a lifetime List has
+// through status collection. Epoch admission runs only for a lifetime List has
 // not admitted, including an empty server. Native ownership precedes all writes.
 func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	settings := manager.settings.Load()
@@ -165,12 +167,15 @@ func (manager *Manager) List(ctx context.Context) (Inventory, error) {
 	recovery := manager.recovery.fact
 	manager.release()
 	locked = false
+	// An unavailable raw server must not hide independent agent sessions. Raw opens
+	// still require a new successful read of the exact generation.
+	raw, _ := manager.tmux.ReadRawPanes(ctx, capture.Server)
 	sessions := make([]Session, 0, len(rows))
 	for _, row := range rows {
 		if err = ctx.Err(); err != nil {
 			break
 		}
-		session := enrichSession(capture.Server, row, settings)
+		session := enrichOwnedSession(capture.Server, row, settings, raw[row.ID])
 		projectMembership(&session, row, branches)
 		sessions = append(sessions, session)
 	}
@@ -216,7 +221,34 @@ func (manager *Manager) Kill(ctx context.Context, input KillInput) error {
 		return manager.refused(ctx, input.TmuxID)
 	}
 	confirmed = server
+	if err := manager.sweepPaneWindows(ctx, server); err != nil {
+		manager.failRecovery(osFailure(api.RecoveryPhaseCapture, "retained_window_cleanup", err, api.RecoveryCauseIO), api.RecoveryDelayed)
+	}
 	return nil
+}
+
+// A workspace pane runs the anchor client. Read foreground and cwd from the
+// actual shell only while that exact anchor still occupies the sampled pane.
+func rawForeground(row tmuxclient.InventoryRow, owners []tmuxclient.RawOwner) (tmuxclient.InventoryRow, *tmuxclient.RawOwner) {
+	for i := range owners {
+		owner := &owners[i]
+		if owner.PaneID == row.PaneID && owner.OuterPID == row.PanePID {
+			row.PanePID, row.CWD, row.Command = owner.ShellPID, owner.CWD, owner.Command
+			return row, owner
+		}
+	}
+	return row, nil
+}
+
+func enrichOwnedSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow, settings *runtimeSettings, owners []tmuxclient.RawOwner) Session {
+	row, active := rawForeground(row, owners)
+	session := enrichSession(server, row, settings)
+	session.activeRawOwner = active
+	for _, owner := range owners {
+		session.RawPanes = append(session.RawPanes, owner.RawPane)
+		session.AttachedClients += owner.Viewers
+	}
+	return session
 }
 
 // enrichSession projects one inventory row of server and one foreground sample
@@ -232,11 +264,6 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		IdentityToken: server.SessionToken(row.ID), Character: character,
 		ActivePaneID: row.PaneID, AttachedClients: row.AttachedClients,
 		CWD: row.CWD, ActiveCommand: row.Command, Group: group.DecodeMetadata(row.LocalSession.Group),
-		activity: row.WindowActivity,
-	}
-	session.screen = tmuxclient.ScreenTarget{
-		PaneTarget: tmuxclient.PaneTarget{SessionID: row.ID, PaneID: row.PaneID, Server: server},
-		PanePID:    row.PanePID, Width: row.PaneWidth, Height: row.PaneHeight, Alternate: row.AlternateOn,
 	}
 	key := agentruntime.ProfileKey(row.LocalSession.Profile)
 	launchProfile, valid := settings.byKey[key]
@@ -250,7 +277,7 @@ func enrichSession(server tmuxclient.ServerIdentity, row tmuxclient.InventoryRow
 		}
 	}
 	var foregroundErr error
-	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Managed)
+	session.Agent, session.foreground, foregroundErr = observeAgent(panePID, settings.profiles, launchProfile.Provider != "")
 	session.foregroundFailed = foregroundErr != nil
 	if session.foreground != nil {
 		foreground := *session.foreground

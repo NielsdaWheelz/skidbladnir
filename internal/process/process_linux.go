@@ -26,6 +26,10 @@ func BootIdentity() (string, error) {
 	return identity, nil
 }
 
+func observeArguments(pid PID) ([]byte, error) {
+	return os.ReadFile(filepath.Join("/proc", strconv.Itoa(int(pid)), "cmdline"))
+}
+
 func observeEnvironment(pid PID) (map[string]string, error) {
 	file, err := os.Open(filepath.Join("/proc", strconv.Itoa(int(pid)), "environ"))
 	if err != nil {

@@ -45,11 +45,13 @@ func readManifest(path string) (releaseManifest, error) {
 }
 
 var help = map[string]string{
-	"install": `usage: skid install [--version vX.Y.Z] [--archive PATH --signature PATH] [--restart-terminals]
+	"install": `usage: skid install [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
+       skid install --check-terminals
 
 install a signed skid release on this computer: the latest stable release, the
---version given, or a local --archive with its detached --signature. missing
-tmux and tailscale are installed with homebrew (required on macos), apt and
+--version given, or a local --archive with its detached --signature. --source-sha
+requires an exact source commit in the signed release. missing tmux and tailscale
+are installed with homebrew (required on macos), apt and
 tailscale's installer, or pacman. skid links ~/.local/bin/skid, adds its marked
 blocks to your shell startup files, which put ~/.local/bin on PATH, and starts
 its services. settings and private state are kept; a release older than the
@@ -58,15 +60,19 @@ sessions, unless --restart-terminals explicitly selects the default server for
 checkpointed restart. finish terminal work and pause session creation first.
 the restart requires a fresh complete checkpoint and a confirmed resume target
 for every recognized agent. shells are rebuilt; running processes are stopped.
+--check-terminals lists retirement blockers while the gateway is available.
 `,
-	"update": `usage: skid update [--version vX.Y.Z] [--archive PATH --signature PATH] [--restart-terminals]
+	"update": `usage: skid update [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
+       skid update --check-terminals
 
 replace the installed release with the latest stable release or the one given,
-as skid install does. gateway-only updates leave terminals running. terminal
+as skid install does. --source-sha requires an exact source commit in the signed
+release. gateway-only updates leave terminals running. terminal
 runtime replacement requires closed sessions or explicit --restart-terminals,
 which checkpoints and stops the selected default server before recovery.
 finish work and pause session creation; provider resume requests do not prove
 successful resume, and shell process state is not preserved.
+--check-terminals lists retirement blockers while the gateway is available.
 `,
 	"uninstall": `usage: skid uninstall
 
@@ -97,13 +103,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	// The caller reports parse errors; -h and --help print help below.
 	flags.SetOutput(io.Discard)
-	version, archive, signature := new(string), new(string), new(string)
-	restartTerminals := new(bool)
+	version, sourceSHA, archive, signature := new(string), new(string), new(string), new(string)
+	restartTerminals, checkTerminals := new(bool), new(bool)
 	if action != "uninstall" {
 		version = flags.String("version", "", "")
+		sourceSHA = flags.String("source-sha", "", "")
 		archive = flags.String("archive", "", "")
 		signature = flags.String("signature", "", "")
 		restartTerminals = flags.Bool("restart-terminals", false, "")
+		checkTerminals = flags.Bool("check-terminals", false, "")
 	}
 	err := flags.Parse(args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -122,9 +130,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if *version != "" && !versionPattern.MatchString(*version) {
 		return errors.New("version must be vMAJOR.MINOR.PATCH")
 	}
+	if *sourceSHA != "" && !sourceSHAPattern.MatchString(*sourceSHA) {
+		return errors.New("source-sha must be 40 lowercase hexadecimal characters")
+	}
 	dirs, err := appdir.All()
 	if err != nil {
 		return err
+	}
+	i := installer{dirs: dirs, stdout: stdout, stderr: stderr}
+	if *checkTerminals {
+		if flags.NFlag() != 1 {
+			return errors.New("--check-terminals must run alone")
+		}
+		settings, err := i.restartConfiguration()
+		if err != nil {
+			return err
+		}
+		return i.preflightWorkers(ctx, settings, true)
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
 		return err
@@ -137,7 +159,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("another skid installation operation is running")
 	}
-	i := installer{dirs: dirs, stdout: stdout, stderr: stderr}
 	if action == "uninstall" {
 		return i.uninstall(ctx)
 	}
@@ -210,12 +231,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = extract(*archive, payload); err != nil {
 		return err
 	}
-	manifest, err := validate(ctx, payload)
+	manifest, err := validate(ctx, payload, *version, *sourceSHA)
 	if err != nil {
 		return err
-	}
-	if *version != "" && manifest.Version != *version {
-		return errors.New("archive version differs from requested release")
 	}
 	// An empty installed version (nothing installed) is never newer.
 	if versionBefore(manifest.Version, installed.Version) {
@@ -259,13 +277,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 		selection = &chosen
 		before, present = chosen.observed, chosen.process.PID != 0
+	} else {
+		before, present, err = i.inspectTerminal(ctx, runtimeChange)
+		if err != nil {
+			return err
+		}
+	}
+	if *restartTerminals || installed.Version != "" {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
 		}
-	} else {
-		before, present, err = i.inspectTerminal(ctx, runtimeChange)
-		if err != nil {
+		// A native daemon can hold its conversation after the terminal server exits.
+		if err = i.preflightWorkers(ctx, restartConfig, *restartTerminals); err != nil {
 			return err
 		}
 	}
@@ -285,11 +309,27 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
+	reopenGateway := installed.Version != ""
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
 		}
+		if result != nil && reopenGateway {
+			reopen, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			if err := i.startGateway(reopen, installed.Version); err != nil {
+				result = cleanupError(result, err, "previous gateway restart failed")
+			} else {
+				completed = "previous gateway reopened; terminal service preserved"
+			}
+		}
 	}()
+	if !*restartTerminals && reopenGateway {
+		// The old gateway could admit a writer between inspection and shutdown.
+		if err = i.preflightWorkers(ctx, restartConfig, false); err != nil {
+			return err
+		}
+	}
 	if runtimeChange || *restartTerminals {
 		if *restartTerminals {
 			capture, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -298,8 +338,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(stdout, "validated terminal restart: %d sessions, %d panes, %d agent resume targets (%d inferred); shell process state is not preserved\n", restartCheckpoint.Sessions, restartCheckpoint.Panes, restartCheckpoint.AgentPanes, restartCheckpoint.InferredAgentPanes)
-			if err = i.stopRestartSelection(ctx, terminal, *selection, restartCheckpoint, restartConfig); err != nil {
+			fmt.Fprintf(stdout, "validated terminal restart: %d sessions, %d panes, %d agent resume targets\n", restartCheckpoint.Sessions, restartCheckpoint.Panes, restartCheckpoint.AgentPanes)
+			if err = i.stopRestartSelection(ctx, terminal, *selection, restartCheckpoint, restartConfig, &reopenGateway); err != nil {
 				return err
 			}
 			completed = "gateway and checkpointed terminal source stopped"
@@ -312,6 +352,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if stillPresent != present || present && after.Identity != before.Identity {
 				return errors.New("the drained tmux server lifetime changed; " + drainInstructions)
 			}
+			reopenGateway = false
 			if err = i.stopTerminal(ctx, terminal, after, stillPresent); err != nil {
 				return fmt.Errorf("terminal service shutdown failed: %w", err)
 			}
@@ -337,6 +378,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		completed = "terminal service replaced and ready; gateway stopped"
 	}
 
+	reopenGateway = false
 	if err = os.MkdirAll(dirs.Config, 0700); err != nil {
 		return err
 	}
@@ -411,13 +453,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 
 // validate admits a verified payload for this host. The signature already
 // proves the contents; this proves the host can run them.
-func validate(ctx context.Context, payload string) (releaseManifest, error) {
+func validate(ctx context.Context, payload, version, sourceSHA string) (releaseManifest, error) {
 	manifest, err := readManifest(filepath.Join(payload, "release.json"))
 	if err != nil {
 		return manifest, err
 	}
 	if manifest.Platform != runtime.GOOS+"-"+runtime.GOARCH {
 		return manifest, errors.New("release is for another platform")
+	}
+	if version != "" && manifest.Version != version {
+		return manifest, errors.New("archive version differs from requested release")
+	}
+	if sourceSHA != "" && manifest.SourceSHA != sourceSHA {
+		return manifest, errors.New("signed release differs from the reviewed source SHA")
 	}
 	if runtime.GOOS == "darwin" {
 		for _, artifact := range []struct{ path, id string }{

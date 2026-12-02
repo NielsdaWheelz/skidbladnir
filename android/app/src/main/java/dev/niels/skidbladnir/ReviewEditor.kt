@@ -20,13 +20,14 @@ import androidx.compose.ui.unit.dp
  * Hardware keys in a passage editor: enter sends, shift+enter inserts a newline, tab queues, escape returns
  * to the shelf. A software keyboard's return always inserts a newline, and letters always type.
  */
-internal fun Modifier.passageKeys(send: (() -> Unit)?, queue: (() -> Unit)?, escape: () -> Unit): Modifier =
+internal fun Modifier.passageKeys(send: (() -> Unit)?, queue: (() -> Unit)?, escape: () -> Unit, history: (() -> Unit)?): Modifier =
     onPreviewKeyEvent { event ->
         if (event.nativeKeyEvent.flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD != 0) return@onPreviewKeyEvent false
         val action: (() -> Unit)? = when {
             event.key == Key.Escape -> escape
-            event.key == Key.Enter && !event.isShiftPressed && !event.isAltPressed -> send
-            event.key == Key.Tab && !event.isShiftPressed -> queue
+            event.key == Key.R && event.isCtrlPressed && !event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed -> history
+            event.key == Key.Enter && !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed -> send
+            event.key == Key.Tab && !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed -> queue
             else -> null
         }
         if (action == null) false else {
@@ -36,8 +37,11 @@ internal fun Modifier.passageKeys(send: (() -> Unit)?, queue: (() -> Unit)?, esc
     }
 
 /** Shows each citation placeholder as its message-order number `[n]`, one atomic, tappable unit. */
-internal class ChipDisplay(segments: List<ReviewSegment>) : VisualTransformation {
+internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewThreadReference>) : VisualTransformation {
     val citations = mutableMapOf<Int, Pair<Int, ReviewCitation>>()
+    private val threadLinks = (if (threads.isEmpty()) emptyList() else threadReferenceLinks(segments.fieldText()))
+        .filter { link -> threads.any { it.contextId == link.groupValues[1] } }
+        .associateBy { it.range.first }
     init {
         var at = 0
         var number = 0
@@ -49,31 +53,40 @@ internal class ChipDisplay(segments: List<ReviewSegment>) : VisualTransformation
 
     override fun filter(text: AnnotatedString): TransformedText {
         val starts = IntArray(text.length + 1)
+        val originals = mutableListOf<Int>()
         val display = buildAnnotatedString {
-            text.forEachIndexed { index, char ->
-                starts[index] = length
+            var index = 0
+            while (index < text.length) {
                 val chip = citations[index]
-                if (chip == null) append(char)
-                else withAnnotation("citation", index.toString()) {
-                    withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${chip.first}]") }
+                val thread = threadLinks[index]?.takeIf { it.range.last < text.length }
+                val end = thread?.let { it.range.last + 1 } ?: index + 1
+                starts.fill(length, index, end)
+                val before = length
+                when {
+                    chip != null -> withAnnotation("citation", index.toString()) {
+                        withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${chip.first}]") }
+                    }
+                    thread != null -> withStyle(SpanStyle(color = Gold)) { append(thread.value.substringBefore("](") + "]") }
+                    else -> append(text[index])
                 }
+                repeat(length - before) { originals.add(index) }
+                index = end
             }
             starts[text.length] = length
+            originals.add(text.length)
         }
         return TransformedText(display, object : OffsetMapping {
             override fun originalToTransformed(offset: Int) = starts[offset.coerceIn(0, text.length)]
-            override fun transformedToOriginal(offset: Int): Int {
-                val found = starts.binarySearch(offset)
-                return if (found >= 0) found else -found - 2
-            }
+            override fun transformedToOriginal(offset: Int) = originals[offset.coerceIn(0, display.length)]
         })
     }
 }
 
 /** A full-width segment editor. Tapping a chip jumps to its original; the caret stays where it was. */
 @Composable internal fun SegmentField(field: DraftField, label: String, onChange: (TextFieldValue) -> Unit,
-    onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val display = remember(field.segments) { ChipDisplay(field.segments) }
+    onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    threadReferences: List<ReviewThreadReference> = emptyList()) {
+    val display = remember(field.segments, threadReferences) { ChipDisplay(field.segments, threadReferences) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Column {
         Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)

@@ -20,7 +20,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-internal const val BRANCH_PROTOCOL = 2
+internal const val BRANCH_PROTOCOL = 3
 // Clearing encodes the desired parent as null. The host rejects an omitted field.
 private val branchJson = Json(productJson) { explicitNulls = true }
 
@@ -34,7 +34,7 @@ private val branchJson = Json(productJson) { explicitNulls = true }
 @Serializable internal data class BranchNode(
     val target: BranchTarget, val name: String,
     val relationship: Relationship, val children: List<Registration>,
-    val pending: Boolean, val previous: List<SessionLifetime> = emptyList(),
+    val pending: Boolean, val previous: List<SessionLifetime> = emptyList(), val birthAdmission: String? = null,
 )
 @Serializable private data class BranchRequest(
     val action: String, val identityToken: String,
@@ -42,7 +42,10 @@ private val branchJson = Json(productJson) { explicitNulls = true }
     val closeId: String? = null, val mode: String? = null, val expected: BranchNode? = null,
     val edit: ParentEdit? = null, @kotlinx.serialization.Required val protocol: Int = BRANCH_PROTOCOL,
 )
-@Serializable private data class Admission(val id: String, val parent: SessionLifetime, val machine: MachineHandle, val disposition: String)
+@Serializable private data class Admission(
+    val id: String, val parent: SessionLifetime, val machine: MachineHandle, val disposition: String,
+    val grant: kotlinx.serialization.json.JsonObject? = null, val birthRevision: String? = null, val registration: Registration? = null,
+)
 
 internal data class ParentRegistration(val parent: SessionLifetime, val registration: Registration)
 
@@ -121,7 +124,7 @@ internal class CloseActions {
         }
     }
 }
-internal data class CreatedChild(val session: TmuxSession, val warning: String? = null)
+internal data class CreatedChild(val session: TmuxSession, val warning: String? = null, val refusal: GatewayFailure.Api? = null)
 
 private fun operationId() = UUID.randomUUID().toString().replace("-", "")
 private class BranchFailure(val failure: GatewayFailure) : Exception(gatewayFailureMessage(failure))
@@ -170,7 +173,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
 
     suspend fun create(destination: MachineCredential, draft: ForgeDraft): GatewayResult<CreatedChild> {
         val parent = draft.parent?.lifetime
-        if (parent == null) return when (val result = GatewayClient.createSession(destination, draft)) {
+        if (parent == null) return when (val result = GatewayClient.createTerminal(destination, draft)) {
             is GatewayResult.Success -> GatewayResult.Success(CreatedChild(result.value))
             is GatewayResult.Failure -> result
         }
@@ -195,7 +198,7 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
             return GatewayResult.Failure(GatewayFailure.Api(ApiErrorCode.InvalidRequest,
                 "no session created. ${failure.message}$cleanup", MutationDispatch.NotSent))
         }
-        return when (val created = GatewayClient.createSession(destination, draft, id)) {
+        return when (val created = GatewayClient.createTerminal(destination, draft, id)) {
             is GatewayResult.Success -> {
                 val ref = SessionTarget(destination.machine.handle, created.value).lifetime
                 val warning = try { complete(ref); null } catch (lost: BranchFailure) {
@@ -213,6 +216,94 @@ internal class Branches(private val credentialFor: (MachineHandle) -> MachineCre
                 }
                 created
             }
+        }
+    }
+
+    suspend fun createAgent(
+        destination: MachineCredential, draft: ForgeDraft, launchId: String, observe: Boolean,
+    ): GatewayResult<CreatedChild> {
+        val parent = draft.parent?.lifetime
+        val machine = destination.machine.handle
+        val admission = launchId.replace("-", "")
+        var observing = observe
+        fun unknown() = GatewayResult.Failure(gatewayApiFailure("AgentLaunchUnresolved",
+            "Launch outcome unknown · check launch $launchId", MutationDispatch.Unknown))
+        suspend fun complete(child: SessionLifetime?) {
+            if (parent == null) return
+            settle(parent) { current -> change(current, BranchRequest(
+                "complete", current.identityToken, id = admission,
+                registration = child?.let { Registration(it, admission) },
+            )) }
+        }
+        if (!observe) {
+            var reserving = false
+            try {
+                GatewayClient.checkAgentLaunch(destination).requireSuccess()
+                if (parent != null) {
+                    if (parent.machine != machine) GatewayClient.checkAgentLaunch(credential(parent.machine)).requireSuccess()
+                    checkWriter(parent.machine, parent)
+                    if (parent.machine != machine) checkWriter(machine)
+                    reserving = true
+                    request(parent, BranchRequest("reserve", parent.identityToken, machine = machine, id = admission), 200) {
+                        require(branchJson.decodeFromString<Admission>(it) == Admission(admission, parent, machine, "reserved"))
+                    }
+                }
+            } catch (lost: BranchFailure) {
+                if (gatewayRefusedBeforeDispatch(lost.failure)) return GatewayResult.Failure(lost.failure)
+                val warning = if (reserving) {
+                    try { complete(null); "" }
+                    catch (_: BranchFailure) { " · parent admission cleanup unconfirmed" }
+                } else ""
+                return GatewayResult.Failure(gatewayApiFailure("InvalidRequest",
+                    "Launch preparation failed · ${lost.message}$warning", MutationDispatch.NotSent))
+            }
+        }
+        var result = GatewayClient.agentLaunch(destination, launchId,
+            draft.takeUnless { observe }, admission.takeIf { parent != null && !observe })
+        if (!observe) {
+            val rejection = (result as? GatewayResult.Failure)?.failure as? GatewayFailure.Api
+            if (rejection != null && (gatewayRefusedBeforeDispatch(rejection) ||
+                    rejection.wireCode == "AgentSessionProtocolMismatch")) {
+                val warning = try { complete(null); "" } catch (_: BranchFailure) { " · parent admission cleanup unconfirmed" }
+                val message = if (rejection.wireCode == "AgentSessionProtocolMismatch") {
+                    agentLaunchUpgrade(destination.machine.label.text)
+                } else rejection.message
+                return GatewayResult.Failure(rejection.copy(
+                    message = message + warning, dispatch = MutationDispatch.NotSent))
+            }
+            if (result is GatewayResult.Failure || (result as? GatewayResult.Success)?.value?.state in setOf("claimed", "unknown")) {
+                observing = true
+                result = GatewayClient.agentLaunch(destination, launchId)
+            }
+        }
+        val receipt = (result as? GatewayResult.Success)?.value ?: return unknown()
+        val refusal = receipt.refusal()
+        if (refusal != null && receipt.terminal == null) {
+            val warning = try { if (!observing) complete(null); "" }
+            catch (_: BranchFailure) { " · parent admission cleanup unconfirmed" }
+            return GatewayResult.Failure(refusal.copy(message = refusal.message + warning))
+        }
+        val target = receipt.target ?: receipt.terminal ?: return unknown()
+        val child = SessionLifetime(machine, target.tmuxId, target.identityToken)
+        return try {
+            if (parent != null) {
+                if (receipt.state == "reattached") return unknown()
+                if (observing) {
+                    val node = inspect(child)
+                    if (node.target != target || node.birthAdmission != admission ||
+                        node.relationship != Relationship(parent, admission)) return unknown()
+                }
+                complete(child)
+            }
+            val inventory = GatewayClient.listSessions(destination).requireSuccess()
+            if (inventory.machine.handle != machine) return unknown()
+            val session = inventory.sessions.singleOrNull {
+                it.tmuxId == target.tmuxId && it.identityToken == target.identityToken &&
+                    it.activePaneId == target.paneId && it.managed == (refusal == null)
+            } ?: return unknown()
+            GatewayResult.Success(CreatedChild(session, refusal = refusal))
+        } catch (_: BranchFailure) {
+            unknown()
         }
     }
 
