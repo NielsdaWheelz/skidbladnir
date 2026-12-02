@@ -10,6 +10,10 @@ type ReviewContextRange struct {
 	Candidates []ReviewSource `json:"candidates"`
 }
 
+func (s ReviewSource) IsPrompt() bool {
+	return s.ItemKind == "user" || s.ItemKind == "userMessage" || s.ItemKind == "user_message"
+}
+
 func (s ReviewSource) IsReply() bool {
 	return s.ItemKind == "assistant" || s.ItemKind == "agentMessage" || s.ItemKind == "assistant_message"
 }

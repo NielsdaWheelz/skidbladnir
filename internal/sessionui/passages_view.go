@@ -161,6 +161,7 @@ type passageView struct {
 	copy              string
 	reading           bool
 	latestReading     bool
+	latestReadFailed  bool
 	reveal            *passageReturn
 	seekCancel        context.CancelFunc
 	seekRequest       *api.ReviewPageRequest
@@ -275,6 +276,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		r.kind == passageWorkLatest && (p.latest.Epoch != r.req.Epoch || p.latest.Conversation == nil ||
 			r.req.Conversation == nil || *p.latest.Conversation != *r.req.Conversation)) {
 		r.err = &fleetclient.Failure{Code: "ReviewWorkScopeUnavailable", Message: "work output identity changed"}
+	}
+	if r.kind == passageLatest {
+		p.latestReadFailed = r.err != nil
 	}
 	if r.err != nil {
 		if r.kind == passageLatest {

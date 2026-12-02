@@ -59,7 +59,7 @@ type Gateway struct {
 	stateDir        string
 	quota           *quota.Observer
 	usage           quotaState
-	peers      *fleetclient.Client
+	peers           *fleetclient.Client
 	routes          *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).

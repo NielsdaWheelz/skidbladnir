@@ -167,26 +167,36 @@ func (b *reading) blockRows(width, n int) rowStarts {
 	cells := b.blockCells(n)
 	rows := make(rowStarts, len(cells)/64+1)
 	rows[0] = 1
-	x := 0
+	block := b.page.Blocks[n]
+	prose := block.Source.IsPrompt() || block.Source.IsReply()
+	x, rowStart, wordStart, wordX := 0, 0, 0, 0
 	for i, cell := range cells {
 		switch cell {
 		case 0:
 			continue
 		case lineBreak:
-			i++
-			if i < len(cells) && cells[i] == 0 { // CRLF
-				i++
-			}
+			i = cells.next(i)
 			rows[i/64] |= 1 << uint(i%64)
-			x = 0
+			x, rowStart = 0, i
 		default:
+			space := block.VisibleText[i] == ' ' || cell == tabCell
 			w := cellWidth(cell, x)
 			if x > 0 && x+w > width {
-				rows[i/64] |= 1 << uint(i%64)
-				x = 0
-				w = cellWidth(cell, 0)
+				start := i
+				if prose && !space && wordStart > rowStart {
+					start = wordStart
+					x -= wordX
+				} else {
+					x = 0
+				}
+				rows[start/64] |= 1 << uint(start%64)
+				rowStart = start
+				w = cellWidth(cell, x)
 			}
 			x += w
+			if space {
+				wordStart, wordX = cells.next(i), x
+			}
 		}
 	}
 	b.wrapped[n] = rows
