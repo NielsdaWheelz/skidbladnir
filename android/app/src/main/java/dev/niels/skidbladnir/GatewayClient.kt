@@ -9,6 +9,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
@@ -149,19 +150,21 @@ internal object GatewayClient {
     suspend fun readPressure(credential: MachineCredential): GatewayResult<PressureResponse> =
         call(credential, "GET", listOf("v1", "pressure"), null, 200, ::decodePressureResponse)
 
+    // A grant must explicitly declare its expiry, including a null non-expiring term.
+    private val quotaJson = Json(productJson) { explicitNulls = true }
     private val profileQuotasPath = listOf("v1", "quota", "v2", "profiles")
 
     suspend fun readProfileQuotas(credential: MachineCredential): GatewayResult<ProfileQuotaSummary> =
-        call(credential, "GET", profileQuotasPath, null, 200, { productJson.decodeFromString<ProfileQuotaSummary>(it) })
+        call(credential, "GET", profileQuotasPath, null, 200, { quotaJson.decodeFromString<ProfileQuotaSummary>(it) })
 
     suspend fun prepareProfileReset(credential: MachineCredential, key: ProfileKey): GatewayResult<ProfileQuotaDetail> =
         call(credential, "GET", profileQuotasPath + listOf(key.encoded, "prepare"), null, 200, {
-            productJson.decodeFromString<ProfileQuotaDetail>(it).also { reply -> require(reply.view.key == key) }
+            quotaJson.decodeFromString<ProfileQuotaDetail>(it).also { reply -> require(reply.view.key == key) }
         })
 
     suspend fun redeemQuotaReset(credential: MachineCredential, reset: QuotaConfirmation): GatewayResult<QuotaRedemption> =
         call(credential, "POST", profileQuotasPath + listOf(reset.profile.encoded, "redeem"),
-            reset.body(), 200, { productJson.decodeFromString<QuotaRedemption>(it) })
+            reset.body(), 200, { quotaJson.decodeFromString<QuotaRedemption>(it) })
 
     suspend fun listDirectory(credential: MachineCredential, directory: HomeDirectory): GatewayResult<DirectoryListing> = call(
         credential, "POST", listOf("v1", "directory-listings"),

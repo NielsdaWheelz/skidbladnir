@@ -311,7 +311,9 @@ internal class SkidbladnirController(
                 store.read()
             }
             retainedForgeCarry = null
-            adoptQuotaFleet(stored.fleetId, stored.view?.configRevision ?: 0)
+            val revision = stored.view?.configRevision ?: 0
+            val changedQuota = stored.fleetId != quotaFleet || revision > quotaRevision
+            adoptQuotaFleet(stored.fleetId, revision)
             machines.install(stored.credentials)
             machines.start(span)
             notifications.fleetChanged()
@@ -331,7 +333,13 @@ internal class SkidbladnirController(
                     phase = if (connectState.phase == FleetConnectPhase.Connecting) FleetConnectPhase.Failed else connectState.phase,
                 )
                 else -> {
-                    publishDashboard(carry = carry?.retaining(authorityChanges(currentCredentials, stored.credentials)) ?: ForgeCarry(null, null))
+                    val retained = carry?.retaining(authorityChanges(currentCredentials, stored.credentials))
+                    val draft = retained?.forge
+                    val quota = draft?.quota
+                    val restored = if (changedQuota && quota != null)
+                        retained.copy(forge = draft.copy(quota = ForgeQuotaState(quota.target, outcome = quotaReceipts[quota.target])))
+                    else retained
+                    publishDashboard(carry = restored ?: ForgeCarry(null, null))
                     if (activeForge()?.surface == ForgeSurface.Quota) refreshForgeQuota()
                     watchFleet()
                 }
