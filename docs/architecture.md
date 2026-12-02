@@ -1628,7 +1628,8 @@ checkout. the browser presents facts from those observations.
     alone. `NO_COLOR` keeps the signs and words and strips every style, including
     the work line, the Fable underline and the pointer's underline.
 12. A visit starts on `enter`, shift+enter, a tab's digit, `` ` ``, `0`, a
-    session name click or a creation and keeps its reference for life.
+    session name click or a creation and keeps its reference for life. On a
+    managed session each opens its view in place of a visit.
     Moving the cursor shows, resizes and acknowledges nothing. Keys move by the
     owner's key or click or a visit's end. The rail reads who has them from the
     compositor before each write's result and each input but pointer motion,
@@ -1718,12 +1719,12 @@ checkout. the browser presents facts from those observations.
   SIGTERM and SIGHUP end the visit. Each write has 5 s and is never repeated.
 - **Compositor**: `skid` requires tmux 3.8 and starts a private server attached to
   the terminal. `skid rail` runs the browser and `skid stage` runs each visit. The
-  server binds `ctrl-]`, F6, Home, End, option with `1`–`9`, `` ` `` or `0`, the
-  primary button and the plain wheel, and never enter with a modifier, which
-  agents use. F6 from the stage asks the rail to open the passage reader on the
-  visit, the keys staying put, and otherwise passes through. The eleven option
-  keys go to the rail's pane whoever has the keys, so no stage program receives
-  them; while the passage reader's popup is open it takes them. The server
+  server binds `ctrl-]`, Home, End, option with `1`–`9`, `` ` `` or `0`, the
+  primary button with or without option and the plain wheel, and never enter
+  with a modifier, which agents use. Option with the primary button reaches
+  only the pane with the keys, and only when that pane asked for the mouse.
+  The eleven option keys go to the rail's pane whoever has the keys, so no
+  stage program receives them; while a popup is open it takes them. The server
   records whether the terminal has focus and whether the rail, a window under
   110 columns or the stage's exit ended the visit. the stage atomically publishes
   one bounded outcome per visit. the rail consumes its `kind`, `summary` and
@@ -2003,7 +2004,7 @@ notices put the outcome first, then hub and host failures and retained recovery
 notices. a checking host shows `checking inventory` only when it has no listed
 row. a host label is capped at 16 cells and its notice is cut at the tail.
 notices take lines while the body keeps two. with no line to spare, an outcome
-takes the caption until the next key press.
+takes the caption until the next key typed in the table or the rail.
 
 **folds.** one editor or sheet at a time. inline folds stay beside the selected row, moving later lines down or
 earlier lines up without moving the selected row or table scroll. their cap is
@@ -2114,20 +2115,29 @@ session a tab when it has none; it never removes one. a digit opens its tab's
 session. the browser also remembers the session it showed last and the one
 before, and `` ` `` opens that earlier one, so a second press returns. both
 change when the compositor adopts a visit, also one whose session then fails
-to connect, and not when a visit shows the last one again. `0` moves the
-cursor as `tab` does, refused where `tab` is, and then opens its row. each
-opens as `enter` on that row would, by the path the right sidebar's sharer
-click takes: the row's own attach check refuses before anything moves, so a
-refused `0` leaves the cursor on the row it reached and a refused digit or
-`` ` `` leaves the key map open, as a refused `enter` does; a row the view
-does not draw is unfolded to or shown as a guest, `needs input` giving way to
-`all` for a child; a digit for the session on screen hands it the keys.
+to connect, and when a managed session's view comes on screen, by `enter`'s
+path or from inside another view (a child, its parent, a jump); showing the
+last one again changes neither. `0` moves the cursor as `tab` does, refused
+where `tab` is, and then opens its row. each opens as `enter` on that row
+would, in a visit or a managed session's view, by the path the right
+sidebar's sharer click takes: the row's own attach check refuses before
+anything moves, so a refused `0` leaves the cursor on the row it reached and a
+refused digit or `` ` `` leaves the key map open, as a refused `enter` does; a
+row the view does not draw is unfolded to or shown as a guest, `needs input`
+giving way to `all` for a child; a digit for the session on screen hands it
+the keys.
 in the table and the rail a digit, `` ` `` or `0` with option held is the same
 table key, and from the stage the rail takes it while the stage keeps the
 keys: the visit it starts gives them to its session, as every visit does; one
 for the shown session changes nothing, and a refused one leaves them in the
 stage, its notice in the browser. a key handoff drops these strokes as it
-drops all input.
+drops all input. inside a managed session's view the browser takes the same
+eleven option keys and the view every other key, its own option keys
+included: a key that opens a session closes the view as `ctrl-]` pressed back
+to the table would, with the views it was opened from, and starts a visit or
+puts another managed session's view in its place; one for the view's own
+session, a child's or a parent's once he moved there, changes nothing; a
+refused one leaves the view on screen with its notice on the view's last row.
 `enter`, a name click, a digit, `` ` ``, `0`, a creation and `ctrl-d` change
 no tab. a tab or remembered session goes when no machine lists its lifetime,
 never because a view stops showing its row: an unreachable machine keeps it
@@ -2136,9 +2146,10 @@ ends with it. the refusals are `tab 7 is empty; nothing was opened.`, `all
 nine tabs are in use; nothing was added.`, `no session selected; nothing was
 added.` and `no earlier session; nothing was opened.` shift+enter with nine in
 use opens and says `all nine tabs are in use; no tab was added.`, which under
-110 columns he reads once `ctrl-]` ends the visit. these are table keys, so
-the rail and the key map have them, a fold makes them what it makes any key,
-and the search box admits only shift+enter.
+110 columns he reads once `ctrl-]` ends the visit; a managed session's view
+says it on its last row. these are table keys, so the rail and the key map
+have them, a fold makes them what it makes any key, and the search box admits
+only shift+enter.
 
 **keys.** the same entries drive dispatch, hints and the `?` map. from 72 cells
 of fold text the map shows session, create and browser keys in three columns,
@@ -2381,15 +2392,18 @@ computer, with the fixed provider url also visible in the terminal.
   stay in the rail when it has the keys, and the last two quit skid. A stray
   movement key then `enter`, or a stray digit, `` ` `` or `0` alone, can switch
   the session, mark its ready as seen and send subsequent typing there; from
-  the stage the same key with option held can too. A view excluding the shown
-  row omits its mark.
+  the stage or a managed session's view the same key with option held can
+  too. A view excluding the shown row omits its mark.
 - `ctrl-]` then `t` acts on the cursor's row: the session on screen, except
   when a creation returned while the stage had the keys, when the stage took
   the keys while a write was pending, or for a child entered from a search
   begun in `needs input`. Under 110 columns `ctrl-]` ends the visit first, so
-  the session given a tab is reopened with `enter`. A notification's click
-  opens its own window (`skid enter`), which the running browser's tabs and
-  remembered sessions never learn of.
+  the session given a tab is reopened with `enter`. In a managed session's
+  view opened inside another `ctrl-]` returns to the view before, one press
+  each, and the view's question and diff ignore it, so there `ctrl-]` and
+  then a table key takes more strokes; the option form takes one. A
+  notification's click opens its own window (`skid enter`), which the running
+  browser's tabs and remembered sessions never learn of.
 - No stage program receives option with `1`–`9`, `` ` `` or `0`, so a shell
   loses readline's and zsh's digit argument. An escape and a digit that tmux
   joins are option and that digit, so vim's escape and count become a tab key.
@@ -2400,12 +2414,23 @@ computer, with the fixed provider url also visible in the terminal.
   Terminal sends these keys only with "use option as meta key" on; without it
   option and a digit types its symbol into the session. Under 110 columns a
   refused option key shows nothing from the stage, which covers the browser
-  and its notice, and option with `0` walks the view from the cursor unseen.
+  and its notice, and option with `0` walks the view from the cursor unseen,
+  as it does from a managed session's view at any width. Inside a managed
+  session's view the browser reads the keys itself, and its reader joins an
+  escape and a digit, `` ` `` or `0` that follow within its 50 ms escape
+  timeout into the option key, so neither stroke reaches the view. A refusal
+  there stands on the view's last row until the view writes a notice of its
+  own, across leaving and reopening the view, and meanwhile hides the view's
+  `agent needs an answer` and pending-draft lines; the view's question, its
+  diff and a window under 8 rows or 12 columns draw no last row, so a refusal
+  there shows only once one is drawn. An option key from the view that starts
+  a visit can draw the table over the whole window for a frame before the
+  session's pane.
 - The tab keys make the `?` map four lines longer. Beside a list that fills
-  the body, three columns show every key from 35 rows, where 28 were enough
+  the body, three columns show every key from 34 rows, where 26 were enough
   before, and below that the last give way to `… n more keys`; one column
   gives four more keys to the cut. `t new tab`, ranked after `enter`, can push
-  the last hint that fitted off the table's hint line. In `needs input` a digit or
+  a hint that fitted off the table's hint line. In `needs input` a digit or
   `` ` `` for a top-level session outside the queue shows its row as a guest
   captioned `left the queue`, as the right sidebar's click does.
 - A search covers every session and cannot be combined with a group's view.

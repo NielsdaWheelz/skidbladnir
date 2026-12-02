@@ -6,13 +6,15 @@ each its own commit, rebased onto main at `c438f907` (#479). #479 landed during
 the build: a managed session now opens as a view the browser draws over the
 whole window, not as a visit in the session's pane. this record was written
 before it. "a managed session's view" below is the builder's reading of the
-approved design on that ground, not his ruling: his to overturn. step 2 was
-built before his check and reverts alone if the check fails. his check is not
-done: his one logged run, in ghostty (`spike/keys-pointer/owner-ghostty.log`),
-pressed letters, arrows, esc, ctrl-c and ctrl-z, and no option key or
-shift+enter; apple terminal has no log. still open: his check, his look in
-real ghostty and apple terminal, steps 3 and 4. line numbers below are as of
-`964aac47` and have moved; the quoted words still find their lines.
+approved design on that ground, not his ruling: his to overturn. its items 1
+to 6 are built on the branch over steps 1 and 2; item 7 waits for step 3. step
+2 was built before his check and reverts alone if the check fails, taking the
+option keys inside a view with it. his check is not done: his one logged run,
+in ghostty (`spike/keys-pointer/owner-ghostty.log`), pressed letters, arrows,
+esc, ctrl-c and ctrl-z, and no option key or shift+enter; apple terminal has
+no log. still open: his check, his look in real ghostty and apple terminal,
+steps 3 and 4. line numbers below are as of `964aac47` and have moved; the
+quoted words still find their lines.
 
 step 3 needs [floating-session](floating-session.md). the blank pane on every
 switch is [switch-blank](switch-blank.md), separate work.
@@ -64,7 +66,10 @@ a tab is a number, 1 to 9, given to one session. the rules:
 5. every tab key is a key in the table and in the 28-column list alike. from
    inside a session, in a visit or in a managed session's view, a digit,
    `` ` `` or `0` is that key with option held, and any tab key is `ctrl-]` and
-   then the key.
+   then the key. in a view opened inside another (a child, its parent, a
+   jump) `ctrl-]` first returns to the view before it, one press each, and
+   with the view's question (option+i) or diff open it does nothing: there
+   the option form is the one stroke that reaches the table.
 6. tabs live in the browser's memory. nothing is written to a host or to
    disk.
 
@@ -134,17 +139,19 @@ so its tabs. a machine removed from the roster takes them.
 since #479 `enter` on a managed session opens a view the browser draws over
 the whole window (`sessionui/passages_*.go`). no visit starts, a live one
 ends, and no list is drawn beside it. the view owns every key and every
-click; `ctrl-]` leaves it for the table. for tabs it is a session on screen
-like any other:
+click but item 3's option keys; `ctrl-]` leaves it for the table, or for the
+view it was opened from (rule 5). for tabs it is a session on screen like any
+other:
 
 1. `t`, the number column and the lifetime rule do not care how a session is
    shown.
 2. a digit, `` ` ``, `0` and shift+enter open a managed session's view where
    `enter` would, with `enter`'s refusals.
 3. inside the view, option with a digit, `` ` `` or `0` reaches the browser's
-   key table and nothing else changes for the view's keys: the view closes and
-   the tab's session opens, in a visit or in its own view. the view's plain
-   digits and letters stay its own.
+   key table and nothing else changes for the view's keys: the view closes, as
+   `ctrl-]` pressed back to the table would close it and the views it was
+   opened from, and the tab's session opens, in a visit or in its own view.
+   the view's plain digits and letters stay its own.
 4. option+digit for the session whose view is on screen changes nothing.
 5. a refusal from inside the view (`tab 7 is empty; nothing was opened.`, an
    unreachable machine) leaves the view on screen and is written on the
@@ -158,7 +165,9 @@ like any other:
 
 not changed here, and main's own: a view never marks its session seen; a
 managed row is refused by the session pane's size rule though it uses no
-pane; what the view does with its other keys.
+pane; what the view does with its other keys; each view opened leaves its
+local draft's lock file (`passage-viewer/<handle>/<uuid>.json.lock` in the
+state folder) after quit, so then the home is not unchanged.
 
 ## what he sees
 
@@ -249,7 +258,8 @@ signs and screens are invented; this record's rules are the authority.
 - `ctrl-]` then `t` acts on the cursor's row. that is the session on screen,
   except when a creation returned while he typed in the session, when the
   session took the keys while a write was pending, or for a child entered
-  from a search begun in `needs input`.
+  from a search begun in `needs input`. in a view opened inside another,
+  `ctrl-]` returns to the view before and `t` is typed there (rule 5).
 - under 110 columns `ctrl-]` ends the visit first, as today. to give the
   session he is in a tab he comes back with `enter`.
 - the first tab moves every later lane two cells right, and the last one's
@@ -267,15 +277,43 @@ signs and screens are invented; this record's rules are the authority.
 - no list is drawn beside a managed session's view (main's choice in #479), so
   there the tab numbers are seen only on the bar.
 - a managed session's view under the bar is one row shorter.
+- a refusal on a view's last row stands until the view writes a notice of its
+  own: it outlives leaving and reopening the view, and while it stands the
+  view draws neither `agent needs an answer · option+i` nor its pending
+  draft's line. shift+enter's `no tab was added.` stands the same way. the
+  view's own notices (`sent`, `source offline`) hold the line alike; that
+  lifetime is #479's.
+- the view's question (option+i), its diff and a window under 8 rows or 12
+  columns draw no last row: a refused option key there shows nothing until
+  the view's last row is drawn again.
+- a tab key pressed in the view's question or its diff closes the view with
+  it open. the view reopened by any key shows it again, and there `ctrl-]`
+  does nothing until `esc` (rule 5). before, no key left a view from either.
+  closing them on leaving is the view's own work (#479), not this record's.
+- inside a view the browser reads the keys itself, and its reader (escape
+  timeout 50 ms) joins an escape and a digit, `` ` `` or `0` that follow
+  within it into the option key: a tab key, and neither stroke reaches the
+  view. tmux's 1 ms join above is the session's; this is the view's.
+- a view reopened within a second of its last page read keeps that read's
+  poll and starts another (#479's: `ctrl-]` and `enter` do the same).
+  option+`` ` `` between two views makes each return one stroke, so quick
+  round trips multiply the page reads until the view is left for a second.
+- from inside a view, a tab key that starts a visit can show the table over
+  the whole window for a frame. then, as on every switch, the session's pane
+  is blank until the session draws ([switch-blank](switch-blank.md)), from
+  110 columns beside the list. the other way the list can show for a frame
+  beside the emptied pane, and the view draws its frame before its page, as
+  after `enter` (#479's).
 - the four entries make the `?` map four lines longer. it now also takes the
   lines below the list's last row, so beside a short list it shows more than
   before. beside a list that fills the body, three columns show every key
-  from 35 rows, where 28 were enough before; below that the last keys give way
-  to `… n more keys` (at 30 rows `tab`, `shift-tab`, `e` and `d`). in one
-  column, under 72 cells, four more keys give way (at 60x40 `tab`,
-  `shift-tab`, `↑↓ jk move` and `←→ hl step view`).
-- `t new tab` ranked after `enter` can push the last hint that fitted off the
-  table's hint line: `p parent…` at 130 columns, `r rename…` at 90 and 60.
+  from 34 rows, where 26 were enough before; below that the last keys give way
+  to `… n more keys` (at 30 rows `shift-tab`, `e` and `d`). in one column,
+  under 72 cells, four more keys give way (at 60x40 `↑↓ jk move`,
+  `←→ hl step view`, `ctrl-r refresh` and `e open in editor`).
+- `t new tab` ranked after `enter` can push a hint that fitted off the
+  table's hint line: `N new session…` at 130 columns (`p parent…`, shorter,
+  takes its place), `g group…` at 90 and `r rename…` at 60.
 - under 10 columns the digits' two cells leave names one cell at 8 columns and
   two at 9.
 - in `needs input` a digit or `` ` `` for a top-level session outside the
@@ -327,8 +365,8 @@ each step is one pull request and ships alone.
      sentence says what the conf binds now.
    - inside a managed session's view the browser's `Update` hands the table's
      option keys to the key table and every other key to the view; `enter`
-     clears the view where it starts a visit; a refusal goes to the view's
-     notice line.
+     closes the view as `ctrl-]` would before it opens another session; a
+     refusal goes to the view's notice line.
    - never bound: shift, ctrl or alt with enter. claude code and codex use
      them.
 3. **the tab bar.** after [floating-session](floating-session.md).
@@ -456,6 +494,39 @@ all on macbook, 2026-11-30, private tmux 3.8 servers; studies and scripts in
   inside a session, each write its own tmux client: 6 to 16 ms after the
   stroke's write it reached the session left, 9 of 9; from 17 ms the new
   session, 12 of 12.
+- the same day, the rig, ten groups of one session each, the `?` map from the
+  table: with the tab keys on `c438f907` three columns showed every key from
+  34 rows and at 30 hid `shift-tab`, `e` and `d`; `c438f907` alone needed 26.
+  at 60 columns, 30, 34 and 40 rows, one column hid four keys more than
+  `c438f907` did. the table's hint line, a terminal row selected: at 130
+  `N new session…` gave way to `t new tab` and `p parent…` came in, at 90
+  `g group…` gave way, at 60 `r rename…`.
+- the same day, the rig's stand-in managed worker, its view's question open:
+  an escape and `1` written 0, 10 and 20 ms apart (each write its own tmux
+  client, a few ms more) opened tab 1; 100 ms apart the escape closed the
+  question and `1` was typed. timed to the second write, 47 ms apart still
+  joined. a reviewer's run at `e47da82a`: the view dropped the joined key,
+  both strokes lost.
+- the same day, the same view reopened six times within its second, by
+  option+`` ` `` from another view or by `ctrl-]` and `enter`: its page reads
+  in 5 s went from 4 or 5 to 19 to 24; a reviewer's run of `ctrl-]` and
+  `enter` at `e47da82a` went from 5 to 24.
+- the same day, the stand-in's view, its question open: option+1 started
+  another session's visit and option+2 reopened the view, its question still
+  open (`enter confirms · esc returns`); `ctrl-]` stayed, `esc` and then
+  `ctrl-]` left. the diff, kept with the view in `managedViews` as the
+  question is, read from the code, not run.
+- the same day, the rig, frames sampled while option+1 went from the
+  stand-in's view to a bytelog session's visit and option+2 back, six of each
+  at 130 and at 90 columns: to the visit, the table over the whole window for
+  4 to 13 ms in 7 of 12, then at 130 the list beside a blank pane; the session
+  drew 49 to 128 ms after the key. back to the view, no whole table; the list
+  beside the emptied pane for 3 to 10 ms in 5 of 12, and at 130 the view
+  without its page for 10 to 45 ms in 3 of 6.
+- the same day, the rig at `c438f907`: `enter` on the stand-in's row,
+  `ctrl-]` and quit added the view's
+  `passage-viewer/<handle>/<uuid>.json.lock` to the home and changed the
+  claude usage history's contents (the configured managed profile recorded).
 
 ## not known
 

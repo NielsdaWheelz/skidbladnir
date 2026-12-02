@@ -210,12 +210,18 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
-	if managed := m.managed; managed != nil {
+	// A view takes every key but the table's option keys, which reach the
+	// browser as they do from inside a session.
+	if managed := m.managed; managed != nil && !m.optionKey(message) {
 		switch message.(type) {
 		case tea.WindowSizeMsg, tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg,
 			passageRead, passageTick, passageClipboardError, passageEditResponse, passageSendResponse, passageChildResponse, passageOpened, passageBack, passageFlush, passageBindings, passageSourceResolved, passageControlAnswer, passageCheckout, checkoutMore:
 			updated, command := managed.Update(message)
 			m.managed = updated.(*passageView)
+			// A child, its parent or a jump brought another session on screen.
+			if m.managed != managed {
+				m.remember(m.managed.ref.SessionRef())
+			}
 			return m, command
 		case passageLeave:
 			m.managed = nil
@@ -277,7 +283,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.finishMovement(message)
 	case tabsFull:
 		// A move that failed has said so; that stays beside this.
-		text := "all nine tabs are in use; no tab was added."
+		text := noTabAdded
 		if m.notice != "" {
 			text = m.notice + " · " + text
 		}
@@ -558,6 +564,16 @@ func (m *model) inform(text string) {
 	m.notice, m.noticeFailure, m.fold.ownsNotice = text, false, false
 }
 func (m *model) fail(text string) { m.notice, m.noticeFailure, m.fold.ownsNotice = text, true, false }
+
+// refuse says why a key did nothing where he looks: a view on screen covers
+// the list, so its notice line takes it.
+func (m *model) refuse(text string) {
+	if m.managed != nil {
+		m.managed.notice = text
+		return
+	}
+	m.fail(text)
+}
 
 // accessRejected reports a failure that holds for its whole host until the next inventory.
 func accessRejected(failure *fleetclient.Failure) bool {

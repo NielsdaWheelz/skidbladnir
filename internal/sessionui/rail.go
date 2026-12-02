@@ -26,7 +26,7 @@ type rail struct {
 	mutations sync.WaitGroup
 	err       error
 	// tabs[n] is the session of tab n+1, zero while that number is free.
-	// recent is the session a visit last started for, earlier the one before.
+	// recent is the session a visit or a view last showed, earlier the one before.
 	tabs            [9]api.SessionRef
 	recent, earlier api.SessionRef
 }
@@ -144,6 +144,16 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
+	// A tab key closes the view on screen as ctrl-] pressed back to the table
+	// would: back through the views it was opened from, cancelling all but the
+	// first, which enter keeps to reuse.
+	for p := m.managed; p != nil; p = p.previous {
+		p.sendAfterEdit = nil
+		if p.previous != nil {
+			p.cancel()
+		}
+	}
+	m.managed = nil
 	if row.Session.Agent != nil && row.Session.Agent.Interface == api.InterfaceManaged {
 		if m.managedViews == nil {
 			m.managedViews = make(map[fleetclient.Reference]*passageView)
@@ -157,6 +167,7 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 		p.leave = func() tea.Msg { return passageLeave{} }
 		p.cwd, p.profile, p.parent = row.Session.CWD, row.Session.Agent.Profile, row.Session.Parent
 		m.managed = p
+		m.remember(ref.SessionRef())
 		if current := m.rail.visit; current != nil && m.rail.state.Live {
 			return tea.Batch(p.Init(), m.moveKeys(func() movementResult {
 				return movementResult{err: m.rail.client.Table(current.id)}
@@ -206,9 +217,7 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 			m.rail.closing = nil
 		}
 		m.rail.visit = attempt
-		if shown := attempt.ref.SessionRef(); shown != m.rail.recent {
-			m.rail.recent, m.rail.earlier = shown, m.rail.recent
-		}
+		m.remember(attempt.ref.SessionRef())
 	}
 	current := m.rail.visit
 	if current != nil && state.Visit != current.id {
@@ -258,6 +267,22 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 	return m.refresh(true)
 }
 
+// remember makes ref the session shown last when a visit or a view brings it
+// on screen. Showing the last one again changes neither.
+func (m *model) remember(ref api.SessionRef) {
+	if ref != m.rail.recent {
+		m.rail.recent, m.rail.earlier = ref, m.rail.recent
+	}
+}
+
+// optionKey is whether message is one of the table's option keys, which the
+// browser takes from inside a session or a view.
+func (m *model) optionKey(message tea.Msg) bool {
+	stroke, pressed := message.(tea.KeyPressMsg)
+	return pressed && strings.HasPrefix(stroke.String(), "alt+") &&
+		slices.ContainsFunc(m.tableKeys(), func(entry key) bool { return slices.Contains(entry.keys, stroke.String()) })
+}
+
 func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 	if m.rail.moving {
 		return nil
@@ -268,10 +293,7 @@ func (m *model) browserInput(message tea.Msg, painted pointerHit) tea.Cmd {
 		// The compositor sends the browser the table's option keys whoever has
 		// the keys. Other input it hears while the session has them was typed
 		// before a handoff or pressed over the list.
-		stroke, pressed := message.(tea.KeyPressMsg)
-		option := pressed && strings.HasPrefix(stroke.String(), "alt+") &&
-			slices.ContainsFunc(m.tableKeys(), func(entry key) bool { return slices.Contains(entry.keys, stroke.String()) })
-		if m.rail.err != nil || m.rail.visit != nil && m.rail.state.StageKeys && !option {
+		if m.rail.err != nil || m.rail.visit != nil && m.rail.state.StageKeys && !m.optionKey(message) {
 			return ended
 		}
 	}
