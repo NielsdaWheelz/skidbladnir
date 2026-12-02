@@ -3,70 +3,115 @@ package review
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
-// RenderMark expands the retained selection. Context windows never enter the message.
-func RenderMark(mark api.ReviewMark) string {
-	snap := mark.Snapshot
-	var words, labels []string
-	line := 1
-	for _, p := range snap.Parts {
-		part := p.WindowText[p.StartByte-p.WindowStart : p.EndByte-p.WindowStart]
-		words = append(words, part)
-		s := p.Source
-		label := s.Kind
-		switch s.Kind {
-		case "terminal":
-			label += " " + s.PaneID + " " + s.Scope
-		case "phoneScreen":
-			label = "screen text"
-		case "item":
-			label += " " + s.Provider + " " + s.Thread + " " + s.Turn + " " + s.Item + " " + s.ItemKind
-		case "diff":
-			base := s.BaseOID
-			if base == "" {
-				base = "unborn"
+// ValidateSegments checks wire shape and the exact bounded bytes kept with each chip.
+// Source verification happens when a range is sealed or reopened.
+func ValidateSegments(segments []api.ReviewSegment) error {
+	for _, segment := range segments {
+		if (segment.Text == nil) == (segment.Citation == nil) {
+			return ErrInvalid
+		}
+		if segment.Text != nil {
+			if !validEditorText(*segment.Text) {
+				return ErrInvalid
 			}
-			label += " " + s.Worktree + " " + base + " " + s.OldPath + " → " + s.NewPath + " " + s.Hunk
-		case "checkout":
-			label += " " + s.Scope + " " + s.Worktree + " " + s.BaseOID
-		case "aside":
-			label += " " + s.AsideID + " " + s.ExchangeID
+			continue
 		}
-		label = strings.TrimSpace(label)
-		// Source ranges keep multi-block text contiguous and attributable.
-		if len(snap.Parts) > 1 {
-			last := line + strings.Count(part, "\n")
-			label = fmt.Sprintf("lines %d–%d %s", line, last, label)
-			line = last + 1
+		citation := segment.Citation
+		if !api.ValidUUID(citation.ID) || citation.Text == "" || !validEditorText(citation.Text) || len(citation.Parts) == 0 ||
+			!sessions.ValidSessionRef(citation.Route) {
+			return ErrInvalid
 		}
-		labels = append(labels, label)
+		var consumed int
+		for i, anchor := range citation.Parts {
+			source := anchor.Source
+			if anchor.StartByte < 0 || anchor.EndByte <= anchor.StartByte ||
+				!api.ValidSHA256(anchor.PrefixDigest) {
+				return ErrInvalid
+			}
+			switch source.Kind {
+			case "item":
+				if source.Provider == "" || source.Account == "" || source.Thread == "" ||
+					source.Turn == "" || source.Item == "" || source.ItemKind == "" ||
+					source.Cutoff == "" || source.Projection <= 0 {
+					return ErrInvalid
+				}
+			case "terminal":
+				if source.PaneID == "" {
+					return ErrInvalid
+				}
+			default:
+				return ErrInvalid
+			}
+			if i > 0 {
+				previous := citation.Parts[i-1]
+				if anchor.Source == previous.Source {
+					if anchor.StartByte != previous.EndByte {
+						return ErrInvalid
+					}
+				} else {
+					if consumed >= len(citation.Text) || citation.Text[consumed] != '\n' {
+						return ErrInvalid
+					}
+					consumed++
+				}
+			}
+			end := consumed + anchor.EndByte - anchor.StartByte
+			if end < consumed || end > len(citation.Text) || !utf8.ValidString(citation.Text[consumed:end]) ||
+				anchor.Text != "" && anchor.Text != citation.Text[consumed:end] {
+				return ErrInvalid
+			}
+			consumed = end
+		}
+		if consumed != len(citation.Text) {
+			return ErrInvalid
+		}
 	}
-	location := []string{snap.Session.Machine}
-	if snap.WorkspaceLabel != "" {
-		location = append(location, snap.WorkspaceLabel)
-	}
-	location = append(location, snap.TabLabel, strings.Join(labels, ", "))
-	result := strings.Join(location, " / ") + "\n> " + strings.ReplaceAll(strings.Join(words, "\n"), "\n", "\n> ")
-	if mark.Note != "" {
-		result += "\nnote: " + mark.Note
-	}
-	return result
+	return nil
 }
 
-// RenderMarks preserves collection order and inserts a blank line between notes.
-func RenderMarks(marks []api.ReviewMark) (string, error) {
-	var text strings.Builder
-	for i, m := range marks {
-		if i > 0 {
-			text.WriteString("\n\n")
+func validEditorText(text string) bool {
+	return utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
+		return r != '\n' && r != '\t' && unicode.IsControl(r)
+	}) < 0
+}
+
+// RenderSegments expands citation chips in displayed order without interpreting typed numbers.
+func RenderSegments(segments []api.ReviewSegment) (string, error) {
+	text, _, err := renderSegments(segments)
+	return text, err
+}
+
+// The marker positions refer to the sent bytes before soft wrap. Text accepted
+// by ValidateSegments has the same offsets under both user-item projections.
+func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
+	if err := ValidateSegments(segments); err != nil {
+		return "", nil, err
+	}
+	var out strings.Builder
+	var markers []int
+	number := 0
+	for _, segment := range segments {
+		if segment.Text != nil {
+			out.WriteString(*segment.Text)
+		} else {
+			citation := segment.Citation
+			number++
+			if out.Len() != 0 {
+				out.WriteByte('\n')
+			}
+			markers = append(markers, out.Len())
+			fmt.Fprintf(&out, "[%d]\n> %s\n", number, strings.ReplaceAll(citation.Text, "\n", "\n> "))
 		}
-		text.WriteString(RenderMark(m))
-		if text.Len() > api.ReviewTextLimit {
-			return "", ErrOversize
+		if out.Len() > api.ReviewTextLimit {
+			return "", nil, ErrOversize
 		}
 	}
-	return text.String(), nil
+	return out.String(), markers, nil
 }

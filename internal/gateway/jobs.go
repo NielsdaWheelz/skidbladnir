@@ -39,13 +39,18 @@ func (gateway *Gateway) submitJob(writer http.ResponseWriter, request *http.Requ
 
 // Delegated jobs and passage answers use the same sealed result page format.
 func resultPageOffset(query string) (int, bool) {
+	offset, valid := pageOffset(query)
+	return offset, valid && offset <= api.JobAnswerLimit
+}
+
+func pageOffset(query string) (int, bool) {
 	if query == "" {
 		return 0, true
 	}
 	text, found := strings.CutPrefix(query, "offset=")
 	offset, err := strconv.Atoi(text)
 	return offset, found && err == nil && strconv.Itoa(offset) == text &&
-		offset >= 0 && offset <= api.JobAnswerLimit && offset%api.JobPageSize == 0
+		offset >= 0 && offset%api.JobPageSize == 0
 }
 
 func (gateway *Gateway) resultJob(writer http.ResponseWriter, request *http.Request) {

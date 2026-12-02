@@ -119,3 +119,5 @@ func (client *Client) Self() string {
 	defer client.mu.RUnlock()
 	return client.self.Machine
 }
+
+func (client *Client) StateDirectory() string { return client.directory }

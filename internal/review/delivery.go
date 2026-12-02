@@ -1,7 +1,6 @@
 package review
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -16,16 +15,42 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
-	if !validTarget(input.Target) || input.Payload == "" || strings.ContainsRune(input.Payload, 0) || len(input.ObservedRoot) > 256 {
+	if !validTarget(input.Target) || len(input.ObservedRoot) > 256 {
+		return ErrInvalid
+	}
+	if input.SealedInput != nil {
+		if input.Scope != "child" || !ValidSealedInput(input) {
+			return ErrInvalid
+		}
+	} else if input.Scope == "child" || input.Payload == "" || strings.ContainsRune(input.Payload, 0) {
+		return ErrInvalid
+	}
+	switch input.Scope {
+	case "main":
+		if !api.ValidUUID(input.Epoch) || input.EditorRevision <= 0 || input.WantResult ||
+			!api.ValidSessionHandle(input.Home) || input.Home != input.Target.Session.Handle() {
+			return ErrInvalid
+		}
+	case "note":
+		if !api.ValidUUID(input.Epoch) || input.EditorRevision != 0 || input.WantResult ||
+			!api.ValidSessionHandle(input.Home) || input.Home != input.Target.Session.Handle() {
+			return ErrInvalid
+		}
+	case "child", "native":
+		if input.Epoch != "" || input.Home != "" {
+			return ErrInvalid
+		}
+	default:
 		return ErrInvalid
 	}
 	switch input.Mode {
 	case "insert":
-		if input.WantResult || input.ObservedRoot != "" || input.EditorRevision <= 0 {
+		if input.Scope != "native" || input.WantResult || input.ObservedRoot != "" ||
+			input.Target.Thread != "" || input.EditorRevision <= 0 {
 			return ErrInvalid
 		}
 	case "direct", "queue":
-		if input.Target.Thread == "" || input.EditorRevision != 0 {
+		if input.Target.Thread == "" || input.Scope == "native" || input.Scope != "main" && input.EditorRevision != 0 {
 			return ErrInvalid
 		}
 	default:
@@ -39,23 +64,6 @@ func validateInput(input api.ReviewInput) error {
 		return ErrOversize
 	}
 	return nil
-}
-
-func (c *collection) markState(ref api.ReviewMarkRef) string {
-	for _, r := range slices.Backward(c.Deliveries) {
-		a := r.Delivery
-		if !slices.Contains(a.Marks, ref) {
-			continue
-		}
-		if a.Receipt == nil {
-			return "reserved"
-		}
-		if a.Receipt.State == "inserted" || a.Receipt.State == "refused" {
-			continue
-		}
-		return a.Receipt.State
-	}
-	return "pending"
 }
 
 func (c *collection) reservation(id string) *reservation {
@@ -85,81 +93,43 @@ func (d *document) reserved(id string) bool {
 	return false
 }
 
-// Reserve freezes exactly the shown revisions and their destination in one durable edit.
-func (s *Store) Reserve(handle, id, device string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
-	if !api.ValidUUID(id) || (len(req.Marks) > 0) == (req.Literal != nil) {
+// Reserve freezes the editor segments and exact destination before any effect.
+func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
+	if !api.ValidUUID(id) || (req.Scope != "main" && req.Scope != "note") ||
+		req.Session == nil || *req.Session != req.Target.Session || len(req.Segments) == 0 {
 		return out, ErrInvalid
+	}
+	text, markers, err := renderSegments(req.Segments)
+	if err != nil {
+		return out, err
+	}
+	input := api.ReviewInput{
+		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
+		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
+	}
+	if err := validateInput(input); err != nil {
+		return out, err
 	}
 	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
 		requestDigest := digest(req)
-		if r := c.reservation(id); r != nil {
-			if r.RequestDigest != requestDigest {
+		if existing := c.reservation(id); existing != nil {
+			if existing.RequestDigest != requestDigest {
 				return ErrStale
 			}
-			out = r.Delivery
+			out = existing.Delivery
 			return nil
 		}
 		if d.reserved(id) {
 			return ErrStale
 		}
-		var draftKey string
-		var payload string
-		var revision int
-		if draft := req.Literal; draft != nil {
-			revision, payload = draft.Revision, draft.Payload
-			if revision <= 0 {
-				return ErrInvalid
-			}
-			// A device owns its revision counter. Another paired device may have the same number.
-			draftKey = digest(struct {
-				Handle, Device string
-				Revision       int
-			}{handle, device, revision})
-			if _, retired := d.Retired[draftKey]; retired {
-				return ErrStale
-			}
-			for _, prior := range c.Deliveries {
-				if prior.DraftKey != draftKey {
-					continue
-				}
-				r := prior.Delivery.Receipt
-				if r == nil || r.State != "refused" && r.State != "inserted" {
-					return ErrStale
-				}
-			}
-		} else {
-			seen := map[string]bool{}
-			marks := make([]api.ReviewMark, 0, len(req.Marks))
-			for _, ref := range req.Marks {
-				if seen[ref.ID] || ref.Revision <= 0 {
-					return ErrInvalid
-				}
-				seen[ref.ID] = true
-				index := c.markIndex(ref.ID)
-				if index < 0 {
-					return ErrMissing
-				}
-				m := c.Marks[index].Mark
-				if m.Revision != ref.Revision {
-					return RevisionConflict{m.Revision}
-				}
-				if c.markState(ref) != "pending" {
-					return ErrStale
-				}
-				marks = append(marks, m)
-			}
-			var err error
-			payload, err = RenderMarks(marks)
-			if err != nil {
-				return err
+		var citations []api.ReviewCitation
+		for _, segment := range req.Segments {
+			if citation := segment.Citation; citation != nil {
+				citations = append(citations, *citation)
 			}
 		}
-		input := api.ReviewInput{Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision, Payload: payload}
-		if err := validateInput(input); err != nil {
-			return err
-		}
-		out = api.ReviewDelivery{ID: id, Input: input, Digest: digest(input), Marks: req.Marks, DraftRevision: revision}
-		c.Deliveries = append(c.Deliveries, reservation{RequestDigest: requestDigest, DraftKey: draftKey, Delivery: out})
+		out = api.ReviewDelivery{ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+		c.Deliveries = append(c.Deliveries, reservation{RequestDigest: requestDigest, Delivery: out})
 		d.changed(c)
 		return nil
 	})
@@ -183,7 +153,8 @@ func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) 
 }
 
 func validReceipt(mode string, r api.ReviewReceipt) bool {
-	if len(r.Reason) > 256 || len(r.ActualRoot) > 256 {
+	if len(r.Reason) > 256 || len(r.ActualRoot) > 256 || len(r.AcceptedItem) > 256 ||
+		(r.AcceptedItem != "" && r.State != "accepted" && r.State != "steered") {
 		return false
 	}
 	switch r.State {
@@ -206,11 +177,18 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 	if previous == nil || *previous == next {
 		return true
 	}
+	if (previous.State == "accepted" || previous.State == "steered") && previous.State == next.State &&
+		previous.ActualRoot == next.ActualRoot && previous.AcceptedItem == "" && next.AcceptedItem != "" {
+		return true
+	}
 	switch previous.State {
 	case "claimed":
 		return next.State != "claimed"
 	case "queued":
 		return next.State == "accepted" || next.State == "refused" || next.State == "unknown"
+	case "unknown":
+		return next.Target.Foreground.Provider == "Claude" && next.AcceptedItem != "" &&
+			(next.State == "steered" && next.ActualRoot != "" || next.State == "accepted" && next.ActualRoot == next.ActionID)
 	}
 	return false
 }
@@ -271,7 +249,14 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		if discard {
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
-		d.Inputs[id] = InputClaim{Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
+		claim := InputClaim{Home: input.Home, Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
+		if input.SealedInput != nil {
+			claim.ContextAside = input.SealedInput.AsideID
+			if context := input.SealedInput.Manifest; context.CitationSHA256 != "" {
+				claim.ContextHome = &context.Destination.Supervisor
+			}
+		}
+		d.Inputs[id] = claim
 		return !discard, nil
 	})
 	return
@@ -313,15 +298,17 @@ func (s *Store) FinishInput(next api.ReviewReceipt) (out api.ReviewReceipt, err 
 		delete(s.dispatching, next.ActionID)
 		s.mu.Unlock()
 	}()
+	var contextAside string
 	err = s.update(func(d *document) error {
 		claim, ok := d.Inputs[next.ActionID]
+		contextAside = claim.ContextAside
 		prev := claim.Receipt
 		if !ok {
 			return ErrMissing
 		}
 		if !validReceipt(claim.Mode, next) {
 			// The provider adapter could not prove the outcome it reported.
-			next.State, next.ActualRoot, next.Reason = "unknown", "", "delivery unknown. inspect the destination."
+			next.State, next.ActualRoot, next.AcceptedItem, next.Reason = "unknown", "", "", "delivery unknown. inspect the destination."
 		}
 		if prev.Target != next.Target || prev.Digest != next.Digest {
 			return ErrStale
@@ -331,6 +318,127 @@ func (s *Store) FinishInput(next api.ReviewReceipt) (out api.ReviewReceipt, err 
 			claim.Receipt = next
 			d.Inputs[next.ActionID] = claim
 			out = next
+		}
+		return nil
+	})
+	if err == nil && contextAside != "" && (out.State == "accepted" || out.State == "refused") {
+		s.cleanupStagedContext(next.ActionID, contextAside)
+	}
+	return
+}
+
+type BindingPending struct {
+	Claim       InputClaim
+	ObserveLive bool
+}
+
+// Bindings joins exact provider items with the home-owned citation manifest.
+// An ambiguous item is omitted without hiding any of the other requested items.
+func (s *Store) Bindings(query api.ReviewBindingQuery) (out api.ReviewBindingResponse, pending []BindingPending, err error) {
+	if len(query.Account) == 0 || len(query.Account) > 256 || len(query.Thread) == 0 || len(query.Thread) > 256 ||
+		(!strings.EqualFold(query.Provider, "codex") && !strings.EqualFold(query.Provider, "claude")) ||
+		len(query.Items) > api.ReviewPageEntries || len(query.Actions) > api.ReviewPageEntries {
+		return out, nil, ErrInvalid
+	}
+	items := make(map[api.ReviewBindingItem]bool, len(query.Items))
+	turns := make(map[string]bool, len(query.Items))
+	actions := make(map[string]bool, len(query.Actions))
+	for _, item := range query.Items {
+		if item.Turn == "" || len(item.Turn) > 256 || item.Item == "" || len(item.Item) > 256 || items[item] {
+			return out, nil, ErrInvalid
+		}
+		items[item], turns[item.Turn] = true, true
+	}
+	for _, action := range query.Actions {
+		if !api.ValidUUID(action) || actions[action] {
+			return out, nil, ErrInvalid
+		}
+		actions[action] = true
+	}
+	out.Bindings = []api.ReviewBinding{}
+	sameConversation := func(target api.ReviewTarget) bool {
+		return target.Thread == query.Thread && target.Account == query.Account &&
+			strings.EqualFold(target.Foreground.Provider, query.Provider)
+	}
+	err = s.read(func(d *document) error {
+		bound := make(map[api.ReviewBindingItem]api.ReviewBinding, len(items))
+		asides := make(map[api.ReviewBindingItem]api.ReviewBindingAside, len(items))
+		owners := make(map[api.ReviewBindingItem]string, len(items))
+		ambiguous := make(map[api.ReviewBindingItem]bool)
+		claimItem := func(item api.ReviewBindingItem, action string) {
+			if previous, ok := owners[item]; ok && previous != action {
+				ambiguous[item] = true
+			}
+			owners[item] = action
+		}
+		bind := func(r *api.ReviewReceipt, citations []api.ReviewCitation, markers []int) {
+			if r == nil || len(citations) == 0 || !sameConversation(r.Target) {
+				return
+			}
+			item := api.ReviewBindingItem{Turn: r.ActualRoot, Item: r.AcceptedItem}
+			if !items[item] {
+				return
+			}
+			claimItem(item, r.ActionID)
+			bound[item] = api.ReviewBinding{ReviewBindingItem: item, ActionID: r.ActionID, Citations: citations, Markers: markers}
+		}
+		for _, c := range d.Reviews {
+			for _, entry := range c.Deliveries {
+				del := entry.Delivery
+				bind(del.Receipt, del.Citations, del.Markers)
+			}
+			for _, aside := range c.Asides {
+				for _, turn := range aside.Turns {
+					if turn.Citations != nil {
+						bind(turn.Receipt, turn.Citations.Citations, turn.Citations.Markers)
+					}
+				}
+			}
+		}
+		for _, claim := range d.Inputs {
+			r := claim.Receipt
+			if claim.ContextHome == nil && claim.Home == "" || !sameConversation(r.Target) {
+				continue
+			}
+			item := api.ReviewBindingItem{Turn: r.ActualRoot, Item: r.AcceptedItem}
+			if items[item] {
+				claimItem(item, r.ActionID)
+				if claim.ContextHome != nil && bound[item].ActionID != r.ActionID {
+					asides[item] = api.ReviewBindingAside{Home: *claim.ContextHome, AsideID: claim.ContextAside, Receipt: r}
+				}
+			}
+			if s.dispatching[r.ActionID] || claim.Socket == "" {
+				continue
+			}
+			sameAction := actions[r.ActionID]
+			switch r.State {
+			case "claimed", "queued", "accepted", "steered":
+				if r.AcceptedItem == "" {
+					pending = append(pending, BindingPending{Claim: claim, ObserveLive: sameAction || turns[r.ActualRoot]})
+				}
+			case "unknown":
+				if r.Target.Foreground.Provider == "Claude" && claim.Mode == "direct" {
+					pending = append(pending, BindingPending{Claim: claim, ObserveLive: sameAction})
+				}
+			}
+			// The worker receipt may already be complete when a home settlement acknowledgement was lost.
+			if items[item] && claim.Home != "" {
+				if _, exists := bound[item]; !exists {
+					pending = append(pending, BindingPending{Claim: claim})
+				}
+			}
+		}
+		for _, item := range query.Items {
+			if ambiguous[item] {
+				out.Conflicts = append(out.Conflicts, item)
+				continue
+			}
+			if binding, ok := bound[item]; ok {
+				out.Bindings = append(out.Bindings, binding)
+			}
+			if route, ok := asides[item]; ok {
+				out.Asides = append(out.Asides, route)
+			}
 		}
 		return nil
 	})

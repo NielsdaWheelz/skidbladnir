@@ -14,13 +14,14 @@ import (
 )
 
 type Config struct {
-	TmuxPath       string
-	ShellPath      string // a hostconfig.Resolve shell; sessions trusts it
-	SocketName     string
-	Workdir        *workdir.Service
-	Profiles       []agentruntime.Profile
-	Machine        machine.Handle
-	CheckpointPath string
+	WorkerExecutable string
+	TmuxPath         string
+	ShellPath        string // a hostconfig.Resolve shell; sessions trusts it
+	SocketName       string
+	Workdir          *workdir.Service
+	Profiles         []agentruntime.Profile
+	Machine          machine.Handle
+	CheckpointPath   string
 }
 
 type LaunchKind string
@@ -31,6 +32,7 @@ const (
 )
 
 type CreateInput struct {
+	Interface        api.AgentInterface
 	Kind             LaunchKind
 	CWD              string
 	Profile          string

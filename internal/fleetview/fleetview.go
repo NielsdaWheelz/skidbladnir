@@ -152,7 +152,7 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 			return failure.Message
 		}
 		return "branch membership is unresolved. inspect the involved machines."
-	case "BranchProtocolMismatch", "BranchCycle", "ParentEditPending":
+	case "BranchProtocolMismatch", "BranchCycle", "ParentEditPending", "PassageProtocolMismatch", "PassageWorkerMismatch":
 		if failure.Message != "" {
 			return failure.Message
 		}

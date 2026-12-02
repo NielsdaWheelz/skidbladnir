@@ -47,10 +47,10 @@ func (service *Service) TerminalSend(ctx context.Context, target sessions.Termin
 
 func (service *Service) send(ctx context.Context, session sessions.Session, target sessions.TerminalTarget, text string, initialProfile agentruntime.ProfileKey) (api.WriteResult, error) {
 	if session.Agent != nil && session.Agent.WorkerSocket != "" {
-		if initialProfile != "" {
+		if initialProfile != "" && session.Agent.Profile != initialProfile {
 			return api.WriteResult{}, &TerminalInputBlockedError{Reason: "initial_not_ready"}
 		}
-		return service.sendWorker(ctx, session, target, text)
+		return service.sendWorker(ctx, session, target, text, initialProfile != "")
 	}
 	read, err := service.sample(ctx, session)
 	if err != nil {

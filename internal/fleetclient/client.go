@@ -27,14 +27,15 @@ const (
 )
 
 type Failure struct {
-	fromGateway          bool             // decoded from an error response to this request
-	ParentEditAborted    bool             `json:"-"` // the child returned a durable abort for this exact edit
-	PendingGrant         *api.ParentGrant `json:"-"`
-	TerminalInputMessage string           `json:"-"`
-	Message              string           `json:"-"`
-	Code                 string           `json:"code"`
-	Dispatch             string           `json:"dispatch"`
-	Target               Ref              `json:"target,omitzero"`
+	fromGateway          bool                    // decoded from an error response to this request
+	ParentEditAborted    bool                    `json:"-"` // the child returned a durable abort for this exact edit
+	ReviewEditor         *api.ReviewEditorResult `json:"-"`
+	PendingGrant         *api.ParentGrant        `json:"-"`
+	TerminalInputMessage string                  `json:"-"`
+	Message              string                  `json:"-"`
+	Code                 string                  `json:"code"`
+	Dispatch             string                  `json:"dispatch"`
+	Target               Ref                     `json:"target,omitzero"`
 }
 
 func (failure *Failure) Error() string { return failure.Code }
@@ -515,6 +516,7 @@ func (client *Client) exchange(ctx context.Context, target peer, operation strin
 	request.Header.Set("Authorization", "Bearer "+target.Bearer)
 	request.Header.Set("Skidbladnir-Machine", target.Machine)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set(api.PassageProtocolHeader, api.PassageProtocol)
 	if reader != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -570,6 +572,14 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 		dispatch = "not_sent"
 	}
 	failure := &Failure{fromGateway: true, Code: envelope.Code, Dispatch: dispatch, Message: envelope.Message}
+	if envelope.Code == "ReviewEditorConflict" {
+		var editor api.ReviewEditorResult
+		if json.Unmarshal(encoded, &editor) != nil || editor.Editor.ID == "" ||
+			(editor.State != "conflict" && editor.State != "pending") {
+			return nil
+		}
+		failure.ReviewEditor = &editor
+	}
 	if envelope.Code == "TerminalInputBlocked" {
 		failure.TerminalInputMessage = envelope.Message
 	}
@@ -585,7 +595,7 @@ func decodeFailure(operation string, encoded []byte, dispatch, machine string) *
 
 func knownRejection(code string) bool {
 	switch code {
-	case "JobConflict", "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "TerminalInputBlocked", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing", "BranchProtocolMismatch", "ParentEditConflict", "ParentEditPending":
+	case "JobConflict", "Unauthenticated", "MachineIdentityMismatch", "InvalidRequest", "RequestTooLarge", "WorkingDirectoryInvalid", "WorkingDirectoryUnavailable", "ProfileUnknown", "SessionNameInvalid", "ObjectiveInvalid", "GroupInvalid", "SessionNameConflict", "SessionNameChanged", "SessionNotFound", "SessionIdentityMismatch", "TerminalTargetChanged", "TerminalUnavailable", "TerminalInputBlocked", "BranchChanged", "BranchPending", "BranchUnresolved", "BranchConfirmationRequired", "BranchClosing", "BranchProtocolMismatch", "PassageProtocolMismatch", "PassageWorkerMismatch", "ParentEditConflict", "ParentEditPending":
 		return true
 	default:
 		return false

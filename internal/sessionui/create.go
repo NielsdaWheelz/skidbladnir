@@ -30,7 +30,7 @@ const (
 const (
 	formMachine = iota
 	formLaunch
-	formManaged
+	formInterface
 	formName
 	formDirectory
 	formGroup
@@ -42,7 +42,7 @@ type createDraft struct {
 	machine                fleetclient.Machine
 	name, directory, group string
 	launch                 launchChoice
-	managed                bool
+	agentInterface         api.AgentInterface
 	parent                 *api.SessionRef
 	parentQuery            string
 }
@@ -234,14 +234,18 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 	if refusal := m.attachRefusal(); refusal != "" {
 		return fleetclient.Request{}, refusal, formCreate
 	}
-	if m.form.managed && !m.managedAvailable() {
-		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formManaged
+	agentInterface := m.form.agentInterface
+	if launch.kind == fleetclient.LaunchTerminal {
+		agentInterface = ""
+	}
+	if agentInterface == api.InterfaceManaged && !m.managedAvailable() {
+		return fleetclient.Request{}, "managed launch is unavailable for this profile.", formInterface
 	}
 	id, err := machine.Parse(m.form.machine.Handle)
 	if err != nil {
 		return fleetclient.Request{}, "invalid destination machine; nothing was sent.", formMachine
 	}
-	return fleetclient.Request{Operation: "start", Managed: m.form.managed, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
+	return fleetclient.Request{Operation: "start", Interface: agentInterface, Kind: launch.kind, MachineID: id, Profile: launch.profile, Name: m.form.name, CWD: cwd, Group: groupLabel, Parent: m.form.parent}, "", formCreate
 }
 
 func (m *model) managedAvailable() bool {
@@ -340,20 +344,24 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 		m.parentSelection.cycle(m.parentChoices(m.form.parentQuery, nil), direction < 0)
 	case formGroup:
 		m.groupSelection.cycle(m.groupChoices(m.form.group), direction < 0)
+	case formInterface:
+		choices := []api.AgentInterface{api.InterfaceAuto, api.InterfaceNative}
+		if m.managedAvailable() {
+			choices = []api.AgentInterface{api.InterfaceAuto, api.InterfaceManaged, api.InterfaceNative}
+		}
+		m.form.agentInterface = cycleChoice(choices, cmp.Or(m.form.agentInterface, api.InterfaceAuto), direction)
 	case formLaunch:
 		if peer := m.draftPeer(); peer != nil && peer.OK {
 			options := make([]launchChoice, 0, len(peer.Profiles)+1)
 			for _, profile := range peer.Profiles {
 				options = append(options, launchChoice{kind: fleetclient.LaunchAgent, profile: profile.Key})
 			}
-			m.form.managed = false
 			m.form.launch = cycleChoice(append(options, launchChoice{kind: fleetclient.LaunchTerminal}), m.form.launch, direction)
 		}
 	case formMachine:
 		previous := m.form.machine.Handle
 		m.cycleMachine(direction)
 		if m.form.machine.Handle != previous {
-			m.form.managed = false
 			m.form.directory = ""
 			if m.form.launch.kind != fleetclient.LaunchTerminal {
 				m.form.launch = launchChoice{kind: fleetclient.LaunchTerminal}
@@ -411,15 +419,15 @@ func (m *model) draftKeys() []key {
 			act: func(m *model) tea.Cmd { m.fold = fold{}; m.clearDirectorySearch(); return nil }},
 	}
 	switch m.field {
-	case formManaged:
-		keys = append(keys, key{keys: []string{"space", " ", "left", "right"}, show: "space", label: "toggle", rank: 2,
-			can: func(m *model) string {
-				if !m.managedAvailable() {
-					return "choose a profile with managed launch support."
-				}
-				return ""
-			},
-			act: func(m *model) tea.Cmd { m.form.managed = !m.form.managed; return nil }})
+	case formInterface:
+		if m.form.launch.kind == fleetclient.LaunchAgent {
+			keys = append(keys,
+				key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2,
+					act: func(m *model) tea.Cmd { return m.chooseForm(-1) }},
+				key{keys: []string{"right", "space", " "},
+					act: func(m *model) tea.Cmd { return m.chooseForm(1) }},
+			)
+		}
 	case formCreate:
 		keys[0].keys, keys[0].rank = []string{"tab"}, 2
 		request, refusal, field := m.draftRequest()

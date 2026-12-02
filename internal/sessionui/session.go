@@ -100,6 +100,8 @@ type model struct {
 	pendingReadyByPaneRef map[fleetclient.Reference]*attention.Foreground
 	notificationFailed    bool
 	rail                  rail
+	managed               *passageView
+	managedViews          map[fleetclient.Reference]*passageView
 	side                  side
 	inventoryLanes        []*inventoryLane
 	notificationLane      lane
@@ -208,6 +210,19 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if managed := m.managed; managed != nil {
+		switch message.(type) {
+		case tea.WindowSizeMsg, tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg,
+			passageRead, passageTick, passageClipboardError, passageEditResponse, passageSendResponse, passageChildResponse, passageOpened, passageBack, passageFlush, passageBindings, passageSourceResolved, passageControlAnswer, passageCheckout, checkoutMore:
+			updated, command := managed.Update(message)
+			m.managed = updated.(*passageView)
+			return m, command
+		case passageLeave:
+			m.managed = nil
+			m.selectVisit(managed.ref)
+			return m, m.refresh(false)
+		}
+	}
 	painted := m.paintedPointer
 	m.paintedPointer = pointerHit{}
 	if m.rail.err != nil {
@@ -301,8 +316,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case editorMsg:
 		m.onEditor(message)
-	case reviewClosed:
-		command = m.readerClosed(message)
+	case diffClosed:
+		m.side.popup = false
+		if message.err != nil && m.rail.visit != nil && m.rail.visit.ref.SessionEqual(message.ref) {
+			m.answerSide(reviewError(message.err))
+		}
 	case usageMsg:
 		command = tea.Batch(m.acceptUsage(message), m.reconcileQuotaDetail())
 	case bankReadMsg:

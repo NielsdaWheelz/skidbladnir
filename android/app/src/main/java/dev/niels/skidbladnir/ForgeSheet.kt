@@ -98,6 +98,33 @@ internal fun ForgeSheet(
     }
 }
 
+internal data class SessionFormChoice<T>(val value: T, val label: String, val enabled: Boolean = true)
+
+@Composable
+internal fun <T> SessionChoiceField(
+    label: String,
+    choices: List<SessionFormChoice<T>>,
+    selected: T?,
+    onSelect: (T) -> Unit,
+) {
+    Text(label, color = Muted, style = MaterialTheme.typography.labelLarge)
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (choice in choices) {
+            key(choice.value) {
+                FilterChip(
+                    selected = choice.value == selected,
+                    onClick = { onSelect(choice.value) },
+                    enabled = choice.enabled,
+                    label = { Text(choice.label, fontFamily = NidavellirType.Data) },
+                )
+            }
+        }
+    }
+}
+
 private enum class ForgeEntryField { Directory, Group, Parent }
 
 @Composable
@@ -141,69 +168,36 @@ private fun ForgeFormContent(
         Canvas(Modifier.fillMaxWidth().height(12.dp)) {
             drawFretBand(Gold.copy(alpha = 0.40f))
         }
-        Text("Machine", color = Muted, style = MaterialTheme.typography.labelLarge)
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            machines.forEach { machine ->
-                key(machine.machine.handle) {
-                    FilterChip(
-                        selected = machine.machine.handle == forge.form.machineHandle,
-                        onClick = {
-                            controller.updateForgeDraft { it.copy(machineHandle = machine.machine.handle) }
-                        },
-                        enabled = !forge.pending && machine.canMutate,
-                        label = { Text(forgeMachineChoiceLabel(machine), fontFamily = NidavellirType.Data) },
-                    )
-                }
-            }
-        }
+        SessionChoiceField(
+            "Machine",
+            machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), !forge.pending && it.canMutate) },
+            forge.form.machineHandle,
+        ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
         if (selected == null) {
             Text(
                 "Choose a machine to choose a working directory and launch.",
                 color = Muted,
             )
         } else {
-            Text(
-                "Launch on ${selected.machine.label.text}",
-                color = Muted,
-                style = MaterialTheme.typography.labelLarge,
-            )
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                inventory?.profiles.orEmpty().forEach { profile ->
-                    key(selected.machine.handle, profile.key) {
-                        FilterChip(
-                            selected = (forge.form.launch as? LaunchChoice.Agent)?.profile == profile.key,
-                            onClick = { controller.updateForgeDraft { it.copy(launch = LaunchChoice.Agent(profile.key)) } },
-                            enabled = fieldsEnabled,
-                            label = { Text(profile.label, fontFamily = NidavellirType.Data) },
-                        )
-                    }
-                }
-                FilterChip(
-                    selected = forge.form.launch == LaunchChoice.Terminal,
-                    onClick = { controller.updateForgeDraft { it.copy(launch = LaunchChoice.Terminal) } },
-                    enabled = fieldsEnabled,
-                    label = { Text("Terminal", fontFamily = NidavellirType.Data) },
-                )
-            }
             val agent = forge.form.launch as? LaunchChoice.Agent
+            SessionChoiceField(
+                "Launch on ${selected.machine.label.text}",
+                inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
+                    SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
+                agent?.let { LaunchChoice.Agent(it.profile) } ?: forge.form.launch,
+            ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
             val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
             if (profile?.provider != null) {
                 ForgeQuotaDisclosure(forge.quota, selected, profile, controller::openForgeQuota)
             }
             if (agent != null && inventory?.profiles?.any { it.key == agent.profile && it.managed } == true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (managed in listOf(false, true)) {
+                    for ((choice, label) in listOf(AgentInterface.Auto to "Auto · Managed", AgentInterface.Managed to "Managed", AgentInterface.Native to "Native")) {
                         FilterChip(
-                            selected = agent.managed == managed,
-                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(managed = managed)) } },
+                            selected = agent.agentInterface == choice,
+                            onClick = { controller.updateForgeDraft { it.copy(launch = agent.copy(agentInterface = choice)) } },
                             enabled = fieldsEnabled,
-                            label = { Text(if (managed) "Managed" else "Native") },
+                            label = { Text(label) },
                         )
                     }
                 }

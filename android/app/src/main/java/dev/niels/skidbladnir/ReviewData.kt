@@ -1,225 +1,198 @@
 package dev.niels.skidbladnir
 
-import android.icu.text.BreakIterator
 import java.security.MessageDigest
+import java.text.BreakIterator
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
+
+// Wire for docs/terminal-passages.md. Each type mirrors internal/api/review*.go. Sources and targets
+// stay JSON objects: the host compares them field for field, so the phone echoes them byte-faithfully.
 
 internal const val REVIEW_REQUEST_BYTES = 64 * 1024
 internal const val REVIEW_PAYLOAD_BYTES = 32 * 1024
 internal const val REVIEW_RESPONSE_BYTES = 1024 * 1024
+internal const val CONTEXT_PAGE_BYTES = 32 * 1024
 
 internal fun reviewId(): String = UUID.randomUUID().toString()
-internal fun reviewDigest(value: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(value.encodeToByteArray()).joinToString("") { "%02x".format(it) }
+internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+internal fun reviewDigest(value: String): String = sha256(value.encodeToByteArray())
 
 internal val SessionLifetime.reviewHandle: String
     get() = "t-" + reviewDigest(productJson.encodeToString(listOf("skid-terminal-handle", machine.encoded, tmuxId, identityToken))).take(16)
 
-internal fun SessionTarget.reviewPane() = buildJsonObject {
-    put("tmuxId", session.tmuxId)
-    put("identityToken", session.identityToken)
-    put("paneId", session.activePaneId)
-}
-
-@Serializable internal data class ReviewFile(val code: String, val path: String, val from: String? = null)
-
-internal sealed class PageSource(val kind: String) {
-    data object Terminal : PageSource("terminal")
-    data object Conversation : PageSource("conversation")
-    data object PhoneScreen : PageSource("phoneScreen")
-    data class Diff(val worktree: String, val file: ReviewFile) : PageSource("diff")
-}
-
-@Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String, val startByte: Int = 0)
-@Serializable internal data class ReviewPage(val id: String, val session: SessionLifetime, val tabLabel: String,
-    val workspaceLabel: String? = null, val clippedBefore: Boolean, val clippedAfter: Boolean,
-    val blocks: List<ReviewBlock>, val nextCursor: String? = null,
-    val capabilities: List<String> = emptyList(), val omittedBefore: Boolean = false, val moreInCapture: Boolean = false)
-@Serializable internal data class ReviewRange(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int)
-@Serializable internal data class KeptPart(val pageId: String, val blockId: String, val startByte: Int, val endByte: Int,
-    val source: JsonObject, val windowStart: Int, val windowText: String,
-    val clippedBefore: Boolean = false, val clippedAfter: Boolean = false) {
-    val selected get() = windowText.encodeToByteArray().decodeToString(startByte - windowStart, endByte - windowStart, true)
-}
-@Serializable internal data class ReviewHistoryContext(val profile: String, val account: String, val cwd: String)
-@Serializable internal data class ReviewSnapshot(val session: SessionLifetime, val workspaceLabel: String? = null,
-    val tabLabel: String, val parts: List<KeptPart>, val history: ReviewHistoryContext? = null) {
-    fun selectionOnly() = copy(parts = parts.map { p ->
-        val offset = p.startByte - p.windowStart
-        p.copy(windowStart = p.startByte, windowText = p.selected, clippedBefore = p.clippedBefore || offset > 0,
-            clippedAfter = p.clippedAfter || p.endByte - p.windowStart < p.windowText.encodeToByteArray().size)
-    })
-    val text get() = parts.joinToString("\n") { it.selected }
-}
-@Serializable internal data class PassageMark(val id: String, val number: Int, val revision: Int,
-    val snapshot: ReviewSnapshot, val note: String) {
-    val version get() = MarkVersion(id, revision)
-}
-@Serializable internal data class MarkVersion(val id: String, val revision: Int)
-internal data class MarkEntry(val mark: PassageMark, val state: String)
-@Serializable internal data class CollectionMark(val mark: PassageMark? = null,
-    val retained: MarkVersion? = null, val state: String) {
-    fun resolve(offered: Map<MarkVersion, PassageMark>): MarkEntry {
-        val passage = when {
-            retained == null -> mark
-            mark == null -> offered[retained]
-            else -> null
-        } ?: throw ReviewCallFailure(null, "invalid mark reference in passage collection", "InvalidReviewResponse")
-        return MarkEntry(passage, state)
+/** One pane of one session lifetime: the address every passage read and write names. */
+internal data class PaneRef(val lifetime: SessionLifetime, val paneId: String) {
+    fun wire() = buildJsonObject {
+        put("tmuxId", lifetime.tmuxId); put("identityToken", lifetime.identityToken); put("paneId", paneId)
     }
 }
-@Serializable internal data class ReviewSummary(val handle: String, val session: SessionLifetime, val markCount: Int)
-@Serializable internal data class ReviewList(val reviews: List<ReviewSummary>?, val next: String? = null)
-@Serializable internal data class DeliveryRow(val id: String, val receipt: ReviewReceipt? = null)
-@Serializable internal data class AsideRef(val asideId: String, val actionId: String)
-@Serializable internal data class ReviewDetail(val review: ReviewSummary, val marks: List<CollectionMark>?,
-    val deliveries: List<DeliveryRow>?, val next: String? = null, val asides: List<AsideRef>? = null)
+
+internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
+
+@Serializable internal data class ReviewConversation(val provider: String, val account: String, val thread: String)
+@Serializable internal data class ReviewAnchor(val source: JsonObject, val startByte: Int, val endByte: Int,
+    val prefixDigest: String? = null, val text: String? = null)
+@Serializable internal data class ReviewCitation(val id: String, val text: String, val parts: List<ReviewAnchor>, val route: SessionLifetime)
+@Serializable internal data class ReviewSeek(val parts: List<ReviewAnchor>, val seal: Boolean = false,
+    val continuation: String? = null, val cancel: Boolean = false)
+@Serializable internal data class ReviewInteraction(val id: String, val kind: String, val message: String, val instructions: String? = null)
+@Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null)
+@Serializable internal data class ReviewEditor(val id: String, val revision: Long, val segments: List<ReviewSegment>,
+    val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null)
+@Serializable internal data class ReviewEditorEdit(val target: JsonObject, val epoch: String, val editor: String,
+    val expectedRevision: Long, val start: Int, val end: Int, val caret: Int, val segments: List<ReviewSegment>)
+@Serializable internal data class ReviewEditorResult(val state: String, val editor: ReviewEditor, val caret: Int, val appliedRevision: Long? = null)
+@Serializable internal data class ReviewBindingItem(val turn: String, val item: String)
+/** A sent message's accepted user item and the numbered citations it carried, the same on every device. */
+@Serializable internal data class ReviewBinding(val turn: String, val item: String, val actionId: String,
+    val citations: List<ReviewCitation>, val markers: List<Int>)
+@Serializable internal data class ReviewBindingAside(val home: SessionLifetime, val asideId: String, val receipt: ReviewReceipt)
+@Serializable internal data class ReviewBindingResponse(val bindings: List<ReviewBinding>,
+    val asides: List<ReviewBindingAside> = emptyList(), val conflicts: List<ReviewBindingItem> = emptyList())
+@Serializable internal data class ReviewModels(val profile: String, val account: String, val models: List<String>)
+@Serializable private data class PassageSupport(val gateway: String, val worker: String? = null)
+@Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
+    val startByte: Int = 0, val sealed: Boolean = false)
+
+/** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor or seek. */
+@Serializable internal data class ConversationPage(
+    val session: SessionLifetime,
+    val tabLabel: String = "",
+    val target: JsonObject? = null,
+    val conversation: ReviewConversation? = null,
+    val olderCursor: String? = null,
+    val newerCursor: String? = null,
+    val epoch: String? = null,
+    val revision: String? = null,
+    val reset: Boolean = false,
+    val unchanged: Boolean = false,
+    val currentRoot: String? = null,
+    val model: String? = null,
+    val activity: String? = null,
+    val modes: List<String> = emptyList(),
+    val editorRevision: Long = 0,
+    val editor: ReviewEditor? = null,
+    val interaction: ReviewInteraction? = null,
+    val seekState: String? = null,
+    val continuation: String? = null,
+    val citation: ReviewCitation? = null,
+    val capabilities: List<String> = emptyList(),
+    val omittedBefore: Boolean = false,
+    val blocks: List<ReviewBlock> = emptyList(),
+)
+
 @Serializable internal data class ReviewControls(val target: JsonObject, val activity: String,
-    val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>?)
+    val currentRoot: String? = null, val editorRevision: Long? = null, val availableModes: List<String>? = null)
 @Serializable internal data class ReviewReceipt(val actionId: String, val target: JsonObject, val digest: String,
-    val state: String, val actualRoot: String? = null, val reason: String? = null) {
+    val state: String, val actualRoot: String? = null, val reason: String? = null, val acceptedItem: String? = null) {
     fun label(destination: String) = when (state) {
-        "accepted" -> "accepted by $destination"
-        "steered" -> "steered turn ${actualRoot.orEmpty()}"
+        "accepted" -> if (reason == "next_turn") "sent as next turn" else "accepted by $destination"
+        "steered" -> if (reason == "next_turn") "sent as next turn" else "steered turn ${actualRoot.orEmpty()}"
         "queued" -> "queued for next turn"
-        "inserted" -> "inserted"
+        "inserted" -> "inserted as text"
         "unknown" -> "delivery unknown · inspect $destination"
         "refused" -> reason ?: "refused by $destination"
         else -> "awaiting receipt from $destination"
     }
 }
-@Serializable internal data class ReviewDelivery(val id: String, val digest: String, val input: JsonObject,
-    val draftRevision: Long? = null, val receipt: ReviewReceipt? = null)
+@Serializable internal data class ReviewDelivery(val id: String, val digest: String, val input: JsonObject, val receipt: ReviewReceipt? = null)
 
 internal fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.content
+internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
 internal class ReviewCallFailure(val status: Int?, message: String, val wireCode: String? = null) : Exception(message) {
     val missing: Boolean get() = status == 404 && wireCode == "ReviewNotFound"
 }
 
+/**
+ * One authenticated round trip to one paired machine. [conflictBody] admits a 409 whose body is the
+ * operation's own result (the editor's current draft) rather than an error envelope.
+ */
+internal fun interface ReviewTransport {
+    suspend fun call(machine: MachineHandle, method: String, path: List<String>, body: String?,
+        query: Map<String, String>, conflictBody: Boolean): String
+}
+
+internal fun gatewayTransport(credential: (MachineHandle) -> MachineCredential?) = ReviewTransport { machine, method, path, body, query, conflictBody ->
+    val paired = credential(machine)?.takeIf { it.machine.origin != null } ?: throw ReviewCallFailure(null, "machine unavailable")
+    when (val result = GatewayClient.call(paired, method, listOf("v1") + path, body, null, { it }, query = query,
+        client = GatewayClient.reviewHttp, maximumResponseBytes = REVIEW_RESPONSE_BYTES, conflictBody = conflictBody)) {
+        is GatewayResult.Success -> result.value
+        is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
+            gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
+    }
+}
+
 // Each hop resolves its own paired machine. Read errors and ambiguous writes remain
 // distinguishable from an authenticated "no such action" at the destination.
-internal class ReviewGateway(private val credential: (MachineHandle) -> MachineCredential?) {
+internal class ReviewGateway(private val transport: ReviewTransport) {
     suspend inline fun <reified T> read(machine: MachineHandle, method: String, path: List<String>,
-        body: JsonObject? = null, query: Map<String, String> = emptyMap()): T =
-        productJson.decodeFromString<T>(request(machine, method, path, body, query))
+        body: JsonObject? = null, query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): T =
+        productJson.decodeFromString<T>(request(machine, method, path, body, query, conflictBody))
 
     suspend fun request(machine: MachineHandle, method: String, path: List<String>, body: JsonObject? = null,
-        query: Map<String, String> = emptyMap(), expectedStatus: Int? = null): String {
-        val paired = credential(machine)?.takeIf { it.machine.origin != null }
-            ?: throw ReviewCallFailure(null, "machine unavailable")
+        query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): String {
         val encoded = body?.toString()
         if (encoded != null && encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
-            throw ReviewCallFailure(413, "selection or draft exceeds 64 kib", "RequestTooLarge")
+            throw ReviewCallFailure(413, "request exceeds 64 kib", "RequestTooLarge")
         }
-        return when (val result = GatewayClient.call(paired, method, listOf("v1") + path, encoded, expectedStatus, { it }, query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = REVIEW_RESPONSE_BYTES)) {
-            is GatewayResult.Success -> result.value
-            is GatewayResult.Failure -> throw ReviewCallFailure((result.failure as? GatewayFailure.Api)?.httpStatus,
-                gatewayFailureMessage(result.failure), (result.failure as? GatewayFailure.Api)?.wireCode)
+        return transport.call(machine, method, path, encoded, query, conflictBody)
+    }
+
+    suspend fun requirePassages(machine: MachineHandle, worker: Boolean = false) {
+        val support = try {
+            read<PassageSupport>(machine, "GET", listOf("passage-protocol"))
+        } catch (failure: ReviewCallFailure) {
+            if (failure.status !in setOf(404, 405)) throw failure
+            throw ReviewCallFailure(409, "update this machine's gateway", "PassageProtocolMismatch")
         }
+        if (support.gateway != "1") throw ReviewCallFailure(409, "update this machine's gateway", "PassageProtocolMismatch")
+        if (worker && support.worker != "1") throw ReviewCallFailure(409, "update the managed worker on this machine", "PassageWorkerMismatch")
+    }
+
+    suspend fun models(machine: MachineHandle, profile: String, account: String): List<String> {
+        val result = read<ReviewModels>(machine, "GET", listOf("review-models", profile), query = mapOf("account" to account))
+        if (result.profile != profile || result.account != account) throw ReviewCallFailure(null, "model catalogue changed")
+        return result.models
+    }
+
+    suspend fun insertLiteral(target: SessionTarget, text: String): ReviewReceipt {
+        checkReviewPayload(text)
+        val machine = target.machineHandle
+        val observed = read<JsonObject>(machine, "POST", listOf("sessions", target.lifetime.tmuxId, "terminal", "inspect"),
+            JsonObject(target.pane.wire() - "tmuxId" + ("review" to JsonPrimitive(true))))
+        val controls = observed["review"]?.let { productJson.decodeFromJsonElement<ReviewControls>(it) }
+        val revision = controls?.editorRevision ?: throw ReviewCallFailure(null, "open the native prompt and check its caret")
+        if ("insert" !in controls.availableModes.orEmpty()) throw ReviewCallFailure(null, "this native prompt does not offer literal insert")
+        return read(machine, "PUT", listOf("review-input", reviewId()), buildJsonObject {
+            put("target", controls.target); put("mode", "insert"); put("scope", "native")
+            put("editorRevision", revision); put("payload", text)
+        })
     }
 }
-
-// A prior receipt witnesses destination custody, even when its store later loses the action.
-// Only an explicit submission without that witness may spend an authenticated missing response.
-internal suspend fun ReviewGateway.reconcileInput(machine: MachineHandle, id: String, input: JsonObject,
-    witnessed: JsonObject?, submit: Boolean, discard: Boolean = false, beforeSubmit: () -> Unit = {}): JsonObject? {
-    val path = listOf("review-input", id)
-    if (witnessed != null && witnessed.word("state") !in setOf("claimed", "queued")) return witnessed
-    if (discard && witnessed == null) return read(machine, "PUT", path + "discard", input)
-    return try { read<JsonObject>(machine, "GET", path) } catch (e: ReviewCallFailure) {
-        if (!e.missing) throw e
-        if (witnessed != null || !submit) witnessed else {
-            beforeSubmit()
-            read(machine, "PUT", path, input)
-        }
-    }
-}
-
-// Release private pending state only after a deterministic reservation rejection
-// and a fresh home read confirming the specified action still does not exist.
-internal suspend inline fun <reified T> ReviewGateway.reserve(machine: MachineHandle, path: List<String>,
-    request: JsonObject, onRejected: () -> Unit): T = try { read(machine, "PUT", path, request) }
-    catch (e: ReviewCallFailure) {
-        if (e.status to e.wireCode in setOf(400 to "InvalidRequest", 404 to "ReviewNotFound",
-                409 to "ReviewStale", 413 to "RequestTooLarge")) {
-            try { read<JsonObject>(machine, "GET", path) } catch (observed: ReviewCallFailure) {
-                if (observed.missing) onRejected()
-            }
-        }
-        throw e
-    }
 
 internal fun checkReviewPayload(text: String) {
     if (text.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")
 }
 
-internal fun JsonObject.sourceLabel(): String {
-    fun field(key: String) = word(key).orEmpty()
-    return when (val kind = field("kind")) {
-        "phoneScreen" -> "screen text"
-        "terminal" -> "$kind ${field("paneId")} ${field("scope")}"
-        "item" -> listOf(kind, field("provider"), field("thread"), field("turn"), field("item"), field("itemKind")).joinToString(" ")
-        "diff" -> "$kind ${field("worktree")} ${field("baseOid").ifEmpty { "unborn" }} ${field("oldPath")} → ${field("newPath")} ${field("hunk")}"
-        "checkout" -> "$kind ${field("scope")} ${field("worktree")} ${field("baseOid")}"
-        "aside" -> "$kind ${field("asideId")} ${field("exchangeId")}"
-        else -> kind
-    }.trim()
+/** Grapheme boundaries. java.text follows the platform icu on android and extended clusters on the jvm. */
+internal fun graphemes(text: String): List<String> {
+    val it = BreakIterator.getCharacterInstance().apply { setText(text) }
+    val out = mutableListOf<String>()
+    var start = it.first()
+    var end = it.next()
+    while (end != BreakIterator.DONE) { out += text.substring(start, end); start = end; end = it.next() }
+    return out
 }
 
-// Mirror the home renderer for the local byte-limit preview. The home freezes the actual input.
-internal fun PassageMark.renderText(): String {
-    var line = 1
-    val labels = snapshot.parts.map { part ->
-        val label = part.source.sourceLabel()
-        if (snapshot.parts.size == 1) label else {
-            val first = line
-            line += part.selected.count { it == '\n' } + 1
-            "lines $first–${line - 1} $label"
-        }
-    }
-    val location = listOfNotNull(snapshot.session.machine.encoded, snapshot.workspaceLabel?.takeIf { it.isNotEmpty() },
-        snapshot.tabLabel, labels.joinToString(", ")).joinToString(" / ")
-    return location + "\n> " + snapshot.text.replace("\n", "\n> ") + if (note.isEmpty()) "" else "\nnote: $note"
-}
-
-private fun ReviewBlock.continues(previous: ReviewBlock?): Boolean {
-    if (previous == null || startByte <= 0 || startByte != previous.startByte + previous.visibleText.encodeToByteArray().size) return false
-    return source.word("kind") == "item" && previous.source.word("kind") == "item" &&
-        listOf("provider", "thread", "turn", "item", "itemKind").all { source[it] == previous.source[it] }
-}
-
-// Keep original page addresses while rendering contiguous windows of one provider item.
-internal class ReviewReading(pages: List<ReviewPage>) {
-    private data class Window(val page: String, val block: ReviewBlock, val offset: Int)
-    private val windows = mutableListOf<Window>()
-    val text = buildString {
-        var previous: ReviewBlock? = null
-        for (page in pages) for (block in page.blocks) {
-            if (previous != null && !block.continues(previous)) append('\n')
-            windows += Window(page.id, block, length)
-            append(block.visibleText)
-            previous = block
-        }
-    }
-
-    fun ranges(start: Int, end: Int): List<ReviewRange> = windows.mapNotNull { (page, block, offset) ->
-        val words = block.visibleText
-        val first = (minOf(start, end) - offset).coerceIn(0, words.length)
-        val last = (maxOf(start, end) - offset).coerceIn(0, words.length)
-        if (first == last) return@mapNotNull null
-        val graphemes = BreakIterator.getCharacterInstance().apply { setText(words) }
-        val from = if (graphemes.isBoundary(first)) first else graphemes.preceding(first)
-        val to = if (graphemes.isBoundary(last)) last else graphemes.following(last)
-        ReviewRange(page, block.id, block.startByte + words.substring(0, from).encodeToByteArray().size,
-            block.startByte + words.substring(0, to).encodeToByteArray().size)
-    }
+internal fun snapToGrapheme(text: String, offset: Int, forward: Boolean): Int {
+    val it = BreakIterator.getCharacterInstance().apply { setText(text) }
+    val at = offset.coerceIn(0, text.length)
+    return if (it.isBoundary(at)) at else if (forward) it.following(at) else it.preceding(at)
 }

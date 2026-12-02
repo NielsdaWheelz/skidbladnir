@@ -51,7 +51,6 @@ type Gateway struct {
 	checkout        *checkout.Service
 	checkoutActions checkout.Actions
 	jobs            *jobs.Store
-	pages           review.Pages
 	reviews         *review.Store
 	pressure        *pressure.Monitor
 	fleet           *fleet.Service
@@ -115,9 +114,8 @@ func New(config Config) *Gateway {
 	mutation("PUT /v1/jobs/{id}", gateway.submitJob)
 	gateway.routes.Handle("GET /v1/jobs/{id}", endpoint{HandlerFunc: gateway.resultJob, query: true})
 	gateway.routes.HandleFunc("DELETE /v1/jobs/{id}", gateway.ackJob)
+	gateway.routes.HandleFunc("GET /v1/passage-protocol", gateway.passageProtocol)
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
-	gateway.routes.HandleFunc("POST /v1/review-pages/{id}/excerpt", gateway.exportReviewExcerpt)
-	gateway.routes.Handle("GET /v1/reviews", endpoint{HandlerFunc: gateway.listReviews, query: true})
 	gateway.registerReviewRoutes()
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
@@ -156,6 +154,12 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
+	if path == managedSubmitPath {
+		route = managedSubmitPath
+		tracked.dispatch = "not_sent"
+		gateway.managedSubmit(tracked, request)
+		return
+	}
 	// Fleet authenticates its own requests.
 	if path == "/v1/fleet" || strings.HasPrefix(path, "/v1/fleet/") || strings.HasPrefix(path, "/v1/local/") {
 		route = "/v1/fleet/{operation}"
@@ -192,6 +196,14 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	case auth.AdmissionMachineMismatch:
 		writeError(tracked, errorMachineIdentityMismatch)
 		return
+	}
+	if strings.HasPrefix(path, "/v1/review") || strings.Contains(path, "/managed/") {
+		versions := request.Header.Values(api.PassageProtocolHeader)
+		if len(versions) != 1 || versions[0] != api.PassageProtocol {
+			tracked.dispatch = "not_sent"
+			writeError(tracked, errorPassageClientMismatch)
+			return
+		}
 	}
 	if request.URL.RawQuery != "" && (!matched.query || request.Method == http.MethodHead) {
 		writeError(tracked, errorInvalidRequest)

@@ -10,12 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
-	"strings"
+	"strconv"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/jobs"
-	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -24,62 +22,27 @@ import (
 
 type homeAside struct {
 	AdmissionPending bool
-	Mark             api.ReviewMarkRef
-	SourceSnapshot   *api.ReviewSnapshot `json:",omitempty"`
-	Launch           api.ReviewAsideLaunch
 	Receipt          *api.ReviewAsideChild
 	Target           *api.ReviewTarget
 	Turns            []asideTurn
 }
 type asideTurn struct {
-	ID                string
-	RequestDigest     string
-	Sequence          uint64
-	Question          string
-	Payload           string
-	Mode              string
-	ObservedRoot      string
-	WantResult        bool
-	RefusedBeforeSend bool `json:",omitempty"`
-	Receipt           *api.ReviewReceipt
-	Transfer          *api.ReviewAsideResult
-	NextOffset        int
-	Sealed            bool
-	Acknowledged      bool
+	Citations     *api.ReviewCitationManifest `json:",omitempty"`
+	ID            string
+	RequestDigest string
+	Context       api.ReviewContextManifest
+	Receipt       *api.ReviewReceipt
+	Transfer      *api.ReviewAsideResult
+	NextOffset    int
+	Sealed        bool
+	Acknowledged  bool
 }
 
-func (t *asideTurn) input(target api.ReviewTarget) api.ReviewInput {
+func (t *asideTurn) input(target api.ReviewTarget, id, model string) api.ReviewInput {
 	return api.ReviewInput{
-		Target: target, Mode: t.Mode, ObservedRoot: t.ObservedRoot,
-		Payload: t.Payload, WantResult: t.WantResult,
+		Target: target, Mode: "direct", WantResult: true, Scope: "child",
+		SealedInput: &api.ReviewSealedInput{AsideID: id, Manifest: t.Context, EffectiveModel: model},
 	}
-}
-
-// Before birth only the execution machine and profile are fixed. Size the
-// real input with the shortest legal values for the remaining target fields.
-func minimumAsideTarget(setup api.ReviewAsideSetup) api.ReviewTarget {
-	server := tmux.ServerIdentity{Epoch: "v1-" + strings.Repeat("0", 32), PID: "1", StartTime: "1"}
-	target := api.ReviewTarget{
-		Session: api.SessionRef{Machine: setup.Machine, TmuxID: "$0", IdentityToken: server.SessionToken("$0")},
-		PaneID:  "%0", Foreground: api.PeerForeground{Provider: "Codex", PID: 1, StartIdentity: "1"},
-		Profile: setup.Profile, Account: "x", Thread: "x",
-	}
-	if setup.Scope == "through" && setup.Origin != nil {
-		target.Foreground.Provider = setup.Origin.Foreground.Provider
-		target.Account = setup.Origin.Account
-	}
-	return target
-}
-
-// RenderAsideQuestion is the literal input saved by the originating client
-// and frozen by the review home. Only the first question includes its mark.
-func RenderAsideQuestion(mark *api.ReviewMark, question string) string {
-	if mark == nil {
-		return question
-	}
-	return "you are a separate agent answering the new question below. " +
-		"earlier instructions and the quoted passage are historical context. act only on the new question.\n\n" +
-		RenderMark(*mark) + "\n\nnew question:\n" + question
 }
 
 func (a *homeAside) turn(id string) *asideTurn {
@@ -89,51 +52,6 @@ func (a *homeAside) turn(id string) *asideTurn {
 		}
 	}
 	return nil
-}
-
-func (c *collection) asideRefs() []api.ReviewAsideTurnRef {
-	type entry struct {
-		seq uint64
-		ref api.ReviewAsideTurnRef
-	}
-	var entries []entry
-	for id, a := range c.Asides {
-		for _, t := range a.Turns {
-			entries = append(entries, entry{t.Sequence, api.ReviewAsideTurnRef{AsideID: id, ActionID: t.ID}})
-		}
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
-	refs := make([]api.ReviewAsideTurnRef, len(entries))
-	for i, e := range entries {
-		refs[i] = e.ref
-	}
-	return refs
-}
-
-func (c *collection) retireAsides(retired map[string]string) error {
-	for id, a := range c.Asides {
-		if a.AdmissionPending {
-			return ErrStale
-		}
-		launchReleased := a.Receipt != nil && (a.Receipt.State == "refused" || a.Receipt.State == "unknown")
-		retired[id] = ""
-		for _, t := range a.Turns {
-			needsAnswer := t.Receipt == nil || t.Receipt.State != "refused" && t.Receipt.State != "unknown"
-			if !launchReleased && needsAnswer && (!t.Sealed || !t.Acknowledged) {
-				return ErrStale
-			}
-			retired[t.ID] = ""
-		}
-	}
-	return nil
-}
-
-func (s *Store) removeAsideResults(handle string) error {
-	// Store.Delete admits only handles from the private document or a valid handle path.
-	if !api.ValidSessionHandle(handle) {
-		return ErrInvalid
-	}
-	return os.RemoveAll(filepath.Join(filepath.Dir(s.path), "review-results", handle))
 }
 
 func (t *asideTurn) result() *api.ReviewAsideResult {
@@ -147,123 +65,45 @@ func (t *asideTurn) progress(revision uint64) api.ReviewAsideProgress {
 	return api.ReviewAsideProgress{Revision: revision, NextOffset: t.NextOffset, Result: t.result(), Acknowledged: t.Acknowledged}
 }
 
+func (a *homeAside) launch() api.ReviewAsideLaunch {
+	initial := &a.Turns[0].Context
+	return api.ReviewAsideLaunch{Setup: initial.Destination, Context: initial}
+}
+
 func (a *homeAside) view(id string, t *asideTurn, revision uint64) api.ReviewAsideTurn {
-	payloadDigest := sha256.Sum256([]byte(t.Payload))
+	launch := a.launch()
 	out := api.ReviewAsideTurn{
-		AsideID: id, ActionID: t.ID, Revision: revision, Mark: a.Mark,
-		SourceSnapshot: a.SourceSnapshot, Launch: a.Launch, LaunchDigest: digest(a.Launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
-		Question: t.Question, Mode: t.Mode, ObservedRoot: t.ObservedRoot, Receipt: t.Receipt,
-		NextOffset: t.NextOffset, Result: t.result(), Acknowledged: t.Acknowledged, PayloadDigest: hex.EncodeToString(payloadDigest[:]),
+		AsideID: id, ActionID: t.ID, Revision: revision,
+		Launch: launch, LaunchDigest: digest(launch), LaunchReceipt: a.Receipt, AdmissionPending: a.AdmissionPending,
+		Receipt: t.Receipt, NextOffset: t.NextOffset, Result: t.result(),
+		Acknowledged: t.Acknowledged, Context: &t.Context,
 	}
 	if a.Receipt != nil {
 		out.Child = a.Receipt.Child
-	}
-	if t.RefusedBeforeSend {
-		out.InputDigest = t.Receipt.Digest
-	} else if a.Target != nil {
-		input := t.input(*a.Target)
-		out.Input = &input
-		out.InputDigest = digest(input)
+		if a.Target != nil {
+			input := t.input(*a.Target, id, a.Receipt.EffectiveModel)
+			out.Input = &input
+			out.InputDigest = digest(input)
+		}
 	}
 	return out
 }
 
-func historyScope(snap api.ReviewSnapshot) bool {
-	if len(snap.Parts) == 0 {
-		return false
-	}
-	first := snap.Parts[0].Source
-	for _, p := range snap.Parts {
-		if p.Source.Kind != "item" || p.Source.Thread != first.Thread || p.Source.Provider != first.Provider || p.Source.Cutoff == "" {
-			return false
-		}
-	}
-	return true
-}
-
 func validateLaunch(l api.ReviewAsideLaunch) error {
-	s := l.Setup
-	if err := ValidateSnapshot(l.Snapshot); err != nil {
-		return err
-	}
-	_, err := machine.Parse(s.Machine)
-	if err != nil || !sessions.ValidSessionRef(s.Supervisor) || s.Profile == "" || s.CWD == "" || l.SnapshotDigest != digest(l.Snapshot) {
+	if l.Context == nil || !ValidContextManifest(*l.Context) || l.Context.Destination != l.Setup {
 		return ErrInvalid
 	}
-	if s.Origin != nil && (!validTarget(*s.Origin) || s.Origin.Session != l.Snapshot.Session || s.Origin.Profile != s.Profile) {
-		return ErrInvalid
-	}
-	switch s.Scope {
-	case "through":
-		if s.Machine != l.Snapshot.Session.Machine || !historyScope(l.Snapshot) {
-			return ErrInvalid
-		}
-	case "excerpt":
-	default:
-		return ErrInvalid
-	}
-	b, _ := api.EncodeJSON(l)
-	if len(b) > api.RequestBodyLimit {
+	data, _ := api.EncodeJSON(l)
+	if len(data) > api.RequestBodyLimit {
 		return ErrOversize
 	}
 	return nil
 }
 
-// AsideOrigin is written only by the source that exported a verified provider selection.
-type AsideOrigin struct {
-	SettingsDigest string
-	Target         api.ReviewTarget
-	CWD            string
-	Model, Effort  *string
-}
-
-func (s *Store) AttestAside(snap api.ReviewSnapshot, origin AsideOrigin) error {
-	if err := ValidateSnapshot(snap); err != nil {
-		return err
-	}
-	target, cwd := origin.Target, origin.CWD
-	if !api.ValidSHA256(origin.SettingsDigest) || !filepath.IsAbs(cwd) ||
-		!validTarget(target) || target.Session != snap.Session || target.Session.Machine != s.machine ||
-		!historyScope(snap) || target.Thread != snap.Parts[0].Source.Thread || !strings.EqualFold(target.Foreground.Provider, snap.Parts[0].Source.Provider) {
-		return ErrInvalid
-	}
-
-	// Either exact export can be sent after the source has closed. A client
-	// cannot gain authority for other context by clipping it during lookup.
-	keys := [...]string{digest(snap), digest(snap.SelectionOnly())}
-	return s.update(func(d *document) error {
-		if d.AsideOrigins == nil {
-			d.AsideOrigins = make(map[string]AsideOrigin)
-		}
-		for _, key := range keys {
-			if prev, ok := d.AsideOrigins[key]; ok && !reflect.DeepEqual(prev, origin) {
-				return ErrStale
-			}
-			d.AsideOrigins[key] = origin
-		}
-		return nil
-	})
-}
-func (s *Store) AsideOrigin(l api.ReviewAsideLaunch) (origin AsideOrigin, err error) {
-	if l.SnapshotDigest != digest(l.Snapshot) {
-		return origin, ErrStale
-	}
-	err = s.read(func(d *document) error {
-		var ok bool
-		origin, ok = d.AsideOrigins[l.SnapshotDigest]
-		if !ok || len(origin.SettingsDigest) != 64 || origin.Target.Profile != l.Setup.Profile || origin.CWD != l.Setup.CWD ||
-			l.Setup.Origin != nil && *l.Setup.Origin != origin.Target {
-			return ErrStale
-		}
-		return nil
-	})
-	return
-}
-
 // ClaimAsideLaunch commits ownership before tmux can receive a create. A fresh
 // gateway can observe an abandoned claim but can never spend it again.
 func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.ReviewAsideChild, owned bool, err error) {
-	if !api.ValidUUID(id) || l.Setup.Machine != s.machine {
+	if !api.ValidUUID(id) || l.Setup.Machine != s.machine || l.Context != nil && l.Context.ActionID == id {
 		return out, false, ErrInvalid
 	}
 	if err = validateLaunch(l); err != nil {
@@ -278,10 +118,13 @@ func (s *Store) ClaimAsideLaunch(id string, l api.ReviewAsideLaunch) (out api.Re
 			out = prior
 			return false, nil
 		}
+		if err := s.verifyStagedContext(id, *l.Context); err != nil {
+			return false, err
+		}
 		if d.AsideLaunches == nil {
 			d.AsideLaunches = make(map[string]api.ReviewAsideChild)
 		}
-		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor}
+		out = api.ReviewAsideChild{AsideID: id, Digest: key, State: "launching", Supervisor: &l.Setup.Supervisor, ContextAction: l.Context.ActionID, Destination: &l.Setup}
 		d.AsideLaunches[id] = out
 		return true, nil
 	})
@@ -316,25 +159,57 @@ func (s *Store) RecoverAsideChild(id string, target *api.Target) (out api.Review
 	return
 }
 func (s *Store) FinishAsideLaunch(child api.ReviewAsideChild) error {
-	return s.update(func(d *document) error {
+	if err := s.update(func(d *document) error {
 		if !s.launching[child.AsideID] {
 			return ErrStale
 		}
 		delete(s.launching, child.AsideID)
 		d.AsideLaunches[child.AsideID] = child
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if child.State == "refused" {
+		return s.cleanupStagedContext(child.ContextAction, child.AsideID)
+	}
+	return nil
+}
+
+func validAsideCitations(context api.ReviewContextManifest, manifest *api.ReviewCitationManifest) bool {
+	if manifest == nil {
+		return context.CitationSHA256 == ""
+	}
+	if context.CitationSHA256 != digest(manifest) || len(manifest.Citations) == 0 ||
+		len(manifest.Markers) != len(manifest.Citations) {
+		return false
+	}
+	segments := make([]api.ReviewSegment, len(manifest.Citations))
+	next := 0
+	for i, marker := range manifest.Markers {
+		width := 2 + len(strconv.Itoa(i+1))
+		if marker < next || marker > context.Length-width {
+			return false
+		}
+		next = marker + width
+		segments[i].Citation = &manifest.Citations[i]
+	}
+	return ValidateSegments(segments) == nil
 }
 
 func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnRequest) (out api.ReviewAsideTurn, err error) {
-	if !api.ValidUUID(id) {
+	if !api.ValidUUID(id) || id == action || r.Context == nil || r.Context.ActionID != action ||
+		r.Mode != "direct" {
 		return out, ErrInvalid
 	}
-	if !api.ValidUUID(action) || id == action || (r.Mark == nil) != (r.Setup == nil) ||
-		(r.Mode != "direct" && r.Mode != "queue") || strings.TrimSpace(r.Question) == "" || strings.ContainsRune(r.Question, 0) || len(r.ObservedRoot) > 256 {
+	manifest := *r.Context
+	if !validAsideCitations(manifest, r.CitationManifest) {
 		return out, ErrInvalid
 	}
-	err = s.editCollection(handle, nil, func(d *document, c *collection) error {
+	launch := api.ReviewAsideLaunch{Setup: manifest.Destination, Context: &manifest}
+	if err := validateLaunch(launch); err != nil {
+		return out, err
+	}
+	err = s.editCollection(handle, &manifest.Destination.Supervisor, func(d *document, c *collection) error {
 		key := digest(r)
 		a := c.Asides[id]
 		if a != nil {
@@ -349,55 +224,31 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		if d.reserved(action) || a == nil && d.reserved(id) {
 			return ErrStale
 		}
-		payload := r.Question
+		prepared, err := readContext(s.contextPath("prepared", "", action))
+		if errors.Is(err, os.ErrNotExist) || prepared.Canceled {
+			return ErrMissing
+		}
+		if err != nil {
+			return err
+		}
+		if !prepared.Sealed || !reflect.DeepEqual(prepared.Manifest, manifest) {
+			return ErrStale
+		}
 		if a == nil {
-			if r.Mark == nil {
-				return ErrMissing
-			}
-			index := c.markIndex(r.Mark.ID)
-			if index < 0 {
-				return ErrMissing
-			}
-			m := c.Marks[index].Mark
-			if m.Revision != r.Mark.Revision {
-				return RevisionConflict{m.Revision}
-			}
-			l := api.ReviewAsideLaunch{Setup: *r.Setup, Snapshot: m.Snapshot, SnapshotDigest: digest(m.Snapshot)}
-			var full *api.ReviewSnapshot
-			err := validateLaunch(l)
-			if errors.Is(err, ErrOversize) {
-				full = &m.Snapshot
-				l.Snapshot = m.Snapshot.SelectionOnly()
-				l.SnapshotDigest = digest(l.Snapshot)
-				err = validateLaunch(l)
-			}
-			if err != nil {
-				return err
-			}
-			a = &homeAside{Mark: *r.Mark, Launch: l, SourceSnapshot: full}
+			a = &homeAside{}
 			if c.Asides == nil {
 				c.Asides = make(map[string]*homeAside)
 			}
 			c.Asides[id] = a
-			payload = RenderAsideQuestion(&m, r.Question)
-		} else if r.Mark != nil || a.Target == nil {
-			return ErrStale
-		}
-		t := asideTurn{
-			ID: action, RequestDigest: key, Question: r.Question, Payload: payload,
-			Mode: r.Mode, ObservedRoot: r.ObservedRoot, WantResult: true,
-		}
-		var target api.ReviewTarget
-		if a.Target == nil {
-			target = minimumAsideTarget(a.Launch.Setup)
 		} else {
-			target = *a.Target
-		}
-		if err := validateInput(t.input(target)); err != nil {
-			return err
+			previous := a.Turns[len(a.Turns)-1]
+			if a.Target == nil || a.launch().Setup != manifest.Destination ||
+				previous.Receipt == nil || previous.Receipt.State != "refused" {
+				return ErrStale
+			}
 		}
 		d.changed(c)
-		t.Sequence = c.Revision
+		t := asideTurn{ID: action, RequestDigest: key, Context: manifest, Citations: r.CitationManifest}
 		a.Turns = append(a.Turns, t)
 		out = a.view(id, &t, c.Revision)
 		return nil
@@ -438,7 +289,8 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 		if b.AdmissionPending && (l.State != "refused" || b.Target != nil) {
 			return ErrInvalid
 		}
-		if l.AsideID != id || l.Digest != digest(a.Launch) || len(l.Reason) > 256 {
+		if l.AsideID != id || l.Digest != digest(a.launch()) || len(l.Reason) > 256 ||
+			l.Destination == nil || *l.Destination != a.launch().Setup || l.ContextAction != a.launch().Context.ActionID {
 			return ErrStale
 		}
 		if a.Receipt != nil {
@@ -448,7 +300,7 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 				if l.State == "refused" {
 					prior.State, prior.Reason = l.State, l.Reason
 				}
-				prior.Ready = l.Ready
+				prior.Ready, prior.EffectiveModel = l.Ready, l.EffectiveModel
 			}
 			if !reflect.DeepEqual(prior, l) {
 				return ErrStale
@@ -459,29 +311,20 @@ func (s *Store) BindAside(handle, id, action string, b api.ReviewAsideBinding) (
 			if l.Child == nil || !tmux.ValidID(l.Child.PaneID, '%') {
 				return ErrInvalid
 			}
-			child := api.SessionRef{Machine: a.Launch.Setup.Machine, TmuxID: l.Child.TmuxID, IdentityToken: l.Child.IdentityToken}
+			child := api.SessionRef{Machine: a.launch().Setup.Machine, TmuxID: l.Child.TmuxID, IdentityToken: l.Child.IdentityToken}
 			if !sessions.ValidSessionRef(child) {
 				return ErrInvalid
 			}
 			if b.Target != nil {
 				if l.Ready == nil || *l.Ready != *b.Target || b.Target.Session != child || b.Target.PaneID != l.Child.PaneID ||
-					b.Target.Profile != a.Launch.Setup.Profile || a.Target != nil && *a.Target != *b.Target {
+					!sameContextDestination(*b.Target, a.launch().Setup) || l.EffectiveModel == "" ||
+					a.Target != nil && *a.Target != *b.Target {
 					return ErrStale
 				}
-				if a.Target == nil {
-					input := t.input(*b.Target)
-					if err := validateInput(input); errors.Is(err, ErrOversize) {
-						// The supervised child exists. Settle this question at home
-						// before exposing any dispatchable input to a paired client.
-						t.RefusedBeforeSend = true
-						t.Receipt = &api.ReviewReceipt{
-							ActionID: action, Target: *b.Target, Digest: digest(input), State: "refused",
-							Reason: "question not sent. the input exceeds the limit for this child.",
-						}
-					} else if err != nil {
-						return err
-					}
+				if err := validateInput(t.input(*b.Target, id, l.EffectiveModel)); err != nil {
+					return err
 				}
+
 			}
 		case "refused", "unknown":
 			if b.Target != nil || l.Ready != nil || (l.State == "unknown" && l.Child != nil) {
@@ -522,7 +365,7 @@ func (s *Store) AsideReceipt(handle, id, action string, r api.ReviewReceipt) (ou
 		if out.Input == nil || r.ActionID != action || r.Target != out.Input.Target || r.Digest != out.InputDigest || !advance(t.Receipt, r) {
 			return ErrStale
 		}
-		if !validReceipt(t.Mode, r) {
+		if !validReceipt("direct", r) {
 			return ErrInvalid
 		}
 		if t.Receipt == nil || *t.Receipt != r {
@@ -724,7 +567,7 @@ func (s *Store) AckAsideResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 
 // SettleAsideStartup races the ready observation against a definite failure.
 // The first durable observation owns the outcome and every reader gets it.
-func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, reason string) (out api.ReviewAsideChild, err error) {
+func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, model, reason string) (out api.ReviewAsideChild, err error) {
 	err = s.update(func(d *document) error {
 		out = d.AsideLaunches[id]
 		if out.State != "created" || out.Ready != nil {
@@ -733,10 +576,13 @@ func (s *Store) SettleAsideStartup(id string, ready *api.ReviewTarget, reason st
 		if ready == nil {
 			out.State, out.Reason = "refused", reason
 		} else {
-			out.Ready = ready
+			out.Ready, out.EffectiveModel = ready, model
 		}
 		d.AsideLaunches[id] = out
 		return nil
 	})
+	if err == nil && out.State == "refused" {
+		err = s.cleanupStagedContext(out.ContextAction, out.AsideID)
+	}
 	return
 }

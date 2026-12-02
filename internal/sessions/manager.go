@@ -22,10 +22,11 @@ import (
 )
 
 type Manager struct {
-	tmux      tmuxclient.Client
-	workdir   *workdir.Service
-	settings  atomic.Pointer[runtimeSettings]
-	mutations chan struct{}
+	workerExecutable string
+	tmux             tmuxclient.Client
+	workdir          *workdir.Service
+	settings         atomic.Pointer[runtimeSettings]
+	mutations        chan struct{}
 	// admitted is the last managed lifetime; effects can read it outside
 	// mutations. Fresh observations and guarded commands confirm its lifetime
 	// at every use; only that exact lifetime can skip native admission.
@@ -51,10 +52,11 @@ func New(config Config) (*Manager, error) {
 		profilesByKey[profile.Key] = profile
 	}
 	manager := &Manager{
-		tmux:      tmux,
-		workdir:   config.Workdir,
-		mutations: make(chan struct{}, 1),
-		recovery:  workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
+		workerExecutable: config.WorkerExecutable,
+		tmux:             tmux,
+		workdir:          config.Workdir,
+		mutations:        make(chan struct{}, 1),
+		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
 	manager.settings.Store(&runtimeSettings{profiles: config.Profiles, byKey: profilesByKey, shellPath: config.ShellPath, revision: 1})
 	return manager, nil

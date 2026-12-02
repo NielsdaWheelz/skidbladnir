@@ -5,6 +5,7 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -100,7 +101,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
     val parent: SessionLifetime? = null,
     val admission: String? = null,
     val protocol: Int? = null,
-    val managed: Boolean? = null,
+    @SerialName("interface") val agentInterface: AgentInterface? = null,
 )
 @Serializable private data class DirectoryListingRequest(val directory: String)
 @Serializable private data class CloseTerminalRequest(val identityToken: String, val closeId: String, val protocol: Int)
@@ -205,7 +206,7 @@ internal object GatewayClient {
                 draft.objective.ifEmpty { null },
                 draft.group?.text,
                 draft.parent?.lifetime, admission, BRANCH_PROTOCOL.takeIf { draft.parent != null },
-                managed = true.takeIf { (draft.launch as? LaunchChoice.Agent)?.managed == true },
+                agentInterface = (draft.launch as? LaunchChoice.Agent)?.agentInterface,
             ),
         ),
         201, ::decodeCreatedSession,
@@ -268,6 +269,7 @@ internal object GatewayClient {
             .header("Authorization", "Bearer ${credential.bearer.encoded}")
             .header("Accept", "application/json")
             .header("Skidbladnir-Machine", credential.machine.handle.encoded)
+            .header("Skidbladnir-Passage-Protocol", "1")
     }
 
     /**
@@ -285,6 +287,7 @@ internal object GatewayClient {
         query: Map<String, String> = emptyMap(),
         client: OkHttpClient = http,
         maximumResponseBytes: Int = MAXIMUM_HTTP_BODY_BYTES,
+        conflictBody: Boolean = false, // a 409 carrying the operation's own result, as the managed editor answers a stale revision
     ): GatewayResult<Value> = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(authorizedRequest(credential, segments, query).method(method, body?.oneShotJsonBody()).build())
         if (callTimeoutMillis != null) call.timeout().timeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
@@ -297,9 +300,14 @@ internal object GatewayClient {
             override fun onResponse(call: Call, response: Response) {
                 val result: GatewayResult<Value> = try {
                     response.use {
-                        val text = it.readGatewayBody(if (it.isSuccessful) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
+                        val ownBody = it.isSuccessful || conflictBody && it.code == 409
+                        val text = it.readGatewayBody(if (ownBody) maximumResponseBytes else MAXIMUM_HTTP_BODY_BYTES)
                         if (it.code == expectedStatus || expectedStatus == null && it.isSuccessful) GatewayResult.Success(decode(text))
-                        else GatewayResult.Failure(decodeGatewayHttpFailure(it.code, text))
+                        else decodeGatewayHttpFailure(it.code, text).let { failure ->
+                            // A 409 that is not an error envelope is the operation's own conflict result.
+                            if (conflictBody && it.code == 409 && failure !is GatewayFailure.Api) GatewayResult.Success(decode(text))
+                            else GatewayResult.Failure(failure)
+                        }
                     }
                 } catch (_: IOException) { // includes CharacterCodingException
                     GatewayResult.Failure(GatewayFailure.Transport)

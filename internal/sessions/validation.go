@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
@@ -53,7 +54,7 @@ func (manager *Manager) validateCreate(input CreateInput) (string, agentruntime.
 		if !found {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "Choose an available profile.")
 		}
-		if input.Worker != nil && !profile.Managed {
+		if (input.Worker != nil || input.Interface == api.InterfaceManaged) && !profile.Managed {
 			return "", agentruntime.Profile{}, newSessionError(ErrorProfileUnknown, "This profile does not support managed workers.")
 		}
 	case LaunchTerminal:

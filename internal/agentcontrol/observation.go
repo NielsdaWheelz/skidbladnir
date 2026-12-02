@@ -87,6 +87,9 @@ func (service *Service) observe(ctx context.Context, session sessions.Session, t
 			controls := observed.review
 			controls.Activity, controls.Target.Thread = value.State, value.Thread
 			controls.CurrentRoot, controls.EditorRevision = value.CurrentRoot, value.EditorRevision
+			controls.Epoch = value.Epoch
+			controls.Editor = value.Editor
+			controls.PendingInteraction = value.PendingInteraction
 			if value.AvailableModes != nil {
 				controls.AvailableModes = value.AvailableModes
 			}

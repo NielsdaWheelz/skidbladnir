@@ -23,6 +23,18 @@ type Machine struct {
 
 // Inventory answers GET /v1/sessions. Profiles and Sessions are never null; Sessions are
 // ordered by numeric tmux id.
+type AgentInterface string
+
+const (
+	InterfaceAuto    AgentInterface = "auto"
+	InterfaceManaged AgentInterface = "managed"
+	InterfaceNative  AgentInterface = "native"
+)
+
+func (choice AgentInterface) Valid() bool {
+	return choice == InterfaceAuto || choice == InterfaceManaged || choice == InterfaceNative
+}
+
 type Inventory struct {
 	Machine    Machine           `json:"machine"`
 	ObservedAt time.Time         `json:"observedAt"`
@@ -87,12 +99,13 @@ type Character struct {
 }
 
 type Agent struct {
-	PaneID        string `json:"paneId"`
-	StartIdentity string `json:"startIdentity"`
-	Provider      string `json:"provider"`
-	PID           int64  `json:"pid"`
-	Profile       string `json:"profile,omitempty"`
-	Label         string `json:"label,omitempty"` // Profile's configured label
+	Interface     AgentInterface `json:"interface"`
+	PaneID        string         `json:"paneId"`
+	StartIdentity string         `json:"startIdentity"`
+	Provider      string         `json:"provider"`
+	PID           int64          `json:"pid"`
+	Profile       string         `json:"profile,omitempty"`
+	Label         string         `json:"label,omitempty"` // Profile's configured label
 }
 
 type Connection struct {

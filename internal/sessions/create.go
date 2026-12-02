@@ -77,6 +77,12 @@ func (manager *Manager) create(ctx context.Context, input CreateInput, shell *Sh
 	if err != nil {
 		return ObservedSession{}, err
 	}
+	if input.Worker == nil && (input.Interface == api.InterfaceManaged || input.Interface == api.InterfaceAuto && profile.Managed) {
+		input.Worker = &WorkerLaunch{}
+	}
+	if input.Worker != nil && manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+		return ObservedSession{}, managedworker.ErrPassageProtocol
+	}
 	command, err := launchCommand(profile, input.Model, input.Effort)
 	if err != nil {
 		return ObservedSession{}, err
@@ -276,7 +282,12 @@ func (launch *WorkerLaunch) command(stateDir, profileCommand string) (string, er
 	if err := os.MkdirAll(results, 0700); err != nil {
 		return "", err
 	}
+	inputKey, err := managedworker.PrepareInputKey(stateDir, socket)
+	if err != nil {
+		return "", err
+	}
 	assignments := []string{
+		"SKID_MANAGED_INPUT_KEY_FILE=" + quoteLaunchArgument(inputKey),
 		"SKID_MANAGED_SOCKET=" + quoteLaunchArgument(socket),
 		"SKID_MANAGED_RESULTS=" + quoteLaunchArgument(results),
 	}

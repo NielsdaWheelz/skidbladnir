@@ -167,44 +167,82 @@ internal class SkidbladnirController(
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
-    val reviewGateway = ReviewGateway(machines::credential)
-    var review by NavigationSelection<ReviewOpening?>(null, ::claimNavigation)
+    val reviewGateway = ReviewGateway(gatewayTransport(machines::credential))
+    // Passage state per session lifetime: the shelf and reading position live until the process ends,
+    // the drafts in their private journal. Rotation keeps this controller, so both survive it.
+    private val readers = mutableMapOf<SessionLifetime, ConversationReader>()
+    private val drafts = mutableMapOf<SessionLifetime, SessionDrafts>()
+    /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
+    var conversationShown by mutableStateOf(true)
         private set
-    var reviewHistory by NavigationSelection(false, ::claimNavigation)
-    var asideReturn by mutableStateOf<ReviewOpening?>(null)
-        private set
 
-    fun read(target: SessionTarget, action: PassageAction? = null, capture: ScreenCapture? = null) =
-        openReview(ReviewOpening(target.lifetime, target, action, capture))
-
-    fun readTerminal(attempt: TerminalAttachment, target: SessionTarget) {
-        if (attachment === attempt) read(target)
+    init {
+        // Hard cut: retired passage reviews, drafts and unfinished sends are abandoned, never replayed.
+        val retiredDraft = Regex("""review-t-[0-9a-f]{16}\.json(?:\.new)?""")
+        applicationContext.noBackupFilesDir.listFiles().orEmpty()
+            .filter { it.isFile && retiredDraft.matches(it.name) }.forEach { it.delete() }
     }
 
-    fun openReview(opening: ReviewOpening) {
-        reviewHistory = false
-        review = opening
+    fun reader(target: SessionTarget) = readers.getOrPut(target.lifetime) { ConversationReader(reviewGateway, target.pane) }
+    fun drafts(target: SessionTarget) = drafts.getOrPut(target.lifetime) {
+        SessionDrafts(reviewGateway, target.pane, draftFile(applicationContext.noBackupFilesDir, target.lifetime))
     }
 
-    fun closeReview() {
-        review = null
-        attachment?.resumeViewport()
+    fun showConversation(shown: Boolean) {
+        conversationShown = shown
+        if (!shown) attachment?.resumeViewport()
     }
 
-    fun inspectAside(child: SessionTarget, passage: PassageMark) {
-        if (machines[child.machineHandle]?.canMutate != true) return
-        asideReturn = review?.copy(action = null, capture = null, retained = passage)
-        closeReview()
-        openTerminal(child)
+    /** Open a citation's own session and light up its original there; back returns to [from]. */
+    suspend fun jumpAcross(citation: ReviewCitation, from: SessionTarget) {
+        val provider = citation.parts.firstOrNull()?.source?.word("provider")
+            ?: throw ReviewCallFailure(410, "original position unavailable", "ReviewPositionUnavailable")
+        val candidates = machines.all.flatMap { host ->
+            host.inventory.lastSnapshot()?.sessions.orEmpty().filter { session ->
+                session.managed && session.agent?.provider?.name.equals(provider, ignoreCase = true)
+            }.map { SessionTarget(host.machine.handle, it) }
+        }.sortedByDescending { it.lifetime == citation.route }
+        for (target in candidates) {
+            try {
+                reader(target).jump(citation, from)
+                openTerminal(target)
+                conversationShown = true
+                return
+            } catch (failure: ReviewCallFailure) {
+                if (failure.wireCode in setOf("ReviewPositionUnavailable", "PassageWorkerMismatch", "PassageProtocolMismatch")) throw failure
+            }
+        }
+        throw ReviewCallFailure(null, "source offline")
     }
 
-    fun returnFromAside() {
-        val opening = asideReturn ?: return
-        asideReturn = null
-        val parent = opening.source
-        if (parent != null && machines[parent.machineHandle]?.inventory?.observedSession(parent.session) != null) openTerminal(parent)
-        else detachToSessions()
-        openReview(opening)
+    fun openParent(child: SessionTarget) {
+        val parent = child.session.parent ?: return
+        val session = machines[parent.machine]?.inventory?.observedSessionAt(parent) ?: return
+        openTerminal(SessionTarget(parent.machine, session))
+    }
+
+    fun sessionAt(machine: MachineHandle, ref: SessionLifetime): TmuxSession? = machines[machine]?.inventory?.observedSessionAt(ref)
+    suspend fun awaitSession(ref: SessionLifetime): TmuxSession? {
+        sessionAt(ref.machine, ref)?.let { return it }
+        machines.refresh(ref.machine)
+        repeat(12) {
+            delay(300)
+            sessionAt(ref.machine, ref)?.let { return it }
+        }
+        return null
+    }
+    fun childProfiles(): List<ChildProfileChoice> = machines.all.flatMap { host ->
+        host.inventory.lastSnapshot()?.profiles.orEmpty().filter { it.managed && it.provider != null && it.accountScope != null }
+            .map { ChildProfileChoice(host.machine.handle, host.machine.label.text, it) }
+    }
+
+    /** Native agents: literal insert of selected screen words, where the host verified prompt paste. */
+    fun insertLiteral(target: SessionTarget, capture: ScreenCapture) {
+        app.launch {
+            val message = try { reviewGateway.insertLiteral(target, capture.selected).label(target.session.tmuxName) }
+                catch (e: ReviewCallFailure) { e.message.orEmpty() }
+            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     private val branches = Branches(machines::credential)
@@ -1065,9 +1103,6 @@ internal class SkidbladnirController(
                         }
                         if (session == null) notificationFailure("that session lifetime is no longer available.")
                         else {
-                            review = null
-                            reviewHistory = false
-                            asideReturn = null
                             inspectingClose = null
                             enterTerminal(handle, session)
                         }
@@ -1090,7 +1125,7 @@ internal class SkidbladnirController(
 
     private fun notificationFailure(message: String) {
         val dashboard = state as? SkidbladnirUiState.Dashboard
-        if (dashboard != null && review == null && !reviewHistory && inspectingClose == null &&
+        if (dashboard != null && inspectingClose == null &&
             dashboard.groupEditor == null && dashboard.forge == null && dashboard.close == null) {
             state = dashboard.copy(notice = message)
         } else {
@@ -1103,11 +1138,12 @@ internal class SkidbladnirController(
         val machine = machines[handle] ?: return
         attachment?.detach()
         textSize.sheet(open = false)
+        conversationShown = true
         val target = SessionTarget(handle, session)
         state = SkidbladnirUiState.Terminal(
             machine = machine,
             machines = machines.all,
-            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, notifications, { review != null }) {
+            attempt = TerminalAttachment(checkNotNull(machines.credential(handle)), target, notifications, { conversationShown && target.session.managed }) {
                 machines.accessFailure(handle, it)
             },
             textSize = textSize.state,

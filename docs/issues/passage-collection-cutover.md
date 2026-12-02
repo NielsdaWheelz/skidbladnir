@@ -1,24 +1,36 @@
-# passage collection wire cutover
+# passage cutover across the fleet
 
-collection pages now return each mark and its delivery state together. a reader
-can reuse the exact mark revisions it offered with that page request.
-v0.34.0 readers expect separate summaries and individual reads. mixing a reader
-and home gateway across these versions can lose the collection display.
+the live conversation release changes the gateway routes, worker protocol and
+phone editor. an offline phone can return with an old outbox. an old managed
+worker can still submit from its tty on its own.
 
-private draft reservations now carry the rendered text and draft revision.
-older homes expect the editor segments and caret. stored marks, receipts and
-editable drafts survive the cut. a pending action keeps its original id.
+before enabling the new feature on any fleet host, stop old passage clients and
+quiesce old managed worker writers. let unrelated jobs finish under their
+existing owners. an already-contacted provider may finish its action. never
+drain a retired passage queue or replay an old action. preserve provider
+journals and ordinary workspace state.
 
-the home now returns transfer progress after an aside answer page. older readers
-expect the whole turn and can lose the launch details needed to finish recording
-acknowledgement. the sealed answer remains at home. reopen that turn with the
-matching reader to finish.
+with the old gateway and passage writers stopped, move `reviews.json`, the
+`desktop-drafts` directory and the old worker passage receipts out of runtime
+lookup into a private quarantine on the same filesystem. leave ordinary job
+state in place. retire phone passage drafts and outboxes on the first launch of
+the new app. verify a rollback starts with an empty legacy passage namespace.
 
-close passage readers and update the home gateways, desktop readers and phone
-together. reopen a retained collection on both clients and check its words,
-note, order and delivery state. send a private quote from each client and check
-the exact text at its destination. if an earlier action is pending, reopen it
-by its original id and verify its receipt before resuming it. open a multi-page
-aside answer on both readers and verify its full text and final acknowledgement.
-close this record when the installed clients and home gateways pass these
-checks. [lockstep cutovers](../architecture.md#lockstep-cutovers)
+install the verified worker pin and gateway on the declared hosts. each
+destination should advertise the new gateway and worker protocol. update
+desktop and phone from the same release. a stale phone and a reachable old
+worker must each stop before a reservation, with an update message naming the
+component. the new action store is `passage-actions.json`.
+
+macbook and the paired phone were staged locally on december 1. the follow-up
+gateway `a3f2f73b` and worker `c21b6a9` include the native launch and initial
+prompt fixes. both clients report `0.35.0`. the installed gateway answered
+inventory for 14 sessions after restart. tmux kept its process and launch
+configuration. the mac had no old passage paths to quarantine.
+invoke the installer with the saved terminal service environment to avoid
+turning a shell path difference into a runtime replacement. other hosts still
+need their coordinated cutover.
+
+close after a detached upgrade rehearsal and both physical client journeys
+pass. record the named revisions, cleanup and receipt hash separately. see the
+[implementation spec](../terminal-passages.md#hard-cut-and-proof).

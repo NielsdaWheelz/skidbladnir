@@ -34,7 +34,7 @@ func workerDetection(value managedworker.Response) detection {
 	return detection{status: status, composer: composerState, rules: []string{"worker.status"}}
 }
 
-func (service *Service) sendWorker(ctx context.Context, expected sessions.Session, target sessions.TerminalTarget, text string) (api.WriteResult, error) {
+func (service *Service) sendWorker(ctx context.Context, expected sessions.Session, target sessions.TerminalTarget, text string, initial bool) (api.WriteResult, error) {
 	current, err := service.sessions.ResolveTerminal(ctx, target)
 	if err != nil {
 		return api.WriteResult{}, err
@@ -42,7 +42,11 @@ func (service *Service) sendWorker(ctx context.Context, expected sessions.Sessio
 	if current.Agent == nil || *current.Agent != *expected.Agent {
 		return api.WriteResult{}, sessions.ErrTerminalTargetChanged
 	}
-	value, err := managedworker.Call(ctx, current.Agent.WorkerSocket, managedworker.Request{Op: "peer", Brief: text})
+	request := managedworker.Request{Op: "peer", Brief: text}
+	if initial {
+		request.Mode = "initial"
+	}
+	value, err := managedworker.Call(ctx, current.Agent.WorkerSocket, request)
 	if err != nil {
 		return terminalWriteResult(sessions.ErrTerminalWriteUnknown)
 	}

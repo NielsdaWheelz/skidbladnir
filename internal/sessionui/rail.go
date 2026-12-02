@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
@@ -139,6 +140,26 @@ func (m *model) enter(ref fleetclient.Reference) tea.Cmd {
 	m.endSearch()
 	m.fold, m.reveal = fold{}, time.Time{}
 	m.revealGeneration++
+	if row.Session.Agent != nil && row.Session.Agent.Interface == api.InterfaceManaged {
+		if m.managedViews == nil {
+			m.managedViews = make(map[fleetclient.Reference]*passageView)
+		}
+		p := m.managedViews[ref]
+		if p == nil {
+			p = openPassageView(m.ctx, m.client, ref, row.Session.Name)
+			m.managedViews[ref] = p
+		}
+		p.width, p.height = m.rail.state.Columns, m.rail.state.Rows
+		p.leave = func() tea.Msg { return passageLeave{} }
+		p.cwd, p.profile, p.parent = row.Session.CWD, row.Session.Agent.Profile, row.Session.Parent
+		m.managed = p
+		if current := m.rail.visit; current != nil && m.rail.state.Live {
+			return tea.Batch(p.Init(), m.moveKeys(func() movementResult {
+				return movementResult{err: m.rail.client.Table(current.id)}
+			}))
+		}
+		return p.Init()
+	}
 	candidate := visit{
 		ref: ref, name: displaytext.SingleLine(row.Session.Name), host: displaytext.SingleLine(row.Label),
 	}
@@ -163,7 +184,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.rail.err = err
 		return tea.Quit
 	}
-	read := state.Reviews != m.rail.state.Reviews
 	returned := state.Returns != m.rail.state.Returns
 	if old := m.rail.state; state.Columns != old.Columns || state.Rows != old.Rows ||
 		state.Live != old.Live || state.StageKeys != old.StageKeys || state.Visit != old.Visit || returned {
@@ -194,9 +214,6 @@ func (m *model) readRail(attempt *visit) tea.Cmd {
 		m.inform("")
 		m.endSearch()
 		m.selectVisit(current.ref)
-	}
-	if read && state.Live && current != nil && state.ReviewVisit == current.id {
-		return m.openReader(current.ref, "", nil)
 	}
 	if current == nil || state.Live {
 		if attempt != nil && state.Visit != attempt.id {

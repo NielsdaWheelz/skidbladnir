@@ -51,6 +51,9 @@ internal fun InventoryState.lastSnapshot(): SessionsResponse? = when (this) {
 internal fun InventoryState.observedSession(session: TmuxSession): TmuxSession? =
     lastSnapshot()?.sessions?.singleOrNull { it.sameLifetime(session) }
 
+internal fun InventoryState.observedSessionAt(ref: SessionLifetime): TmuxSession? =
+    lastSnapshot()?.sessions?.singleOrNull { it.tmuxId == ref.tmuxId && it.identityToken == ref.identityToken }
+
 /** Single owner of the read-failure downgrade: a failed read never discards another machine's facts. */
 internal fun InventoryState.downgraded(cause: GatewayFailure): InventoryState = when (this) {
     is InventoryState.Fresh -> InventoryState.Stale(snapshot, cause)

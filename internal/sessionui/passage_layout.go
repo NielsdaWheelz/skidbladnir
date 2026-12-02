@@ -8,9 +8,7 @@ import (
 	"unicode"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // Offsets refer to the immutable block bytes. Wraps, gutter numbers and terminal
@@ -24,15 +22,11 @@ func comparePos(a, b bookPos) int {
 type blockSpan struct{ block, start, end int }
 type bookRows []blockSpan
 type reading struct {
-	page api.ReviewPage
-	// One displayed block can span several canonical page/block addresses.
-	windows            map[int][]api.ReviewPart
+	page               api.ReviewPage
 	anchor, caret, top bookPos
 	wrapWidth          int
 	wrapped            map[int]rowStarts
 	cells              []cellIndex
-	// A retained window starts at WindowStart in the original block.
-	mark *api.ReviewMark
 }
 
 // One byte per source byte records display width plus one at each grapheme
@@ -290,26 +284,6 @@ func (b reading) selected(yield func(blockSpan) bool) {
 		start = 0
 	}
 }
-func (b reading) hasSelection() bool {
-	for range b.selected {
-		return true
-	}
-	return false
-}
-func (b reading) parts() []api.ReviewPart {
-	var out []api.ReviewPart
-	for span := range b.selected {
-		start := b.page.Blocks[span.block].StartByte
-		for _, p := range b.addresses(span.block) {
-			p.StartByte = max(p.StartByte, start+span.start)
-			p.EndByte = min(p.EndByte, start+span.end)
-			if p.EndByte > p.StartByte {
-				out = append(out, p)
-			}
-		}
-	}
-	return out
-}
 func (b reading) selectedText() string {
 	var pieces []string
 	for span := range b.selected {
@@ -318,187 +292,17 @@ func (b reading) selectedText() string {
 	return strings.Join(pieces, "\n")
 }
 
-func retained(mark api.ReviewMark) reading {
-	s := mark.Snapshot
-	b := reading{page: api.ReviewPage{Session: s.Session, TabLabel: s.TabLabel, WorkspaceLabel: s.WorkspaceLabel}, mark: &mark, windows: make(map[int][]api.ReviewPart), cells: make([]cellIndex, len(s.Parts))}
-	for i, p := range s.Parts {
-		b.page.Blocks = append(b.page.Blocks, api.ReviewBlock{ID: p.BlockID, StartByte: p.WindowStart, Source: p.Source, VisibleText: p.WindowText})
-		b.windows[i] = []api.ReviewPart{{PageID: p.PageID, BlockID: p.BlockID, StartByte: p.WindowStart, EndByte: p.WindowStart + len(p.WindowText)}}
-		if i == 0 {
-			b.anchor = bookPos{i, p.StartByte - p.WindowStart}
-			b.page.ClippedBefore = p.ClippedBefore
-		}
-		b.caret = bookPos{i, p.EndByte - p.WindowStart}
-		b.page.ClippedAfter = p.ClippedAfter
-	}
-	return b
-}
-
-type draftSegment struct {
-	Text      *string         `json:"text,omitempty"`
-	Reference *api.ReviewMark `json:"reference,omitempty"`
-}
-
-type editorDraft struct {
-	Revision int            `json:"revision"`
-	Segments []draftSegment `json:"segments"`
-	Caret    int            `json:"caret"`
-}
-
-func (draft editorDraft) literal() (string, error) {
-	if draft.Revision <= 0 {
-		return "", review.ErrInvalid
-	}
-	var text strings.Builder
-	for _, s := range draft.Segments {
-		if (s.Text == nil) == (s.Reference == nil) {
-			return "", review.ErrInvalid
-		}
-		if s.Text != nil {
-			text.WriteString(*s.Text)
-		} else {
-			m := s.Reference
-			if !api.ValidUUID(m.ID) || m.Revision <= 0 || m.Number <= 0 {
-				return "", review.ErrInvalid
-			}
-			if err := review.ValidateSnapshot(m.Snapshot); err != nil {
-				return "", err
-			}
-			text.WriteString(review.RenderMark(*m))
-		}
-		if text.Len() > api.ReviewTextLimit {
-			return "", review.ErrOversize
-		}
-	}
-	return text.String(), nil
-}
-
-// A draft counts graphemes in text and one position per reference. Splitting
-// and joining at that boundary keeps both neighbors when a chip is inserted.
-func segmentSize(seg draftSegment) int {
-	if seg.Reference != nil {
-		return 1
-	}
-	if seg.Text == nil {
-		return 0
-	}
-	n := 0
-	for clusters := graphemes.FromString(*seg.Text); clusters.Next(); {
-		n++
-	}
-	return n
-}
-func draftSize(parts []draftSegment) int {
-	n := 0
-	for _, p := range parts {
-		n += segmentSize(p)
-	}
-	return n
-}
-func textSegment(s string) draftSegment { return draftSegment{Text: &s} }
-func splitSegments(parts []draftSegment, at int) (left, right []draftSegment) {
-	for i, p := range parts {
-		n := segmentSize(p)
-		if at >= n {
-			left = append(left, p)
-			at -= n
-			continue
-		}
-		if at > 0 && p.Text != nil {
-			clusters := graphemes.FromString(*p.Text)
-			for range at {
-				clusters.Next()
-			}
-			j := clusters.End()
-			left = append(left, textSegment((*p.Text)[:j]))
-			right = append(right, textSegment((*p.Text)[j:]))
-			i++
-		}
-		right = append(right, parts[i:]...)
-		break
-	}
-	return
-}
-func compactText(parts []draftSegment) []draftSegment {
-	var out []draftSegment
-	for _, p := range parts {
-		if p.Text != nil {
-			if *p.Text == "" {
-				continue
-			}
-			if len(out) > 0 && out[len(out)-1].Text != nil {
-				out[len(out)-1] = textSegment(*out[len(out)-1].Text + *p.Text)
-				continue
-			}
-		}
-		out = append(out, p)
-	}
-	return out
-}
-func editSegments(d editorDraft, lo, hi int, insert ...draftSegment) editorDraft {
-	left, right := splitSegments(d.Segments, lo)
-	if hi != lo {
-		_, right = splitSegments(d.Segments, hi)
-	}
-	left = compactText(append(left, insert...))
-	// The suffix can extend the last prefix grapheme. Its ordinal remains valid.
-	d.Caret = draftSize(left)
-	d.Segments = compactText(append(left, right...))
-	d.Revision++
-	return d
-}
-
-func (b reading) addresses(i int) []api.ReviewPart {
-	if windows := b.windows[i]; len(windows) > 0 {
-		return windows
-	}
-	block := b.page.Blocks[i]
-	return []api.ReviewPart{{PageID: b.page.ID, BlockID: block.ID, StartByte: block.StartByte, EndByte: block.StartByte + len(block.VisibleText)}}
-}
 func capturedPage(page api.ReviewPage) reading {
-	page.ClippedBefore = page.ClippedBefore || page.OmittedBefore
-	b := reading{page: page}
-	b.page.Blocks = nil
-	b.appendPage(page)
-	return b
-}
-func (b *reading) appendPage(page api.ReviewPage) {
-	if b.windows == nil {
-		b.windows = make(map[int][]api.ReviewPart)
-	}
+	blocks := make([]api.ReviewBlock, 0, len(page.Blocks))
 	for _, block := range page.Blocks {
-		n := len(b.page.Blocks)
-		part := api.ReviewPart{PageID: page.ID, BlockID: block.ID, StartByte: block.StartByte, EndByte: block.StartByte + len(block.VisibleText)}
-		if n > 0 {
-			last := &b.page.Blocks[n-1]
-			addresses := b.addresses(n - 1)
-			tail := &addresses[len(addresses)-1]
-			same := tail.PageID == part.PageID && tail.BlockID == part.BlockID && tail.EndByte == part.StartByte
-			if same || block.Continues(*last) {
-				delete(b.wrapped, n-1)
-				if same {
-					tail.EndByte = part.EndByte
-				} else {
-					addresses = append(addresses, part)
-				}
-				b.windows[n-1] = addresses
-				cells := b.blockCells(n - 1)
-				seam := len(cells)
-				if seam > 0 {
-					seam = cells.previous(seam)
-				}
-				last.VisibleText += block.VisibleText
-				b.cells[n-1] = appendCells(cells[:seam], last.VisibleText[seam:])
-				continue
-			}
+		if n := len(blocks); n > 0 && (block.Continues(blocks[n-1]) ||
+			block.Source.Kind != "item" && block.StartByte > 0 && block.Source == blocks[n-1].Source &&
+				block.StartByte == blocks[n-1].StartByte+len(blocks[n-1].VisibleText)) {
+			blocks[n-1].VisibleText += block.VisibleText
+		} else {
+			blocks = append(blocks, block)
 		}
-		if page.ID != b.page.ID {
-			b.windows[n] = []api.ReviewPart{part}
-		}
-		b.page.Blocks = append(b.page.Blocks, block)
-		b.cells = append(b.cells, appendCells(nil, block.VisibleText))
 	}
-	b.page.NextCursor, b.page.ClippedAfter = page.NextCursor, page.ClippedAfter
-	b.page.MoreInCapture = page.MoreInCapture
-	b.page.Capabilities = page.Capabilities
+	page.Blocks = blocks
+	return reading{page: page, cells: make([]cellIndex, len(blocks))}
 }

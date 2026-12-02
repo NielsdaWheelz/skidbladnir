@@ -10,19 +10,9 @@ import (
 // DepartedReceipt reads the worker's last durable claim after the gateway has
 // proved that its pinned process is gone. Only the worker writes this file.
 func DepartedReceipt(stateDir, socket, action, thread string) (Response, error) {
-	data, err := os.ReadFile(filepath.Join(ResultDirectory(stateDir), filepath.Base(socket)+".review"))
-	if errors.Is(err, os.ErrNotExist) {
-		return Response{State: "missing"}, nil
-	}
+	entries, err := receiptEntries(stateDir, socket)
 	if err != nil {
 		return Response{}, err
-	}
-	var entries map[string]Response
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return Response{}, err
-	}
-	if entries == nil {
-		return Response{}, errors.New("invalid worker receipt document")
 	}
 	entry, ok := entries[action]
 	if !ok {
@@ -36,13 +26,43 @@ func DepartedReceipt(stateDir, socket, action, thread string) (Response, error) 
 		if entry.ActualRoot == "" {
 			return Response{}, errors.New("worker receipt omits its receiving turn")
 		}
-	case "inserted", "refused", "unknown":
-	case "queued":
-		return Response{State: "refused", Reason: "target_changed"}, nil
+	case "inserted", "refused", "unknown", "queued":
 	case "claimed":
 		return Response{State: "unknown"}, nil
 	default:
 		return Response{}, errors.New("invalid worker receipt state")
 	}
 	return entry, nil
+}
+
+// BindingObservations reads completed associations from one atomically replaced
+// worker snapshot. Missing or incomplete entries grant no dispatch authority.
+func BindingObservations(stateDir, socket string) (map[string]Response, error) {
+	entries, err := receiptEntries(stateDir, socket)
+	for action, entry := range entries {
+		if (entry.State != "accepted" && entry.State != "steered") || entry.ActualRoot == "" || entry.AcceptedItem == "" {
+			delete(entries, action)
+		}
+	}
+	return entries, err
+}
+
+func receiptEntries(stateDir, socket string) (map[string]Response, error) {
+	data, err := os.ReadFile(filepath.Join(ResultDirectory(stateDir), "managed-"+filepath.Base(socket)+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var document struct {
+		Entries map[string]Response `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	if document.Entries == nil {
+		return nil, errors.New("invalid worker receipt document")
+	}
+	return document.Entries, nil
 }
