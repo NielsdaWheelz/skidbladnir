@@ -292,6 +292,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.acceptBankRead(message)
 	case quotaRedeemMsg:
 		command = m.acceptQuotaRedemption(message)
+	case reviewHandoffMsg:
+		report := m.side.report
+		if message.err != nil && message.visit == m.side.visit && report != nil && report.PullRequest != nil &&
+			report.control(message.target.kind, report.PullRequest.URL) == message.target {
+			m.side.copyReview = report.control(pointerVisitReview, report.PullRequest.URL)
+			if message.target.kind == pointerCopyReview {
+				m.answerSide("could not copy pr url")
+			}
+		}
 	case quotaHandoffMsg:
 		d := &m.quotaDetails
 		if d.target == message.target && d.generation == message.generation {

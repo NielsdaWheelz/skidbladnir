@@ -69,6 +69,11 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 		writeError(writer, errorInvalidRequest)
 		return
 	}
+	step := body.Steps[0]
+	if (step == "pr") != (body.PullRequestTarget != "") {
+		writeError(writer, errorInvalidRequest)
+		return
+	}
 	ctx, cancel := context.WithTimeout(request.Context(), 3*time.Second)
 	defer cancel()
 	before, err := gateway.sessions.ResolveTerminal(ctx, target)
@@ -91,13 +96,17 @@ func (gateway *Gateway) startCheckoutSteps(writer http.ResponseWriter, request *
 	}
 	profile := gateway.checkoutProfile(before)
 	gateway.checkoutActions.Read(ctx, gateway.checkout, &report, profile)
+	if step == "pr" && report.PullRequestTarget != body.PullRequestTarget {
+		writeError(writer, checkoutFailure(checkout.ErrChanged))
+		return
+	}
 	after, err := gateway.sessions.ResolveTerminal(ctx, target)
 	if err == nil && (after.CWD != before.CWD || after.Connection != nil ||
 		after.ForegroundFailed() || gateway.checkoutProfile(after) != profile) {
 		err = checkout.ErrChanged
 	}
 	if err == nil {
-		err = gateway.checkoutActions.Start(ctx, gateway.checkout, report, profile, body.Steps[0])
+		err = gateway.checkoutActions.Start(ctx, gateway.checkout, report, profile, step)
 	}
 	if err != nil {
 		writeError(writer, checkoutFailure(err))

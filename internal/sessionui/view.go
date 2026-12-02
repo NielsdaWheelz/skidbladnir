@@ -39,6 +39,8 @@ const (
 	pointerCopyBranch
 	pointerCheckoutDiff
 	pointerCheckoutSteps
+	pointerVisitReview
+	pointerCopyReview
 )
 
 type pointerTarget struct {
@@ -48,6 +50,7 @@ type pointerTarget struct {
 	view                   selectedView
 	file                   checkout.File
 	section, value, branch string
+	reviewTarget           string // exact published branch and base for creating a PR
 	folder                 string
 	editor                 string
 }
