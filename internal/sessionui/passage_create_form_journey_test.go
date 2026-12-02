@@ -39,3 +39,19 @@ func TestChildUsesSessionDestinationFields(t *testing.T) {
 		t.Fatal("a confirmed question allowed its captured destination to change")
 	}
 }
+
+func TestRefusedChildLaunchPreservesAnEditableQuestion(t *testing.T) {
+	old := newUUID()
+	question := "why did this change?"
+	draft := &passageChildDraft{AsideID: old, ActionID: newUUID(), Confirmed: true,
+		Segments: []api.ReviewSegment{{Text: &question}}, Manifest: &api.ReviewContextManifest{}}
+	p := &passageView{journal: filepath.Join(t.TempDir(), "draft.json"), local: passageEditorState{Child: draft},
+		child: &passageChild{passageChildDraft: draft, preview: true}}
+	turn := &api.ReviewAsideTurn{LaunchReceipt: &api.ReviewAsideChild{State: "refused", Reason: "invalid directory"}}
+	if cmd := p.handleChild(passageChildResponse{view: p, child: p.child, turn: turn, observed: true}); cmd != nil {
+		t.Fatal("refused launch triggered an automatic retry")
+	}
+	if draft.Confirmed || p.child.preview || draft.AsideID == old || draft.Manifest != nil || *draft.Segments[0].Text != question {
+		t.Fatalf("refused launch did not leave an editable question for a fresh child: %+v", draft)
+	}
+}

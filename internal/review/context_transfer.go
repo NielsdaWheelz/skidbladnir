@@ -88,7 +88,7 @@ func validContextItem(item api.ReviewSource, target api.ReviewTarget, projection
 }
 
 func ValidContextManifest(m api.ReviewContextManifest) bool {
-	if !api.ValidUUID(m.ActionID) || !sessions.ValidSessionRef(m.Source) || m.Length <= 0 ||
+	if !api.ValidUUID(m.ActionID) || m.Source != m.Destination.Supervisor || m.Length <= 0 ||
 		!api.ValidSHA256(m.SHA256) || m.CitationSHA256 != "" && !api.ValidSHA256(m.CitationSHA256) || !ValidContextDestination(m.Destination) || !validContextRange(m.Source, m.Range) {
 		return false
 	}
@@ -126,7 +126,7 @@ func sameContextDestination(target api.ReviewTarget, setup api.ReviewAsideSetup)
 
 func (s *Store) PrepareContext(ctx context.Context, action string, req api.ReviewContextPrepare, history func(io.Writer) (api.ReviewContextBounds, error)) (api.ReviewContextManifest, error) {
 	var zero api.ReviewContextManifest
-	if !api.ValidUUID(action) || !sessions.ValidSessionRef(req.Source) || req.Source.Machine != s.machine ||
+	if !api.ValidUUID(action) || req.Source != req.Destination.Supervisor || req.Source.Machine != s.machine ||
 		!ValidContextDestination(req.Destination) || !validContextRange(req.Source, req.Range) ||
 		(req.Range == nil) != (history == nil) {
 		return zero, ErrInvalid
@@ -151,13 +151,15 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 		}
 		return record.Manifest, privatefile.Sync(path + ".json")
 	}
-	s.mu.Lock()
-	expireErr := expireContext(s.contextPath("prepared", "", ""), func(action string) bool { return false })
-	existing, err := reopen()
-	s.mu.Unlock()
-	if expireErr != nil {
-		return zero, expireErr
-	}
+	var existing api.ReviewContextManifest
+	err = s.read(func(d *document) error {
+		if err := expireContext(filepath.Dir(path), d.pendingContext); err != nil {
+			return err
+		}
+		var err error
+		existing, err = reopen()
+		return err
+	})
 	if !errors.Is(err, os.ErrNotExist) {
 		return existing, err
 	}
@@ -308,13 +310,31 @@ func (s *Store) CancelContext(aside, action string) error {
 			return removeContext(s.contextPath("staged", aside, action))
 		})
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	path := s.contextPath("prepared", "", action)
-	if err := saveContext(path, contextTransfer{Canceled: true}); err != nil {
-		return err
+	return s.read(func(d *document) error {
+		if d.pendingContext(action) {
+			return ErrStale
+		}
+		path := s.contextPath("prepared", "", action)
+		if err := saveContext(path, contextTransfer{Canceled: true}); err != nil {
+			return err
+		}
+		return privatefile.Remove(path + ".input")
+	})
+}
+
+// A confirmed question can resume from its original source after a long disconnect.
+func (d *document) pendingContext(action string) bool {
+	for _, collection := range d.Reviews {
+		for _, aside := range collection.Asides {
+			if turn := aside.turn(action); turn != nil {
+				if turn.Receipt != nil {
+					return turn.Receipt.State != "accepted" && turn.Receipt.State != "refused"
+				}
+				return aside.Receipt == nil || aside.Receipt.State != "refused"
+			}
+		}
 	}
-	return privatefile.Remove(path + ".input")
+	return false
 }
 
 func validContextOffset(offset int) bool {

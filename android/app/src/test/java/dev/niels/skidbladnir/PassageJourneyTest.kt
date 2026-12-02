@@ -427,4 +427,43 @@ class PassageJourneyTest {
         assertEquals(false, saved?.confirmed)
         assertTrue(saved?.aside != aside && saved?.action != action)
     }
+
+    @Test fun reopenedChildCanReviseARefusedInputWithoutReplayingIt() = runBlocking {
+        val aside = reviewId()
+        val action = reviewId()
+        val setup = ChildSetup(machine, "work", "Codex", "acct", "model", "/tmp/example")
+        val input = buildJsonObject { put("scope", "child") }
+        val refused = buildJsonObject { put("state", "refused"); put("reason", "target_changed") }
+        fun turn(receipt: JsonObject? = null) = buildJsonObject {
+            put("asideId", aside); put("actionId", action); put("input", input)
+            receipt?.let { put("receipt", it) }
+            put("launch", buildJsonObject { put("setup", setup.wire(pane.lifetime)) })
+            put("launchReceipt", buildJsonObject {
+                put("state", "created")
+                put("child", buildJsonObject { put("tmuxId", "\$2"); put("identityToken", "child-token"); put("paneId", "%2") })
+            })
+        }.toString()
+        val requests = mutableListOf<Pair<String, String>>()
+        val transport = ReviewTransport { _, method, path, body, _, _ ->
+            requests += method to path.first()
+            when {
+                method == "GET" && path.first() == "reviews" -> turn()
+                method == "GET" && path == listOf("review-input", action) -> refused.toString()
+                method == "PUT" && path.last() == "receipt" -> {
+                    assertEquals(refused.toString(), body)
+                    turn(refused)
+                }
+                else -> error("unexpected $method $path")
+            }
+        }
+        val question = LocalText(listOf(ReviewSegment(text = "what changed?")), 13)
+        var saved: ChildDraft? = null
+        val child = ChildQuestion(ReviewGateway(transport), pane, ChildDraft(question, aside, action, setup, confirmed = true), null) { saved = it }
+        child.checkResult { null }
+        assertEquals(listOf("GET" to "reviews", "GET" to "review-input", "PUT" to "reviews"), requests)
+        assertEquals(question, saved?.question)
+        assertEquals(false, saved?.confirmed)
+        assertEquals(aside, saved?.aside)
+        assertTrue(saved?.action != action)
+    }
 }

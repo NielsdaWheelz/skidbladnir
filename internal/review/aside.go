@@ -224,6 +224,16 @@ func (s *Store) ReserveAside(handle, id, action string, r api.ReviewAsideTurnReq
 		if d.reserved(action) || a == nil && d.reserved(id) {
 			return ErrStale
 		}
+		prepared, err := readContext(s.contextPath("prepared", "", action))
+		if errors.Is(err, os.ErrNotExist) || prepared.Canceled {
+			return ErrMissing
+		}
+		if err != nil {
+			return err
+		}
+		if !prepared.Sealed || !reflect.DeepEqual(prepared.Manifest, manifest) {
+			return ErrStale
+		}
 		if a == nil {
 			a = &homeAside{}
 			if c.Asides == nil {

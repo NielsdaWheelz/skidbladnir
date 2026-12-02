@@ -25,17 +25,18 @@ type passageChildProfile struct {
 }
 
 type passageChildDraft struct {
-	AsideID   string                     `json:"asideId"`
-	ActionID  string                     `json:"actionId"`
-	Segments  []api.ReviewSegment        `json:"segments"`
-	Caret     int                        `json:"caret"`
-	Profile   passageChildProfile        `json:"profile"`
-	Model     string                     `json:"model"`
-	CWD       string                     `json:"cwd"`
-	Include   bool                       `json:"include"`
-	Start     *api.ReviewSource          `json:"start,omitempty"`
-	Manifest  *api.ReviewContextManifest `json:"manifest,omitempty"`
-	Confirmed bool                       `json:"confirmed,omitempty"`
+	AsideID          string                     `json:"asideId"`
+	ActionID         string                     `json:"actionId"`
+	Segments         []api.ReviewSegment        `json:"segments"`
+	Caret            int                        `json:"caret"`
+	Profile          passageChildProfile        `json:"profile"`
+	Model            string                     `json:"model"`
+	CWD              string                     `json:"cwd"`
+	Include          bool                       `json:"include"`
+	Start            *api.ReviewSource          `json:"start,omitempty"`
+	Manifest         *api.ReviewContextManifest `json:"manifest,omitempty"`
+	Confirmed        bool                       `json:"confirmed,omitempty"`
+	RetryDestination *api.ReviewAsideSetup      `json:"retryDestination,omitempty"`
 }
 
 const (
@@ -198,6 +199,9 @@ func (p *passageView) submitChild() tea.Cmd {
 	request := api.ReviewContextPrepare{Source: p.ref.SessionRef(), Range: selectedRange, Question: slices.Clone(child.Segments),
 		Destination: api.ReviewAsideSetup{Machine: cp.Machine, Profile: cp.Profile.Key, Provider: cp.Profile.Provider, Account: cp.Profile.AccountScope,
 			CWD: child.CWD, Supervisor: p.ref.SessionRef(), Model: child.Model}}
+	if child.RetryDestination != nil && *child.RetryDestination != request.Destination {
+		child.AsideID, child.RetryDestination = newUUID(), nil
+	}
 	child.ActionID = newUUID()
 	if !p.persist() {
 		return nil
@@ -282,10 +286,26 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	if turn == nil {
 		return nil
 	}
-	if turn.Result != nil && turn.Result.Reason == "capacity_refused" {
+	capacity := turn.Result != nil && turn.Result.Reason == "capacity_refused"
+	launchRefused := turn.LaunchReceipt != nil && turn.LaunchReceipt.State == "refused"
+	inputRefused := turn.Receipt != nil && turn.Receipt.State == "refused"
+	if capacity || launchRefused || inputRefused {
+		switch {
+		case capacity:
+			p.notice = "model refused the length · shorten the question to open a fresh child"
+		case launchRefused:
+			p.notice = "child launch refused · " + turn.LaunchReceipt.Reason
+		default:
+			p.notice = "child opened · question not sent · " + turn.Receipt.Reason
+		}
+		if !capacity && !launchRefused && turn.Child != nil && child.Manifest != nil {
+			child.RetryDestination = &child.Manifest.Destination
+		} else {
+			child.AsideID, child.RetryDestination = newUUID(), nil
+		}
 		child.Confirmed, child.preview, child.resumeReady = false, false, false
-		child.AsideID, child.ActionID, child.Manifest = newUUID(), "", nil
-		p.notice = "model refused the length · shorten the question to open a fresh child"
+		child.ActionID, child.Manifest = "", nil
+		child.field = childQuestion
 		p.persist()
 		return nil
 	}
@@ -296,14 +316,6 @@ func (p *passageView) handleChild(response passageChildResponse) tea.Cmd {
 	}
 	if turn.Child == nil || turn.LaunchReceipt == nil || child.Manifest == nil {
 		p.notice = "child opening pending · enter to inspect"
-		return nil
-	}
-	if turn.Receipt != nil && turn.Receipt.State == "refused" {
-		child.Confirmed = false
-		child.Manifest = nil
-		child.ActionID = ""
-		p.persist()
-		p.notice = "child opened · question not sent · " + turn.Receipt.Reason
 		return nil
 	}
 	destination, target := child.Manifest.Destination, *turn.Child
@@ -483,13 +495,17 @@ func (p *passageView) shiftContextStart(child *passageChild, forward bool) {
 		return
 	}
 	var starts []api.ReviewSource
+	lastSelected := -1
 	for _, block := range p.book.page.Blocks {
 		if block.Sealed && block.Source.Kind == "item" && block.StartByte == 0 {
 			starts = append(starts, block.Source)
 		}
 		if slices.Contains(rng.Candidates, block.Source) {
-			break
+			lastSelected = len(starts)
 		}
+	}
+	if lastSelected >= 0 {
+		starts = starts[:lastSelected]
 	}
 	position := -1
 	if child.Start != nil {

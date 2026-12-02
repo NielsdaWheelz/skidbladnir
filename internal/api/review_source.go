@@ -117,6 +117,7 @@ type ReviewBlock struct {
 	Source      ReviewSource `json:"source"`
 	VisibleText string       `json:"visibleText"`
 	Sealed      bool         `json:"sealed,omitempty"`
+	MoreInItem  bool         `json:"moreInItem,omitempty"`
 }
 
 // Continues reports whether adjoining windows show consecutive bytes of the same native item.

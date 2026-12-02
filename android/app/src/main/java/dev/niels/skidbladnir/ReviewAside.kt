@@ -31,6 +31,7 @@ internal data class ChildPreview(val manifest: JsonObject, val length: Int, val 
     val start: JsonObject? = null,
     val manifest: JsonObject? = null,
     val confirmed: Boolean = false,
+    val retrySetup: ChildSetup? = null,
 )
 
 /**
@@ -51,6 +52,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
     private var aside = draft?.aside ?: reviewId()
     private var action = draft?.action ?: reviewId()
     private var prepared = draft?.manifest
+    private var retrySetup = draft?.retrySetup
     val hasPreparation get() = prepared != null
     var confirmed by mutableStateOf(draft?.confirmed ?: false)
         private set
@@ -67,7 +69,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         persist()
     }
 
-    fun persist() = save(ChildDraft(question.saved(), aside, action, setup, includeChat, start, prepared, confirmed))
+    fun persist() = save(ChildDraft(question.saved(), aside, action, setup, includeChat, start, prepared, confirmed, retrySetup))
     fun finish() { if (canFinish) save(null) }
 
     fun candidates(): List<JsonObject> = question.segments.mapNotNull { it.citation }
@@ -95,6 +97,10 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val candidates = candidates()
         if (includeChat && candidates.isEmpty()) throw ReviewCallFailure(null, "history needs a finished reply")
         preflight(chosen.machine)
+        if (retrySetup != null && retrySetup != chosen) {
+            aside = reviewId()
+            retrySetup = null
+        }
         question.composition = null
         val body = buildJsonObject {
             put("source", productJson.encodeToJsonElement(parent.lifetime))
@@ -201,7 +207,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val receipt = turn.objectAt("receipt")?.word("state")
         child = launched?.let { ref -> observed(SessionLifetime(machine, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
             ?.let { SessionTarget(machine, it) }
-        if (capacityRefused(turn, machine)) return
+        if (reopenRefusedQuestion(turn, machine)) return
         status = when {
             launched == null -> turn.objectAt("launchReceipt")?.word("reason") ?: "child not opened · ${turn.objectAt("launchReceipt")?.word("state") ?: "launching"}"
             child == null -> "child opened · waiting for inventory"
@@ -228,7 +234,7 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         val target = turn.objectAt("launchReceipt")?.objectAt("child")
         child = target?.let { ref -> observed(SessionLifetime(host, ref.word("tmuxId")!!, ref.word("identityToken")!!)) }
             ?.let { SessionTarget(host, it) }
-        if (!capacityRefused(turn, host)) {
+        if (!reopenRefusedQuestion(turn, host)) {
             val receipt = turn.objectAt("receipt")
             val launch = turn.objectAt("launchReceipt")?.word("state")
             canResume = receipt == null && launch !in setOf("unknown", "refused")
@@ -243,10 +249,11 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         }
     }
 
-    private suspend fun capacityRefused(turn: JsonObject, host: MachineHandle): Boolean {
-        val receipt = turn.objectAt("receipt") ?: return false
-        val currentRoot = receipt.word("actualRoot")
-        var reason = turn.objectAt("result")?.word("reason") ?: receipt.word("reason")
+    private suspend fun reopenRefusedQuestion(turn: JsonObject, host: MachineHandle): Boolean {
+        val launch = turn.objectAt("launchReceipt")
+        val receipt = turn.objectAt("receipt")
+        val currentRoot = receipt?.word("actualRoot")
+        var reason = turn.objectAt("result")?.word("reason")
         if (reason == null && !currentRoot.isNullOrEmpty()) {
             val result = try {
                 api.read<JsonObject>(host, "GET", listOf("review-input", action, "result"), query = mapOf("offset" to "0"))
@@ -258,10 +265,16 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
                 reason = result.word("reason")
             }
         }
-        if (reason != "capacity_refused") return false
-        // Keep the old child available for inspection. A revised, explicitly
-        // confirmed question will get a new child and input action.
-        aside = reviewId()
+        val capacity = reason == "capacity_refused"
+        val launchRefused = launch?.word("state") == "refused"
+        val inputRefused = receipt?.word("state") == "refused"
+        if (!capacity && !launchRefused && !inputRefused) return false
+        if (!capacity && !launchRefused && launch?.objectAt("child") != null && setup != null) {
+            retrySetup = setup
+        } else {
+            aside = reviewId()
+            retrySetup = null
+        }
         action = reviewId()
         prepared = null
         preview = null
@@ -269,7 +282,11 @@ internal class ChildQuestion(private val api: ReviewGateway, val parent: PaneRef
         canResume = false
         canFinish = false
         persist()
-        status = "model refused the length · shorten the saved question"
+        status = when {
+            capacity -> "model refused the length · shorten the saved question"
+            launchRefused -> "child launch refused · ${launch?.word("reason").orEmpty()}"
+            else -> "child opened · question not sent · ${receipt?.word("reason").orEmpty()}"
+        }
         return true
     }
 

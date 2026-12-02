@@ -129,13 +129,6 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 	type boundary struct{ turn, cutoff string }
 	enclosing := make(map[boundary]bool)
 
-	finish := func() (api.ReviewContextBounds, error) {
-		if bounds.Last.Item == "" {
-			return bounds, errContextEndpoint
-		}
-		_, err := io.WriteString(out, "\n")
-		return bounds, err
-	}
 	for {
 		page, err := read(cursor)
 		if err != nil {
@@ -154,7 +147,7 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 			block.Source.Account = r.Target.Account
 			item := block.Source
 			if bounds.Last.Item != "" && item != bounds.Last {
-				return finish()
+				return bounds, errContextGap
 			}
 			// A native row can be split across transport pages. Observe the candidate once,
 			// then keep writing all windows of the actual endpoint.
@@ -179,9 +172,6 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 						return bounds, errContextEndpoint
 					}
 					continue
-				}
-				if page.OmittedBefore {
-					return bounds, errContextGap
 				}
 				started = true
 				bounds.MissingBefore = false
@@ -208,9 +198,16 @@ func writeHistoryRange(out io.Writer, r api.ReviewContextRange, read func(string
 			if resolved && len(pending) == 0 && len(enclosing) == 0 {
 				bounds.Last = item
 			}
+			if bounds.Last.Item != "" && !block.MoreInItem {
+				_, err := io.WriteString(out, "\n")
+				return bounds, err
+			}
 		}
 		if page.NextCursor == "" {
-			return finish()
+			if bounds.Last.Item != "" {
+				return bounds, errContextGap
+			}
+			return bounds, errContextEndpoint
 		}
 		if page.NextCursor == cursor {
 			return bounds, errContextGap

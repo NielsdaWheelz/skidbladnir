@@ -106,6 +106,7 @@ func TestPassageContextStopsWithinTurn(t *testing.T) {
 	}
 	tool := block("tool", "tool_result", "projected tool output", 0)
 	first := block("chosen", "assistant", "first part", 0)
+	first.MoreInItem = true
 	second := block("chosen", "assistant", " second part", len(first.VisibleText))
 	later := block("later", "user", "EXCLUDED SAME-TURN STEER", 0)
 	var buf bytes.Buffer
@@ -151,5 +152,31 @@ func TestPassageContextOrdersCandidatesByTheirReplies(t *testing.T) {
 	if bounds.First != tool.Source || bounds.Last != enclosure.Source || !strings.Contains(buf.String(), enclosure.VisibleText) ||
 		strings.Contains(buf.String(), earlier.VisibleText) || strings.Contains(buf.String(), excluded.VisibleText) {
 		t.Fatalf("incorrect range: %q", buf.String())
+	}
+}
+
+func TestPassageContextUsesOnlyGapsInsideItsRange(t *testing.T) {
+	reply := api.ReviewBlock{ID: "reply", VisibleText: "complete", Sealed: true, Source: api.ReviewSource{
+		Kind: "item", Provider: "codex", Account: "scope", Thread: "thread", Turn: "turn",
+		Item: "reply", ItemKind: "agentMessage", Projection: 1, Cutoff: "turn",
+	}}
+	for _, earlier := range []bool{true, false} {
+		t.Run(fmt.Sprint(earlier), func(t *testing.T) {
+			var buf bytes.Buffer
+			rng := api.ReviewContextRange{Target: api.ReviewTarget{Account: "scope", Thread: "thread"},
+				Candidates: []api.ReviewSource{reply.Source}}
+			if earlier {
+				rng.Start = &reply.Source
+			}
+			bounds, err := writeHistoryRange(&buf, rng, func(cursor string) (managedworker.Page, error) {
+				if cursor != "" {
+					return managedworker.Page{OmittedBefore: true}, nil
+				}
+				return managedworker.Page{Blocks: []api.ReviewBlock{reply}, OmittedBefore: earlier, NextCursor: "after"}, nil
+			})
+			if err != nil || bounds.Last != reply.Source || !strings.Contains(buf.String(), "complete") {
+				t.Fatalf("gap outside the selected range affected the result: %+v %v", bounds, err)
+			}
+		})
 	}
 }
