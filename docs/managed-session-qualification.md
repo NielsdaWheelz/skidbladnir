@@ -1,5 +1,7 @@
 # managed session qualification
 
+this is the historical record of the native-runtime candidates. abbreviated commits below identify private rehearsal sources. the [t3 cutover record](issues/managed-t3-cutover.md) tracks the current implementation and outstanding release checks.
+
 candidate-06 is fenced. the frozen tuple is skid `308ad847`, provider runtime `9551a185`, jarvis `dfc9281e`, and dev-server `5b13d7e`. deployment and qualification independently reopened the 96 named checksums. checkpoint 14 records a different tuple. neither contributes a joined enrolled desktop and physical android effect row on candidate-06.
 
 ## branch verification after candidate-06

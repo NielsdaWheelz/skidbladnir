@@ -12,8 +12,10 @@ the replay proves normal create and live reopen, main draft input, queued note, 
 
 the private production join subscribes to the stock app thread and renders its ordered projection. desktop and android open the exact source item and revision on request. the real codex and claude gateway journey verified distinct response bodies for two identical codex prompts, independent result acknowledgments and safe observation of lost approvals. the ordinary desktop entries and the isolated android emulator passed their read, draft and control checks.
 
-open qualification includes the physical android handset, the actual jarvis tool runner, in-place native steering with exact receiving evidence, and recovery after a pane or server restart. use the assembled client and prove the same target, draft and unresolved receipt survive each loss boundary.
+the actual jarvis tool runner and cli each forked a side chat and followed its answer on signed codex and claude. after a deliberately lost reply, jarvis recovered one child, one input, one wake and one acknowledgment. the source and parked parent draft remained intact. these mac rehearsals used a disposable database and local model endpoint. on the android emulator, a second viewer could reopen, edit and remove a reference from the shared draft. sending a separate note preserved the main draft and recovered its original receipt after app restart.
+
+remaining qualification includes the physical android handset, exact receiving-turn evidence across native steering, and recovery of the installed package after loss of a pane or server. verify the same target, draft and unresolved receipt across each loss boundary.
 
 release checks still include enrolled account variants and both directions of mixed-version refusal on the assembled package. use the [managed parity contract](../managed-session-parity.md) and reference capability ledger for the remaining feature families.
 
-two visible differences from stable t3 remain in the combined checkout. closing an unused side chat keeps its thread. thread search can return more than five matches in a different order. [unused side chats](managed-t3-unused-side-chat.md) · [thread picker](managed-t3-thread-picker.md)
+the cutover rehearsals also exposed two visible differences from stable t3. closing an unused side chat keeps its thread. thread search can return more than five matches in a different order. [unused side chats](managed-t3-unused-side-chat.md) · [thread picker](managed-t3-thread-picker.md)
