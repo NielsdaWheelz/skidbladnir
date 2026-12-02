@@ -61,7 +61,7 @@ func (g *Gateway) prepareQuota(parent context.Context, key string) api.QuotaPrep
 			current, _ = g.fleet.Watch()
 			g.usage.mu.Lock()
 			if host.Version == api.QuotaProtocol && m.Machine != local.Machine && g.admitPeerQuota(current, host.Evidence.Binding) {
-				g.rememberQuota(ctx, host.Evidence)
+				g.rememberQuota(ctx, current, host.Evidence)
 			}
 			route := host.Route
 			account, conflict = quota.BoundAccount(quota.CurrentBindings(current, g.usage.bindings), profile)
@@ -155,7 +155,7 @@ func (g *Gateway) redeemUsage(w http.ResponseWriter, r *http.Request) {
 			runtime == g.sessions.SettingsRevision()
 		if current {
 			evidence := g.admitLocalQuota(local, []quota.Usage{observed}, true)
-			g.rememberQuota(r.Context(), evidence)
+			g.rememberQuota(r.Context(), local, evidence)
 		}
 		if current && !nativeMatch && !observed.BindingAt.Before(g.usage.direct[key].attempt) {
 			g.usage.direct[key] = directQuota{attempt: observed.BindingAt}

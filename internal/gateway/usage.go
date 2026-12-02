@@ -121,7 +121,11 @@ func (g *Gateway) observeQuota(ctx context.Context, active bool, key string) api
 	g.loadQuotaBindings()
 	if active && key != "" && g.sessions != nil && local.ConfigRevision == applied && runtime == g.sessions.SettingsRevision() {
 		direct := g.usage.direct[key]
-		if direct.seat != "" && time.Since(direct.order.At) < quotaDetailCadence {
+		now := time.Now()
+		if direct.seat != "" && now.Sub(direct.order.At) < quotaDetailCadence &&
+			!slices.ContainsFunc(direct.grants, func(grant api.QuotaGrant) bool {
+				return grant.ExpiresAt != nil && !grant.ExpiresAt.After(now)
+			}) {
 			reply := g.hostQuota(local, key, true)
 			g.usage.mu.Unlock()
 			return reply
@@ -152,7 +156,7 @@ func (g *Gateway) observeQuota(ctx context.Context, active bool, key string) api
 	if valid {
 		incoming = g.admitLocalQuota(current, observed.Profiles, key != "")
 	}
-	g.rememberQuota(ctx, incoming)
+	g.rememberQuota(ctx, current, incoming)
 	return g.hostQuota(current, key, valid && key != "")
 }
 
@@ -217,8 +221,7 @@ func (g *Gateway) admitLocalQuota(local fleet.Local, observations []quota.Usage,
 				binding.Account == report.Seat && !g.usage.spending[binding.Account] &&
 				order.At.After(g.usage.spentAt[binding.Account]) && !previous.ObservedAt.After(usage.BindingAt) {
 				floor := order
-				if direct.seat == binding.Account && direct.scope == scope && direct.count == *report.BankedCount &&
-					slices.EqualFunc(direct.grants, report.Grants, api.QuotaGrant.Equal) {
+				if direct.seat == binding.Account && direct.scope == scope && direct.count == *report.BankedCount {
 					floor = direct.floor
 				}
 				next = directQuota{scope: scope, seat: binding.Account, order: order, floor: floor, count: *report.BankedCount, grants: report.Grants, attempt: usage.BindingAt}
@@ -297,7 +300,17 @@ func (g *Gateway) loadQuotaBindings() {
 	}
 }
 
-func (g *Gateway) rememberQuota(ctx context.Context, evidence api.QuotaEvidence) {
+func (g *Gateway) rememberQuota(ctx context.Context, local fleet.Local, evidence api.QuotaEvidence) {
+	bindings := quota.CurrentBindings(local, g.usage.bindings)
+	now := time.Now().UTC()
+	for key, direct := range g.usage.direct {
+		if direct.seat == "" {
+			continue
+		}
+		if _, conflict := quota.BoundAccount(bindings, api.QuotaProfile{Key: key, Provider: "Codex"}); conflict {
+			g.usage.direct[key] = directQuota{attempt: now}
+		}
+	}
 	g.usage.accounts.MergeAccounts(evidence)
 	merged, err := quota.RememberAccounts(ctx, g.stateDir, g.usage.accounts)
 	g.usage.accountsDirty = err != nil
@@ -338,7 +351,7 @@ func (g *Gateway) collectQuota(parent context.Context, active bool) {
 			incoming.MergeAccounts(host.Evidence)
 		}
 	}
-	g.rememberQuota(parent, incoming)
+	g.rememberQuota(parent, current, incoming)
 }
 
 // An authenticated peer can relay account facts, but only its own bindings.
