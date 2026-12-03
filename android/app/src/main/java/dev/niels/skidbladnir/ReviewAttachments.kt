@@ -83,20 +83,20 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
         selected.use { input ->
             val header = input.readNBytes(16)
             val detected = attachmentType(header)
-            val mediaType = when {
+            val preferredType = when {
                 question -> detected ?: FILE_MEDIA_TYPE
                 detected != null && detected in allowed -> detected
                 FILE_MEDIA_TYPE in allowed -> FILE_MEDIA_TYPE
                 else -> throw ReviewCallFailure(null, "selected file type is unavailable")
             }
             if (header.isEmpty()) throw ReviewCallFailure(null, "selected file is empty")
-            val image = mediaType.startsWith("image/")
-            val limit = when {
-                question && image -> 10 shl 20
-                question || mediaType == FILE_MEDIA_TYPE -> FILE_LIMIT
+            val preferredLimit = when {
+                question && preferredType.startsWith("image/") -> 10 shl 20
+                question || preferredType == FILE_MEDIA_TYPE -> FILE_LIMIT
                 provider.equals("Codex", ignoreCase = true) -> IMAGE_LIMIT
                 else -> CLAUDE_LIMIT
             }
+            val limit = if (!question && FILE_MEDIA_TYPE in allowed) maxOf(preferredLimit, FILE_LIMIT) else preferredLimit
             val digest = MessageDigest.getInstance("SHA-256")
             var size = header.size
             path.parentFile!!.mkdirs()
@@ -116,8 +116,9 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
                 output.fd.sync()
             }
             FileChannel.open(path.parentFile!!.toPath()).use { it.force(true) }
+            val mediaType = if (size <= preferredLimit) preferredType else FILE_MEDIA_TYPE
             val kind = when {
-                image -> "image"
+                mediaType.startsWith("image/") -> "image"
                 question || mediaType == FILE_MEDIA_TYPE -> "file"
                 else -> "document"
             }
