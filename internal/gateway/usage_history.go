@@ -68,8 +68,11 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().In(zone)
-	records, incomplete, err := g.history.Read(r.Context(), g.stateDir, profiles, now)
-	if err != nil || !slices.Equal(profiles, g.sessions.Profiles()) {
+	local, _ := g.fleet.Watch()
+	cutoff := local.Settings.UsageHistoryCutoff(now)
+	records, incomplete, err := usagehistory.Read(r.Context(), g.stateDir, profiles, cutoff)
+	current, _ := g.fleet.Watch()
+	if err != nil || !current.Settings.UsageHistoryCutoff(now).Equal(cutoff) || !slices.Equal(profiles, g.sessions.Profiles()) {
 		writeError(w, apiError{api.Error{Code: "UsageHistoryUnavailable", Message: "could not read local usage history."}, http.StatusServiceUnavailable})
 		return
 	}
@@ -115,12 +118,30 @@ func (b *historyBucket) add(r usagehistory.Record) {
 	}
 }
 
+// usageDayStart returns the first instant of a calendar date in the viewer's
+// zone. Some clocks skip midnight or show it twice.
+func usageDayStart(date time.Time, zone *time.Location) time.Time {
+	for at := date.Add(-24 * time.Hour).In(zone); ; {
+		_, offset := at.Zone()
+		midnight := date.Add(-time.Duration(offset) * time.Second).In(zone)
+		_, next := at.ZoneBounds()
+		if midnight.Before(at) {
+			return at
+		}
+		if next.IsZero() || midnight.Before(next) {
+			return midnight
+		}
+		at = next
+	}
+}
+
 // Stable's 24 hourly buckets start at the same minute as the upper bound.
 // Longer windows use local calendar days, including DST changes.
 func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days int, provider, account string) api.UsageHistory {
 	y, m, d := now.Date()
-	until := time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
-	from := until.AddDate(0, 0, -days)
+	endDate := time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
+	firstDate := endDate.AddDate(0, 0, -days)
+	from, until := usageDayStart(firstDate, now.Location()), usageDayStart(endDate, now.Location())
 	count := days
 	if days == 1 {
 		until = now.Truncate(time.Minute)
@@ -133,10 +154,12 @@ func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days in
 	periods := make([]historyBucket, count)
 	dayIndex := map[string]int{}
 	for i := 0; i < count; i++ {
-		label := from.AddDate(0, 0, i).Format(time.DateOnly)
-		dayIndex[label] = i
+		var label string
 		if days == 1 {
 			label = from.Add(time.Duration(i) * time.Hour).Format("2006-01-02 15:04 -07:00")
+		} else {
+			label = firstDate.AddDate(0, 0, i).Format(time.DateOnly)
+			dayIndex[label] = i
 		}
 		page.Periods[count-1-i].Label = label
 	}

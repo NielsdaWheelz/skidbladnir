@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
@@ -24,6 +26,7 @@ const DefaultYAML = `version: 1
 profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
+# usage_history_retention_days: 92  # positive number of days, or unlimited
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
 # replace profiles: [] with:
@@ -77,21 +80,23 @@ func (p AndroidPush) Validate() error {
 
 // Config is config.yaml. Its json form is the fleet's accepted settings.
 type Config struct {
-	AndroidPush    *AndroidPush `yaml:"android_push,omitempty" json:"android_push,omitempty"`
-	Version        int          `yaml:"version" json:"version"`
-	Profiles       []Profile    `yaml:"profiles" json:"profiles"`
-	Shell          string       `yaml:"shell,omitempty" json:"shell,omitempty"`
-	Terminal       string       `yaml:"terminal,omitempty" json:"terminal,omitempty"`
-	DefaultMachine string       `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
-	Editor         string       `yaml:"editor,omitempty" json:"editor,omitempty"`
+	UsageHistoryRetentionDays string       `yaml:"usage_history_retention_days,omitempty" json:"usage_history_retention_days,omitempty"`
+	AndroidPush               *AndroidPush `yaml:"android_push,omitempty" json:"android_push,omitempty"`
+	Version                   int          `yaml:"version" json:"version"`
+	Profiles                  []Profile    `yaml:"profiles" json:"profiles"`
+	Shell                     string       `yaml:"shell,omitempty" json:"shell,omitempty"`
+	Terminal                  string       `yaml:"terminal,omitempty" json:"terminal,omitempty"`
+	DefaultMachine            string       `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
+	Editor                    string       `yaml:"editor,omitempty" json:"editor,omitempty"`
 }
 
 type Settings struct {
-	Shell          string    `json:"shell"`
-	Terminal       string    `json:"terminal"`
-	DefaultMachine string    `json:"defaultMachine"`
-	Editor         string    `json:"editor"`
-	Profiles       []Profile `json:"profiles"`
+	UsageHistoryRetentionDays int       `json:"usageHistoryRetentionDays,omitempty"`
+	Shell                     string    `json:"shell"`
+	Terminal                  string    `json:"terminal"`
+	DefaultMachine            string    `json:"defaultMachine"`
+	Editor                    string    `json:"editor"`
+	Profiles                  []Profile `json:"profiles"`
 }
 
 // Parse admits config.yaml: at most 64 KiB, one yaml document decoded strictly
@@ -130,6 +135,9 @@ func validate(c *Config) error {
 			return err
 		}
 	}
+	if _, err := retentionDays(c.UsageHistoryRetentionDays); err != nil {
+		return err
+	}
 	if c.Version != 1 {
 		return errors.New("version: required integer 1")
 	}
@@ -143,6 +151,40 @@ func validate(c *Config) error {
 		return errors.New("config.editor: expected nonblank command without nul bytes")
 	}
 	return validateProfiles(c.Profiles)
+}
+
+const defaultUsageHistoryDays = 92
+
+func retentionDays(value string) (int, error) {
+	switch value {
+	case "":
+		return defaultUsageHistoryDays, nil
+	case "unlimited":
+		return -1, nil
+	}
+	days, err := strconv.Atoi(value)
+	if err != nil || days <= 0 {
+		return 0, errors.New("usage_history_retention_days: expected positive days or unlimited")
+	}
+	return days, nil
+}
+
+// UsageHistoryCutoff includes the exact lower bound. Old applied fleet
+// settings omit the field and receive the same default as an empty config.
+func (s Settings) UsageHistoryCutoff(now time.Time) time.Time {
+	days := s.UsageHistoryRetentionDays
+	if days == 0 {
+		days = defaultUsageHistoryDays
+	}
+	// Beyond the oldest representable native timestamp there is no cutoff.
+	if days < 0 || days > 366*now.Year() {
+		return time.Time{}
+	}
+	cutoff := now.UTC().AddDate(0, 0, -days)
+	if cutoff.Before(time.Time{}) {
+		return time.Time{}
+	}
+	return cutoff
 }
 
 // Both human YAML and saved desired settings pass these rules before they can become launch profiles.
@@ -207,6 +249,11 @@ func (c Config) ValidateMachines(names []string) error {
 // expand against home.
 func Resolve(c Config, name, home, loginShell string) (Settings, error) {
 	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	days, err := retentionDays(c.UsageHistoryRetentionDays)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.UsageHistoryRetentionDays = days
 	if err := validateProfiles(s.Profiles); err != nil {
 		return Settings{}, err
 	}

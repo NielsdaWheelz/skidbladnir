@@ -16,26 +16,24 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
-const Retention = 92 * 24 * time.Hour
-
-type Store struct{}
-
 type source struct {
 	root, provider string
 	accounts       []string
 }
 
 type cachedFile struct {
+	Since *time.Time // oldest timestamp covered by this scan, nil for a pre-setting cache
+
 	Source      string
 	Mtime, Size int64
 	Events      []event
 	Partial     bool
 }
 
-// Read refreshes the 92-day accounting cache. Sources are enrolled native
+// Read refreshes the accounting cache from cutoff onward. Sources are enrolled native
 // journals only. An alias of the same account is one source. A journal shared
 // between distinct accounts has no provable account attribution.
-func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime.Profile, now time.Time) ([]Record, []string, error) {
+func Read(ctx context.Context, stateDir string, profiles []agentruntime.Profile, cutoff time.Time) ([]Record, []string, error) {
 	path := filepath.Join(stateDir, "usage-history-v1.json")
 	lock, err := privatefile.Lock(ctx, path+".lock")
 	if err != nil {
@@ -84,7 +82,6 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 			s.accounts = append(s.accounts, scope)
 		}
 	}
-	cutoff := now.Add(-Retention)
 	dirty := false
 	for id, s := range sources {
 		failed := len(s.accounts) > 1
@@ -109,7 +106,7 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 			}
 			key := identity(id, path)
 			old, ok := cache[key]
-			if ok && old.Mtime == info.ModTime().UnixNano() && old.Size == info.Size() {
+			if ok && old.Since != nil && !cutoff.Before(*old.Since) && old.Mtime == info.ModTime().UnixNano() && old.Size == info.Size() {
 				return nil
 			}
 			records, bad, err := readJournal(ctx, path, s.provider, cutoff)
@@ -131,7 +128,7 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 					}
 				}
 			}
-			cache[key] = cachedFile{id, info.ModTime().UnixNano(), info.Size(), records, bad}
+			cache[key] = cachedFile{&cutoff, id, info.ModTime().UnixNano(), info.Size(), records, bad}
 			dirty = true
 			return nil
 		})
@@ -153,7 +150,7 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 		s := sources[file.Source]
 		retained := file.Events[:0]
 		if s != nil {
-			if file.Partial && file.Mtime >= cutoff.UnixNano() {
+			if file.Partial && !time.Unix(0, file.Mtime).Before(cutoff) {
 				for _, scope := range s.accounts {
 					incomplete[scope] = true
 				}
@@ -180,10 +177,11 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 				distinct[id] = r
 			}
 		}
-		if s == nil || len(retained) == 0 && file.Mtime < cutoff.UnixNano() {
+		if s == nil || len(retained) == 0 && time.Unix(0, file.Mtime).Before(cutoff) {
 			delete(cache, key)
 			dirty = true
 		} else if len(retained) != len(file.Events) {
+			file.Since = &cutoff
 			file.Events = retained
 			cache[key] = file
 			dirty = true

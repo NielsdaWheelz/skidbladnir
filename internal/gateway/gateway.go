@@ -29,7 +29,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
-	"github.com/NielsdaWheelz/skidbladnir/internal/usagehistory"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -65,7 +64,6 @@ type Gateway struct {
 	stateDir        string
 	quota           *quota.Observer
 	usage           quotaState
-	history         usagehistory.Store
 	peers           *fleetclient.Client
 	routes          *http.ServeMux
 
