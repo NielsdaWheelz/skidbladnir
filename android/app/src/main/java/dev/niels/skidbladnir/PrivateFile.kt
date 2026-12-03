@@ -3,6 +3,7 @@ package dev.niels.skidbladnir
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
@@ -24,7 +25,9 @@ internal class PrivateFile(file: File) {
         }
     }
 
-    fun write(bytes: ByteArray) {
+    fun write(bytes: ByteArray) = write { it.write(bytes) }
+
+    fun write(contents: (OutputStream) -> Unit) {
         Files.createDirectories(directory)
         if (Files.notExists(target)) {
             // A first write also publishes the containing directory, including after an interrupted mkdir.
@@ -33,7 +36,7 @@ internal class PrivateFile(file: File) {
         FileChannel.open(directory).use { parent ->
             try {
                 FileOutputStream(stage.toFile()).use { stream ->
-                    stream.write(bytes)
+                    contents(stream)
                     stream.fd.sync()
                 }
                 Files.move(stage, target, ATOMIC_MOVE)

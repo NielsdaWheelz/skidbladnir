@@ -9,8 +9,12 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.io.File
 import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -556,7 +560,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         return attempt to receipt
     }
 
-    fun receiveWorktreeHandoff() {
+    suspend fun receiveWorktreeHandoff() {
         val next = page ?: return
         if (referenceDrainRequired) return
         val move = next.worktreeHandoff ?: return
@@ -576,7 +580,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
     }
 
-    fun receiveSwitch(attempt: ProviderSwitch, source: SessionDrafts) {
+    suspend fun receiveSwitch(attempt: ProviderSwitch, source: SessionDrafts) {
         if (journal.receivedSwitch == attempt.id) return
         val current = requireNotNull(page)
         val actor = requireNotNull(current.target)
@@ -587,7 +591,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         receiveSwitch(attempt.id, source)
     }
 
-    private fun receiveSwitch(id: String, source: SessionDrafts) {
+    private suspend fun receiveSwitch(id: String, source: SessionDrafts) {
         if (journal.receivedSwitch == id) return
         val current = requireNotNull(page)
         val actor = requireNotNull(current.target)
@@ -600,17 +604,24 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             dirtyMain && previous.base?.segments != current.editor?.segments) {
             throw ReviewCallFailure(null, "Unresolved draft kept in the original pane")
         }
-        for (part in (previous.mainAttachments + previous.noteAttachments).filter { it.source == null }.distinctBy { it.id }) {
-            val original = File(source.attachmentDir, part.id)
-            val target = File(attachmentDir, part.id)
-            if (original.length() != part.descriptor.length.toLong() || !original.isFile) throw IOException("original attachment unavailable")
-            java.nio.file.Files.createDirectories(attachmentDir.toPath())
-            if (!target.exists()) {
-                // These device-private snapshots are immutable. A second link
-                // keeps the bytes after either pane's draft is removed.
-                java.nio.file.Files.createLink(target.toPath(), original.toPath())
+        val receiving = journal
+        val files = (previous.mainAttachments + previous.noteAttachments).filter { it.source == null }.distinctBy { it.id }
+        if (files.isNotEmpty()) withContext(Dispatchers.IO) {
+            for (part in files) {
+                val original = File(source.attachmentDir, part.id)
+                val digest = MessageDigest.getInstance("SHA-256")
+                PrivateFile(File(attachmentDir, part.id)).write { output ->
+                    val size = DigestInputStream(original.inputStream(), digest).use { it.copyTo(output) }
+                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (size != part.descriptor.length.toLong() || hash != part.descriptor.sha256) {
+                        throw IOException("original attachment changed")
+                    }
+                }
             }
-            if (!java.nio.file.Files.isSameFile(target.toPath(), original.toPath())) throw IOException("attachment changed")
+        }
+        if (journal.receivedSwitch == id) return
+        if (journal != receiving || source.journal != previous || page?.target != actor || page?.epoch != current.epoch) {
+            throw ReviewCallFailure(null, "Draft changed during the move · check again")
         }
         val oldMain = main.saved()
         val oldNote = note.saved()
