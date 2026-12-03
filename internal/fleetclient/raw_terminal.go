@@ -50,3 +50,21 @@ func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (
 	}
 	return grid, err
 }
+
+// RunShellBlock opens only the raw pane returned for this explicit run. A lost reply is ambiguous.
+func (client *Client) RunShellBlock(ctx context.Context, in api.ReviewShellRun) (RawTerminalTarget, error) {
+	var result api.ObservedSession
+	ref := in.Target.Session
+	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/reviews/"+ref.Handle()+"/shell-blocks", in, &result); err != nil {
+		return RawTerminalTarget{}, err
+	}
+	row, ok := clientSession(result.Session, ref.Machine)
+	if !ok || result.Session.Agent != nil || row.Connection != nil || len(row.RawPanes) != 1 || row.RawPanes[0].PaneID != row.ActivePaneID {
+		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	}
+	target := row.RawTerminal(row.RawPanes[0])
+	if !target.valid() {
+		return RawTerminalTarget{}, Failed("protocol_error", "unknown").Error
+	}
+	return target, nil
+}

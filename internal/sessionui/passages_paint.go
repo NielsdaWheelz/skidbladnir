@@ -149,6 +149,10 @@ func (p *passageView) paint() string {
 			p.drawFamily(p.startX, 1, p.textW, parent, place, false)
 		}
 	}
+	if p.outputActions != nil {
+		p.paintOutputActions(stage)
+		return strings.Join(lines, "\n")
+	}
 	if p.attachmentPicker != nil {
 		p.paintAttachments(stage)
 		return strings.Join(lines, "\n")
@@ -502,13 +506,20 @@ func (p *passageView) paint() string {
 	}
 	if p.copy != "" && p.window.WorkInspection == nil {
 		p.copyY = p.height - 2
-		stage(p.copyY, ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy"))
+		hint := ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
+		if p.focus == passageConversation && p.selectedOutputBlock() != nil {
+			hint += " · o output actions"
+		}
+		stage(p.copyY, hint)
 	} else if p.focus == passageShelf && p.familyShelf.tree == nil && p.familyShelf.selected.kind == 0 && len(p.shelf) > 0 {
 		stage(p.height-2, dim.Styled("q quote  n note  a ask  j jump  x remove"))
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		stage(p.height-2, dim.Styled("↑↓/pgup/pgdn read · r refresh inspection · esc back"))
 	} else if p.focus == passageConversation && p.selectedForkTurn() != "" {
 		hint := "f fork through this turn"
+		if p.selectedOutputBlock() != nil {
+			hint = "o output actions · " + hint
+		}
 		if p.selectedPrompt() != nil {
 			hint = "e edit from here · " + hint
 		}
@@ -516,6 +527,8 @@ func (p *passageView) paint() string {
 			hint += " · d " + p.detailLabel()
 		}
 		stage(p.height-2, dim.Styled(hint))
+	} else if p.focus == passageConversation && p.selectedOutputBlock() != nil {
+		stage(p.height-2, dim.Styled("o output actions · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.selectedDetailBlock() != nil {
 		stage(p.height-2, dim.Styled("d "+p.detailLabel()+" · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.window.WorkID != "" {

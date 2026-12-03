@@ -1619,8 +1619,34 @@ internal class SkidbladnirController(
             verifyVisibleInventory()
             return
         }
+        createLocalTerminal(source) { GatewayClient.createShell(it, source.target) }
+    }
+
+    fun runOutputCommand(target: SessionTarget, run: ReviewShellRun) {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val reader = reader(target)
+        if (source.target.pane != target.pane || source.attempt.rawPane != null || !conversationShown ||
+            !reader.workCurrent || reader.latest?.epoch != run.epoch || reader.latest?.target != run.target ||
+            source.shellPending || source.close != null || source.rename != null || source.stop != null ||
+            !machines.canMutate(target.machineHandle)) return
+        claimNavigation()
+        createLocalTerminal(source) { credential ->
+            GatewayClient.call(credential, "POST", listOf("v1", "reviews", target.lifetime.reviewHandle, "shell-blocks"),
+                productJson.encodeToString(ReviewShellRun.serializer(), run), 201, { raw ->
+                    decodeCreatedSession(raw).also { session ->
+                        val pane = session.rawPanes.single()
+                        require(session.agent == null && session.connection == null &&
+                            pane.paneId == session.activePaneId && pane.generation.isNotBlank())
+                    }
+                })
+        }
+    }
+
+    private fun createLocalTerminal(source: SkidbladnirUiState.Terminal,
+        create: suspend (MachineCredential) -> GatewayResult<TmuxSession>) {
+        val handle = source.target.machineHandle
         state = source.copy(shellPending = true)
-        machines.mutate(handle, Reservation.Inventory, { GatewayClient.createShell(it, source.target) }) { _, result ->
+        machines.mutate(handle, Reservation.Inventory, create) { _, result ->
             machines.refresh(handle)
             val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
             if (current.attempt != source.attempt || !current.shellPending) return@mutate
