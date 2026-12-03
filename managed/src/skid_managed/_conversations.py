@@ -37,6 +37,7 @@ def _records(
     records = []
     contexts = {}
     deleted: set[str] = set()
+    titles: dict[str,str] = {}
     sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for path in sorted(
         (*results.glob("managed-*.identity.json"), *results.glob("saved-*.identity.json"))
@@ -58,9 +59,9 @@ def _records(
             continue
         # A parent's one commit hides its exact attached side chats at the same instant.
         if row["side"] and row["parent"] not in contexts:
-            contexts[row["parent"]] = AppHistory.context_visits(results, row["parent"], deleted=deleted)
+            contexts[row["parent"]] = AppHistory.context_visits(results, row["parent"], deleted=deleted, titles=titles)
         if thread not in contexts:
-            contexts[thread] = AppHistory.context_visits(results, thread, deleted=deleted)
+            contexts[thread] = AppHistory.context_visits(results, thread, deleted=deleted, titles=titles)
         replacements, retired = contexts[thread]
         if retired_visits is not None:
             retired_visits.update(retired)
@@ -68,6 +69,8 @@ def _records(
         row["native"] = replacements.get(native, native)
         if (row["provider"], row["account"], row["native"]) in retired:
             continue
+        if thread in titles:
+            row["title"] = titles[thread]
         records.append(row)
         if row["side"]:
             sides.setdefault(row["thread"], []).append((path, row))
@@ -659,6 +662,10 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
             row = selected
         else:
             row = max(rows, key=lambda x: x["updated"])
+        if "titleHost" in target:
+            from . import _thread_title
+
+            return _thread_title.request(results, row, target)
         if "cancelled" in target:
             return _app_lifecycle.read(
                 results, row, cancelled=(target["ledger"], target["cancelled"])

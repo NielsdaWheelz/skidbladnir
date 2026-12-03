@@ -307,7 +307,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"saved-conversations", `skid saved-conversations --machine-id HOST --profile PROFILE [--cwd DIRECTORY] [--query TEXT] [--move THREAD --neighbor THREAD --visible UUID,UUID,...] --json
   read the active picker. to plan an adjacent move, supply its displayed pinned or unpinned ids in order.
   each assignment names its thread, new key and previous stored key. apply it through lifecycle.`},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] [--expected-triage SHA256] [--completed-revision SHA256] [--undo-of UUID] | --id UUID --observe] --json
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|regenerate-title|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] [--expected-triage SHA256] [--completed-revision SHA256] [--undo-of UUID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]

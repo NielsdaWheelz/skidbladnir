@@ -1863,6 +1863,10 @@ class Worker:
                             native = await self.provider.act(
                                 operation, target, arguments, record_native_reply
                             )
+                        if operation in ("thread.rename", "rename_conversation") and (history := self.conversation.history):
+                            from . import _thread_title
+
+                            _thread_title.manual(history.db, self.conversation.row, arguments["name"].strip())
                         if policy_history is not None:
                             bind_native_id(native)
                             policy_history.remember_mode(

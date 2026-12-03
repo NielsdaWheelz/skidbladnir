@@ -60,7 +60,7 @@ def _parent_archive(
 def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     value = {
         key: state[key]
-        for key in ("settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "lastSnoozeWakeAt")
+        for key in ("title", "settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "lastSnoozeWakeAt")
         if key in state
     }
     until = state.get("snoozedUntil", "")
@@ -119,6 +119,7 @@ def dismissed_resume_compaction(db: sqlite3.Connection) -> bool:
 
 def dismiss_resume_compaction(db: sqlite3.Connection) -> None:
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         state["dismissedResumeCompaction"] = True
         _save(db, state)
@@ -209,9 +210,12 @@ def _purge_deleted(results: Path, environment: str, receipt: dict[str, Any]) -> 
             state = _state(db)
             if state.get("contentPurged"):
                 continue
+            from . import _thread_title
+
+            state.setdefault("deletedAt",receipt["lifecycle"]["observedAt"])
+            _thread_title.cancel(db, state, None, "the conversation was deleted")
             _purge_content(db)
             keep = {k: state[k] for k in ("deletedAt", "deletedSides", "archiveInputs", "cancelledInputs") if k in state}
-            keep.setdefault("deletedAt", receipt["lifecycle"]["observedAt"])
             _save(db, dict(keep, contentPurged=True))
 
 
@@ -295,6 +299,7 @@ def queued_work(db: sqlite3.Connection, ledger: ReviewInputs) -> None:
 def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
     """An existing root question can be snoozed. Any outstanding child request needs attention."""
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         requests = sorted([[row.get("request_id") or row["id"], row["kind"],
                             bool(row.get("work_id") and row["work_id"] != root)] for row in pending])
@@ -329,6 +334,7 @@ def native_run(
     """Record the live root edge once, including turns the provider starts itself."""
     db = history.db
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         same = state.get("lastNative") == native and state.get("lastRun") == root
         if same and (state.get("phase") == phase or phase == "running"):
@@ -375,6 +381,7 @@ def native_run(
 
 def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         before = dict(state)
         state["activityAt"] = _now()
@@ -501,6 +508,7 @@ def _cancel_recorded(state: dict[str, Any], ledgers: list[ReviewInputs]) -> None
 def restore(db: sqlite3.Connection, worker: Worker) -> None:
     """Copy a parked editor once per settled visit. Preserve its unsent content."""
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         _cancel_recorded(state, [worker.inputs])
         _apply_archives(worker.results, worker.conversation.row, state, [worker.inputs])
@@ -592,7 +600,6 @@ def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     history = worker.conversation.history
     if history is None:
         return {"state": "kept", "reason": "the side chat has no bound app history"}
-    state = _state(history.db)
     if worker.retiring == ident:
         return {"state": "parked"}
     reason = _blocker(worker, "archive")
@@ -601,6 +608,8 @@ def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     # The parent owns visibility. Closing this writer before the parent's commit
     # leaves a recoverable draft even if the host exits between the two.
     with history.db:
+        history.db.execute("BEGIN IMMEDIATE")
+        state = _state(history.db)
         _park(worker, state, ident)
         state["parkedArchive"] = {"id": ident, "inputs": _archive_inputs(worker.inputs, worker.provider.root_id)}
         _save(history.db, state)
@@ -867,12 +876,15 @@ def change(
             recorded = state.setdefault("archiveInputs", {})
             for filename, actions in inputs.items():
                 recorded.setdefault(filename, {}).update(actions)
+            from . import _thread_title
+
             if deleting:
                 state.update(deletedAt=now, deletedSides=following)
             else:
                 state.update(archivedAt=now, archiveId=ident)
                 if outcomes:
                     state.update(followingSides=following, archiveSides=[r["thread"] for r in outcomes])
+            _thread_title.cancel(db, state, owner, "the conversation was deleted" if deleting else "the conversation was archived")
             if outcomes:
                 result["sideChats"] = outcomes
                 if not deleting and (count := sum(row["state"] != "archived" for row in outcomes)):

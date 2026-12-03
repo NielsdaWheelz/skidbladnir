@@ -130,7 +130,12 @@ internal fun ConversationVisibilityButton(
                         if (expected.isNotEmpty()) put(if (pending == "settle") "expectedLatestRunId" else "completedRevision", expected)
                     }
                     val action = body?.let { TriageAction(machine, thread, it, selected, id) }
-                    val reply = if (action != null) gateway.triage.apply(action) else gateway.read<VisibilityReceipt>(machine, "GET", path + id)
+                    var reply = if (action != null) gateway.triage.apply(action) else gateway.read<VisibilityReceipt>(machine, "GET", path + id)
+                    while (reply.id == id && reply.thread == thread && pending == "regenerate-title" && reply.state == "pending") {
+                        notice = "Generating title…"
+                        kotlinx.coroutines.delay(1500)
+                        reply = gateway.read(machine, "GET", path + id)
+                    }
                     if (reply.state in setOf("applied", "queued")) {
                         gateway.triage.remembered(action ?: TriageAction(machine, thread, visibilityChange(pending, selection, wake.ifEmpty { null }), selected, id))
                     }
@@ -212,6 +217,7 @@ internal fun ConversationVisibilityButton(
                     TextButton(onClick = { check(if (selected.autoSettleDisabled) "auto-settle-follow" else "auto-settle-never") }) {
                         Text(if (selected.autoSettleDisabled) "Follow auto-settle settings" else "Never auto-settle this conversation")
                     }
+                    TextButton(onClick = { check("regenerate-title") }) { Text("Regenerate title") }
                     TextButton(onClick = { check("archive") }) { Text("Archive conversation") }
                 }
                 TriageFeedback(gateway.triage, onChanged = { check(observe = true); onChanged() })

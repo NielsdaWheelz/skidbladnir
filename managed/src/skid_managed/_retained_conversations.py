@@ -131,6 +131,7 @@ async def codex_rows(
     task_reference: bool = False,
     accept: Callable[[str, bool], bool] | None = None,
     app_pins: set[str] | None = None,
+    app_titles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -220,7 +221,7 @@ async def codex_rows(
                 if query:
                     git = native.get("gitInfo") or {}
                     searchable = (
-                        native.get("name"),
+                        (app_titles or {}).get(item.native_id, native.get("name")),
                         native.get("preview"),
                         path,
                         item.native_id,
@@ -446,6 +447,7 @@ def claude_rows(
     included_threads: set[str] | None = None,
     accept: Callable[[str, bool], bool] | None = None,
     app_pins: set[str] | None = None,
+    app_titles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     from ._claude_history import saved_workspace
     from .claude_sdk import ClaudeSdkAdapter
@@ -479,7 +481,7 @@ def claude_rows(
             continue
         if accept and not accept(item.session_id, False):
             continue
-        name = _display(item.custom_title)
+        name = (app_titles or {}).get(item.session_id) or _display(item.custom_title)
         if query and query.casefold() not in name.casefold():
             continue
         matching = journals.get(item.session_id, [])
@@ -688,7 +690,9 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 if created := known.get("created"):
                     row["createdAt"] = datetime.fromtimestamp(created, UTC).isoformat()
 
-                if not row.get("name"):
+                if title := row["lifecycle"].get("title"):
+                    row["name"] = title
+                elif not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)
         # A native provider may discard its empty thread at exit. The app still owns
@@ -800,6 +804,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             included_threads=included,
             accept=accepts,
             app_pins=app_pins if not thread and included is None else None,
+            app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
         if options.reference_page:
             return await _reference_page(
@@ -853,6 +858,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             included_threads=included,
             accept=accepts,
             app_pins=app_pins if not thread and included is None else None,
+            app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
         if options.reference_page:
             return await _reference_page(
