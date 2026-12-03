@@ -81,17 +81,5 @@ def without_image_data(value: object) -> object:
     return value
 
 
-def claude_outputs(parts: object, structured: object = None) -> dict[str, object]:
-    if not isinstance(parts, list):
-        return {}
-    results = [p for p in parts if isinstance(p, dict) and p.get("type") == "tool_result"]
-    outputs = {}
-    for p in results:
-        call = p.get("tool_use_id")
-        if not isinstance(call, str):
-            continue
-        if len(results) == 1 and any(_image(b) is not None for b in _blocks(structured)):
-            outputs[call] = structured
-        elif any(_image(b) is not None for b in _blocks(p.get("content"))):
-            outputs[call] = p["content"]
-    return outputs
+def has_image(value: object) -> bool:
+    return any(_image(part) is not None for part in _blocks(value))

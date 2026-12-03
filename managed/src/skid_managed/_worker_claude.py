@@ -27,7 +27,6 @@ from . import (
     _claude_daemon,
     _claude_mcp_apps,
     _project_init,
-    _tool_images,
     claude_control,
 )
 from ._action_forms import WORKFLOW_LOCATIONS
@@ -40,6 +39,8 @@ from ._claude_history import (
     content_blocks,
     saved_workspace,
     sent_message_calls,
+    tool_figure,
+    tool_outputs,
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -149,7 +150,7 @@ class ClaudeWorker:
         self.terminal = terminal
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.sent_calls: set[str] = set()
-        self.image_calls: dict[tuple[str, str], dict[str, Any]] = {}
+        self.figure_calls: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self.mcp_app_capabilities: set[str] = set()
         self.mcp_app_calls: dict[str, tuple[str, str, dict]] = {}
         self.root: _Root | None = None
@@ -2260,7 +2261,7 @@ class ClaudeWorker:
                 if kind == "assistant" and item_kind == "tool_use" and isinstance(content, list):
                     part = content[int(row["id"].rsplit("/", 1)[1])]
                     if isinstance(call := part.get("id"), str):
-                        self.image_calls[scope, call] = row
+                        self.figure_calls[scope, call] = part["name"], row
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if rendered:
                     self.terminal.show(row["visibleText"])
@@ -2269,14 +2270,16 @@ class ClaudeWorker:
                 if view:
                     view.observe(row, retain=bool(owner), rendered=rendered)
             if kind == "user" and isinstance(content, list):
-                outputs = _tool_images.claude_outputs(content, message.get("tool_use_result"))
+                outputs = tool_outputs(content, message.get("tool_use_result"))
                 for part in content:
                     if not isinstance(part, dict) or not isinstance(call := part.get("tool_use_id"), str):
                         continue
-                    original = self.image_calls.pop((scope, call), None)
-                    if original and original["source"]["turn"] == turn and view:
-                        if media := _tool_images.images(outputs.get(call)):
-                            view.observe(_tool_images.ToolImages(original, media), retain=bool(owner))
+                    pending = self.figure_calls.pop((scope, call), None)
+                    if pending and view and call in outputs:
+                        name, original = pending
+                        if original["source"]["turn"] == turn:
+                            if figure := tool_figure(original, name, call, outputs[call]):
+                                view.observe(figure, retain=bool(owner))
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
                 )
@@ -2286,7 +2289,7 @@ class ClaudeWorker:
         if kind == "result":
             if message.get("isReplay"):
                 return
-            self.image_calls = {key: row for key, row in self.image_calls.items() if key[0] != scope}
+            self.figure_calls = {key: row for key, row in self.figure_calls.items() if key[0] != scope}
             work_id = owner or turn or ""
             self.mcp_app_calls = {call: pending for call, pending in self.mcp_app_calls.items() if pending[0] != turn}
             self.streams.pop(scope, None)

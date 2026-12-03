@@ -2781,9 +2781,6 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
-    if item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER and item.get("tool") == "html_render":
-        from ._published_html import PublishedCall
-        row = PublishedCall(row, item["id"])
     if item["type"] == "agentMessage" and not streaming:
         from . import _reply_figures
         from ._shell_blocks import commands
@@ -2794,7 +2791,21 @@ def _row(
 
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
-    if item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
+    if (
+        item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER
+        and item.get("tool") == "html_render"
+    ):
+        from ._published_html import PublishedCall, returned_attachment
+
+        result = item.get("result")
+        if (
+            item.get("status") == "completed" and item.get("error") is None
+            and isinstance(result, dict) and not result.get("isError")
+        ):
+            content = result.get("structuredContent")
+            if attachment := returned_attachment(content if content is not None else result.get("content")):
+                row = PublishedCall(row, item["id"], attachment)
+    elif item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
         result = item.get("result")
         media = []
         if item["type"] == "mcpToolCall" and isinstance(result, dict) and not item.get("error"):
