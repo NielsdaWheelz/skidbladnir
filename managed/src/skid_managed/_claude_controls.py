@@ -23,6 +23,7 @@ from ._action_forms import field as action_field
 from ._action_forms import form
 from ._claude_history import away_summary_block, saved_workspace
 from ._limits import _MAX_FINAL_TEXT_BYTES
+from ._question_history import QuestionFiles
 from ._review_items import display_json, visible_text
 from ._worker_qualification import claude_requires_inference_route
 from .errors import (
@@ -1246,8 +1247,8 @@ def _confirm_mutation(worker: ClaudeWorker):
         worker.connected = False
         raise
 
-
 async def _change_workspace(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
+
 
     value = _argument(arguments, "cwd")
     if (
@@ -2022,10 +2023,12 @@ async def _change_hook(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
 
 
 async def _fork(worker: ClaudeWorker, last_turn: str = "") -> str:
-    return await asyncio.to_thread(fork_saved, worker.sdk, worker.history, last_turn)
+    return await asyncio.to_thread(
+        fork_saved, worker.sdk, worker.history, worker.terminal.question_files, last_turn
+    )
 
 
-def fork_saved(sdk: Any, history: Any, last_turn: str = "") -> str:
+def fork_saved(sdk: Any, history: Any, files: QuestionFiles, last_turn: str = "") -> str:
     source, cwd = history.thread, str(history.cwd)
     # Use the provider's local SDK session API. The same-named stream
     # request creates Remote Control sessions and is unavailable locally.
@@ -2047,23 +2050,29 @@ def fork_saved(sdk: Any, history: Any, last_turn: str = "") -> str:
                 break
         else:
             raise UnsupportedCapability("Claude SDK did not read the active fork ancestry")
-    try:
-        result = sdk.fork_session(source, cwd, up_to_message_id=tip)
-    except (OSError, ValueError):
-        raise SdkUnavailable("Claude could not confirm creating the local fork") from None
-    branch = result.session_id
-    if not _native_id(branch) or branch == source:
-        raise ProtocolDefect("Claude did not return a distinct local fork ID")
-    saved = sdk.get_session_info(branch, cwd)
-    messages = sdk.get_session_messages(branch, cwd)
-    if (
-        saved is None
-        or saved.session_id != branch
-        or [(row.type, row.message) for row in messages]
-        != [(row.type, row.message) for row in before]
-    ):
-        raise ProtocolDefect("Claude did not verify the saved fork contents")
-    return branch
+    with files.fork(source) as pin:
+        try:
+            result = sdk.fork_session(source, cwd, up_to_message_id=tip)
+        except (OSError, ValueError):
+            raise SdkUnavailable("Claude could not confirm creating the local fork") from None
+        branch = result.session_id
+        if not _native_id(branch) or branch == source:
+            raise ProtocolDefect("Claude did not return a distinct local fork ID")
+        saved = sdk.get_session_info(branch, cwd)
+        messages = sdk.get_session_messages(branch, cwd)
+        if (
+            saved is None
+            or saved.session_id != branch
+            or [(row.type, row.message) for row in messages]
+            != [(row.type, row.message) for row in before]
+        ):
+            raise ProtocolDefect("Claude did not verify the saved fork contents")
+        files.finish_fork(
+            pin,
+            branch,
+            {left.uuid: right.uuid for left, right in zip(before, messages, strict=True)},
+        )
+        return branch
 
 
 async def _edit_saved_metadata(

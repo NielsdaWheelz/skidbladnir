@@ -313,6 +313,7 @@ class ConversationBinding:
             if parent is None:
                 raise ValueError("selected fork source is no longer available")
             self.history.inherit(self.results, parent, self.through)
+        self.history.sync_question_files()
         if self.recovery_id:
             transfer = handoff(self.results, self.environment, self.public)
             if not transfer or transfer["id"] != self.recovery_id or transfer["phase"] != "failed":

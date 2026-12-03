@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -323,6 +324,22 @@ class CodexAppServerResponseError(Exception):
         self.code = code
         self.detail = detail
         self.data = data
+
+    def is_referenced_delete(self, thread: str) -> bool:
+        # Both native store checks precede removal of any history.
+        return (
+            self.method == "thread/delete"
+            and self.code == -32600
+            and (
+                self.detail == f"cannot delete thread {thread}: forked history still references it"
+                or re.fullmatch(
+                    r"cannot delete thread while attached thread [0-9a-f-]{36} exists; "
+                    r"delete the attached thread first",
+                    self.detail,
+                )
+                is not None
+            )
+        )
 
     def is_unmaterialized_history(self, thread: object) -> bool:
         return (

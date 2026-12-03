@@ -124,6 +124,7 @@ class ClaudeWorker:
         self.sdk = sdk
         self.client = client
         self.terminal = terminal
+        terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.root: _Root | None = None
         self._root_observer: asyncio.Task[None] | None = None
         self.pending: dict[str, _Root] = {}
@@ -230,7 +231,9 @@ class ClaudeWorker:
             # The local SDK materializes the selected ancestry before its first
             # user turn. Only its newly allocated child acquires a native writer.
             source_history = ClaudeSdkAdapter.session_history(fork_from, fork_cwd)
-            resume = await asyncio.to_thread(_claude_controls.fork_saved, sdk, source_history)
+            resume = await asyncio.to_thread(
+                _claude_controls.fork_saved, sdk, source_history, terminal.question_files
+            )
             cwd = fork_cwd
         thread = resume or str(uuid4())
         permissions = ClaudePermissionRequests(thread, guidance.decision_submitted, closed)
@@ -269,7 +272,15 @@ class ClaudeWorker:
                 )
             if name == "AskUserQuestion":
                 operation = f"request.answer.question.{scope}"
-                result = await _ask(terminal, command, work_id, request_id, operation)
+                turn = work_id or await worker.tool_root(context.tool_use_id)
+                result = await _ask(
+                    terminal,
+                    command,
+                    work_id,
+                    request_id,
+                    operation,
+                    (worker.thread_id, turn) if turn else None,
+                )
                 permissions.prepare_answer(request_id, lambda: worker.permits(operation))
                 return sdk.PermissionResultAllow(updated_input=result)
             details = json.dumps(command, ensure_ascii=False, indent=2)
@@ -362,8 +373,8 @@ class ClaudeWorker:
             if note:
                 guidance.prepare(request_id, context.tool_use_id, work_id, note, enabled)
             return sdk.PermissionResultAllow(updated_input=command)
-
         saved_cwd: str | None = None
+
         if resume:
             saved = await asyncio.to_thread(sdk.get_session_info, resume, str(cwd))
             history = ClaudeSdkAdapter.session_history(resume, cwd)
@@ -375,7 +386,6 @@ class ClaudeWorker:
             # A native resume may re-enter its saved checkout before the first
             # public SDK event, even when launched from the trusted main project.
             from ._claude_trust import workspace_trusted
-
             saved_cwd = await asyncio.to_thread(saved_workspace, journal, resume, saved.cwd)
             if not saved_cwd or not await asyncio.to_thread(
                 workspace_trusted, Path(saved_cwd), session_home=session_home
@@ -383,10 +393,11 @@ class ClaudeWorker:
                 raise LaunchRefused("workspace_trust_required")
             if Path(saved_cwd).resolve(strict=True) != cwd:
                 await cls.check_account(executable, Path(saved_cwd))
+
         async def observe_output(data: Any, _id: Any, _ctx: Any) -> dict[str, Any]:
             if output is not None:
                 if data.get("hook_event_name") == "PreToolUse":
-                    output.observe_claude(data, worker.thread_id, worker.workflow_tool_root)
+                    output.observe_claude(data, worker.thread_id, worker.tool_root)
                 else:
                     output.finish_claude(data)
             return {}
@@ -580,7 +591,7 @@ class ClaudeWorker:
             self.root.id if self.root and self.root.bound and not self.root.result.done() else None
         )
 
-    async def workflow_tool_root(self, call: str) -> str | None:
+    async def tool_root(self, call: str) -> str | None:
         # The native tool request and journal append travel independently.
         # Prove both the calling tool and the admitted user item in one root.
         try:
@@ -2049,6 +2060,7 @@ async def _ask(
     work_id: str,
     request_id: str | None,
     operation: str,
+    file_source: tuple[str, str] | None,
 ) -> dict[str, Any]:
     answers: dict[str, str] = {}
     for question in parameters["questions"]:
@@ -2070,7 +2082,7 @@ async def _ask(
             request_id=request_id or "",
             choices=[option["label"] for option in question["options"]],
             allows_text=True,
-            allows_attachments=True,
+            file_source=file_source,
         )
         answers[prompt] = answer
     return {**parameters, "answers": answers}

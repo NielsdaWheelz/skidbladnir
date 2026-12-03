@@ -21,6 +21,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.search import stop_search
 from wcwidth import iter_graphemes
 
+from ._question_history import QuestionFiles
 from ._review_items import visible_text
 from ._review_view import ReviewView
 from ._worker_review import ReviewInputs, segment_units
@@ -43,7 +44,7 @@ class _Prompt:
     work_id: str
     choices: tuple[str, ...]
     allows_text: bool
-    allows_attachments: bool
+    file_source: tuple[str, str] | None
     note_available: bool | Callable[[], bool]
     allows_skip: bool
     selected: str = ""
@@ -61,6 +62,7 @@ class WorkerTerminal:
         reply: Callable[[str, str, str], Coroutine[Any, Any, None]],
     ) -> None:
         self.review_view = ReviewView()
+        self.question_files: QuestionFiles
         self.answers_enabled: Callable[[str], bool] = lambda _: False
         self._prompts: list[_Prompt] = []
         self.requests_changed: Callable[[], None] = lambda: None
@@ -301,7 +303,7 @@ class WorkerTerminal:
                 **({"work_id": prompt.work_id} if prompt.work_id else {}),
                 **({"choices": list(prompt.choices)} if prompt.choices else {}),
                 "allows_text": prompt.allows_text,
-                **({"allows_attachments": True} if prompt.allows_attachments else {}),
+                **({"allows_attachments": True} if prompt.file_source else {}),
                 **({"allows_note": True} if prompt.allows_note else {}),
                 **({"allows_skip": True} if prompt.allows_skip else {}),
                 **({} if prompt.enabled() else {"answer_unavailable_reason": _ANSWER_UNAVAILABLE}),
@@ -309,6 +311,9 @@ class WorkerTerminal:
             for prompt in self._prompts
             if not prompt.answer.done()
         ]
+
+    def question_file_source(self, interaction: str) -> tuple[str, str] | None:
+        return next((p.file_source for p in self._prompts if p.id == interaction), None)
 
     def answer(self, interaction: str, text: str, note: str = "") -> str:
         for prompt in self._prompts:
@@ -330,7 +335,10 @@ class WorkerTerminal:
 
     def answer_submitted(self, request_id: str) -> None:
         if self._editor is not None:
-            self._editor.answer_disposition(request_id, "submitted")
+            history = self.review_view.history
+            self._editor.answer_disposition(
+                request_id, "submitted", history.sync_question_files if history else None
+            )
 
     def answer_closed(self, request_id: str) -> None:
         if self._editor is not None:
@@ -369,7 +377,7 @@ class WorkerTerminal:
         work_id: str = "",
         choices: Sequence[str] = (),
         allows_text: bool = False,
-        allows_attachments: bool = False,
+        file_source: tuple[str, str] | None = None,
         allows_note: bool | Callable[[], bool] = False,
         allows_skip: bool = False,
     ) -> tuple[str, str]:
@@ -387,7 +395,7 @@ class WorkerTerminal:
             work_id,
             tuple(choices),
             allows_text or (kind == "question" and not choices),
-            allows_attachments,
+            file_source,
             allows_note,
             allows_skip,
         )

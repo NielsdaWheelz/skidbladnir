@@ -399,6 +399,10 @@ async def _delete_archived(
         return {"state": "refused"}
     try:
         reply = await client.request("thread/delete", {"threadId": thread}, on_write=check)
+    except CodexAppServerResponseError as error:
+        if error.is_referenced_delete(thread):
+            return {"state": "refused"}
+        raise
     except PermissionError:
         return {"state": "refused"}
     if reply == {} and await absent():
@@ -710,7 +714,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         ),
     ) as client:
         if options.operation:
-            return await codex_account_action(
+            effect = await codex_account_action(
                 client,
                 account,
                 options.cwd,
@@ -721,6 +725,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 lambda operation: operation in grants and scope(provider, home) == account,
                 confirmed=options.confirm,
             )
+            if (
+                options.operation == "thread.delete_archived"
+                and effect.get("state") in {"applied", "observed"}
+                and effect.get("nativeId") == thread
+            ):
+                from ._question_history import QuestionFiles
+
+                QuestionFiles(options.results, account).cut(thread, lambda _: True)
+            return effect
         page = await codex_rows(
             client, account, options.cwd, query, thread, grants, included_threads=included
         )

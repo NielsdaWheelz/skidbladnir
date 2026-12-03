@@ -22,6 +22,7 @@ from . import _codex_worker_config as config
 from . import _project_init
 from ._action_forms import field as action_field
 from ._action_forms import form
+from ._question_history import QuestionFiles
 from ._review_items import display_json, visible_text
 from .codex_app_server import (
     CodexAppServerClient,
@@ -262,12 +263,12 @@ def _keys(args: _Args, *keys: str) -> None:
         raise InvalidAgentRequest("unknown Codex control arguments")
 
 
-async def _pages(worker: CodexWorker, method: str, params: _Args) -> list[_Args]:
+async def _pages(client: CodexAppServerClient, method: str, params: _Args) -> list[_Args]:
     rows = []
     cursors = set()
     cursor = None
     while True:
-        page = _object(await worker.client.request(method, {**params, **_PAGE, "cursor": cursor}))
+        page = _object(await client.request(method, {**params, **_PAGE, "cursor": cursor}))
         data = page.get("data")
         if not isinstance(data, list):
             raise ProtocolDefect("Codex returned an invalid control page")
@@ -301,13 +302,15 @@ async def _skills(worker: CodexWorker, *, reload: bool = False) -> dict[str, _Ar
 
 
 async def _refresh_background(worker: CodexWorker, state: _Controls) -> None:
-    rows = await _pages(worker, "thread/backgroundTerminals/list", {"threadId": worker.thread.id})
+    rows = await _pages(
+        worker.client, "thread/backgroundTerminals/list", {"threadId": worker.thread.id}
+    )
     state.terminals = {_id(row.get("processId")): {"item": _id(row.get("itemId"))} for row in rows}
     state.background_available = True
 
 
 async def _attachments(worker: CodexWorker) -> dict[str, _Args]:
-    rows = await _pages(worker, "thread/attachment/list", {"threadId": worker.thread.id})
+    rows = await _pages(worker.client, "thread/attachment/list", {"threadId": worker.thread.id})
     return {
         _id(row.get("id")): {
             "attachmentType": _id(row.get("attachmentType")),
@@ -319,7 +322,7 @@ async def _attachments(worker: CodexWorker) -> dict[str, _Args]:
 
 async def refresh_models(worker: CodexWorker, state: _Controls) -> None:
     rows = await _pages(
-        worker,
+        worker.client,
         "model/list",
         {"includeHidden": False, "modelProvider": worker.effective.get("modelProvider")},
     )
@@ -410,7 +413,7 @@ async def initialize(worker: CodexWorker) -> None:
                 state.latest_turn = _id(page["data"][0].get("id"))
                 worker.view.recover_legacy_recap(thread_id, state.latest_turn, _RECAP_HEADING)
     try:
-        features = await _pages(worker, "experimentalFeature/list", {"threadId": thread_id})
+        features = await _pages(worker.client, "experimentalFeature/list", {"threadId": thread_id})
     except CodexAppServerResponseError:
         pass
     else:
@@ -1102,7 +1105,9 @@ async def _marketplace(
 
 
 async def _permissions(worker: CodexWorker, state: _Controls) -> None:
-    profiles = await _pages(worker, "permissionProfile/list", {"cwd": worker.effective.get("cwd")})
+    profiles = await _pages(
+        worker.client, "permissionProfile/list", {"cwd": worker.effective.get("cwd")}
+    )
     requirements = _object(await worker.client.request("configRequirements/read", {}))
     state.profiles = tuple(_id(row["id"]) for row in profiles if row.get("allowed") is True)
     state.requirements = _object(requirements.get("requirements") or {})
@@ -2227,6 +2232,20 @@ async def _submit_control_input(
             return await witnessed
 
 
+async def retain_fork_files(
+    client: CodexAppServerClient, files: QuestionFiles, pin: str, child: str
+) -> None:
+    turns = {}
+    if files.copying_files(pin):
+        # Codex forks reuse the exact source turn IDs. Some saved child rollouts
+        # refer to retained context without repeating the original tool output.
+        rows = await _pages(
+            client, "thread/turns/list", {"threadId": child, "itemsView": "notLoaded"}
+        )
+        turns = {_id(row["id"]): _id(row["id"]) for row in rows}
+    files.finish_fork(pin, child, turns)
+
+
 async def _fork(
     worker: CodexWorker, args: _Args, *, side: bool = False, destination: str | None = None
 ) -> str:
@@ -2263,132 +2282,142 @@ async def _fork(
     roots = native.get("runtimeWorkspaceRoots")
     if destination and isinstance(roots, list):
         roots = [destination if root == native.get("cwd") else root for root in roots]
-    response = _object(
-        await worker.client.request(
-            "thread/fork",
-            {
-                "threadId": thread_id,
-                "excludeTurns": True,
-                **(
-                    {"attachToSource": True, "threadSource": _SIDE_SOURCE}
-                    if side
-                    else {"deferGoalContinuation": True}
-                ),
-                "cwd": destination or native.get("cwd"),
-                "model": native.get("model"),
-                "modelProvider": native.get("modelProvider"),
-                "serviceTier": native.get("serviceTier"),
-                "approvalPolicy": native.get("approvalPolicy"),
-                "approvalsReviewer": native.get("approvalsReviewer"),
-                "runtimeWorkspaceRoots": roots,
-                **({"permissions": permission} if permission else {"sandbox": mode}),
-                "config": {
-                    "thread_unload_delay_secs": 0,
+    files = worker.terminal.question_files
+    with files.fork(thread_id) as pin:
+        response = _object(
+            await worker.client.request(
+                "thread/fork",
+                {
+                    "threadId": thread_id,
+                    "excludeTurns": True,
                     **(
-                        {"model_reasoning_effort": native["reasoningEffort"]}
-                        if native.get("reasoningEffort")
-                        else {}
+                        {"attachToSource": True, "threadSource": _SIDE_SOURCE}
+                        if side
+                        else {"deferGoalContinuation": True}
                     ),
+                    "cwd": destination or native.get("cwd"),
+                    "model": native.get("model"),
+                    "modelProvider": native.get("modelProvider"),
+                    "serviceTier": native.get("serviceTier"),
+                    "approvalPolicy": native.get("approvalPolicy"),
+                    "approvalsReviewer": native.get("approvalsReviewer"),
+                    "runtimeWorkspaceRoots": roots,
+                    **({"permissions": permission} if permission else {"sandbox": mode}),
+                    "config": {
+                        "thread_unload_delay_secs": 0,
+                        **(
+                            {"model_reasoning_effort": native["reasoningEffort"]}
+                            if native.get("reasoningEffort")
+                            else {}
+                        ),
+                    },
+                    **args,
                 },
-                **args,
-            },
-            on_write=lambda: worker.require_permits(operation),
-        )
-    )
-    fork = _object(response.get("thread"))
-    fork_id = _id(fork.get("id"))
-    if fork_id == thread_id:
-        raise ProtocolDefect("Codex returned the source as its fork")
-    try:
-        if (
-            fork.get("forkedFromId") != thread_id
-            or fork.get("ephemeral") is not False
-            or (
-                side
-                and (
-                    fork.get("attachedToThreadId") != thread_id
-                    or fork.get("threadSource") != _SIDE_SOURCE
-                    or fork.get("historyMode") != "paginated"
-                )
+                on_write=lambda: worker.require_permits(operation),
             )
-        ):
-            raise ProtocolDefect("Codex did not prove the requested fork lineage")
-        if isinstance(selected, str):
-            latest = _object(
+        )
+        fork = _object(response.get("thread"))
+        fork_id = _id(fork.get("id"))
+        if fork_id == thread_id:
+            raise ProtocolDefect("Codex returned the source as its fork")
+        try:
+            if (
+                fork.get("forkedFromId") != thread_id
+                or fork.get("ephemeral") is not False
+                or (
+                    side
+                    and (
+                        fork.get("attachedToThreadId") != thread_id
+                        or fork.get("threadSource") != _SIDE_SOURCE
+                        or fork.get("historyMode") != "paginated"
+                    )
+                )
+            ):
+                raise ProtocolDefect("Codex did not prove the requested fork lineage")
+            if isinstance(selected, str):
+                latest = _object(
+                    await worker.client.request(
+                        "thread/turns/list",
+                        {
+                            "threadId": fork_id,
+                            "itemsView": "notLoaded",
+                            "sortDirection": "desc",
+                            "limit": 1,
+                        },
+                    )
+                )
+                if not latest.get("data") or latest["data"][0].get("id") != selected:
+                    raise ProtocolDefect("Codex did not confirm the last turn of the saved fork")
+            if response.get("runtimeWorkspaceRoots") != roots or any(
+                response.get(key) != native.get(key)
+                for key in (
+                    "sandbox",
+                    "approvalPolicy",
+                    "approvalsReviewer",
+                    "activePermissionProfile",
+                )
+            ):
+                raise ProtocolDefect("Codex reported a different fork authority")
+            if destination and (
+                response.get("cwd") != destination or fork.get("cwd") != destination
+            ):
+                raise ProtocolDefect("Codex did not report the selected working directory")
+            if side:
+                # Preserve the native side-chat markers so the TUI can discover the saved child.
                 await worker.client.request(
-                    "thread/turns/list",
+                    "thread/inject_items",
                     {
                         "threadId": fork_id,
-                        "itemsView": "notLoaded",
-                        "sortDirection": "desc",
-                        "limit": 1,
+                        "items": [
+                            {
+                                "type": "message",
+                                "role": "developer",
+                                "content": [
+                                    {
+                                        "type": "input_text",
+                                        "text": f"<side_conversation>{_SIDE_POLICY}</side_conversation>",
+                                    },
+                                ],
+                            },
+                            {
+                                "type": "message",
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_text",
+                                        "text": (
+                                            "Side conversation boundary.\n\n"
+                                            "Everything above is inherited reference context. Wait for the first "
+                                            "side-chat question and answer only instructions after this boundary."
+                                        ),
+                                    },
+                                ],
+                            },
+                        ],
                     },
+                    on_write=lambda: worker.require_permits("thread.side"),
                 )
-            )
-            if not latest.get("data") or latest["data"][0].get("id") != selected:
-                raise ProtocolDefect("Codex did not confirm the last turn of the saved fork")
-        if response.get("runtimeWorkspaceRoots") != roots or any(
-            response.get(key) != native.get(key)
-            for key in ("sandbox", "approvalPolicy", "approvalsReviewer", "activePermissionProfile")
-        ):
-            raise ProtocolDefect("Codex reported a different fork authority")
-        if destination and (response.get("cwd") != destination or fork.get("cwd") != destination):
-            raise ProtocolDefect("Codex did not report the selected working directory")
-        if side:
-            # Preserve the native side-chat markers so the TUI can discover the saved child.
-            await worker.client.request(
-                "thread/inject_items",
-                {
-                    "threadId": fork_id,
-                    "items": [
-                        {
-                            "type": "message",
-                            "role": "developer",
-                            "content": [
-                                {
-                                    "type": "input_text",
-                                    "text": f"<side_conversation>{_SIDE_POLICY}</side_conversation>",
-                                },
-                            ],
-                        },
-                        {
-                            "type": "message",
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "input_text",
-                                    "text": (
-                                        "Side conversation boundary.\n\n"
-                                        "Everything above is inherited reference context. Wait for the first "
-                                        "side-chat question and answer only instructions after this boundary."
-                                    ),
-                                },
-                            ],
-                        },
-                    ],
-                },
-                on_write=lambda: worker.require_permits("thread.side"),
-            )
-    except UnsupportedCapability:
-        # The child already exists. A failed boundary write cannot settle as a refusal.
-        raise AgentRuntimeError(
-            "Codex created the side thread but its boundary could not be verified",
-            code="codex_side_boundary_unconfirmed",
-        ) from None
-    finally:
-        # A separate app-server cannot resume while this one still owns the writer.
-        # Unsubscribing starts the idle unload. Wait for native teardown before returning the ID.
-        async with asyncio.timeout(5):
-            while True:
-                released = _object(
-                    await worker.client.request("thread/unsubscribe", {"threadId": fork_id})
-                )
-                if released.get("status") == "notLoaded":
-                    break
-                if released.get("status") not in ("unsubscribed", "notSubscribed"):
-                    raise ProtocolDefect("Codex did not report the fork writer state")
-                await asyncio.sleep(0.05)
-    return fork_id
+        except UnsupportedCapability:
+            # The child already exists. A failed boundary write cannot settle as a refusal.
+            raise AgentRuntimeError(
+                "Codex created the side thread but its boundary could not be verified",
+                code="codex_side_boundary_unconfirmed",
+            ) from None
+        finally:
+            # A separate app-server cannot resume while this one still owns the writer.
+            # Unsubscribing starts the idle unload. Wait for native teardown before returning the ID.
+            async with asyncio.timeout(5):
+                while True:
+                    released = _object(
+                        await worker.client.request("thread/unsubscribe", {"threadId": fork_id})
+                    )
+                    if released.get("status") == "notLoaded":
+                        break
+                    if released.get("status") not in ("unsubscribed", "notSubscribed"):
+                        raise ProtocolDefect("Codex did not report the fork writer state")
+                    await asyncio.sleep(0.05)
+        await retain_fork_files(worker.client, files, pin, fork_id)
+        return fork_id
 
 
 async def _change_cwd(worker: CodexWorker, args: _Args) -> str:
@@ -2419,7 +2448,7 @@ async def _change_cwd(worker: CodexWorker, args: _Args) -> str:
         raise UnsupportedCapability("cwd authority cannot be carried by this session")
     status = await _require_idle(worker)
     background = await _pages(
-        worker, "thread/backgroundTerminals/list", {"threadId": worker.thread.id}
+        worker.client, "thread/backgroundTerminals/list", {"threadId": worker.thread.id}
     )
     if background or any(
         row.get("kind") == "child" and row.get("state") not in ("idle", "closed", "notLoaded")
@@ -2582,16 +2611,7 @@ async def _thread_lifecycle(
             _LIFECYCLE[operation][1], params, on_write=authorized, on_result_id=ids.append
         )
     except CodexAppServerResponseError as error:
-        # The pinned local store performs both reference checks before removing history.
-        if (
-            operation != "thread.delete"
-            or error.code != -32600
-            or not re.fullmatch(
-                r"cannot delete thread (?:[0-9a-f-]{36}: forked history still references it|"
-                r"while attached thread [0-9a-f-]{36} exists; delete the attached thread first)",
-                error.detail,
-            )
-        ):
+        if operation != "thread.delete" or not error.is_referenced_delete(thread_id):
             raise
         worker.view.invalidate(lambda _: False)
         snapshot = _object(
@@ -2659,7 +2679,7 @@ async def _rewind(worker: CodexWorker, state: _Controls, args: _Args) -> str:
     before = _string(args, "beforeTurnId", limit=128)
     thread_id = worker.thread.id
     turns = await _pages(
-        worker, "thread/turns/list", {"threadId": thread_id, "itemsView": "notLoaded"}
+        worker.client, "thread/turns/list", {"threadId": thread_id, "itemsView": "notLoaded"}
     )
     ids = [_id(turn.get("id")) for turn in turns]
     if before not in ids:
@@ -2682,7 +2702,7 @@ async def _rewind(worker: CodexWorker, state: _Controls, args: _Args) -> str:
     if _object(response.get("thread")).get("id") != thread_id:
         raise ProtocolDefect("Codex reverted a different thread")
     observed = await _pages(
-        worker, "thread/turns/list", {"threadId": thread_id, "itemsView": "notLoaded"}
+        worker.client, "thread/turns/list", {"threadId": thread_id, "itemsView": "notLoaded"}
     )
     if [_id(turn.get("id")) for turn in observed] != retained:
         raise ProtocolDefect("Codex did not prove the retained history prefix")
@@ -2939,7 +2959,7 @@ async def _away_recap(
                 return
             async with asyncio.timeout(10):
                 turns = await _pages(
-                    worker,
+                    worker.client,
                     "thread/turns/list",
                     {"threadId": worker.thread_id, "itemsView": "notLoaded"},
                 )

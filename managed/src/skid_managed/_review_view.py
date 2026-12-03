@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 from wcwidth import grapheme_boundary_before, iter_graphemes
 
 from ._app_history import AppHistory
+from ._question_history import QuestionFiles
 from ._review_items import (
     PANE_OUTPUT,
     in_conversation,
@@ -565,6 +566,7 @@ def _prefer_archived(
 class ReviewView:
     def __init__(self) -> None:
         self.history: AppHistory | None = None
+        self.question_owner: tuple[QuestionFiles, str, str] | None = None
         self.cursors: OrderedDict[str, Cursor | Forward] = OrderedDict()
         self.items: OrderedDict[tuple[str, ...], str] = OrderedDict()
         self.previous: OrderedDict[str, tuple[str, str | None]] = OrderedDict()
@@ -625,6 +627,11 @@ class ReviewView:
         recap_cut: tuple[str, list[str]] | None = None,
     ) -> None:
         """Forget every address derived from before a confirmed provider cut."""
+        if self.question_owner is not None:
+            files, provider, native = self.question_owner
+            files.cut(native, lambda turn: removed((provider, native, turn, "")))
+            if self.history is not None:
+                self.history.sync_question_files()
         self.generation += 1
         self.cursor_salt = uuid4().hex
         for token in tuple(self.seeks):

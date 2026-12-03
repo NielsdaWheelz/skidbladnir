@@ -2535,6 +2535,7 @@ class Worker:
                             bound,
                             prompt,
                             deliver_answer,
+                            file_source=self.terminal.question_file_source(interaction),
                         )
                 case {"op": "review-models", "thread": str(thread)} if request.keys() == {
                     "op",
@@ -2928,12 +2929,16 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         additional_directories=tuple(map(str, options.add_dir)),
     )
     from . import _worktrees
+    from ._question_history import QuestionFiles
     from ._retained_conversations import scope
 
     selector = "CODEX_HOME" if options.provider == "codex" else "CLAUDE_CONFIG_DIR"
     profile_home = Path(os.environ.get(selector, str(Path.home() / ("." + options.provider))))
     try:
         worker.input_account = scope(options.provider.title(), profile_home)
+        worker.terminal.question_files = QuestionFiles(
+            options.results, worker.input_account, options.socket.name
+        )
     except (AgentRuntimeError, OSError):
         raise LaunchRefused("retained_selection_changed") from None
     worker.input_history = profile_home.resolve() / "history.jsonl"

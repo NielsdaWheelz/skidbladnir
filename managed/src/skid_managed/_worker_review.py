@@ -342,6 +342,8 @@ class ReviewInputs:
             if "question_file_count" in request:
                 entry["question_file_count"] = request["question_file_count"]
                 entry["question_image_bytes"] = request["question_image_bytes"]
+                entry["question_source"] = request["question_source"]
+                entry["question_names"] = request["question_names"]
             entry.update(
                 interaction_id=request["interaction_id"],
                 native_id=request["native_id"],
@@ -378,6 +380,8 @@ class ReviewInputs:
         request: dict[str, Any],
         prompt: dict[str, Any] | None,
         deliver: Callable[[], str],
+        *,
+        file_source: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         action = request["action_id"]
         fingerprint = _digest({**request, "op": "interaction-answer"})
@@ -403,6 +407,7 @@ class ReviewInputs:
             not isinstance(parts, list) or not parts or len(parts) > 100
             or any(
                 not isinstance(p, dict) or p.get("kind") not in ("image", "file")
+                or not isinstance(p.get("name"), str) or not p["name"]
                 or type(p.get("length")) is not int or p["length"] <= 0
                 for p in parts
             )
@@ -410,7 +415,7 @@ class ReviewInputs:
             return {"state": "invalid"}
         if parts:
             request_id = prompt.get("request_id")
-            if not request_id:
+            if not request_id or file_source is None:
                 return {"state": "invalid"}
             previous = [
                 entry for entry in self.entries.values()
@@ -419,7 +424,10 @@ class ReviewInputs:
             ]
             count = len(parts) + sum(e.get("question_file_count", 0) for e in previous)
             image_bytes = sum(p["length"] for p in parts if p["kind"] == "image")
-            if count > 100 or image_bytes + sum(e.get("question_image_bytes", 0) for e in previous) > 80 << 20:
+            if (
+                count > 100
+                or image_bytes + sum(e.get("question_image_bytes", 0) for e in previous) > 80 << 20
+            ):
                 return {"state": "invalid"}
         entry, _ = self.reserve(
             {
@@ -427,7 +435,16 @@ class ReviewInputs:
                 "digest": fingerprint,
                 "native_id": prompt.get("request_id", ""),
                 "work_id": prompt.get("work_id", ""),
-                **({"question_file_count": len(parts), "question_image_bytes": image_bytes} if parts else {}),
+                **(
+                    {
+                        "question_file_count": len(parts),
+                        "question_image_bytes": image_bytes,
+                        "question_source": file_source,
+                        "question_names": [part["name"] for part in parts],
+                    }
+                    if parts
+                    else {}
+                ),
             }
         )
         state = deliver()
@@ -437,7 +454,12 @@ class ReviewInputs:
         self.settle(action, "recorded")
         return self.receipt(entry)
 
-    def answer_disposition(self, request_id: str, state: Literal["submitted", "closed"]) -> None:
+    def answer_disposition(
+        self,
+        request_id: str,
+        state: Literal["submitted", "closed"],
+        refresh_files: Callable[[], None] | None = None,
+    ) -> None:
         """Settle only the fields recorded for this native request in this worker epoch."""
         if not request_id:
             return
@@ -448,6 +470,19 @@ class ReviewInputs:
                 and entry.get("epoch") == self.epoch
                 and entry.get("native_id") == request_id
             ):
+                if state == "submitted" and (source := entry.get("question_source")):
+                    from ._question_history import QuestionFiles
+
+                    QuestionFiles(self.path.parent, self.account).submitted(
+                        source[0],
+                        source[1],
+                        entry["thread"],
+                        entry["action_id"],
+                        request_id,
+                        entry["question_names"],
+                    )
+                    if refresh_files is not None:
+                        refresh_files()
                 entry["state"] = state
                 changed = True
         if changed:

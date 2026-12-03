@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
+from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import block, item_position
 
 _SCHEMA = """
@@ -80,6 +81,7 @@ class AppHistory:
             binding["native"],
             binding["provider"],
         )
+        self.question_files = QuestionFiles(results, binding["account"])
         path = _path(results, self.thread)
         path.touch(mode=0o600, exist_ok=True)
         self.db = sqlite3.connect(path)
@@ -206,6 +208,35 @@ class AppHistory:
             )
         )
 
+    def _question_activity(self, item: str, answer: SubmittedFiles) -> None:
+        source = {
+            "kind": "pane-output",
+            "itemKind": "questionAttachments",
+            "item": item,
+            "request": answer.request,
+        }
+        self.db.execute(
+            """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
+               VALUES (?,?,?,'questionAttachments','activity',?,?,'question')""",
+            (self.session, answer.turn, item, answer.body, _json(source)),
+        )
+
+    def sync_question_files(self) -> None:
+        owners = self.question_files.history(self.native)
+        with self.db:
+            rows = self.db.execute(
+                "SELECT item FROM messages WHERE session=? AND kind='questionAttachments'",
+                (self.session,),
+            ).fetchall()
+            for (action,) in rows:
+                if action not in owners:
+                    self.db.execute(
+                        "DELETE FROM messages WHERE session=? AND kind='questionAttachments' AND item=?",
+                        (self.session, action),
+                    )
+            for action, answer in owners.items():
+                self._question_activity(action, answer)
+
     def inherit(self, results: Path, parent: dict[str, Any], through: str) -> None:
         """Freeze the visible source turns through the selected native run, before the child accepts input."""
         if (
@@ -215,6 +246,7 @@ class AppHistory:
             is not None
         ):
             return
+        copied_questions = self.question_files.history(self.native)
         path = _path(results, parent["thread"])
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source, self.db:
             source.execute("BEGIN")
@@ -255,6 +287,10 @@ class AppHistory:
                 inherited_id,
                 action,
             ) in rows:
+                if kind == "questionAttachments":
+                    if copied := copied_questions.get(item):
+                        self._question_activity(item, copied)
+                    continue
                 address = provider, account, native
                 if address not in visits:
                     if native == self.native:
@@ -447,7 +483,7 @@ class AppHistory:
         blocks = []
         for _, session, account, native, source_json, body, detail in found[:16]:
             source = json.loads(source_json)
-            if source.get("itemKind") == "sessionBoundary":
+            if source.get("kind") == "pane-output":
                 blocks.append(
                     {
                         "id": "pane-output:" + UUID(source["item"]).hex,
@@ -455,7 +491,7 @@ class AppHistory:
                             "kind": "pane-output",
                             "provider": self.provider,
                             "thread": self.native,
-                            "itemKind": "sessionBoundary",
+                            **({"itemKind":"sessionBoundary"} if source["itemKind"]=="sessionBoundary" else {}),
                         },
                         "sealed": False,
                         "visibleText": body,
@@ -650,6 +686,7 @@ def reference_page(
             (seq, with_activity or bool(selected)),
         )
         rows: list[dict] = []
+        question_owners: dict[tuple[str, str], dict[str, SubmittedFiles]] = {}
         left, following = 20000, ""
         for (
             number,
@@ -665,6 +702,14 @@ def reference_page(
             inherited_id,
             inherited_action,
         ) in messages:
+            if origin == "question":
+                scope = account, native
+                if scope not in question_owners:
+                    question_owners[scope] = QuestionFiles(results, account).history(native)
+                if item not in question_owners[scope]:
+                    continue
+                action = question_owners[scope][item].action
+                inherited_id = item
             action = action or inherited_action
             public_id = inherited_id or message_id(
                 app, action, provider, account, native, turn, item
@@ -690,7 +735,7 @@ def reference_page(
                     "account": account,
                     "nativeThreadId": native,
                     "nativeTurnId": turn,
-                    "nativeItemId": item,
+                    **({"nativeItemId": item} if origin != "question" else {}),
                     "origin": "app" if action else origin,
                     **({"actionId": action} if action else {}),
                 }

@@ -169,6 +169,7 @@ class CodexWorker:
         self.thread = thread
         self.terminal = terminal
         self.view = terminal.review_view
+        self.view.question_owner = (terminal.question_files, "codex", thread.id)
         self.effort = effort
         self.effective = dict(thread.settings)
         metadata = self.effective["thread"]
@@ -296,9 +297,19 @@ class CodexWorker:
                     if thread.id != resume:
                         raise SessionMismatch("Codex resumed a different conversation")
                 elif fork_from:
-                    thread = await client.thread_fork(
-                        fork_from, **settings, deferGoalContinuation=True, excludeTurns=True
-                    )
+                    files = terminal.question_files
+                    with files.fork(fork_from) as pin:
+                        thread = await client.thread_fork(
+                            fork_from, **settings, deferGoalContinuation=True, excludeTurns=True
+                        )
+                        metadata = thread.settings.get("thread")
+                        if (
+                            thread.id == fork_from
+                            or not isinstance(metadata, dict)
+                            or metadata.get("forkedFromId") != fork_from
+                        ):
+                            raise ProtocolDefect("Codex did not confirm the selected fork parent")
+                        await controls.retain_fork_files(client, files, pin, thread.id)
                 else:
                     thread = await client.thread_start(
                         **settings,
@@ -325,12 +336,6 @@ class CodexWorker:
                 ):
                     raise LaunchRefused("credential_rejected") from None
                 raise
-            if fork_from and (
-                thread.id == fork_from
-                or not isinstance(metadata := thread.settings.get("thread"), dict)
-                or metadata.get("forkedFromId") != fork_from
-            ):
-                raise ProtocolDefect("Codex did not confirm the selected fork parent")
             if additional_dirs and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
             worker = cls(client, thread, terminal, effort)
@@ -1992,7 +1997,7 @@ class CodexWorker:
                         request_id=request_id,
                         choices=choices,
                         allows_text=free_text,
-                        allows_attachments=free_text,
+                        file_source=(thread_id, str(turn_id)) if free_text and turn_id else None,
                         allows_note=bool(options),
                         allows_skip=True,
                     )
