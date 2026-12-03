@@ -62,11 +62,12 @@ func (client *Client) Worktrees(ctx context.Context, machine string, input api.A
 			return reviewFailure(err)
 		}
 		if page.Account != input.Account || page.CWD == "" || page.Worktrees == nil ||
+			input.InspectBaseRef != nil && (page.Project == nil || page.Project.Root != page.CWD || page.Next != "") ||
 			pool.CWD != "" && page.CWD != pool.CWD {
 			return Failed("invalid_response", "not_sent")
 		}
 		if pool.Worktrees == nil {
-			pool = api.AgentWorktreePage{Account: page.Account, CWD: page.CWD, Worktrees: []api.AgentWorktree{}}
+			pool = api.AgentWorktreePage{Account: page.Account, CWD: page.CWD, Project: page.Project, Worktrees: []api.AgentWorktree{}}
 		}
 		last := input.After
 		for _, row := range page.Worktrees {

@@ -43,10 +43,13 @@ def _prepare(
     start_from_origin,
     tracked_roots,
     require_current_branch,
+    require_git_project,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
     source = source_cwd.resolve(strict=True)
+    if require_git_project and (not base_ref or not layout.project_head(source)):
+        raise LaunchRefused("git_project_required")
     identity = dict(
         launchId=launch_id,
         socket=socket_name,
@@ -151,6 +154,7 @@ async def prepare(
     start_from_origin=None,
     tracked_roots=(),
     require_current_branch=False,
+    require_git_project=False,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -168,6 +172,7 @@ async def prepare(
             start_from_origin,
             tracked_roots,
             require_current_branch,
+            require_git_project,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
@@ -410,6 +415,7 @@ def main(args: list[str]) -> None:
     action.add_argument("--worktrees", action="store_true")
     action.add_argument("--operation", choices=("worktree.remove",))
     parser.add_argument("--after", default="")
+    parser.add_argument("--inspect-base-ref")
     parser.add_argument("--revision")
     parser.add_argument("--thread", default="")
     parser.add_argument("--registration")
@@ -424,7 +430,14 @@ def main(args: list[str]) -> None:
         account = sha256((options.provider.title() + "\0" + str(home)).encode()).hexdigest()
         if account != options.expected_account or options.cwd.resolve(strict=True) != options.cwd:
             raise ValueError("changed account or workspace")
-        if options.worktrees:
+        if options.inspect_base_ref is not None:
+            if not options.worktrees or options.after:
+                raise ValueError("inspect requires a single project")
+            result = dict(
+                cwd=str(options.cwd), account=account, worktrees=[],
+                project=layout.project_facts(options.cwd, options.inspect_base_ref),
+            )
+        elif options.worktrees:
             result = browse(options.results, options.provider, account, options.cwd, options.after)
         else:
             if (

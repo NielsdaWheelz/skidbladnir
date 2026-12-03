@@ -6,10 +6,11 @@ const AgentWorktreesPath = "/v1/agent-worktrees"
 const AgentWorktreeRemovalsPath = AgentWorktreesPath + "/removals/"
 
 type AgentWorktreesRequest struct {
-	Profile string `json:"profile"`
-	Account string `json:"account"`
-	CWD     string `json:"cwd"`
-	After   string `json:"after,omitempty"`
+	Profile        string  `json:"profile"`
+	Account        string  `json:"account"`
+	CWD            string  `json:"cwd"`
+	After          string  `json:"after,omitempty"`
+	InspectBaseRef *string `json:"inspectBaseRef,omitempty"`
 }
 
 type AgentWorktree struct {
@@ -52,9 +53,20 @@ func ValidWorktreeRegistration(stamp string) bool {
 	return true
 }
 
+// An explicit inspection always returns the requested physical root. An empty
+// head or base oid means the selected project or base is ineligible.
+type AgentGitProject struct {
+	Root    string `json:"root"`
+	Head    string `json:"head,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	BaseRef string `json:"baseRef,omitempty"`
+	BaseOID string `json:"baseOid,omitempty"`
+}
+
 type AgentWorktreePage struct {
-	Account   string          `json:"account"`
-	CWD       string          `json:"cwd"`
-	Worktrees []AgentWorktree `json:"worktrees"`
-	Next      string          `json:"next,omitempty"`
+	Project   *AgentGitProject `json:"project,omitempty"`
+	Account   string           `json:"account"`
+	CWD       string           `json:"cwd"`
+	Worktrees []AgentWorktree  `json:"worktrees"`
+	Next      string           `json:"next,omitempty"`
 }

@@ -84,15 +84,15 @@ def discover(project):
     return found[:128]
 
 
-def base_commit(repo, ref, from_origin):
+def base_commit(repo, ref, from_origin, *, inspect=False):
     def local():
-        return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+        return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"), False
 
     if not from_origin:
         return local()
     remotes = git(repo, "remote").splitlines()
-    remote, branch = "origin", ref
-    local_ref = "refs/heads/" + ref
+    remote, branch = "origin", ref.removeprefix("refs/heads/")
+    local_ref = "refs/heads/" + branch
     branches = git(
         repo,
         "for-each-ref",
@@ -106,8 +106,9 @@ def base_commit(repo, ref, from_origin):
         remote, branch = local_row[1], local_row[2].removeprefix("refs/heads/")
     elif not local_row:
         for name in sorted(remotes, key=len, reverse=True):
-            if ref.startswith(name + "/"):
-                remote, branch = name, ref.removeprefix(name + "/")
+            short_ref = ref.removeprefix("refs/remotes/")
+            if short_ref.startswith(name + "/"):
+                remote, branch = name, short_ref.removeprefix(name + "/")
                 break
     if (
         remote not in remotes
@@ -117,11 +118,35 @@ def base_commit(repo, ref, from_origin):
         return local()
     # An unpublished branch has no remote base. A transport error is a refusal.
     remote_ref = "refs/heads/" + branch
-    if not git(repo, "ls-remote", "--refs", "--", remote, remote_ref):
+    advertised = git(repo, "ls-remote", "--refs", "--", remote, remote_ref)
+    if not advertised:
         return local()
+    if inspect:
+        return advertised.split("\t", 1)[0], True
     tracking = "refs/remotes/" + remote + "/" + branch
     git(repo, "fetch", "--no-tags", "--", remote, "+" + remote_ref + ":" + tracking)
-    return git(repo, "rev-parse", "--verify", tracking + "^{commit}")
+    return git(repo, "rev-parse", "--verify", tracking + "^{commit}"), True
+
+
+def project_head(cwd):
+    if not (cwd / ".git").exists() or optional_git(cwd, "rev-parse", "--show-toplevel") != str(cwd):
+        return None
+    return optional_git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
+
+
+def project_facts(cwd, selection):
+    facts = {"root": str(cwd)}
+    if not (head := project_head(cwd)):
+        return facts
+    branch = optional_git(cwd, "symbolic-ref", "--short", "HEAD") or ""
+    ref = selection or branch
+    facts.update(head=head, branch=branch, baseRef=ref)
+    if ref:
+        try:
+            facts["baseOid"], _ = base_commit(cwd, ref, True, inspect=True)
+        except subprocess.CalledProcessError:
+            pass
+    return facts
 
 
 def repository_base(repo, preferred):
@@ -199,12 +224,14 @@ def plan(
         raise LaunchRefused("worktree_base_required")
     preferred = base_ref or local_branch or "HEAD"
     members = []
+    started_from_origin = False
     candidates = ([project] if top else []) + sorted(set(selected), key=lambda p: (len(p.parts), p))
     for repo in candidates:
         if repo != project and not optional_git(repo, "rev-parse", "--verify", "HEAD^{commit}"):
             continue
         ref = preferred if repo == project else repository_base(repo, preferred)
-        base = base_commit(repo, ref, start_from_origin)
+        base, remote = base_commit(repo, ref, start_from_origin)
+        started_from_origin |= remote
         members.append(
             dict(
                 source=str(repo),
@@ -246,6 +273,8 @@ def plan(
         root=str(root),
         cwd=str(cwd),
         project=str(project),
+        chosenBaseRef=preferred,
+        startedFromOrigin=started_from_origin,
         projectPath=str(root / project.relative_to(anchor)),
         branch=branch,
         tracked=list(map(str, tracked)),

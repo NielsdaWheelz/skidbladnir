@@ -88,6 +88,7 @@ type Request struct {
 	WorktreeRepositories  []string
 	WorktreeBranch        string
 	WorktreeBaseRef       string
+	RequireGitProject     bool
 	AdditionalDirectories []string
 	TrustAdditionalDirs   bool
 }

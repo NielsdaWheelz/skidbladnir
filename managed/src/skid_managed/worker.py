@@ -3454,6 +3454,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             repositories=options.worktree_repo,
             branch=options.worktree_branch,
             base_ref=options.worktree_base_ref,
+            require_git_project=options.require_git_project,
             provider=options.provider,
             account=worker.input_account,
         )
@@ -3856,6 +3857,7 @@ def main() -> None:
     repos.add_argument("--no-worktree-repos", dest="worktree_repo", action="store_const", const=[])
     parser.add_argument("--worktree-branch")
     parser.add_argument("--worktree-base-ref")
+    parser.add_argument("--require-git-project", action="store_true")
     parser.add_argument("--fork-from")
     parser.add_argument("--home-trust-launch")
     parser.add_argument("--permission-mode")
@@ -3870,6 +3872,8 @@ def main() -> None:
         options.worktree_repo is not None or options.worktree_branch or options.worktree_base_ref
     ) and not options.worktree:
         parser.error("repository selection requires a worktree")
+    if options.require_git_project and (not options.worktree or not options.worktree_base_ref or options.fork_from):
+        parser.error("a fresh git worktree and selected base are required")
     if options.fork_from is not None and (
         not options.worktree or not _valid_uuid(options.fork_from)
     ):

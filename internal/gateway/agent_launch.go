@@ -50,7 +50,7 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	if !input.NewWorktree && (input.WorktreeRepositories != nil || input.WorktreeBranch != "" || input.WorktreeBaseRef != "") || input.NewWorktree && input.Conversation != nil ||
+	if !input.ValidGitRequirement() || !input.NewWorktree && (input.WorktreeRepositories != nil || input.WorktreeBranch != "" || input.WorktreeBaseRef != "") || input.NewWorktree && input.Conversation != nil ||
 		input.ExpectedAccount != "" && !api.ValidSHA256(input.ExpectedAccount) ||
 		input.SelectedRetained && (input.Conversation == nil || input.ExpectedAccount != input.Conversation.Account ||
 			!api.ValidUUID(input.Conversation.Thread)) ||

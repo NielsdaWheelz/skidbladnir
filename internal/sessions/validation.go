@@ -156,7 +156,7 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 	if homeTrustLaunch != "" {
 		options = append(options, "--home-trust-launch", homeTrustLaunch)
 	}
-	if !request.NewWorktree && (request.WorktreeRepositories != nil || request.WorktreeBranch != "" || request.WorktreeBaseRef != "") {
+	if !request.ValidGitRequirement() || !request.NewWorktree && (request.WorktreeRepositories != nil || request.WorktreeBranch != "" || request.WorktreeBaseRef != "") {
 		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "repository selection requires a new worktree")
 	}
 	if request.NewWorktree {
@@ -164,6 +164,13 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use absolute repository paths on the selected machine")
 		}
 		options = append(options, "--worktree")
+		if request.RequireGitProject {
+			page, err := manager.AgentWorktrees(ctx, api.AgentWorktreesRequest{Profile: request.Profile, Account: request.ExpectedAccount, CWD: cwd, InspectBaseRef: &request.WorktreeBaseRef})
+			if err != nil || page.Project == nil || page.Project.BaseOID == "" {
+				return "", "", newSessionError(ErrorLaunchOptionsInvalid, "select a git project and an available base branch on this machine")
+			}
+			options = append(options, "--require-git-project")
+		}
 		for _, repo := range request.WorktreeRepositories {
 			options = append(options, "--worktree-repo", repo)
 		}

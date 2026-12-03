@@ -49,12 +49,18 @@ type AgentLaunchRequest struct {
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
 
+	RequireGitProject    bool     `json:"requireGitProject,omitempty"`
 	WorktreeRepositories []string `json:"worktreeRepositories,omitzero"`
 	WorktreeBranch       string   `json:"worktreeBranch,omitempty"`
 	WorktreeBaseRef      string   `json:"worktreeBaseRef,omitempty"`
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`
+}
+
+// Fan-out starts fresh writers at an explicitly selected git base.
+func (request AgentLaunchRequest) ValidGitRequirement() bool {
+	return !request.RequireGitProject || (request.NewWorktree && request.WorktreeBaseRef != "" && request.ExpectedAccount != "" && request.Conversation == nil && request.ForkFrom == nil && !request.SelectedRetained && !request.RestoreArchive && !request.Scratch && request.ResumeFrom == "")
 }
 
 // Exact recovery accepts only the old birth id and the expected native conversation.
@@ -64,7 +70,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
 		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
-		request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
+		!request.RequireGitProject && request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }
 
 type AgentLaunchReceipt struct {

@@ -279,6 +279,9 @@ type checkoutRepository struct {
 }
 
 type checkoutProgress struct {
+	ChosenBaseRef     string `json:"chosenBaseRef,omitempty"`
+	StartedFromOrigin bool   `json:"startedFromOrigin,omitempty"`
+
 	Project         string               `json:"project,omitempty"`
 	ProjectPath     string               `json:"projectPath,omitempty"`
 	Branch          string               `json:"branch,omitempty"`
