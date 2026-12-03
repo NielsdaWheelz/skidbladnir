@@ -252,6 +252,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case passageDetailRead:
 		owner = event.view
+	case passagePlanDownloaded:
+		owner = event.view
 	case passageRendered:
 		owner = event.view
 	case passageTranscriptResult:

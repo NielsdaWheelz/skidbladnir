@@ -23,6 +23,7 @@ type passagePlan struct {
 }
 
 type passagePlanDownloaded struct {
+	view   *passageView
 	detail *passageDetail
 	path   string
 	err    error
@@ -133,7 +134,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		return true, cmd
 	case "d":
 		export := *plan.export
-		return true, func() tea.Msg { path, err := downloadPlan(export); return passagePlanDownloaded{detail, path, err} }
+		return true, func() tea.Msg { path, err := downloadPlan(export); return passagePlanDownloaded{p, detail, path, err} }
 	case "s":
 		if p.canSavePlan() {
 			if p.local.WorkReceipt != nil || p.workBusy {
