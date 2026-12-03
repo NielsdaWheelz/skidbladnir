@@ -179,9 +179,10 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
-	GoalCommand       bool   `json:"goalCommand,omitempty"`
-	CompactCommand    bool   `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
-	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
+	PullRequests      []PositionedPullRequest `json:"pullRequests,omitempty"`
+	GoalCommand       bool                    `json:"goalCommand,omitempty"`
+	CompactCommand    bool                    `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
+	CompactBeforeSend string                  `json:"compactBeforeSend,omitempty"`
 
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`

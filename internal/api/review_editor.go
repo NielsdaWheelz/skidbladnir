@@ -1,9 +1,10 @@
 package api
 
-// ReviewSegment is either ordinary editor text or one indivisible citation chip.
+// ReviewSegment is ordinary editor text or one indivisible context chip.
 type ReviewSegment struct {
-	Text     *string         `json:"text,omitempty"`
-	Citation *ReviewCitation `json:"citation,omitempty"`
+	PullRequest *PullRequestContext `json:"pullRequest,omitempty"`
+	Text        *string             `json:"text,omitempty"`
+	Citation    *ReviewCitation     `json:"citation,omitempty"`
 }
 
 type ReviewRestoredFiles struct {

@@ -29,6 +29,19 @@ func validateInput(input api.ReviewInput) error {
 	if input.GoalCommand && (!api.IsGoalCommand(input.Payload) || input.FreshContext || input.CompactBeforeSend != "" || input.Action != nil || input.SealedInput != nil || input.Automatic != "" || len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0) {
 		return ErrInvalid
 	}
+	if len(input.PullRequests) > 0 {
+		if input.Action != nil || input.Automatic != "" || input.CompactCommand || input.GoalCommand {
+			return ErrInvalid
+		}
+		priorEnd := 0
+		for _, item := range input.PullRequests {
+			if !item.PullRequest.Valid() || item.Offset < priorEnd || item.Offset > len(input.Payload) || !strings.HasPrefix(input.Payload[item.Offset:], item.PullRequest.Prompt()) {
+				return ErrInvalid
+			}
+			priorEnd = item.Offset + len(item.PullRequest.Prompt())
+		}
+	}
+
 	if input.CompactCommand {
 		if !api.IsCompactCommand(input.Payload) || input.FreshContext || input.Action != nil || input.SealedInput != nil || input.Automatic != "" ||
 			len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || input.CompactBeforeSend != "" {
@@ -217,18 +230,20 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	}
 	var text string
 	var markers []int
+	var pulls []api.PositionedPullRequest
 	if req.Automatic == api.WorktreeContinuation {
 		if len(req.Segments) != 1 || req.Segments[0].Text == nil || req.Segments[0].Citation != nil {
 			return out, ErrInvalid
 		}
 		text = *req.Segments[0].Text
-	} else if text, markers, err = renderSegments(req.Segments); err != nil {
+	} else if text, markers, pulls, err = renderSegments(req.Segments); err != nil {
 		return out, err
 	}
-	if req.Automatic == "" && len(markers) == 0 {
+	if req.Automatic == "" && len(markers) == 0 && len(pulls) == 0 {
 		text = api.FitPromptText(text)
 	}
 	input := api.ReviewInput{
+		PullRequests:      pulls,
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
 		GoalCommand:       req.GoalCommand,
@@ -239,7 +254,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
-	plain := len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
+	plain := len(pulls) == 0 && len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
 		len(req.OutputSchema) == 0 && req.Automatic == ""
 	if plain {
 		if strings.EqualFold(api.TrimPromptText(text), "/usage-limits") {

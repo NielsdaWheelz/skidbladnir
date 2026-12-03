@@ -50,6 +50,7 @@ sessions
   close            interrupt and close a terminal
   read             a terminal's rendered text
   input-history    find previous inputs in the managed composer
+  pull-requests    find and link pull requests in this conversation
   conversations    find threads to reference in the selected managed session
   worktrees        list this repository's skid worktrees and their saved owners
   project-action   manage and run a thread’s named project actions
@@ -175,6 +176,11 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
 	{"input-history", `skid input-history HANDLE --machine HOST --stdin --json [--history-scope session|project]
   reads a literal query from stdin. empty stdin lists recent inputs.
   returns the scoped history and the draft identity and revision.
+`},
+	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--json]
+skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL) --id UUID [--json]
+  chooses pull requests from the selected checkout. linking and unlinking change the saved thread.
+  send --pull-request accepts a selected JSON row and attaches it to one prompt.
 `},
 	{"conversations", `skid conversations HANDLE [--machine HOST] [--query QUERY] [--json]
   searches threads this session can reference. pass a row from --json with
@@ -329,7 +335,7 @@ skid switch --ref REF --id UUID --observe --json
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
 `},
-	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH | --file PATH]... [--thread-reference JSON]... [--stdin]
+	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH | --file PATH]... [--thread-reference JSON | --pull-request JSON]... [--stdin]
 skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
@@ -517,7 +523,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--link", "--unlink", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -532,6 +538,14 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 		}
 		if name == "--image" || name == "--document" || name == "--file" || name == "--queue-part" {
 			*attachments = append(*attachments, attachmentPath{kind: name[2:], path: argument})
+			continue
+		}
+		if name == "--pull-request" {
+			var row api.ThreadPullRequest
+			if strictjson.Decode([]byte(argument), &row) != nil || !row.Valid() {
+				return nil, errors.New("invalid selected pull request")
+			}
+			request.PullRequests = append(request.PullRequests, row.PullRequestContext)
 			continue
 		}
 		if name == "--thread-reference" {
@@ -678,12 +692,22 @@ func parse(args []string) (command, error) {
 	if result.request.FreshContext && (result.request.Operation != "send" || result.request.Observe) {
 		return result, errors.New("--fresh-context requires a new send")
 	}
-	if len(result.request.ThreadReferences) != 0 && (result.request.Operation != "send" || result.request.Observe ||
+	if (len(result.request.ThreadReferences) != 0 || len(result.request.PullRequests) != 0) && (result.request.Operation != "send" || result.request.Observe ||
 		!values.has("--id")) {
-		return result, errors.New("--thread-reference requires send with an explicit action id")
+		return result, errors.New("context references require send with an explicit action id")
+	}
+	if values.has("--link") || values.has("--unlink") {
+		if result.request.Operation != "pull-requests" || values.has("--link") == values.has("--unlink") || !api.ValidUUID(result.request.ID) || values.has("--query") {
+			return result, errors.New("link or unlink one pull request with an action id")
+		}
+		for _, op := range []string{"link", "unlink"} {
+			if address, ok := values["--"+op]; ok {
+				result.request.PullRequestOperation, result.request.PullRequestReference = op, address
+			}
+		}
 	}
 	if values.has("--query") {
-		if result.request.Operation != "conversations" && result.request.Operation != "saved-conversations" {
+		if result.request.Operation != "conversations" && result.request.Operation != "pull-requests" && result.request.Operation != "saved-conversations" {
 			return result, errors.New("query is a conversations option")
 		}
 		result.request.Text = values["--query"]
@@ -844,7 +868,7 @@ func parse(args []string) (command, error) {
 			return result, errors.New("result and ack require a uuid and machine")
 		}
 		result.request.ID = operands[0]
-	case "info", "enter", "read", "export", "diff", "feedback", "side-chat", "switch", "send", "action", "answer", "keys", "text", "wait", "stop", "close", "group", "shell", "input-history", "workspace-reference", "draft-edit", "conversations", "worktrees":
+	case "info", "enter", "read", "export", "diff", "feedback", "side-chat", "switch", "send", "action", "answer", "keys", "text", "wait", "stop", "close", "group", "shell", "input-history", "workspace-reference", "draft-edit", "conversations", "pull-requests", "worktrees":
 		if !values.has("--ref") {
 			if len(operands) == 0 {
 				return result, errors.New("missing target")
@@ -1186,7 +1210,7 @@ func parse(args []string) (command, error) {
 	case "send", "text":
 		valid := api.ValidTerminalText(request.Text)
 		if request.Operation == "send" {
-			valid = api.ValidPromptText(request.Text) && (api.TrimPromptText(request.Text) != "" || len(result.attachments) != 0)
+			valid = api.ValidPromptText(request.Text) && (api.TrimPromptText(request.Text) != "" || len(result.attachments) != 0 || len(request.PullRequests) != 0)
 		}
 		if !result.stdin && !request.Observe && !valid {
 			return result, invalid
@@ -1307,7 +1331,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			if !api.ValidPromptText(parsed.request.Text) {
 				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}
-			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0
+			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0 || len(parsed.request.PullRequests) != 0
 		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			valid = len(text) > 0
 		case "input-history":
@@ -1619,6 +1643,17 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				fmt.Fprintf(stdout, "  %s  %s", checkout.Owner.Conversation.Thread, displaytext.SingleLine(checkout.Owner.Name))
 			}
 			fmt.Fprintln(stdout)
+		}
+	case "pull-requests":
+		page := result.Value.(api.ThreadPullRequests)
+		for _, pr := range page.Linked {
+			fmt.Fprintf(stdout, "linked  #%d  %s  %s\n", pr.Number, displaytext.SingleLine(pr.Title), pr.URL)
+		}
+		for _, pr := range page.Matches {
+			fmt.Fprintf(stdout, "#%d  %s  %s\n", pr.Number, displaytext.SingleLine(pr.Title), pr.URL)
+		}
+		if page.Unavailable {
+			fmt.Fprintln(stdout, "forge unavailable")
 		}
 	case "conversations":
 		for _, thread := range result.Value.(fleetclient.ThreadReferences).Threads {

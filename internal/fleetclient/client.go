@@ -194,6 +194,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.sideChat(ctx, resolved.ref, request)
 	case "input-history":
 		return client.inputHistory(ctx, resolved.ref, request)
+	case "pull-requests":
+		return client.threadPullRequests(ctx, resolved.ref, request)
 	case "conversations":
 		return client.threadReferences(ctx, resolved.ref, request.Text)
 	case "worktrees":
@@ -809,7 +811,7 @@ func (result Result) Encode(operation string) ([]byte, error) {
 	if operation == "result" {
 		limit = MaximumManagedResultBytes
 	}
-	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "worktrees" {
+	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "pull-requests" || operation == "worktrees" {
 		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
 	}
 	if _, page := result.Value.(api.ReviewPage); page || operation == "draft-edit" || operation == "input-history" {

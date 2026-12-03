@@ -319,7 +319,7 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	receipt, err := g.currentReviewInput(ctx, id, false)
 	if errors.Is(err, review.ErrMissing) {
 		var source []api.ReviewSegment
-		if delivery.Input.Scope == "note" && delivery.Input.Automatic == "" && len(delivery.Citations) != 0 {
+		if delivery.Input.Scope == "note" && delivery.Input.Automatic == "" && (len(delivery.Citations) != 0 || len(delivery.Input.PullRequests) != 0) {
 			segments := review.OriginalSegments(delivery)
 			if segments == nil {
 				return receipt, review.ErrStale

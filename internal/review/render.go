@@ -17,6 +17,12 @@ import (
 // Source verification happens when a range is sealed or reopened.
 func ValidateSegments(segments []api.ReviewSegment) error {
 	for _, segment := range segments {
+		if pr := segment.PullRequest; pr != nil {
+			if segment.Text != nil || segment.Citation != nil || !pr.Valid() {
+				return ErrInvalid
+			}
+			continue
+		}
 		if (segment.Text == nil) == (segment.Citation == nil) {
 			return ErrInvalid
 		}
@@ -87,15 +93,16 @@ func validDisplayText(text string) bool {
 
 // RenderSegments expands citation chips in displayed order without interpreting typed numbers.
 func RenderSegments(segments []api.ReviewSegment) (string, error) {
-	text, _, err := renderSegments(segments)
+	text, _, _, err := renderSegments(segments)
 	return text, err
 }
 
 // The marker positions refer to the sent bytes before soft wrap. Text accepted
 // by ValidateSegments has the same offsets under both user-item projections.
-func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
+func renderSegments(segments []api.ReviewSegment) (string, []int, []api.PositionedPullRequest, error) {
+	var pulls []api.PositionedPullRequest
 	if err := ValidateSegments(segments); err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	var out strings.Builder
 	var markers []int
@@ -103,6 +110,9 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 	for _, segment := range segments {
 		if segment.Text != nil {
 			out.WriteString(*segment.Text)
+		} else if pr := segment.PullRequest; pr != nil {
+			pulls = append(pulls, api.PositionedPullRequest{Offset: out.Len(), PullRequest: *pr})
+			out.WriteString(pr.Prompt())
 		} else {
 			citation := segment.Citation
 			number++
@@ -114,9 +124,9 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 		}
 	}
 	if !api.ValidPromptText(out.String()) {
-		return "", nil, ErrOversize
+		return "", nil, nil, ErrOversize
 	}
-	return out.String(), markers, nil
+	return out.String(), markers, pulls, nil
 }
 
 func renderCitation(number int, citation api.ReviewCitation) string {
@@ -203,6 +213,44 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 	}
 	if at < len(payload) {
 		segments = append(segments, api.ReviewSegment{Text: new(payload[at:])})
+	}
+	if len(delivery.Input.PullRequests) > 0 {
+		var recovered []api.ReviewSegment
+		at, index := 0, 0
+		for _, segment := range segments {
+			if segment.Citation != nil {
+				recovered = append(recovered, segment)
+				offset := delivery.Markers[index]
+				at = offset + len(renderCitation(index+1, *segment.Citation))
+				index++
+				continue
+			}
+			end := at + len(*segment.Text)
+			for len(delivery.Input.PullRequests) > 0 {
+				next := delivery.Input.PullRequests[0]
+				if next.Offset >= end {
+					break
+				}
+				body := next.PullRequest.Prompt()
+				if next.Offset < at || !next.PullRequest.Valid() || !strings.HasPrefix(payload[next.Offset:end], body) {
+					return nil
+				}
+				if next.Offset > at {
+					recovered = append(recovered, api.ReviewSegment{Text: new(payload[at:next.Offset])})
+				}
+				recovered = append(recovered, api.ReviewSegment{PullRequest: &next.PullRequest})
+				at = next.Offset + len(body)
+				delivery.Input.PullRequests = delivery.Input.PullRequests[1:]
+			}
+			if at < end {
+				recovered = append(recovered, api.ReviewSegment{Text: new(payload[at:end])})
+			}
+			at = end
+		}
+		if len(delivery.Input.PullRequests) != 0 {
+			return nil
+		}
+		segments = recovered
 	}
 	if ValidateSegments(segments) != nil {
 		return nil

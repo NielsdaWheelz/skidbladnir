@@ -415,6 +415,28 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if len(request.ThreadRecords) != 0 {
 		threadReferences = request.ThreadRecords
 	}
+	var pullSegments []api.ReviewSegment
+	var pullPositions []api.PositionedPullRequest
+	if len(request.PullRequests) > 0 {
+		if request.Operation != "send" || request.Observe {
+			return Failed("invalid_input", "not_sent")
+		}
+		if request.Text != "" {
+			pullSegments = append(pullSegments, api.ReviewSegment{Text: new(request.Text)})
+		}
+		for _, pr := range request.PullRequests {
+			if !pr.Valid() {
+				return Failed("invalid_input", "not_sent")
+			}
+			if request.Text != "" {
+				request.Text += "\n"
+				pullSegments = append(pullSegments, api.ReviewSegment{Text: new("\n")})
+			}
+			pullSegments = append(pullSegments, api.ReviewSegment{PullRequest: &pr})
+			pullPositions = append(pullPositions, api.PositionedPullRequest{Offset: len(request.Text), PullRequest: pr})
+			request.Text += pr.Prompt()
+		}
+	}
 	originalText := request.Text
 	if request.Operation == "send" {
 		if !api.ValidPromptString(request.Text) {
@@ -426,7 +448,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	var compactCommand, goalCommand bool
-	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 {
+	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 && len(pullPositions) == 0 {
 		compactCommand = api.IsCompactCommand(request.Text)
 		goalCommand = api.IsGoalCommand(request.Text)
 		if (compactCommand || goalCommand) && (request.FreshContext || request.CompactBeforeSend != "") {
@@ -488,7 +510,11 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
 		}
 		if input.Payload != "" {
-			body.Segments = []api.ReviewSegment{{Text: &input.Payload}}
+			if len(input.PullRequests) > 0 {
+				body.Segments = pullSegments
+			} else {
+				body.Segments = []api.ReviewSegment{{Text: &input.Payload}}
+			}
 		}
 		var delivery api.ReviewDelivery
 		err := client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
@@ -523,7 +549,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			} else if prior.Input.Payload != request.Text && prior.Input.Payload != originalText || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
 				prior.Input.CompactBeforeSend != request.CompactBeforeSend || prior.Input.CompactCommand != compactCommand || prior.Input.GoalCommand != goalCommand ||
-				!slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
+				!slices.Equal(prior.Input.PullRequests, pullPositions) || !slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
 				return Failed("ReviewStale", "not_sent")
 			}
@@ -569,7 +595,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if !matchesTarget(*view.Target) {
 		return Failed("ReviewStale", "not_sent")
 	}
-	if request.Operation == "send" && len(attachments) == 0 && len(threadReferences) == 0 {
+	if request.Operation == "send" && len(attachments) == 0 && len(threadReferences) == 0 && len(pullPositions) == 0 {
 		if strings.EqualFold(api.TrimPromptText(request.Text), "/usage-limits") {
 			return Failed("UseSessionUsageLimits", "not_sent")
 		}
@@ -622,6 +648,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.CompactCommand, input.GoalCommand = compactCommand, goalCommand
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
+		input.PullRequests = pullPositions
 		out, err = submit(input)
 	} else {
 		var action api.ReviewAction

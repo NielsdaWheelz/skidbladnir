@@ -70,6 +70,18 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
             if not editor_text(part["text"]):
                 raise ValueError("invalid editor text")
             units.extend(iter_graphemes(part["text"]))
+        elif part.keys() == {"pullRequest"} and isinstance(part["pullRequest"], dict):
+            pr = part["pullRequest"]
+            if (
+                set(pr) != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}
+                or type(pr["number"]) is not int or pr["number"] <= 0
+                or type(pr["isDraft"]) is not bool or pr["state"] not in ("open", "closed", "merged")
+                or not all(isinstance(pr[k], str) and 0 < len(pr[k]) <= 2048 and pr[k].isprintable()
+                           for k in ("title", "url", "headBranch", "baseBranch"))
+                or not pr["url"].endswith(f"/pull/{pr['number']}")
+            ):
+                raise ValueError("invalid pull request context")
+            units.append(part)
         elif part.keys() == {"citation"} and isinstance(part["citation"], dict):
             citation = part["citation"]
             scope = citation.get("workId", "")
@@ -219,7 +231,10 @@ class ReviewInputs:
         parts = compact([*before[:start], *inserted, *before[end:]])
         if not 0 <= caret <= len(segment_units(parts)):
             raise ValueError("invalid editor caret")
-        draft = "".join(part["text"] if "text" in part else part["citation"]["text"] for part in parts)
+        draft = "".join(
+            part["text"] if "text" in part else part["citation"]["text"] if "citation" in part
+            else part["pullRequest"]["title"] for part in parts
+        )
         if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
             raise ValueError("editor exceeds the prompt length limit")
         if len(_encode(parts)) > 2 * 6 * PROMPT_LIMIT + 65_536:
