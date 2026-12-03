@@ -17,7 +17,7 @@ _FLAGS = {"runOnWorktreeCreate": False, "async": True, "runOnSettle": False, "st
 _MAX_ACTIONS = 50
 
 
-def _values(raw: dict) -> dict:
+def _values(raw: object) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("expected an action")
     name, command = raw.get("name"), raw.get("command")
@@ -97,6 +97,8 @@ def edit(results: Path, project: Path, request: dict) -> dict:
     if request.get("project") != str(project) or op not in ("import", "save", "remove"):
         raise LaunchRefused("project_action_target_changed")
     raw = request.get("action")
+    if not isinstance(raw, dict):
+        raise LaunchRefused("invalid_project_action")
     try:
         values = _values(raw)
     except ValueError as error:
