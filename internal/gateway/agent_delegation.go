@@ -28,6 +28,16 @@ func (g *Gateway) taskPath(id string) string {
 	return filepath.Join(g.stateDir, "agent-delegations", id+".json")
 }
 
+var errDelegationCheckout = fmt.Errorf("%w: missing or invalid delegated checkout", review.ErrStale)
+
+func recordedDelegationCheckout(task api.AgentDelegation) bool {
+	if !task.NewWorktree {
+		return true
+	}
+	pin := task.Worktree
+	return pin != nil && pin.BaseRef != "" && filepath.IsAbs(pin.CWD) && pin.CWD == task.LaunchCWD
+}
+
 func (g *Gateway) readDelegation(id string) (task api.AgentDelegation, err error) {
 	data, err := privatefile.Read(g.taskPath(id), api.PromptResponseLimit)
 	if err != nil {
@@ -36,6 +46,9 @@ func (g *Gateway) readDelegation(id string) (task api.AgentDelegation, err error
 	err = json.Unmarshal(data, &task)
 	if err == nil && task.ID != id {
 		err = review.ErrStale
+	}
+	if err == nil && !recordedDelegationCheckout(task) {
+		err = errDelegationCheckout
 	}
 	return
 }
@@ -67,6 +80,9 @@ func (g *Gateway) archiveTasks(archive bool) (map[string]bool, func(), error) {
 			continue
 		}
 		task, e := g.readDelegation(id)
+		if errors.Is(e, errDelegationCheckout) {
+			continue
+		}
 		if e != nil {
 			err = e
 			break
@@ -356,15 +372,8 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	}
 	if t.State == "starting" {
 		label, _ := group.ParseDraft(t.Group)
-		// A pending task accepted before commit pinning can recover an existing
-		// birth. Its old selection cannot authorize creating a new checkout.
-		observe := t.NewWorktree && t.Worktree == nil
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", Observe: observe, ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
 		if !result.OK {
-			if observe && result.Error.Code == "AgentLaunchNotFound" {
-				t.State, t.Reason, t.Notice = "returning", "parent_checkout_not_recorded", "Delegated worktree was not started. Request a new task from the current parent checkout."
-				return nil
-			}
 			return result.Error
 		}
 		birth := result.Value.(fleetclient.ManagedLaunch)
@@ -568,6 +577,9 @@ func (g *Gateway) stopChildTasks(parent api.ReviewTarget, claim delegationStopCl
 			continue
 		}
 		t, err := g.readDelegation(id)
+		if errors.Is(err, errDelegationCheckout) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -603,7 +615,7 @@ func (g *Gateway) interruptDelegatedInput(w http.ResponseWriter, r *http.Request
 	}
 	var task api.AgentDelegation
 	err := g.peers.Review(r.Context(), in.Source, http.MethodGet, api.AgentDelegationsPath+id, nil, &task)
-	if err != nil || task.ID != id || !api.ValidUUID(task.StopID) || task.Machine != g.machine.String() || task.InputID != workflowID("delegated input", id) || task.Parent.Session.Machine != in.Source {
+	if err != nil || task.ID != id || !recordedDelegationCheckout(task) || !api.ValidUUID(task.StopID) || task.Machine != g.machine.String() || task.InputID != workflowID("delegated input", id) || task.Parent.Session.Machine != in.Source {
 		reviewError(w, review.ErrStale)
 		return
 	}
