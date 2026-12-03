@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"io/fs"
 	"slices"
 	"strings"
 	"unicode"
@@ -80,6 +81,22 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		if !picker.loading && picker.list.Parent != "" {
 			return p.workspaceRequest(picker.list.Parent, "")
 		}
+	case "ctrl+o":
+		if picker.loading || !p.canInspectWorkspaceFile() {
+			return nil
+		}
+		path := picker.typed
+		if path == "" && len(picker.list.Entries) != 0 {
+			entry := picker.list.Entries[picker.row]
+			if entry.Kind == "file" {
+				path = entry.Path
+			}
+		}
+		if !fs.ValidPath(path) || path == "." {
+			p.notice = "select a workspace file"
+			return nil
+		}
+		return p.openWorkspaceFile(path, "", nil)
 	case "enter", "right", "tab":
 		if picker.loading {
 			return nil
@@ -98,6 +115,13 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		p.workspaceType(key.Key().Text)
 	}
 	return nil
+}
+
+func (p *passageView) canInspectWorkspaceFile() bool {
+	picker, page := p.workspacePicker, p.latest
+	return picker != nil && p.workCurrent && page.Target != nil && *page.Target == picker.target &&
+		page.Epoch == picker.epoch && page.Conversation != nil && page.WorkspaceCWD != "" &&
+		slices.Contains(page.Capabilities, api.ReviewWorkspaceFileCapability)
 }
 
 func (p *passageView) workspaceType(text string) {
@@ -176,7 +200,11 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 		}
 		stage(4+index, prefix+displaytext.SingleLine(name))
 	}
-	stage(p.height-2, "↑↓ select · ← parent · enter opens or inserts · tab inserts · esc closes")
+	keys := "↑↓ select · ← parent · enter opens or inserts · tab inserts"
+	if p.canInspectWorkspaceFile() {
+		keys += " · ctrl+o view file"
+	}
+	stage(p.height-2, keys+" · esc closes")
 	if picker.loading {
 		stage(p.height-1, "reading workspace…")
 	} else {

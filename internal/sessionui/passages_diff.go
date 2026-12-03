@@ -58,10 +58,10 @@ func (p *passageView) recheckDiff() {
 	req, page := p.diff.request, p.latest
 	kind := req.Kind
 	if kind == "workspace-file" {
-		kind = "workspace-diff"
+		kind = api.ReviewWorkspaceFileCapability
 	}
 	if !p.canReadDiff(kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
-		kind == "workspace-diff" && page.WorkspaceCWD != req.WorkspaceCWD {
+		req.WorkspaceCWD != "" && (!p.workCurrent || page.WorkspaceCWD != req.WorkspaceCWD) {
 		if p.diff.visualCancel != nil {
 			p.diff.visualCancel()
 		}
@@ -112,11 +112,7 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 		if m.request.Kind == "workspace-file" || !m.inWorkspace(source) || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceFileCapability) {
 			return nil
 		}
-		request := m.request
-		request.Latest, request.Turn, request.WorkID, request.WorkspaceCWD = false, "", "", m.workspace
-		request.Kind, request.Worktree, request.File = "workspace-file", source.Worktree, &api.ReviewFile{Path: source.NewPath}
-		p.diff = &checkoutDiff{ctx: p.ctx, ref: p.ref, client: p.client, request: request, book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: m, workspace: m.workspace, editor: m.editor}
-		return p.diff.fetch("")
+		return p.openWorkspaceFile(source.NewPath, source.Worktree, m)
 	}
 	if !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
 		return nil
@@ -125,6 +121,17 @@ func (p *passageView) openDiffSelection(key string) tea.Cmd {
 		source.NewPath, source.Worktree = ".", ""
 	}
 	return p.launchHostEditor(source)
+}
+
+func (p *passageView) openWorkspaceFile(path, tree string, parent *checkoutDiff) tea.Cmd {
+	page := p.latest
+	request := pageRequest(p.ref, "workspace-file", &api.ReviewFile{Path: path}, "")
+	request.Epoch, request.Conversation = page.Epoch, page.Conversation
+	request.WorkspaceCWD, request.Worktree = page.WorkspaceCWD, tree
+	p.diff = &checkoutDiff{ctx: p.ctx, ref: p.ref, client: p.client, request: request,
+		book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: parent,
+		workspace: page.WorkspaceCWD, editor: slices.Contains(page.Capabilities, api.ReviewWorkspaceEditorCapability)}
+	return p.diff.fetch("")
 }
 
 func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {
