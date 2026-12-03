@@ -56,12 +56,14 @@ type ReviewPendingCancel struct {
 }
 
 type ReviewInteractionAnswer struct {
-	ActionID        string       `json:"actionId"`
-	SessionProtocol string       `json:"sessionProtocol,omitempty"`
-	Target          ReviewTarget `json:"target"`
-	Epoch           string       `json:"epoch"`
-	Answer          string       `json:"answer" required:"true"`
-	Note            string       `json:"note,omitempty"`
+	ReceiptOnly     bool               `json:"receiptOnly,omitempty"`
+	Attachments     []ReviewAttachment `json:"attachments,omitempty"`
+	ActionID        string             `json:"actionId"`
+	SessionProtocol string             `json:"sessionProtocol,omitempty"`
+	Target          ReviewTarget       `json:"target"`
+	Epoch           string             `json:"epoch"`
+	Answer          string             `json:"answer" required:"true"`
+	Note            string             `json:"note,omitempty"`
 }
 
 // The exact interaction answer is verified against the worker's sealed request.

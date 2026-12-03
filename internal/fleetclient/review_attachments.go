@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
@@ -23,8 +24,21 @@ type ReviewAttachmentFile struct {
 // OpenReviewAttachment opens a local user-selected file. Upload never passes
 // the filename's directory, and the final host verifies the byte digest.
 func OpenReviewAttachment(path, kind string) (*ReviewAttachmentFile, error) {
+	if kind != "image" && kind != "document" {
+		return nil, Failed("invalid_attachment", "not_sent").Error
+	}
+	return openAttachment(path, kind)
+}
+
+func OpenQuestionAttachment(path string) (*ReviewAttachmentFile, error) {
+	return openAttachment(path, "file")
+}
+
+func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 	var limit int64
 	switch kind {
+	case "file":
+		limit = api.QuestionFileLimit
 	case "image":
 		limit = api.ReviewImageLimit
 	case "document":
@@ -65,6 +79,13 @@ func OpenReviewAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 		Kind: kind, MediaType: http.DetectContentType(header[:n]), Name: filepath.Base(path),
 		Length: int(info.Size()),
 	}
+	if kind == "file" {
+		if strings.HasPrefix(a.MediaType, "image/") {
+			a.Kind = "image"
+		} else {
+			a.MediaType = "application/octet-stream"
+		}
+	}
 	hash := sha256.New()
 	size, err := io.Copy(hash, io.LimitReader(file, info.Size()+1))
 	if err != nil {
@@ -74,7 +95,7 @@ func OpenReviewAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 		return nil, Failed("attachment_changed", "not_sent").Error
 	}
 	a.SHA256 = hex.EncodeToString(hash.Sum(nil))
-	if !a.Valid("Codex") && !a.Valid("Claude") {
+	if kind == "file" && !a.ValidQuestionFile() || kind != "file" && !a.Valid("Codex") && !a.Valid("Claude") {
 		return nil, Failed("invalid_attachment", "not_sent").Error
 	}
 	ok = true
@@ -107,16 +128,27 @@ func (file *ReviewAttachmentFile) Snapshot(path string) (*ReviewAttachmentFile, 
 }
 
 func (client *Client) UploadReviewAttachment(ctx context.Context, target api.ReviewTarget, epoch, action string, index int, file *ReviewAttachmentFile) error {
+	return client.uploadAttachment(ctx, target, epoch, action, "", index, file)
+}
+
+func (client *Client) UploadQuestionAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile) error {
+	if !api.ValidUUID(interaction) || index >= api.QuestionAttachmentCount {
+		return Failed("invalid_attachment", "not_sent").Error
+	}
+	return client.uploadAttachment(ctx, target, epoch, action, interaction, index, file)
+}
+
+func (client *Client) uploadAttachment(ctx context.Context, target api.ReviewTarget, epoch, action, interaction string, index int, file *ReviewAttachmentFile) error {
 	attachment := file.Descriptor
 	if !api.ValidUUID(action) || !api.ValidUUID(epoch) || index < 0 || index >= api.ReviewAttachmentCount ||
-		!attachment.Valid(target.Foreground.Provider) {
+		!(api.ReviewAttachmentManifest{Target: target, Attachment: attachment, InteractionID: interaction}).ValidPart() {
 		return Failed("invalid_attachment", "not_sent").Error
 	}
 	in := api.ReviewAttachmentStage{
-		SessionProtocol: api.ManagedSessionProtocol,
-		Target:          target,
-		Epoch:           epoch,
-		Attachment:      attachment,
+		InteractionID: interaction, SessionProtocol: api.ManagedSessionProtocol,
+		Target:     target,
+		Epoch:      epoch,
+		Attachment: attachment,
 	}
 	path := "/v1/review-input/" + action + "/attachments/" + strconv.Itoa(index) + "?offset="
 	var buffer [api.ReviewPageSize]byte

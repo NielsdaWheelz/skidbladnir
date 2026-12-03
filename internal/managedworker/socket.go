@@ -128,6 +128,7 @@ type wireInteraction struct {
 	RequestID               string   `json:"request_id"`
 	WorkID                  string   `json:"work_id"`
 	Choices                 []string `json:"choices"`
+	AllowsAttachments       bool     `json:"allows_attachments"`
 	AllowsText              bool     `json:"allows_text"`
 	AllowsNote              bool     `json:"allows_note"`
 	AllowsSkip              bool     `json:"allows_skip"`

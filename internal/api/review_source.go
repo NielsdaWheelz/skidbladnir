@@ -96,6 +96,7 @@ type ReviewInteraction struct {
 	RequestID               string   `json:"requestId,omitempty"`
 	WorkID                  string   `json:"workId,omitempty"`
 	Choices                 []string `json:"choices,omitempty"`
+	AllowsAttachments       bool     `json:"allowsAttachments,omitempty"`
 	AllowsText              bool     `json:"allowsText,omitempty"`
 	AllowsNote              bool     `json:"allowsNote,omitempty"`
 	AllowsSkip              bool     `json:"allowsSkip,omitempty"`

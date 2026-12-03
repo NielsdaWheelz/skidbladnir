@@ -322,9 +322,10 @@ skid send HANDLE (TEXT | --stdin)
   use the operations and targets from skid info HANDLE --json.
   --epoch pins the worker lifetime from the same snapshot.
 `},
-	{"answer", `skid answer HANDLE --id INTERACTION_UUID --action-id UUID --epoch UUID --conversation JSON --stdin [--observe]
+	{"answer", `skid answer HANDLE --id INTERACTION_UUID --action-id UUID --epoch UUID --conversation JSON --stdin [--file PATH]... [--observe]
   answers an exact qualified interaction using {"answer":"choice","note":"optional"}.
-  an empty answer requests skip. --observe checks the original action and body without submitting it.
+  attach files to custom questions in input order. an empty answer without files requests skip. --observe reads the saved receipt.
+  include --stdin with --observe to also check the original answer and file descriptors.
 `},
 	{"result", `skid result UUID (--machine HOST | --machine-id HANDLE)
   reads and verifies the full saved result before printing it.
@@ -487,7 +488,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -500,7 +501,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 		default:
 			return nil, errors.New("unknown option")
 		}
-		if name == "--image" || name == "--document" {
+		if name == "--image" || name == "--document" || name == "--file" {
 			*attachments = append(*attachments, attachmentPath{kind: name[2:], path: argument})
 			continue
 		}
@@ -787,8 +788,15 @@ func parse(args []string) (command, error) {
 	if (operation == "feedback") != (result.feedbackPath != "") || result.includeProviderLogs && operation != "feedback" {
 		return result, invalid
 	}
-	if len(result.attachments) != 0 && (operation != "send" || request.ID == "" || request.Observe || len(result.attachments) > api.ReviewAttachmentCount) {
-		return result, invalid
+	if len(result.attachments) != 0 {
+		if request.ID == "" || request.Observe || operation != "answer" && operation != "send" || len(result.attachments) > api.ReviewAttachmentCount || operation == "answer" && len(result.attachments) > api.QuestionAttachmentCount {
+			return result, invalid
+		}
+		for _, part := range result.attachments {
+			if (operation == "answer") != (part.kind == "file") {
+				return result, invalid
+			}
+		}
 	}
 	if epoch := values["--epoch"]; epoch != "" {
 		if !api.ValidUUID(epoch) || operation != "export" && operation != "feedback" && operation != "diff" &&
@@ -833,7 +841,7 @@ func parse(args []string) (command, error) {
 		request.Observe && (!values.has("--id") || result.stdin && operation != "answer") ||
 		request.Objective != "" && (operation != "start" || request.ID == "" || request.Observe) ||
 		operation == "action" && request.ID == "" ||
-		operation == "answer" && (request.ID == "" || request.AnswerActionID == "" || request.Epoch == "" || !result.stdin || !values.has("--conversation")) {
+		operation == "answer" && (request.ID == "" || request.AnswerActionID == "" || request.Epoch == "" || !result.stdin && !request.Observe || !values.has("--conversation")) {
 		return result, invalid
 	}
 	if argument := values["--conversation"]; argument != "" {

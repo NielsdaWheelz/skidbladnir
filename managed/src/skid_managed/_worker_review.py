@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from time import time_ns
 from typing import Any, Literal
@@ -370,11 +370,11 @@ class ReviewInputs:
         self.save()
         return entry, True
 
-    def answer(
+    async def answer(
         self,
         request: dict[str, Any],
         prompt: dict[str, Any] | None,
-        deliver: Callable[[], str],
+        deliver: Callable[[], Awaitable[str]],
     ) -> dict[str, Any]:
         action = request["action_id"]
         fingerprint = _digest({**request, "op": "interaction-answer"})
@@ -395,6 +395,29 @@ class ReviewInputs:
             or request["thread"] != self.data["thread"]
         ):
             return {"state": "changed"}
+        parts = request.get("attachments", [])
+        if "attachments" in request and (
+            not isinstance(parts, list) or not parts or len(parts) > 100
+            or any(
+                not isinstance(p, dict) or p.get("kind") not in ("image", "file")
+                or type(p.get("length")) is not int or p["length"] <= 0
+                for p in parts
+            )
+        ):
+            return {"state": "invalid"}
+        if parts:
+            request_id = prompt.get("request_id")
+            if not request_id:
+                return {"state": "invalid"}
+            previous = [
+                entry for entry in self.entries.values()
+                if entry.get("epoch") == self.epoch and entry.get("native_id") == request_id
+                and entry["state"] != "refused"
+            ]
+            count = len(parts) + sum(e.get("question_file_count", 0) for e in previous)
+            image_bytes = sum(p["length"] for p in parts if p["kind"] == "image")
+            if count > 100 or image_bytes + sum(e.get("question_image_bytes", 0) for e in previous) > 80 << 20:
+                return {"state": "invalid"}
         entry, _ = self.reserve(
             {
                 **request,
@@ -403,7 +426,10 @@ class ReviewInputs:
                 "work_id": prompt.get("work_id", ""),
             }
         )
-        state = deliver()
+        if parts:
+            entry.update(question_file_count=len(parts), question_image_bytes=image_bytes)
+            self.save()
+        state = await deliver()
         if state != "recorded":
             self.settle(action, "refused", reason=state)
             return {"state": state}

@@ -29,12 +29,24 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, managedworker.ErrSessionProtocol)
 		return
 	}
-	if !api.ValidUUID(req.Epoch) || !req.Attachment.Valid(req.Target.Foreground.Provider) {
+	if !api.ValidUUID(req.Epoch) || !(api.ReviewAttachmentManifest{Target: req.Target, Attachment: req.Attachment, InteractionID: req.InteractionID}).ValidPart() || req.InteractionID != "" && (req.Source != nil || index >= api.QuestionAttachmentCount) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
 	socket, err := g.managedActor(r.Context(), req.Target)
-	if err == nil {
+	if err == nil && req.InteractionID != "" {
+		var status managedworker.Response
+		status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
+		if err == nil {
+			_, pending := status.PublicInteractions()
+			accepts := slices.ContainsFunc(pending, func(q api.ReviewInteraction) bool {
+				return q.ID == req.InteractionID && q.AllowsAttachments && q.AnswerUnavailableReason == ""
+			})
+			if status.Thread != req.Target.Thread || status.Epoch != req.Epoch || !accepts {
+				err = review.ErrStale
+			}
+		}
+	} else if err == nil {
 		var types map[string][]string
 		types, err = attachmentTypes(r.Context(), socket, req.Target.Thread, req.Epoch)
 		if err == nil &&

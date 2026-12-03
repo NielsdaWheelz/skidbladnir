@@ -2069,6 +2069,7 @@ async def _ask(
             request_id=request_id or "",
             choices=[option["label"] for option in question["options"]],
             allows_text=True,
+            allows_attachments=True,
         )
         answers[prompt] = answer
     return {**parameters, "answers": answers}

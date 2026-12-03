@@ -47,6 +47,7 @@ from ._project_init import OPERATION as PROJECT_INIT
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
 from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
+from ._question_files import attached_answer
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
@@ -2444,6 +2445,23 @@ class Worker:
                         self.terminal.changed()
                         response = {"state": "cancelled"}
                 case {
+                    "op": "interaction-receipt", "action_id": str(action), "interaction_id": str(interaction),
+                    "thread": str(thread), "epoch": str(epoch), "session_protocol": protocol
+                } if (
+                    protocol == _SESSION_PROTOCOL and _valid_uuid(action) and _valid_uuid(interaction)
+                    and _valid_uuid(epoch) and len(request) == 6
+                ):
+                    entry = self.inputs.entries.get(action)
+                    if not entry:
+                        response = {"state": "missing"}
+                    elif (
+                        thread != native or entry.get("interaction_id") != interaction
+                        or entry.get("epoch") != epoch or entry.get("thread") != app
+                    ):
+                        response = {"state": "changed"}
+                    else:
+                        response = self.inputs.receipt(entry)
+                case {
                     "op": "interaction-answer" | "interaction-answer-observe",
                     "action_id": str(answer_action),
                     "interaction_id": str(interaction),
@@ -2467,6 +2485,7 @@ class Worker:
                             "epoch",
                             "answer",
                             "note",
+                            "attachments",
                         }
                         or not isinstance(note, str)
                         or len(answer.encode()) + len(note.encode()) > _BRIEF_BYTES
@@ -2485,10 +2504,36 @@ class Worker:
                             ),
                             None,
                         )
-                        response = self.inputs.answer(
-                            self._journal_request(request),
+                        bound = self._journal_request(request)
+
+                        async def deliver_answer() -> str:
+                            text = answer
+                            if "attachments" in bound:
+                                if (
+                                    prompt is None
+                                    or not prompt.get("allows_attachments")
+                                    or prompt.get("answer_unavailable_reason")
+                                    or note
+                                ):
+                                    return "invalid"
+                                try:
+                                    text = await asyncio.to_thread(
+                                        attached_answer, self.results, self.socket_name, bound
+                                    )
+                                except (KeyError, OSError, TypeError, ValueError):
+                                    return "invalid"
+                            state = self.terminal.answer(interaction, text, note)
+                            if state != "recorded" and "attachments" in bound:
+                                shutil.rmtree(
+                                    self.results.parent / "review-passages" / "question-files"
+                                    / bound["thread"] / bound["action_id"]
+                                )
+                            return state
+
+                        response = await self.inputs.answer(
+                            bound,
                             prompt,
-                            lambda: self.terminal.answer(interaction, answer, note),
+                            deliver_answer,
                         )
                 case {"op": "review-models", "thread": str(thread)} if request.keys() == {
                     "op",

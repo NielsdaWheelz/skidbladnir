@@ -67,11 +67,11 @@ func saveAttachment(path string, record stagedAttachment) error {
 }
 
 func (s *Store) StageAttachment(socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
-	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}
+	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID}
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
 		m.Target.Thread == "" || m.Target.Session.Machine != s.machine ||
-		index < 0 || index >= api.ReviewAttachmentCount || !a.Valid(m.Target.Foreground.Provider) {
+		index < 0 || index >= api.ReviewAttachmentCount || !m.ValidPart() || m.InteractionID != "" && index >= api.QuestionAttachmentCount {
 		return api.ReviewContextProgress{}, ErrInvalid
 	}
 	data, err := decodeSealedPage(offset, a.Length, stage.Page)
@@ -126,7 +126,9 @@ func (s *Store) StageAttachment(socket, action string, index, offset int, stage 
 		if err = errors.Join(err, file.Close()); err != nil {
 			return api.ReviewContextProgress{}, err
 		}
-		if http.DetectContentType(header) != a.MediaType {
+		detected := http.DetectContentType(header)
+		generic := stage.InteractionID != "" && a.Kind == "file" && a.MediaType == "application/octet-stream" && !strings.HasPrefix(detected, "image/")
+		if !generic && detected != a.MediaType {
 			return api.ReviewContextProgress{}, ErrInvalid
 		}
 		record.Sealed = true

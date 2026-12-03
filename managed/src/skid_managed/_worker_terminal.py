@@ -43,6 +43,7 @@ class _Prompt:
     work_id: str
     choices: tuple[str, ...]
     allows_text: bool
+    allows_attachments: bool
     note_available: bool | Callable[[], bool]
     allows_skip: bool
     selected: str = ""
@@ -300,6 +301,7 @@ class WorkerTerminal:
                 **({"work_id": prompt.work_id} if prompt.work_id else {}),
                 **({"choices": list(prompt.choices)} if prompt.choices else {}),
                 "allows_text": prompt.allows_text,
+                **({"allows_attachments": True} if prompt.allows_attachments else {}),
                 **({"allows_note": True} if prompt.allows_note else {}),
                 **({"allows_skip": True} if prompt.allows_skip else {}),
                 **({} if prompt.enabled() else {"answer_unavailable_reason": _ANSWER_UNAVAILABLE}),
@@ -367,6 +369,7 @@ class WorkerTerminal:
         work_id: str = "",
         choices: Sequence[str] = (),
         allows_text: bool = False,
+        allows_attachments: bool = False,
         allows_note: bool | Callable[[], bool] = False,
         allows_skip: bool = False,
     ) -> tuple[str, str]:
@@ -384,6 +387,7 @@ class WorkerTerminal:
             work_id,
             tuple(choices),
             allows_text or (kind == "question" and not choices),
+            allows_attachments,
             allows_note,
             allows_skip,
         )

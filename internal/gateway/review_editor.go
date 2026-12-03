@@ -168,6 +168,24 @@ func validInteractionAnswer(id string, in api.ReviewInteractionAnswer) error {
 	if in.SessionProtocol != api.ManagedSessionProtocol {
 		return managedworker.ErrSessionProtocol
 	}
+	if in.ReceiptOnly && (in.Answer != "" || in.Note != "" || len(in.Attachments) != 0) {
+		return review.ErrInvalid
+	}
+	if len(in.Attachments) > api.QuestionAttachmentCount {
+		return review.ErrOversize
+	}
+	imageBytes := 0
+	for _, a := range in.Attachments {
+		if !a.ValidQuestionFile() {
+			return review.ErrInvalid
+		}
+		if a.Kind == "image" {
+			imageBytes += a.Length
+			if imageBytes > api.QuestionImagesTotalLimit {
+				return review.ErrOversize
+			}
+		}
+	}
 	if !api.ValidUUID(id) || !api.ValidUUID(in.ActionID) || !api.ValidUUID(in.Epoch) || strings.ContainsRune(in.Answer, 0) ||
 		strings.ContainsRune(in.Note, 0) || len(in.Answer)+len(in.Note) > api.ReviewTextLimit ||
 		in.Note != "" && in.Answer == "" {
@@ -214,6 +232,9 @@ func (g *Gateway) reviewInteractionReceipt(ctx context.Context, id string, in ap
 
 func (g *Gateway) answerReviewInteraction(ctx context.Context, id string, in api.ReviewInteractionAnswer) (api.ReviewInteractionReceipt, error) {
 	var receipt api.ReviewInteractionReceipt
+	if in.ReceiptOnly {
+		return receipt, review.ErrInvalid
+	}
 	if err := validInteractionAnswer(id, in); err != nil {
 		return receipt, err
 	}

@@ -1987,6 +1987,7 @@ class CodexWorker:
                         request_id=request_id,
                         choices=choices,
                         allows_text=free_text,
+                        allows_attachments=free_text,
                         allows_note=bool(options),
                         allows_skip=True,
                     )
