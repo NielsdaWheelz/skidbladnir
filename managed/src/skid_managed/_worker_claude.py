@@ -31,6 +31,7 @@ from ._claude_history import (
     compaction_block,
     content_blocks,
     saved_workspace,
+    sent_message_calls,
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -46,7 +47,7 @@ from ._worker_qualification import (
     enrolled_claude_inference_route,
 )
 from ._worker_terminal import WorkerTerminal
-from ._workflow_output import CLAUDE_TOOLS, WorkflowOutput
+from ._workflow_output import CLAUDE_SENT_MESSAGE, CLAUDE_TOOLS, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
 from .errors import (
@@ -131,6 +132,7 @@ class ClaudeWorker:
         self.client = client
         self.terminal = terminal
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
+        self.sent_calls: set[str] = set()
         self.root: _Root | None = None
         self.context_request: tuple[str, str, int] | None = None
         self._root_observer: asyncio.Task[None] | None = None
@@ -459,14 +461,21 @@ class ClaudeWorker:
             model=model,
             effort=effort,
             permission_mode=launch_permission,
-            system_prompt={"type": "preset", "preset": "claude_code"},
+            system_prompt={
+                "type": "preset",
+                "preset": "claude_code",
+                **({"append": (
+                    "Use send_to_user for Markdown the user must read in full before this turn ends, "
+                    "such as a draft before a question. Do not repeat it in your final reply."
+                )} if output else {}),
+            },
             setting_sources=["user", "project", "local"],
             settings=json.dumps({"env": _STARTUP_ENV}),
             # The SDK overlays (rather than replaces) its child environment.
             env={**dict.fromkeys(LAUNCH_ENVIRONMENT, ""), _SDK_CHECKPOINTS: "false"},
             can_use_tool=_permission,
             mcp_servers={WORKFLOW_SERVER: output.server()} if output else {},
-            allowed_tools=list(CLAUDE_TOOLS) if output else [],
+            allowed_tools=[*CLAUDE_TOOLS, CLAUDE_SENT_MESSAGE] if output else [],
             hooks=hooks,
             extra_args={
                 # This makes an explicit later selection possible. Native keeps
@@ -2160,6 +2169,8 @@ class ClaudeWorker:
             if not turn:
                 if not owner:
                     return
+            if kind == "assistant":
+                self.sent_calls.update(sent_message_calls(content))
             texts = []
             for row in content_blocks(
                 self.thread_id,
@@ -2168,6 +2179,7 @@ class ClaudeWorker:
                 kind,
                 content,
                 tool_result=message.get("tool_use_result"),
+                sent_calls=self.sent_calls,
             ):
                 if owner:
                     row["workId"] = owner
@@ -2179,6 +2191,10 @@ class ClaudeWorker:
                     texts.append(row["visibleText"])
                 if view:
                     view.observe(row, retain=bool(owner), rendered=rendered)
+            if kind == "user" and isinstance(content, list):
+                self.sent_calls.difference_update(
+                    p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
+                )
             if texts:
                 self.last_assistant[scope] = "\n".join(texts)
             return

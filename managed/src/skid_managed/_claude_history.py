@@ -17,11 +17,13 @@ from types import SimpleNamespace
 from typing import Any, BinaryIO
 from xml.etree import ElementTree
 
+from . import _sent_message
 from ._claude_guidance import retained_guidance
 from ._idle_compaction import ClaudeContextSample, context_sample
 from ._input_attachments import claude_input_digest
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._review_items import ProposedPlan, block, display_json, tool_content
+from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
 
 
@@ -105,6 +107,19 @@ def _file_edit_call(parts: Any, tool: str) -> bool:
     )
 
 
+def sent_message_calls(parts: Any) -> set[str]:
+    if not isinstance(parts, list):
+        return set()
+    return {
+        p["id"]
+        for p in parts
+        if isinstance(p, dict)
+        and p.get("type") == "tool_use"
+        and p.get("name") == CLAUDE_SENT_MESSAGE
+        and isinstance(p.get("id"), str)
+    }
+
+
 def _tool_edge(row: dict[str, Any]) -> dict[str, Any]:
     """Index a native response shard, its tool result, or its Bash hook."""
     if row.get("teamName"):
@@ -139,6 +154,7 @@ def _tool_edge(row: dict[str, Any]) -> dict[str, Any]:
         if message_id and calls:
             return {
                 "parallel_call": (message_id, tuple(tool for tool, _ in calls)),
+                "sent_calls": sent_message_calls(parts),
                 "bash_tools": tuple(tool for tool, name in calls if name == "Bash"),
             }
     if (
@@ -258,6 +274,7 @@ def content_blocks(
     cutoff: str = "",
     *,
     tool_result: Any = None,
+    sent_calls: set[str] | None = None,
     declined: bool = False,
 ) -> list[dict[str, Any]]:
     """Use the same provider row and content indices in the journal and live reader."""
@@ -270,10 +287,19 @@ def content_blocks(
         if kind == "text":
             text, kind = part.get("text"), role
         elif kind == "tool_result":
+            if sent_calls and part.get("tool_use_id") in sent_calls and not part.get("is_error"):
+                published = _sent_message.published_block(
+                    "claude", thread, turn, f"{item}/{i}", item, part.get("content")
+                )
+                if published is not None:
+                    result.append(published)
+                    continue
             text = tool_content(part.get("content"))
             if part.get("is_error"):
                 text = f"error\n{text}"
         elif kind in ("tool_use", "server_tool_use"):
+            if part.get("name") == CLAUDE_SENT_MESSAGE:
+                continue
             text = f"{part['name']}\n{display_json(part.get('input'))}"
         elif kind == "thinking":
             text = part.get("thinking")
@@ -341,6 +367,12 @@ def child_items(
     """Preserve each subagent's native namespace and independently sealed replies."""
     result: dict[str, list[dict[str, Any]]] = {}
     cutoff = ""
+    sent_calls = {
+        call
+        for msg in messages
+        if msg.type == "assistant"
+        for call in sent_message_calls(msg.message.get("content"))
+    }
     for msg in reversed(messages):
         if msg.session_id != thread or not msg.uuid:
             raise SessionMismatch("The native Claude child changed conversations")
@@ -358,6 +390,7 @@ def child_items(
             msg.message.get("content"),
             cutoff,
             tool_result=native_result,
+            sent_calls=sent_calls,
             declined=declined,
         )
         for row in rows:
@@ -1474,6 +1507,11 @@ class ClaudeHistory:
                 declined = _file_edit_call(
                     (source.get("message") or {}).get("content"), rejected[1]
                 )
+        sent_calls = None
+        if edge := addr.get("parallel_result"):
+            source_index = self.review_positions.get(edge[0])
+            if source_index is not None and (source := self.review_rows[source_index])["turn"] == root:
+                sent_calls = source.get("sent_calls")
         return content_blocks(
             self.thread,
             root,
@@ -1482,6 +1520,7 @@ class ClaudeHistory:
             content,
             end,
             tool_result=row.get("toolUseResult"),
+            sent_calls=sent_calls,
             declined=declined,
         )
 
