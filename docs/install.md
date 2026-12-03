@@ -321,9 +321,10 @@ path. subsequent compatible releases use ordinary `skid update`.
    of unclaimed editor submissions and queued turns on the original worker.
    a missing reservation or a quiet screen leaves a caller's intent unresolved.
 3. after old agent writers have exited, let the old gateway save the workspace.
-   keep the terminal service and ordinary shells running. use the new binary's
-   `update --check-terminals` to inspect outstanding work. stage a candidate-
-   compatible host configuration that preserves the accepted shell and profiles.
+   keep the terminal service and ordinary shells running. stage a host
+   configuration the new installer can read, preserving the accepted shell
+   and profiles. inspect outstanding work with the new binary’s
+   `update --check-terminals`.
    run the reviewed `bash install VERSION --source-sha SHA` with callers paused.
    the installer stops the actual gateway, waits for its process to exit, checks
    the listener and rereads the local stores and panes before replacement.
@@ -332,7 +333,7 @@ path. subsequent compatible releases use ordinary `skid update`.
    service definitions are still in place. the gateway stays stopped because
    restarting it admits fresh old requests. to recover, keep all independent
    writers paused, confirm the original gateway can read its host configuration,
-   then start the original gateway only:
+   then start the original gateway using its platform command.
 
    ```sh
    # macos
