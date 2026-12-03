@@ -866,6 +866,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         SegmentField(field, if (note) "private until sent or queued to this agent · main draft kept" else "shared draft",
             onChange = {
                 try { if (note) drafts.editNote(it) else drafts.editMain(it) }
+                catch (failure: ReviewCallFailure) { outcome = failure.message }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
             threadReferences = threadReferences, compact = compact, enabled = !heldMain)
@@ -1001,6 +1002,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     val text = value.text.replaceRange(start, value.selection.max, words)
                     val next = TextFieldValue(text, TextRange(start + words.length))
                     try { if (note) drafts.editNote(next) else drafts.editMain(next) }
+                    catch (failure: ReviewCallFailure) { outcome = failure.message }
                     catch (_: IOException) { outcome = "private draft could not be saved" }
                 }
             }

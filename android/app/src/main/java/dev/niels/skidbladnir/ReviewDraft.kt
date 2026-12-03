@@ -37,11 +37,20 @@ internal fun List<ReviewSegment>.fieldText() = joinToString("") { it.text ?: CHI
 private fun List<ReviewSegment>.units(): List<Any> = flatMap { s -> s.text?.let(::graphemes) ?: listOf(s.citation!!) }
 
 private fun List<Any>.joined(): List<ReviewSegment> = buildList {
-    for (unit in this@joined) {
-        val last = lastOrNull()?.text
-        if (unit is String && last != null) set(lastIndex, ReviewSegment(text = last + unit))
-        else add(if (unit is String) ReviewSegment(text = unit) else ReviewSegment(citation = unit as ReviewCitation))
+    val text = StringBuilder()
+    fun appendText() {
+        if (text.isNotEmpty()) {
+            add(ReviewSegment(text = text.toString()))
+            text.clear()
+        }
     }
+    for (unit in this@joined) {
+        if (unit is String) text.append(unit) else {
+            appendText()
+            add(ReviewSegment(citation = unit as ReviewCitation))
+        }
+    }
+    appendText()
 }
 
 private fun sameUnit(a: Any, b: Any) = if (a is ReviewCitation && b is ReviewCitation) a.id == b.id else a == b
@@ -138,6 +147,10 @@ private fun List<ReviewSegment>.deliveryText() = buildString {
             append("\n> ").append(citation.text.replace("\n", "\n> ")).append('\n')
         }
     }
+}
+
+private fun List<ReviewSegment>.checkPrompt() {
+    promptProblem(deliveryText())?.let { throw ReviewCallFailure(413, it, notSent = true) }
 }
 
 private val recalledActionId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -470,7 +483,16 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     private fun editComposer(note: Boolean, value: TextFieldValue) {
         val field = if (note) this.note else main
         val threads = threadReferences(note)
+        val previous = field.saved()
+        val composing = field.composition
         field.edit(value, threads)
+        if (field.segments != previous.segments && field.value.text.length >= previous.segments.fieldText().length) {
+            try { field.segments.checkPrompt() }
+            catch (failure: ReviewCallFailure) {
+                field.restore(previous, composing)
+                throw failure
+            }
+        }
         val draft = journal.noteThreadReferences
         if (!note || draft == null || threads.isEmpty()) {
             persist()
@@ -490,7 +512,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             throw ReviewCallFailure(null, "Finish the pending draft edit before attaching the selection")
         }
         val caret = main.selection.end
-        checkReviewPayload(main.segments.replaced(caret, caret, listOf(ReviewSegment(citation = citation))).deliveryText())
+        main.segments.replaced(caret, caret, listOf(ReviewSegment(citation = citation))).checkPrompt()
         val old = main.saved()
         main.selection = TextRange(caret)
         try { quoteMain(citation) } catch (failure: IOException) {
@@ -1145,6 +1167,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     val base = journal.base ?: return
                     if (base.pending != null) return // a frozen send keeps newly typed words local
                     val threads = mainThreadReferences()
+                    main.segments.checkPrompt()
                     val change = diff(base.segments, main.segments, threads) ?: return
                     val target = journal.target ?: return
                     val caret = main.segments.unitAt(main.selection.end)
@@ -1634,7 +1657,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             !note && (journal.target != destination || journal.epoch != body.word("epoch") || base == null)) {
             throw ReviewCallFailure(null, "open the saved conversation before queueing")
         }
-        checkReviewPayload(words.deliveryText())
+        words.checkPrompt()
         val request = if (note) JsonObject(body + ("segments" to productJson.encodeToJsonElement(words))) else body
         val message = OutboxMessage(PendingSend(reviewId(), request, freshArm?.takeIf { request.word("freshContext") == "true" }), words, files,
             editorId = base?.id.takeUnless { note })
@@ -1837,6 +1860,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             val arm = freshArm
             val frozen = envelope("main", mode)
             val words = main.segments
+            words.checkPrompt()
             main.composition = null
             flush(words)
             val base = journal.base ?: throw ReviewCallFailure(null, "conversation not loaded")
@@ -1871,7 +1895,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             val words = note.segments
             val files = attachments(note = true)
             if (words.fieldText().isBlank() && files.isEmpty()) throw ReviewCallFailure(null, "nothing to send")
-            checkReviewPayload(words.joinToString("") { it.text ?: it.citation!!.text })
+            words.checkPrompt()
             val id = reviewId()
             val frozen = envelope("note", mode)
             val body = stageAttachments(id, mode, frozen, files)

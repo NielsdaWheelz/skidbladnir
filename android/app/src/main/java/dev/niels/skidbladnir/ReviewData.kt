@@ -18,6 +18,16 @@ internal const val REVIEW_REQUEST_BYTES = 64 * 1024
 internal const val REVIEW_PAYLOAD_BYTES = 32 * 1024
 internal const val REVIEW_RESPONSE_BYTES = 1024 * 1024
 internal const val CONTEXT_PAGE_BYTES = 32 * 1024
+private const val PROMPT_CHARS = 120_000
+private const val PROMPT_REQUEST_BYTES = 3 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
+private const val PROMPT_RESPONSE_BYTES = 5 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
+internal const val PROMPT_LIMIT_NOTICE = "Message limit is 120,000 characters after expanding quotes"
+
+internal fun promptProblem(text: String): String? = when {
+    '\u0000' in text -> "Remove the null character from the message"
+    text.trim { it == '\uFEFF' || it in '\t'..'\r' || Character.isSpaceChar(it) }.length > PROMPT_CHARS -> PROMPT_LIMIT_NOTICE
+    else -> null
+}
 
 internal fun reviewId(): String = UUID.randomUUID().toString()
 internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -220,11 +230,16 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
     suspend fun request(machine: MachineHandle, method: String, path: List<String>, body: JsonObject? = null,
         query: Map<String, String> = emptyMap(), conflictBody: Boolean = false): String {
         val encoded = body?.toString()
-        if (encoded != null && encoded.encodeToByteArray().size > REVIEW_REQUEST_BYTES) {
-            throw ReviewCallFailure(413, "request exceeds 64 kib", "RequestTooLarge", notSent = true)
+        val editor = path.size in 5..6 && path.first() == "sessions" && path[2] == "managed" && path[3] == "editor"
+        val delivery = path.size == 4 && path.first() == "reviews" && path[2] == "deliveries"
+        val queueEdit = path.size == 2 && path.first() == "review-input" && body?.objectAt("action")?.word("operation") == "queue.edit"
+        val requestLimit = if (editor || delivery || queueEdit) PROMPT_REQUEST_BYTES else REVIEW_REQUEST_BYTES
+        if (encoded != null && encoded.encodeToByteArray().size > requestLimit) {
+            throw ReviewCallFailure(413, "Request exceeds the ${requestLimit / 1024} KiB transport limit", "RequestTooLarge", notSent = true)
         }
+        val promptResponse = editor || delivery || path == listOf("review-pages") || path == listOf("review-input-history")
         return when (val result = GatewayClient.call(paired(machine), method, listOf("v1") + path, encoded, null, { it },
-            query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = REVIEW_RESPONSE_BYTES,
+            query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = if (promptResponse) PROMPT_RESPONSE_BYTES else REVIEW_RESPONSE_BYTES,
             conflictBody = conflictBody)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()

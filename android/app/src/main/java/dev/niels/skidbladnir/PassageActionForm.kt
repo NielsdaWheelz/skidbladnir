@@ -58,6 +58,8 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
         private set
     private val values = mutableStateMapOf<String, String>().apply { putAll(saved.values) }
     private val cleared = mutableStateMapOf<String, Boolean>().apply { putAll(saved.cleared) }
+    var promptError by mutableStateOf<String?>(null)
+        private set
     val form: ReviewActionForm get() = offer.forms[variant]
 
     companion object {
@@ -83,7 +85,10 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
     fun value(field: ReviewActionField) = values[field.key].orEmpty()
 
     fun setValue(field: ReviewActionField, value: String) {
-        if (value.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) return
+        if (offer.operation == "queue.edit" && field.key == "text") {
+            promptError = promptProblem(value)
+            if (promptError != null && value.length >= value(field).length) return
+        } else if (value.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) return
         if (value.isEmpty()) values.remove(field.key) else values[field.key] = value
         cleared.remove(field.key)
         for (dependent in form.fields) {
@@ -192,6 +197,7 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
                 }
                 else -> {
                     val supporting = when {
+                        field.key == "text" && state.promptError != null -> state.promptError
                         field.kind == "integer" && field.min != null -> "Whole number ≥ ${field.min}"
                         field.kind == "json" -> "JSON value"
                         field.required -> "Required"
@@ -202,6 +208,7 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
                         label = { Text(field.label) },
                         supportingText = supporting?.let { hint -> { Text(hint) } },
                         singleLine = field.kind == "integer",
+                        maxLines = if (offer.operation == "queue.edit") 8 else Int.MAX_VALUE,
                         keyboardOptions = if (field.kind == "integer") KeyboardOptions(keyboardType = KeyboardType.Number)
                             else KeyboardOptions.Default)
                 }

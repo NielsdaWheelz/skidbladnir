@@ -83,13 +83,19 @@ func (f *passageActionForm) insert(offer api.ReviewAvailableAction, text string)
 		return
 	}
 	current := f.values[field.Key]
-	if len(current)+len(text) > api.ReviewTextLimit {
+	next := current[:f.caret] + text + current[f.caret:]
+	if offer.Operation == "queue.edit" && field.Key == "text" {
+		if problem := promptProblem(next); problem != "" {
+			f.problem = problem
+			return
+		}
+	} else if len(next) > api.ReviewTextLimit {
 		return
 	}
 	if f.values == nil {
 		f.values = make(map[string]string)
 	}
-	f.values[field.Key] = current[:f.caret] + text + current[f.caret:]
+	f.values[field.Key] = next
 	delete(f.nulls, field.Key)
 	f.caret += len(text)
 	f.problem = ""

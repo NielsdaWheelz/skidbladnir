@@ -16,8 +16,32 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
+
+const promptLengthNotice = "message limit is 120,000 characters after expanding quotes"
+
+func promptProblem(text string) string {
+	if strings.ContainsRune(text, 0) {
+		return "remove the null character from the message"
+	}
+	if !api.ValidPromptText(text) {
+		return promptLengthNotice
+	}
+	return ""
+}
+
+func composerProblem(segments []api.ReviewSegment) string {
+	_, err := review.RenderSegments(segments)
+	if errors.Is(err, review.ErrOversize) {
+		return promptLengthNotice
+	}
+	if err != nil {
+		return "invalid message text or citation"
+	}
+	return ""
+}
 
 type passageLocalEdit struct {
 	StashID string                      `json:"stashId,omitempty"`
@@ -404,9 +428,16 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	left, _ := passageSplit(*current, start)
 	_, right := passageSplit(*current, end)
 	left = passageJoin(append(left, insert...))
+	next := passageJoin(append(slices.Clone(left), right...))
+	if p.child == nil && len(insert) != 0 {
+		if problem := composerProblem(next); problem != "" {
+			p.notice = problem
+			return nil
+		}
+	}
 	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
 	*caret = passageDraftSize(left)
-	*current = passageJoin(append(left, right...))
+	*current = next
 	if p.child != nil {
 		p.child.Manifest = nil
 		p.persist()
@@ -474,6 +505,10 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 		return nil
 	}
 	if local.Edit == nil {
+		if problem := composerProblem(local.Draft); problem != "" {
+			p.notice = problem
+			return nil
+		}
 		if page.Editor.ID != local.ID || page.Editor.Revision != local.Revision {
 			local.Conflict = true
 			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
@@ -539,6 +574,13 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	p.editing = false
 	if msg.err != nil {
+		var failure *fleetclient.Failure
+		if msg.edit.StashID == "" && errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
+			p.local.Edit, p.sendAfterEdit = nil, nil
+			p.notice = "draft saved here · this connection refused the message size"
+			p.persist()
+			return nil
+		}
 		p.notice = "draft saved here · waiting for the session"
 		if msg.edit.StashID != "" {
 			p.notice = "stash restore awaiting its original editor receipt · reopen the receiving conversation"
@@ -788,6 +830,10 @@ func (p *passageView) submit(mode string) tea.Cmd {
 		}
 	}
 	current, _ := p.editorText()
+	if problem := composerProblem(*current); problem != "" {
+		p.notice = problem
+		return nil
+	}
 	if p.clearCommand(*current) {
 		return p.submitClear(*current)
 	}

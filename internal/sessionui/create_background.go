@@ -83,8 +83,12 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 	if m.busy || len(requests) == 0 {
 		return nil
 	}
-	if len(files) > api.ReviewAttachmentCount || len(prompt) > api.ReviewTextLimit || strings.ContainsRune(prompt, 0) {
-		m.fail("prompt is too long or contains a null character")
+	if problem := promptProblem(prompt); problem != "" {
+		m.fail(problem)
+		return nil
+	}
+	if len(files) > api.ReviewAttachmentCount {
+		m.fail("too many attachments")
 		return nil
 	}
 	draft := launchDraft{ID: newUUID(), Machine: requests[0].MachineID.String(), Prompt: prompt, Created: time.Now()}

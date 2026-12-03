@@ -177,12 +177,12 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 		p.notice = "choose a new managed session"
 		return nil
 	}
-	if strings.TrimSpace(p.text) == "" && len(p.files) == 0 {
+	if api.TrimPromptText(p.text) == "" && len(p.files) == 0 {
 		p.notice = "enter a message or attach a file"
 		return nil
 	}
-	if len(p.text) > api.ReviewTextLimit || strings.ContainsRune(p.text, 0) {
-		p.notice = fmt.Sprintf("message must fit in %d bytes", api.ReviewTextLimit)
+	if problem := promptProblem(p.text); problem != "" {
+		p.notice = problem
 		return nil
 	}
 	targets := slices.Clone(p.selected)
@@ -475,7 +475,12 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		for _, text := range wrapped("ctrl-a attach · ctrl-t models · ctrl-g base", width) {
 			add(text, false)
 		}
-		for _, text := range wrapped(cmp.Or(p.text, "…"), width) {
+		lines := wrapped(cmp.Or(p.text, "…"), width)
+		if room := max(1, capacity-len(rows)-3); len(lines) > room {
+			add(fmt.Sprintf("… %d characters", api.PromptTextLength(p.text)), false)
+			lines = lines[len(lines)-room:]
+		}
+		for _, text := range lines {
 			add(text, false)
 		}
 		if len(p.files) > 0 {

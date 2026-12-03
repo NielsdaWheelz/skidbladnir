@@ -52,6 +52,7 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
     }
 
     override fun filter(text: AnnotatedString): TransformedText {
+        if (citations.isEmpty() && threadLinks.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val starts = IntArray(text.length + 1)
         val originals = mutableListOf<Int>()
         val display = buildAnnotatedString {
