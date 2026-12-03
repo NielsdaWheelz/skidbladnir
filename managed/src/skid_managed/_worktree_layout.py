@@ -236,6 +236,10 @@ def inspect_commands(cwd):
     return view
 
 
+def default_repositories(tracked, active=()):
+    return tracked if len(tracked) <= 8 else list(active)
+
+
 def plan(
     results,
     source,
@@ -248,9 +252,10 @@ def plan(
     require_current_branch,
     project_commands=True,
     *,
-    project_base=None,
+    delegation=None,
 ):
     project, top, tracked = project_for_layout(source, selection, tracked_roots, require_current_branch)
+    project_base = (delegation or {}).get("baseOid")
     if project_base and not top:
         raise LaunchRefused("parent_checkout_commit_unavailable")
     create = commands.command(results, project, "create", permitted=project_commands)
@@ -268,7 +273,7 @@ def plan(
     # A handoff's existing additional directories are explicit selections.
     # Only automatically discovered repositories use the eight-repo cutoff.
     selected = (
-        (tracked if len(tracked) <= 8 else active)
+        default_repositories(tracked, active)
         if selection is None
         else list(map(Path, selection))
     )
@@ -319,6 +324,9 @@ def plan(
                 base=base,
             )
         )
+
+    if delegation and not top and not members and create is None:
+        raise LaunchRefused("delegated_worktree_needs_repository")
 
     def collides(existing, candidate):
         return (

@@ -3111,9 +3111,13 @@ class Worker:
                             response["delegated_worktree"] = await asyncio.to_thread(
                                 _worktrees.delegated_worktree, self.results, app, Path(response["workspace"])
                             )
-                        except (LaunchRefused, OSError, ValueError, subprocess.CalledProcessError):
-                            response["delegated_worktree"] = None
-                        if self.retiring or self.provider.root_id != response["current_root"] or self.editor.epoch != response["epoch"]:
+                        except LaunchRefused as error:
+                            response.update(state="refused", reason=error.code)
+                        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                            response["state"] = "unavailable"
+                        if (self.retiring or self.provider.root_id != response["current_root"]
+                                or self.editor.epoch != response["epoch"]
+                                or self.provider.delegation_modes() != response["delegation_modes"]):
                             response = {"state": "changed"}
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
@@ -3784,6 +3788,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             branch=options.worktree_branch,
             base_ref=options.worktree_base_ref,
             require_git_project=options.require_git_project,
+            require_delegation=options.worktree == "delegated",
             provider=options.provider,
             account=worker.input_account,
         )
@@ -4227,6 +4232,7 @@ def main() -> None:
     parser.add_argument("--add-dir", action="append", type=Path, default=[])
     parser.add_argument("--trust-additional-dirs", action="store_true")
     parser.add_argument("--worktree", action="store_true")
+    parser.add_argument("--delegated-worktree", dest="worktree", action="store_const", const="delegated")
     repos = parser.add_mutually_exclusive_group()
     repos.add_argument("--worktree-repo", action="append", type=Path)
     repos.add_argument("--no-worktree-repos", dest="worktree_repo", action="store_const", const=[])

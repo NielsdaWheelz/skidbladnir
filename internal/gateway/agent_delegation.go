@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,6 +75,13 @@ func (g *Gateway) archiveTasks(archive bool) (map[string]bool, func(), error) {
 	return active, g.delegationMu.Unlock, err
 }
 
+type delegationWorkspaceError struct {
+	code, message string
+	status        int
+}
+
+func (e delegationWorkspaceError) Error() string { return e.message }
+
 func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !api.ValidUUID(id) {
@@ -101,6 +109,10 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, err := g.admitDelegation(r.Context(), id, in)
+	if choice, ok := err.(delegationWorkspaceError); ok {
+		writeError(w, apiError{api.Error{Code: choice.code, Message: choice.message}, choice.status})
+		return
+	}
 	if err == nil && (task.State == "starting" || task.State == "sending") {
 		_ = g.advanceDelegation(r.Context(), id)
 		task, err = g.readDelegation(id)
@@ -128,11 +140,14 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	op := "delegation-parent"
 	if in.NewWorktree {
 		if in.Scratch || in.Machine != g.machine.String() {
-			return task, review.ErrInvalid
+			return task, delegationWorkspaceError{"DelegationWorktreeUnsupported", "an isolated delegated checkout requires the parent's local project. use a shared checkout for this task.", http.StatusBadRequest}
 		}
 		op = "delegation-parent-worktree"
 	}
 	c, err := managedworker.Call(ctx, socket, managedworker.Request{Op: op})
+	if in.NewWorktree && errors.Is(err, io.EOF) {
+		return task, delegationWorkspaceError{"DelegationWorktreeUnavailable", "the parent worker could not confirm its checkout. reopen the parent conversation with the updated worker.", http.StatusConflict}
+	}
 	if err != nil {
 		return task, err
 	}
@@ -175,6 +190,12 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 		}
 	}
 	if in.NewWorktree {
+		switch c.State {
+		case "unavailable":
+			return task, delegationWorkspaceError{"DelegationWorktreeUnavailable", "the parent checkout could not be inspected. retry the task.", http.StatusServiceUnavailable}
+		case "refused":
+			return task, delegationWorkspaceError{"DelegationWorktreeUnsupported", c.Reason + ". use shared isolation to work in the parent's checkout.", http.StatusBadRequest}
+		}
 		if c.DelegatedWorktree == nil || c.DelegatedWorktree.BaseRef == "" || !filepath.IsAbs(c.DelegatedWorktree.CWD) {
 			return task, review.ErrInvalid
 		}

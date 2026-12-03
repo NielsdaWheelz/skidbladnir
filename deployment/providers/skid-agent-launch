@@ -59,10 +59,10 @@ main() {
         options+=(--home-trust-launch "$home_trust")
         shift 2
         ;;
-      --worktree)
+      --worktree|--delegated-worktree)
         [[ -z "$worktree" && "${#resume[@]}" -eq 0 ]] || return 64
         worktree=1
-        options+=(--worktree)
+        options+=("$1")
         shift
         ;;
       --worktree-repo)

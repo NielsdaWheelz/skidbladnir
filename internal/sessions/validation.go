@@ -163,7 +163,11 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		if len(request.WorktreeRepositories) > 128 || !validAdditionalDirectories(request.WorktreeRepositories) {
 			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use absolute repository paths on the selected machine")
 		}
-		options = append(options, "--worktree")
+		worktree := "--worktree"
+		if request.DelegatedWorktree != nil {
+			worktree = "--delegated-worktree"
+		}
+		options = append(options, worktree)
 		if request.RequireGitProject {
 			page, err := manager.AgentWorktrees(ctx, api.AgentWorktreesRequest{Profile: request.Profile, Account: request.ExpectedAccount, CWD: cwd, InspectBaseRef: &request.WorktreeBaseRef})
 			if errors.Is(err, ErrRetainedUnavailable) {
