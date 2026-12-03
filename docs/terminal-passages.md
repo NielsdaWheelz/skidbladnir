@@ -46,6 +46,10 @@ each project can assign one setup command and one settle command. setup runs on 
 
 in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
 
+**resume at reset.** when a provider reports a failed turn and a future reset time, open work with `ctrl+g`, then `w`. select the limit, choose **resume at reset**, and confirm. skid schedules one new turn in that conversation with the message “Continue where you left off.” a native workflow still needs its own controls. scheduling is off for each new failure. **cancel scheduled resume** withdraws the request before the worker claims it.
+
+**hide chat until reset** controls visibility independently. after the deadline, the host checks the original account and checkout and can reopen the conversation. a later snooze, an occupied draft, or active work holds the retry.
+
 ## files in a question answer
 
 when an agent accepts a custom answer, open **question files** with alt+f in the terminal or tap **attach files** on android. selecting a file keeps a private copy with that question. **answer** sends the selected files to the conversation’s host. the files can be the whole answer.
