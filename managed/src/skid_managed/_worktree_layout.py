@@ -1,6 +1,6 @@
 """The selected project's layout inside one isolated thread folder.
 
-Ported from T3 Tools Inc., TaskFolders.ts and WorkspaceFolders.ts at
+Ported from T3 Tools Inc., TaskFolders.ts, WorkspaceFolders.ts and schemaJson.ts at
 bc0f04da94f64b5e487c598761a43b4cf06b2ac9. MIT, see _worktree_layout_LICENSE.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from hashlib import sha256
 from pathlib import Path
@@ -51,19 +52,44 @@ def stamp(root: Path, marker: Path) -> str:
     return f"{tree.st_dev:x}:{tree.st_ino:x}:{link.st_dev:x}:{link.st_ino:x}"
 
 
+def project_json(raw):
+    # Strip comments and trailing commas outside quoted JSON strings.
+    quoted = r'("(?:[^"\\]|\\.)*")'
+    raw = re.sub(quoted + r"|//[^\r\n]*|/\*[\s\S]*?\*/", lambda m: m[1] or " ", raw)
+    raw = re.sub(quoted + r"|,(\s*[}\]])", lambda m: m[1] or m[2], raw)
+    return json.loads(raw)
+
+
 def discover(project):
     try:
-        config = json.loads((project / "t3.json").read_text())
+        config = project_json((project / "t3.json").read_text())
     except (FileNotFoundError, ValueError):
         config = {}
     if isinstance(config, dict) and config.get("worktreeLayout"):
         raise LaunchRefused("project_worktree_layout_requires_approval")
+    excludes = config.get("ignoreRepositories") if isinstance(config, dict) else None
     ignored = {
         (project / entry).resolve()
-        for entry in (config.get("ignoreRepositories", []) if isinstance(config, dict) else [])
+        for entry in (excludes if isinstance(excludes, list) else [])
         if isinstance(entry, str)
     }
     found = []
+    workspace = next(iter(sorted(project.glob("*.code-workspace"))), None)
+    if workspace is not None and workspace.is_file():
+        try:
+            settings = project_json(workspace.read_text())
+        except (OSError, ValueError):
+            settings = {}
+        folders = settings.get("folders") if isinstance(settings, dict) else None
+        for item in folders if isinstance(folders, list) else []:
+            if (
+                isinstance(item, dict)
+                and isinstance(label := item.get("path"), str)
+                and label.strip()
+            ):
+                path = (project / label.strip()).resolve()
+                if path != project and path.is_relative_to(project) and (path / ".git").is_dir():
+                    found.append(path)
 
     def scan(directory, depth):
         for path in sorted(directory.iterdir()):
@@ -82,7 +108,25 @@ def discover(project):
                 scan(path, depth - 1)
 
     scan(project, 1)
-    return found[:128]
+    # A submodule follows its parent, even in the older .git directory layout.
+    if (project / ".gitmodules").is_file():
+        entries = optional_git(
+            project,
+            "config",
+            "-z",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+        )
+        ignored.update(
+            (project / entry.partition("\n")[2]).resolve()
+            for entry in (entries or "").split("\0")
+            if entry
+        )
+    return [p for p in dict.fromkeys(found) if not any(p.is_relative_to(skip) for skip in ignored)][
+        :128
+    ]
 
 
 def base_commit(repo, ref, from_origin, *, inspect=False):
@@ -178,12 +222,18 @@ def plan(
     # A folder of repositories is a project even inside a larger checkout.
     # Keep the longstanding single-repository subdirectory launch.
     tracked = discover(source)
-    if top and Path(top).resolve() != source and (tracked or selection or tracked_roots):
-        top = None
+    if top and Path(top).resolve() != source and (tracked or selection):
+        # A nested repository does not turn its parent's tracked files into
+        # shareable plain-project entries. Isolate the enclosing checkout.
+        if not git(source, "ls-files", "--", ".") and not optional_git(
+            source, "ls-tree", "-r", "--name-only", "HEAD", "--", "."
+        ):
+            top = None
     project = Path(top).resolve() if top else source
-    if project != source:
+    if project != source and not (tracked or tracked_roots or require_current_branch):
         tracked = discover(project)
-    for external in map(Path, tracked_roots):
+    active = list(map(Path, tracked_roots))
+    for external in active:
         if (
             not external.is_absolute()
             or external.resolve(strict=True) != external
@@ -193,8 +243,12 @@ def plan(
             raise LaunchRefused("invalid_worktree_repository")
         if external not in tracked:
             tracked.append(external)
+    # A handoff's existing additional directories are explicit selections.
+    # Only automatically discovered repositories use the eight-repo cutoff.
     selected = (
-        (tracked if len(tracked) <= 8 else []) if selection is None else list(map(Path, selection))
+        (tracked if len(tracked) <= 8 else active)
+        if selection is None
+        else list(map(Path, selection))
     )
     for p in selected:
         if (
@@ -229,6 +283,8 @@ def plan(
     candidates = ([project] if top else []) + sorted(set(selected), key=lambda p: (len(p.parts), p))
     for repo in candidates:
         if repo != project and not optional_git(repo, "rev-parse", "--verify", "HEAD^{commit}"):
+            if repo in active:
+                raise LaunchRefused("worktree_repository_has_no_commit")
             continue
         ref = preferred if repo == project else repository_base(repo, preferred)
         base, remote = base_commit(repo, ref, start_from_origin)
@@ -328,7 +384,7 @@ def registration(row):
     return stamp(root, root / ".git" if any(m["root"] == str(root) for m in members(row)) else root)
 
 
-def verify_member(m, branch=None):
+def verify_member(m, branch=None, *, adopting=False):
     root = Path(m["root"])
     if (
         root.resolve(strict=True) != root
@@ -345,6 +401,12 @@ def verify_member(m, branch=None):
         or git(root, "rev-parse", "HEAD") != m["base"]
     ):
         raise LaunchRefused("worktree_selection_changed")
+    if adopting:
+        admin = Path(git(root, "rev-parse", "--absolute-git-dir"))
+        if (admin / "locked").exists() or git(
+            root, "status", "--porcelain", "--untracked-files=no"
+        ):
+            raise LaunchRefused("worktree_checkout_incomplete")
     return actual
 
 
@@ -353,7 +415,7 @@ def initialize_submodules(root, lease):
         return
     config = optional_git(root, "show", "HEAD:t3.json")
     try:
-        settings = json.loads(config) if config else {}
+        settings = project_json(config) if config else {}
     except ValueError:
         settings = {}
     mode = settings.get("worktreeSubmodules") if isinstance(settings, dict) else None
@@ -392,7 +454,8 @@ def removable(row, *, allocating=False):
         verify_member(m, row.get("branch", "skid/" + row["launchId"]) if allocating else None)
         # Git refuses even a clean worktree containing initialized submodules.
         # Their private gitdirs can hold branches, reflogs or stashes. Preserve them.
-        if (Path(git(root, "rev-parse", "--absolute-git-dir")) / "modules").exists():
+        admin = Path(git(root, "rev-parse", "--absolute-git-dir"))
+        if (admin / "locked").exists() or (admin / "modules").exists():
             return False
         # A nested checkout is removed before its parent. Exclude just those
         # paths when checking the parent's untracked and ignored files.

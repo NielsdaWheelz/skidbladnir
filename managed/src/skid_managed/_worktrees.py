@@ -110,7 +110,8 @@ def _prepare(
                 root = Path(member["root"])
                 if root.resolve() != root:
                     raise LaunchRefused("worktree_selection_changed")
-                if not root.exists() or (root.is_dir() and not any(root.iterdir())):
+                create = not root.exists() or (root.is_dir() and not any(root.iterdir()))
+                if create:
                     root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     _git(
                         Path(member["source"]),
@@ -123,7 +124,9 @@ def _prepare(
                         member["base"],
                         lease=lock.fileno(),
                     )
-                member["registration"] = layout.verify_member(member, active_branch)
+                member["registration"] = layout.verify_member(
+                    member, active_branch, adopting=not create and not member.get("registration")
+                )
                 layout.initialize_submodules(root, lock.fileno())
                 replace_file(record, json.dumps(row).encode())
             if not cwd.is_dir():
