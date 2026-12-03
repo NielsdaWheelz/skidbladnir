@@ -412,6 +412,22 @@ func (manager *Manager) pendingWriterBirth(held agentWriter, paneID string, serv
 	return err == nil && held.Boot == boot
 }
 
+// A fresh worktree's public conversation is its birth id. Before its socket is
+// ready, the verified launch pane, account and generation can exclude this
+// sibling from another thread's scan. Admitting its own input needs a live reply.
+func (manager *Manager) openingFreshWorktree(id, socket, pane string, c api.AgentConversation, server tmux.ServerIdentity, panes []tmux.PaneProcess) bool {
+	if !api.ValidUUID(id) || id == c.Thread || manager.AgentLaunchSocket(id) != socket {
+		return false
+	}
+	birth, err := manager.readBirth(id)
+	if err != nil || birth.Receipt.State != "unknown" || birth.Conversation != nil || birth.Settings == nil || !birth.Settings.PendingCheckout ||
+		!c.MatchesAccount(birth.Provider, birth.Account) || !writerTargetInPane(birth.Receipt.Target, pane, server, panes) {
+		return false
+	}
+	generation, err := privatefile.Read(manager.workerLockPath(socket), 37)
+	return err == nil && string(generation) == id+"\n"
+}
+
 // Inspect every pane, including inactive windows. Titles and directories are
 // mutable labels. Only process-bound thread evidence narrows a native holder.
 func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConversation, preferred *api.Target, freshSocket string) (*agentWriter, error) {
@@ -491,6 +507,11 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 				// other transport errors do not identify the conversation.
 				notReady, missing := errors.Is(err, errWorkerNotReady), errors.Is(err, syscall.ENOENT)
 				intended, id := env["SKID_RESUME_THREAD"], env["SKID_LAUNCH_ID"]
+				if (notReady || missing) && intended == "" && (thread == "" || thread == id) &&
+					env["SKID_SWITCH_APP"] == "" && env["SKID_FORK_NATIVE"] == "" &&
+					manager.openingFreshWorktree(id, socket, pane.PaneID, c, server, panes) {
+					thread, err = id, nil
+				}
 				if (notReady || missing) && api.ValidAgentThread(intended) && intended != c.Thread &&
 					(thread == "" || thread == intended) && api.ValidUUID(id) {
 					claim, e := manager.readWriter(api.AgentConversation{Provider: c.Provider, Account: c.Account, Thread: intended})
