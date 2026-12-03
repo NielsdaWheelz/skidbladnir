@@ -12,7 +12,7 @@ a peer can send a reply to its caller. a delegated assignment can also request a
 
 ## delegated answers
 
-for a local `skid start --delegate --worktree --stdin`, the parent records its current commit when it accepts the task. the child starts there, including unpublished commits and detached heads. other project repositories use the parent's branch when available. a parent in a plain multi-repository worktree passes its selected repositories to the child. retrying an accepted task reuses its original child and input. delegated tasks on another machine use that machine's project checkout.
+for a local `skid start --delegate --worktree --stdin`, the parent records its current commit when it accepts the task. the child starts there, including unpublished commits and detached heads. other project repositories use the parent's branch when available. a parent in a plain multi-repository worktree passes its selected repositories to the child. the delegated prompt accepts 120,000 utf-16 units after trimming surrounding whitespace. retrying an accepted task reuses its original child and input. delegated tasks on another machine use that machine's project checkout.
 
 jarvis persists a launch uuid and an input uuid before submitting work. the caller chooses direct or queue. a direct message can steer an active turn and share its answer. a queued message receives its own turn. a provider queue id confirms custody. jarvis waits for the accepted user item and receiving turn before it reads the answer. after a lost reply it observes the original uuid.
 

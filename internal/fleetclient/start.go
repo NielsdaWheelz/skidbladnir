@@ -198,6 +198,9 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 
 // The parent gateway owns the task, including its result and exactly one return input.
 func (client *Client) startDelegation(ctx context.Context, req Request, host peer) Result {
+	// Normalize the task before transport. JSON can double the byte length
+	// of surrounding tabs even when the provider turn fits its text limit.
+	req.Text = api.TrimPromptText(req.Text)
 	if req.Parent == nil {
 		return Failed("ParentUnavailable", "not_sent")
 	}
