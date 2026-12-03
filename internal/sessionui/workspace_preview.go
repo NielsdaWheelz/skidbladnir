@@ -84,27 +84,34 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		if ctx.Err() != nil {
 			return filePreviewClosed{m, ctx.Err()}
 		}
-		if runtime.GOOS == "darwin" {
-			mode := "document"
-			if inspect || pin.Kind == "image" {
-				mode = pin.Kind
-			} else if pin.Kind == "audio" || pin.Kind == "video" {
-				mode = "media"
-			} else if rendered {
-				mode = "rendered"
-			}
-			args := []string{mode, filepath.Base(request.File.Path), path}
-			if markdown != "" {
-				args = append(args, markdown)
-			}
-			err = exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
-		} else if err = exec.CommandContext(ctx, "xdg-open", path).Run(); err == nil {
-			// A desktop opener can return before its viewer reads the file.
-			<-ctx.Done()
+		mode := "document"
+		if inspect || pin.Kind == "image" {
+			mode = pin.Kind
+		} else if pin.Kind == "audio" || pin.Kind == "video" {
+			mode = "media"
+		} else if rendered {
+			mode = "rendered"
 		}
+		err = openLocalVisual(ctx, mode, filepath.Base(request.File.Path), path, markdown)
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
 		return filePreviewClosed{m, err}
 	}
+}
+
+func openLocalVisual(ctx context.Context, mode, title, path, markdown string) error {
+	if runtime.GOOS == "darwin" {
+		args := []string{mode, title, path}
+		if markdown != "" {
+			args = append(args, markdown)
+		}
+		return exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
+	}
+	if err := exec.CommandContext(ctx, "xdg-open", path).Run(); err != nil {
+		return err
+	}
+	// A desktop opener can return before its viewer reads the file.
+	<-ctx.Done()
+	return ctx.Err()
 }

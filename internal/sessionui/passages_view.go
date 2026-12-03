@@ -926,6 +926,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.notice = "downloaded " + event.path
 			}
 		}
+	case passageFigureRead:
+		return p, p.acceptFigure(event)
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
@@ -1275,6 +1277,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if detail := p.detail; detail != nil {
+		if handled, cmd := p.figureKey(key.String()); handled {
+			return cmd
+		}
 		if detail.plan != nil && key.String() != "ctrl+]" {
 			if handled, cmd := p.planKey(key); handled {
 				return cmd

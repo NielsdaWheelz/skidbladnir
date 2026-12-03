@@ -337,6 +337,55 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         expanded = ItemDetail(conversation, epoch, block)
     }
 
+    suspend fun readFigure(selected: ItemDetail, figure: ReviewFigure, source: Boolean, output: java.io.OutputStream): Boolean {
+        val detail = selected.block.detail ?: throw ReviewCallFailure(409, "Selected item changed")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var first: ReviewFigurePage? = null
+        var at = 0
+        fun current() = workCurrent && itemDetail === selected && figure in selected.block.figures
+        while (current()) {
+            val reply = read(request(selected.conversation, epoch = selected.epoch) {
+                put("detail", productJson.encodeToJsonElement(detail))
+                put("figure", buildJsonObject {
+                    put("kind", figure.kind); put("ordinal", figure.ordinal); put("offset", at)
+                    if (source) put("view", "source")
+                })
+            })
+            val block = reply.blocks.singleOrNull()
+            val chunk = block?.figure
+            if (!current() || reply.session != pane.lifetime || reply.conversation != selected.conversation ||
+                reply.epoch != selected.epoch || block?.detail != detail || chunk == null ||
+                chunk.kind != figure.kind || chunk.ordinal != figure.ordinal || chunk.offset != at) {
+                throw ReviewCallFailure(409, "Selected figure changed")
+            }
+            if (chunk.status != "rendered") throw ReviewCallFailure(null, "${figure.kind} ${chunk.status} · ${chunk.reason}")
+            val allowed = when {
+                figure.kind == "diagram" && source -> chunk.mimeType == "text/plain; charset=utf-8"
+                figure.kind == "diagram" -> chunk.mimeType == "image/svg+xml"
+                figure.kind == "image" && !source -> chunk.mimeType in setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+                else -> false
+            }
+            val limit = (if (figure.kind == "image") 10 else 64) * 1024 * 1024
+            val previous = first
+            if (!allowed || chunk.length !in at..limit || chunk.length == at && !(source && at == 0) || !chunk.sha256.matches(Regex("[a-f0-9]{64}")) ||
+                previous != null && (chunk.length != previous.length || chunk.sha256 != previous.sha256 || chunk.mimeType != previous.mimeType)) {
+                throw ReviewCallFailure(409, "Invalid figure representation")
+            }
+            if (previous == null) first = chunk
+            val data = try { java.util.Base64.getDecoder().decode(chunk.data) }
+                catch (_: IllegalArgumentException) { throw ReviewCallFailure(409, "Invalid figure bytes") }
+            if (data.size != minOf(CONTEXT_PAGE_BYTES, chunk.length - at)) throw ReviewCallFailure(409, "Incomplete figure")
+            output.write(data)
+            digest.update(data)
+            at += data.size
+            if (at == chunk.length) {
+                if (digest.digest().toHexString() != chunk.sha256) throw ReviewCallFailure(409, "Selected figure bytes changed")
+                return chunk.superseded
+            }
+        }
+        throw ReviewCallFailure(409, "Conversation changed")
+    }
+
     fun closeItemDetail() {
         expanded = null
     }

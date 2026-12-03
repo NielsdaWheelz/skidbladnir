@@ -99,8 +99,13 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val offset: Int, val data: String)
 
 @Serializable internal data class ReviewTemplate(val label: String, val text: String)
+@Serializable internal data class ReviewFigure(val kind: String, val ordinal: Int, val label: String)
+@Serializable internal data class ReviewFigurePage(val kind: String, val ordinal: Int, val status: String,
+    val mimeType: String = "", val length: Int = 0, val sha256: String = "", val offset: Int = 0,
+    val data: String = "", val reason: String = "", val superseded: Boolean = false)
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
     val startByte: Int = 0, val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
+    val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
     val shellCommands: List<ReviewShellCommand> = emptyList(),
     val templates: List<ReviewTemplate> = emptyList(),
     val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)

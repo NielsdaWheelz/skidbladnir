@@ -1,0 +1,177 @@
+package sessionui
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+)
+
+type passageFigure struct {
+	cancel     context.CancelFunc
+	ctx        context.Context
+	descriptor api.ReviewFigure
+	source     bool
+	text       string
+	problem    string
+	opened     bool
+	superseded bool
+}
+
+type passageFigureRead struct {
+	figure     *passageFigure
+	data       []byte
+	mime       string
+	err        error
+	closed     bool
+	superseded bool
+}
+
+func figureCountLabel(figures []api.ReviewFigure) string {
+	unit := figures[0].Kind
+	for _, f := range figures[1:] {
+		if f.Kind != unit {
+			unit = "figure"
+			break
+		}
+	}
+	if len(figures) > 1 {
+		unit += "s"
+	}
+	return unit
+}
+
+func figureTitle(f api.ReviewFigure) string {
+	return fmt.Sprintf("%s %d · %s", f.Kind, f.Ordinal+1, displaytext.SingleLine(f.Label))
+}
+
+func (p *passageView) paintFigureChoice(stage func(int, string)) {
+	d := p.detail
+	figure := d.block.Figures[d.figureIndex]
+	parts := []string{figureTitle(figure)}
+	if len(d.block.Figures) > 1 {
+		parts = append(parts, "←→ choose")
+	}
+	if figure.Kind == "diagram" {
+		parts = append(parts, "s source")
+	}
+	if visualDesktopAvailable() {
+		parts = append(parts, "v view "+figure.Kind)
+	}
+	parts = append(parts, "esc back")
+	stage(p.height-2, strings.Join(parts, " · "))
+}
+
+func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
+	d := p.detail
+	if f := d.figure; f != nil {
+		switch key {
+		case "esc", "ctrl+]":
+			f.cancel()
+			d.figure, d.top = nil, 0
+			return key == "esc", nil
+		case "up", "down", "pgup", "pgdown":
+			return false, nil
+		default:
+			return true, nil
+		}
+	}
+	if d.block == nil || len(d.block.Figures) == 0 || !p.planCurrent() {
+		return false, nil
+	}
+	switch key {
+	case "left":
+		d.figureIndex = max(0, d.figureIndex-1)
+	case "right":
+		d.figureIndex = min(len(d.block.Figures)-1, d.figureIndex+1)
+	case "s", "v":
+		f := d.block.Figures[d.figureIndex]
+		if key == "s" && f.Kind != "diagram" || key == "v" && !visualDesktopAvailable() {
+			return true, nil
+		}
+		ctx, cancel := context.WithCancel(p.ctx)
+		view := &passageFigure{descriptor: f, source: key == "s", ctx: ctx, cancel: cancel}
+		d.figure, d.top = view, 0
+		return true, func() tea.Msg {
+			bytes, mime, superseded, err := p.client.ReviewFigure(ctx, p.ref, d.conversation, d.epoch, *d.block.Detail, f, view.source)
+			return passageFigureRead{figure: view, data: bytes, mime: mime, superseded: superseded, err: err}
+		}
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+func (p *passageView) acceptFigure(r passageFigureRead) tea.Cmd {
+	f := r.figure
+	if p.detail == nil || p.detail.figure != f || !p.planCurrent() {
+		f.cancel()
+		return nil
+	}
+	if r.err != nil {
+		f.problem = reviewError(r.err)
+		f.cancel()
+		return nil
+	}
+	if r.closed {
+		f.cancel()
+		p.detail.figure = nil
+		return nil
+	}
+	f.superseded = r.superseded
+	if f.source {
+		f.text, f.opened = string(r.data), true
+		return nil
+	}
+	f.opened = true
+	return func() tea.Msg {
+		dir, err := os.MkdirTemp("", "skid-figure-*")
+		if err == nil {
+			defer os.RemoveAll(dir)
+			mode := "image"
+			extension := strings.TrimPrefix(r.mime, "image/")
+			if r.mime == "image/svg+xml" {
+				mode, extension = "rendered", "html"
+				// The SVG is an image; the desktop viewer never navigates inside it.
+				r.data = []byte(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:"><img alt="Diagram" src="data:image/svg+xml;base64,` + base64.StdEncoding.EncodeToString(r.data) + `">`)
+			}
+			path := filepath.Join(dir, "figure."+extension)
+			err = os.WriteFile(path, r.data, 0600)
+			if err == nil && f.ctx.Err() == nil {
+				err = openLocalVisual(f.ctx, mode, figureTitle(f.descriptor), path, "")
+			}
+		}
+		return passageFigureRead{figure: f, closed: true, err: err}
+	}
+}
+
+func (p *passageView) paintFigure(stage func(int, string)) {
+	f := p.detail.figure
+	title := figureTitle(f.descriptor)
+	if f.source {
+		title += " · source"
+	}
+	if f.superseded {
+		title += " · earlier revision"
+	}
+	stage(2, title)
+	switch {
+	case !p.planCurrent():
+		stage(4, "conversation changed")
+	case f.problem != "":
+		stage(4, displaytext.SingleLine(f.problem))
+	case !f.opened:
+		stage(4, "loading…")
+	case f.source:
+		p.paintDetailText(f.text, stage)
+	default:
+		stage(4, "open in local preview")
+	}
+	stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+}
