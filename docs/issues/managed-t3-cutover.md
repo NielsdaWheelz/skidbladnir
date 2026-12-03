@@ -101,11 +101,12 @@ at skid `f6b86759` and jarvis `b2cfce28`, both caller orders passed on both prov
 
 at `b5e9e87a`, both signed providers received a 37,986-byte terminal paste unchanged from the new-session form and from an existing conversation. cancellation made zero model calls. both existing-session readers passed 19 checks, and the android emulator passed 12, including touch-only inline paste. the emulator used a local gateway fixture. receipt `large-paste/verified.json`, sha256 `0920991abd850872abf4d5888aa1643cb81cd697efd8ad04eda12d3ced821fd9`.
 
+provider tools retain sign-in and renewal. with disposable accounts, signed codex finished an in-flight request after cli logout. a fresh process had no credential and the second account kept working. the owner kept this native behavior. see `managed-account-custody/signed/behavior-native/native.json`.
+
 | remaining work | what closes it |
 | --- | --- |
 | additional session controls | reconcile the [ordinary thread and composer actions](managed-thread-surfaces.md) found outside the original 17-family comparison. |
 | composer and workspace | verify ordinary attachment limits and receipt recovery across clients, and working-file previews against the pinned desktop and mobile surfaces. |
-| account changes | signed codex finished an in-flight request and accepted another after cli logout. a fresh process had no credential, and a second account kept working. decide whether skid should also own a separately revocable chatgpt login. [account scope](managed-codex-account-custody.md) |
 | upgrades and recovery | install the same frozen candidate on mac and linux. verify both mixed-version directions, old-host settlement, occupied-shell updates and exact reattachment after process loss. on linux, reopen claude by both ids and send through the same writer. |
 | installed clients | repeat the affected journeys on the assembled release. on the final matched host and handset, open the native workflow phase and selected child output, stop that child and match the receipt to its native id. verify the sibling continues and the draft survives. then use the same enrollment for the [two-pane raw switch](managed-open-raw-pane-switch.md). the signed workflow emulator rehearsal passed at `fcc5f074` (`android-native-workflow/joined.json`). the owner leaves google push delivery unverified for this release. retain the device-side notification results and record real account events separately from disposable inference. |
 
