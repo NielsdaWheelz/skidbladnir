@@ -734,8 +734,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
     val clearCommand = !note && !unsettled && drafts.isClearCommand()
-    val fresh = !note && drafts.freshArm != null
-    val resumeCompaction = if (live && !clearCommand && !sideCommand) drafts.resumeCompaction(note) else null
+    val fresh = !note && (if (heldMain) drafts.queuedMain?.send?.freshArm else drafts.freshArm) != null
+    val resumeCompaction = if (live && !heldMain && !clearCommand && !sideCommand) drafts.resumeCompaction(note) else null
     val directLabel = when {
         clearCommand -> "Start fresh on next message"
         sideCommand -> "Open side chat"
@@ -813,9 +813,19 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
             threadReferences = threadReferences, compact = compact, enabled = !heldMain)
+        if (note) drafts.noteFromAnotherConversation?.let { original ->
+            Text("Recovered from ${original.target.word("profile")} · ${original.target.word("thread")}", color = Gold)
+            val target = page?.target
+            val epoch = page?.epoch
+            if (target != null && epoch != null && original.items.isEmpty() && files.none { it.source != null }) {
+                TextButton(enabled = !busy, onClick = { act { drafts.useNoteHere(target, epoch) } }) {
+                    Text("Use as a new note in ${target.word("profile")} · ${target.word("thread")}")
+                }
+            }
+        }
         if (fresh) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Next message starts a fresh context", color = Gold, style = MaterialTheme.typography.labelMedium)
-            TextButton(enabled = !busy && !unsettled, onClick = drafts::cancelFresh) { Text("Cancel") }
+            Text(if (heldMain) "Queued message starts a fresh context" else "Next message starts a fresh context", color = Gold, style = MaterialTheme.typography.labelMedium)
+            if (!heldMain) TextButton(enabled = !busy && !unsettled, onClick = drafts::cancelFresh) { Text("Cancel") }
         }
         if (resumeCompaction != null) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${java.text.NumberFormat.getIntegerInstance().format(resumeCompaction.usedTokens)} tokens",
@@ -831,7 +841,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         for (message in drafts.outbox.filter { it.note == note }) {
             val sending = drafts.sendingOnPhone == message.send.id
             val removable = !sending && (!message.submitted || message.failure != null)
-            val status = message.failure ?: when {
+            val status = message.failure ?: drafts.outboxWait?.takeIf { it.first == message.send.id }?.second ?: when {
+                message != drafts.outbox.firstOrNull { it.failure == null } -> "waiting for an earlier message"
                 message.submitted -> "checking delivery"
                 sending -> "sending"
                 else -> "queued on this phone"

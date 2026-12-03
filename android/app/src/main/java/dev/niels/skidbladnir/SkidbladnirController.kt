@@ -191,9 +191,13 @@ internal class SkidbladnirController(
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
     private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
     var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
-    val savedComposers get() = drafts.values.filter {
-        val machine = machines[it.pane.lifetime.machine]
-        machine != null && it.composerPage?.target != null && (!machine.canMutate || it.outbox.isNotEmpty())
+    val savedComposers get() = drafts.values.filter { draft ->
+        val pane = draft.pane
+        val machine = machines[pane.lifetime.machine]
+        machine != null && draft.composerPage?.target != null && (!machine.canMutate || draft.outbox.isNotEmpty() ||
+            draft.hasPrivateWordsOrFiles && machine.inventory.lastSnapshot()?.sessions.orEmpty().none {
+                it.tmuxId == pane.lifetime.tmuxId && it.identityToken == pane.lifetime.identityToken && it.activePaneId == pane.paneId
+            })
     }
     private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
     private val keepFullHistory = mutableStateMapOf<Pair<String, String>, Boolean>()

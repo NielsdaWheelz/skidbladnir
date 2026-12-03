@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
+
+var errManagedDestinationChanged = fmt.Errorf("managed destination changed: %w", review.ErrStale)
 
 func (g *Gateway) managedActor(ctx context.Context, target api.ReviewTarget) (string, error) {
 	socket, err := g.resolveManagedActor(ctx, target)
@@ -33,8 +36,16 @@ func (g *Gateway) resolveManagedActor(ctx context.Context, target api.ReviewTarg
 		TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID,
 	})
 	actual.Thread = target.Thread // the private socket checks the actual provider thread
-	if err != nil || actual != target || session.Agent == nil || session.Agent.WorkerSocket == "" {
+	var sessionErr *sessions.Error
+	if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.As(err, &sessionErr) &&
+		(sessionErr.Code == sessions.ErrorSessionNotFound || sessionErr.Code == sessions.ErrorSessionIdentityMismatch) {
+		return "", errManagedDestinationChanged
+	}
+	if err != nil {
 		return "", review.ErrStale
+	}
+	if actual != target || session.Agent == nil || session.Agent.WorkerSocket == "" {
+		return "", errManagedDestinationChanged
 	}
 	return session.Agent.WorkerSocket, nil
 }
@@ -290,6 +301,11 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	receipt, err := g.currentReviewInput(ctx, id, false)
 	if errors.Is(err, review.ErrMissing) {
 		receipt, err = g.submitReviewInput(ctx, id, delivery.Input)
+		if errors.Is(err, errManagedDestinationChanged) {
+			// The reservation survived before its first execution claim. The same
+			// durable fence must win against any concurrent submission of this id.
+			receipt, err = g.reviews.DiscardInput(id, delivery.Input)
+		}
 	}
 	if err != nil {
 		return receipt, err

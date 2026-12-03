@@ -287,7 +287,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val hasSavedDraft get() = file.isFile
     val base get() = journal.base
     val outbox get() = journal.outbox
-    val mainOnPhone get() = outbox.any { !it.note }
+    val queuedMain get() = outbox.firstOrNull { !it.note }
+    val mainOnPhone get() = queuedMain != null
+    val hasPrivateWordsOrFiles get() = note.segments.isNotEmpty() || attachments(true).isNotEmpty() ||
+        lost.isNotEmpty() || main.segments != base?.segments.orEmpty() || attachments(false).isNotEmpty()
     val mainPending get() = journal.mainSend != null || mainOnPhone
     val composerPage get() = page ?: journal.queueContext
     var sendingOnPhone by mutableStateOf<String?>(null)
@@ -450,7 +453,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val after = threadReferenceLinks(field.value.text).map { it.groupValues[1] }.toSet()
         val remaining = draft.items.filter { it.contextId in after }
         if (remaining == draft.items) persist()
-        else persist { copy(noteThreadReferences = draft.copy(items = remaining).takeIf { remaining.isNotEmpty() }) }
+        else persist { copy(noteThreadReferences = draft.copy(items = remaining).takeIf {
+            remaining.isNotEmpty() || draft.target != composerPage?.target || draft.epoch != composerPage?.epoch
+        }) }
     }
     fun quoteMain(citation: ReviewCitation) { main.insert(listOf(ReviewSegment(citation = citation))); persist() }
     fun quoteNote(citation: ReviewCitation) { note.insert(listOf(ReviewSegment(citation = citation))); persist() }
@@ -918,7 +923,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (!note && threads.isNotEmpty() && (journal.target != threadReferenceTarget() ||
                     journal.epoch != composerPage?.epoch)) return false
         }
-        return draft == null || draft.epoch == composerPage?.epoch &&
+        return draft == null || draft.target == composerPage?.target && draft.epoch == composerPage?.epoch &&
             (threads.isEmpty() || draft.target == threadReferenceTarget() && draft.environmentId == composerPage?.environmentId)
     }
 
@@ -1589,11 +1594,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val req = message.send.request
         if (!message.note || message !in outbox || message.send.id == sendingOnPhone ||
             message.submitted && message.failure == null || notePending || note.segments.isNotEmpty() ||
-            attachments(true).isNotEmpty() || composerPage?.target != req.objectAt("target") ||
-            composerPage?.epoch != req.word("epoch")) throw ReviewCallFailure(null, "restore into an empty note in the original conversation")
+            attachments(true).isNotEmpty()) throw ReviewCallFailure(null, "restore into an empty note")
         val refs = req["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
-        val owner = if (refs.isEmpty()) null else DraftThreadReferences(requireNotNull(req.objectAt("target")),
-            requireNotNull(req.word("epoch")), refs, recalledFrom = null, environmentId = requireNotNull(composerPage?.environmentId))
+        val target = requireNotNull(req.objectAt("target"))
+        val epoch = requireNotNull(req.word("epoch"))
+        val owner = DraftThreadReferences(target, epoch, refs, recalledFrom = null,
+            environmentId = target.objectAt("session")?.word("machine")).takeIf {
+            refs.isNotEmpty() || target != composerPage?.target || epoch != composerPage?.epoch
+        }
         val saved = note.saved()
         note.reset(message.words)
         try {
@@ -1603,6 +1611,26 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             throw failure
         }
     }
+
+    val noteFromAnotherConversation get() = journal.noteThreadReferences?.takeIf {
+        it.target != composerPage?.target || it.epoch != composerPage?.epoch
+    }
+
+    fun useNoteHere(target: JsonObject, epoch: String) {
+        val previous = noteFromAnotherConversation ?: return
+        if (composerPage?.target != target || composerPage?.epoch != epoch || previous.items.isNotEmpty() ||
+            attachments(true).any { it.source != null }) throw ReviewCallFailure(null, "review the references and files before moving this note")
+        persist { copy(noteThreadReferences = null) }
+    }
+
+    private suspend fun outboxPage() = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), buildJsonObject {
+        put("target", pane.wire())
+        put("kind", "conversation")
+        put("latest", true)
+    })
+
+    var outboxWait by mutableStateOf<Pair<String, String>?>(null)
+        private set
 
     /** Uploads may restart at offset zero. After submission, only the frozen request may fill a missing receipt. */
     suspend fun replayOnPhone(): ReviewReceipt? {
@@ -1614,15 +1642,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             persist { copy(outbox = outbox.map { if (it == entry) next else it }) }
             entry = next
         }
+        val previouslySubmitted = entry.submitted
         try {
-            val previouslySubmitted = entry.submitted
             if (!previouslySubmitted) {
                 val request = entry.send.request
-                val current = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), buildJsonObject {
-                    put("target", pane.wire())
-                    put("kind", "conversation")
-                    put("latest", true)
-                })
+                val current = outboxPage()
                 if (current.target == null && current.activity == "offline") return null
                 if (current.session != pane.lifetime || current.target != request.objectAt("target") ||
                     current.epoch != request.word("epoch") || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
@@ -1630,6 +1654,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     return null
                 }
                 if ("queue" !in current.modes) {
+                    outboxWait = id to "waiting for queue availability"
                     if (current.unavailableModes["queue"] == "queue_unverified") record(entry.copy(failure = "queue unavailable for this provider"))
                     return null
                 }
@@ -1641,7 +1666,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 var body = request
                 if (!entry.note) {
                     flush(entry.words)
-                    if (flushing || journal.edit != null) return null
+                    if (flushing || journal.edit != null) {
+                        outboxWait = id to "waiting for the shared edit"
+                        return null
+                    }
                     val editor = base
                     if (editor == null || editor.id != entry.editorId || journal.target != current.target || journal.epoch != current.epoch ||
                         main.segments != entry.words || editor.segments != entry.words ||
@@ -1649,7 +1677,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                         record(entry.copy(failure = "shared draft changed"))
                         return null
                     }
-                    if (editor.pending != null || editor.unknownAction != null) return null
+                    if (editor.pending != null || editor.unknownAction != null) {
+                        outboxWait = id to "waiting for the shared editor"
+                        return null
+                    }
                     body = JsonObject(body + ("editorRevision" to JsonPrimitive(editor.revision)))
                 }
                 body = stageAttachments(id, "queue", body, entry.files)
@@ -1662,6 +1693,17 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 return receipt
             }
             val req = entry.send.request
+            if (!entry.note && base?.id == entry.editorId && main.segments == entry.words) {
+                // Keep the accepted words read-only until the shared editor reports its successor.
+                val latest = outboxPage()
+                if (latest.target == req.objectAt("target") && latest.epoch == req.word("epoch")) {
+                    observe(latest)
+                    if (base?.id == entry.editorId && base?.revision == req.word("editorRevision")?.toLongOrNull()) {
+                        outboxWait = id to "waiting for the shared editor"
+                        return receipt
+                    }
+                }
+            }
             val refs = req["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
             val queued = if (receipt.state == "queued") QueuedAttachments(id, receipt.digest, receipt.target,
                 requireNotNull(receipt.epoch), requireNotNull(req.word("scope")), entry.files, threadReferences = refs,
@@ -1681,7 +1723,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                         if (!lookup.missing) throw lookup
                         null
                     }
-                    if (found != null) return null
+                    if (found != null || previouslySubmitted) {
+                        outboxWait = id to "checking the original delivery"
+                        return null
+                    }
                 }
                 record(entry.copy(failure = failure.message ?: "queue refused"))
                 return null
