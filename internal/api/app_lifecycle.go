@@ -16,6 +16,9 @@ type UsageLimitFailure struct {
 }
 
 type AppLifecycle struct {
+	TriageStamp       string             `json:"triageStamp,omitempty"`
+	CanQueueSettle    bool               `json:"canQueueSettle,omitempty"`
+	CanQueueSnooze    bool               `json:"canQueueSnooze,omitempty"`
 	Read              *bool              `json:"read,omitempty"`
 	CompletedRevision string             `json:"completedRevision,omitempty"`
 	PinnedAt          string             `json:"pinnedAt,omitempty"`
@@ -38,6 +41,8 @@ type SavedConversationScope struct {
 }
 
 type AppLifecycleChange struct {
+	ExpectedTriage      string                  `json:"expectedTriage,omitempty"`
+	UndoOf              string                  `json:"undoOf,omitempty"`
 	CompletedRevision   string                  `json:"completedRevision,omitempty"`
 	Selection           *SavedConversationScope `json:"selection,omitempty"`
 	Operation           string                  `json:"operation"`
@@ -53,6 +58,12 @@ func (q AppLifecycleChange) Valid() bool {
 		return false
 	}
 	if q.CompletedRevision != "" && ((q.Operation != "mark-read" && q.Operation != "mark-unread") || !ValidSHA256(q.CompletedRevision)) {
+		return false
+	}
+	if q.ExpectedTriage != "" && (!ValidSHA256(q.ExpectedTriage) || q.Operation != "settle" && q.Operation != "snooze") {
+		return false
+	}
+	if q.UndoOf != "" && (!ValidUUID(q.UndoOf) || q.Operation != "unsettle" && q.Operation != "unsnooze" && q.Operation != "pin" && q.Operation != "restore") {
 		return false
 	}
 	switch q.Operation {

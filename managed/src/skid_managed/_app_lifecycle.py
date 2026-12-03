@@ -133,6 +133,15 @@ def status(
     result["observedAt"] = now
     if latest := state.get("lastRun") or _latest(db):
         result["latestRunId"] = latest
+    requests = state.get("triageRequests", [])
+    phase = state.get("phase", "")
+    count = db.execute("SELECT count(*) FROM messages").fetchone()[0]
+    seen = [result.get("latestRunId"), phase, count, requests, result["state"] == "archived",
+            *[state.get(k) for k in ("settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "pinnedAt")]]
+    result["triageStamp"] = hashlib.sha256(json.dumps(seen).encode()).hexdigest()
+    eligible = result["state"] not in ("archived", "settled")
+    result["canQueueSettle"] = eligible and not requests and phase not in ("running", "disconnected")
+    result["canQueueSnooze"] = eligible and all(row[1] == "question" for row in requests)
     return result
 
 
@@ -179,6 +188,10 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
     """An existing root question can be snoozed. Any outstanding child request needs attention."""
     with db:
         state = _state(db)
+        requests = sorted([[row.get("request_id") or row["id"], row["kind"]] for row in pending])
+        if requests != state.get("triageRequests", []):
+            state["triageRequests"] = requests
+            _save(db, state)
         if "snoozedUntil" not in state:
             return
         acknowledged = state.get("questions", [])
@@ -256,7 +269,9 @@ def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
         before = dict(state)
         if state.pop("settledAt", None):
             state["unsettledAt"] = _now()
+            state.get("triageUndo", {}).pop("settle", None)
         if not scheduled:
+            state.get("triageUndo", {}).pop("snooze", None)
             for key in (
                 "snoozedAt",
                 "snoozedUntil",
@@ -596,6 +611,20 @@ def change(
                 blocked = "the latest turn has not completed"
             elif request.get("completedRevision", revision) != revision:
                 blocked = "the displayed completion changed"
+        if stamp := request.get("expectedTriage"):
+            current = status(db, owner, saved=True)
+            if stamp != current["triageStamp"] or not current[
+                "canQueueSettle" if operation == "settle" else "canQueueSnooze"
+            ]:
+                blocked = "the conversation changed before sync"
+        undo = state.get("triageUndo", {})
+        inverse = {"unsettle": "settle", "unsnooze": "snooze", "restore": "archive", "pin": "unpin"}
+        prior_action = undo.get(inverse.get(operation, ""), {})
+        undo_id = request.get("undoOf")
+        if undo_id and prior_action.get("id") != undo_id:
+            blocked = "a newer conversation action superseded undo"
+        previous = {k: state[k] for k in ("unsettledAt", "pinnedAt", "pinOrderKey", "activeOrderKey",
+                                           "snoozedUntil", "snoozedAt", "questions", "limitSnooze") if k in state}
         if selection := request.get("selection"):
             if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
                 blocked = "the selected provider visit changed"
@@ -753,6 +782,33 @@ def change(
                 state.pop(key, None)
         else:
             raise ValueError("unknown app lifecycle operation")
+        if not blocked:
+            if undo_id and operation in ("unsettle", "pin"):
+                before = prior_action["previous"]
+                fields = ["pinnedAt", "pinOrderKey"] if operation == "pin" or before.get("pinnedAt") else ["activeOrderKey"]
+                if operation == "unsettle":
+                    fields.append("unsettledAt")
+                if before.get("snoozedUntil", "") > now:
+                    fields.extend(("snoozedAt", "snoozedUntil", "questions", "limitSnooze"))
+                for field in fields:
+                    if field in before:
+                        state[field] = before[field]
+                    else:
+                        state.pop(field, None)
+            invalidated = {
+                "settle": ("settle", "snooze", "unpin"), "unsettle": ("settle",),
+                "pin": ("unpin", "settle", "snooze"), "unpin": ("unpin",),
+                "snooze": ("snooze",), "unsnooze": ("snooze",),
+                "archive": ("archive", "settle", "snooze", "unpin"), "restore": ("archive",),
+            }
+            for kind in invalidated.get(operation, ()):
+                undo.pop(kind, None)
+            if operation in ("settle", "snooze", "unpin", "archive"):
+                undo[operation] = {"id": ident, "previous": previous}
+            if undo:
+                state["triageUndo"] = undo
+            else:
+                state.pop("triageUndo", None)
         closing_writer = worker if not blocked and operation in ("archive", "settle") else None
         if closing_writer is not None:
             _park(closing_writer, state, ident)
