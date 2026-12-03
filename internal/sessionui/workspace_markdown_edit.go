@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -243,7 +244,7 @@ func (p *passageView) finishMarkdown(r workspaceMarkdownResult) tea.Cmd {
 	}
 	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "vi")
 	cmd := exec.CommandContext(p.ctx, "sh", "-c", "exec "+editor+" \"$1\"", "skid-markdown", path)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+	return tea.Exec(&markdownTerminalEditor{Cmd: cmd}, func(err error) tea.Msg {
 		defer os.RemoveAll(dir)
 		var raw []byte
 		if err == nil {
@@ -297,4 +298,33 @@ func (p *passageView) finishMarkdownSave(pending *passageWorkReceipt, result pas
 	}
 	m.book = capturedPage(api.ReviewPage{})
 	return m.fetch("")
+}
+
+// The direct managed reader wraps its physical input to cancel outstanding reads.
+// Hand the editor the actual tty and reacquire the reader before Bubble Tea resumes.
+type markdownTerminalEditor struct {
+	*exec.Cmd
+	reader *readerTerminal
+}
+
+func (e *markdownTerminalEditor) SetStdin(input io.Reader) {
+	if t, ok := input.(*readerTerminal); ok {
+		e.reader, e.Stdin = t, t.input
+	} else {
+		e.Stdin = input
+	}
+}
+
+func (e *markdownTerminalEditor) SetStdout(out io.Writer) { e.Stdout = out }
+func (e *markdownTerminalEditor) SetStderr(out io.Writer) { e.Stderr = out }
+
+func (e *markdownTerminalEditor) Run() error {
+	if e.reader == nil {
+		return e.Cmd.Run()
+	}
+	err := e.reader.Close()
+	if err == nil {
+		err = e.Cmd.Run()
+	}
+	return errors.Join(err, e.reader.acquireInput())
 }
