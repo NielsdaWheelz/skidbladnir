@@ -297,6 +297,61 @@ action. no terminal shutdown is implied by exit 2.
 After the hub updates, `skid status` lists it at its old version until you run
 `skid connect` on it ([issue](issues/hub-self-report-after-update.md)).
 
+### upgrading from v0.37.0
+
+use the new release’s verified bootstrap for this transition. the released
+`skid update` expects a flat `release.json` inside the signed archive. both
+its ordinary and `--restart-terminals` paths stop at archive validation when
+given a new `release-v2.json` archive. the old service remains available to
+finish work. the new installer keeps `current/release.json` at its installed
+path. subsequent compatible releases use ordinary `skid update`.
+
+1. pause the callers that can start or send work. include jarvis intake and
+   retry workers, peer callers, desktop and phone pending sends, ssh users,
+   raw tmux clients and local native agents. keep the original gateway and
+   result observers running during settlement. a disconnected caller can own
+   an unclaimed action absent from every execution host.
+2. settle each original id with its owner. for an old delegated job, run
+   `skid job result ID --machine MACHINE --offset 0 --json`. read subsequent
+   pages at 32768-byte offsets to the reported length, verify the complete
+   decoded answer against its sha256, and save it with the reported outcome.
+   then run `skid job ack ID --machine MACHINE --json`. finish passage
+   transfers and their acknowledgements at both ends. settle pending parent
+   admissions with the original hub and participants. confirm the disposition
+   of unclaimed editor submissions and queued turns on the original worker.
+   a missing reservation or a quiet screen leaves a caller's intent unresolved.
+3. after old agent writers have exited, let the old gateway save the workspace.
+   keep the terminal service and ordinary shells running. use the new binary's
+   `update --check-terminals` to inspect outstanding work. stage a candidate-
+   compatible host configuration that preserves the accepted shell and profiles.
+   run the reviewed `bash install VERSION --source-sha SHA` with callers paused.
+   the installer stops the actual gateway, waits for its process to exit, checks
+   the listener and rereads the local stores and panes before replacement.
+   leave `--restart-terminals` out to preserve running shell processes.
+4. if the second inspection finds a late admission, the old release link and
+   service definitions are still in place. the gateway stays stopped because
+   restarting it admits fresh old requests. to recover, keep all independent
+   writers paused, confirm the original gateway can read its host configuration,
+   then start the original gateway only:
+
+   ```sh
+   # macos
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"
+   # linux
+   systemctl --user start skidbladnir.service
+   ```
+
+   verify the original host and version with `skid status --json`, settle the
+   reported ids, and rerun the new bootstrap. the successful installer starts
+   its gateway and notification service where applicable. reopen callers after
+   verifying the new gateway and the original shell.
+
+the stopped gateway fences requests to that gateway. a local worker can drain a
+queue on its own. a shell, an attached tmux client or a process using the
+worker's unix socket can also write independently. hold these writers and
+manual service restarts for the entire interval. retain unresolved records and
+their original stores if their owners cannot settle them.
+
 ### checkpoint-preserving runtime restart
 
 after important turns finish, save work and pause new sessions. from a terminal
