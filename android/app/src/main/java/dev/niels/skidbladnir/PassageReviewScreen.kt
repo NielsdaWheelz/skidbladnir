@@ -4,6 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +26,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -207,11 +212,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
     BackHandler(enabled = reader.reveal != null, onBack = ::back)
 
-    var selection by remember(reader.window) { mutableStateOf(TextRange.Zero) }
-    var positioned by remember(reader.window) { mutableStateOf(false) }
-    var lastSaved by remember(reader.window) { mutableStateOf<TextRange?>(null) }
-    var releaseId by remember(reader.window) { mutableStateOf<String?>(null) }
-    var releaseJob by remember(reader.window) { mutableStateOf<Job?>(null) }
+    var selection by remember(reader, page?.epoch, reading.blocks) { mutableStateOf(TextRange.Zero) }
+    var passage by remember(reader, page?.epoch, reading.blocks) { mutableStateOf<TextRange?>(null) }
+    var lastSaved by remember(reader, page?.epoch, reading.blocks) { mutableStateOf<TextRange?>(null) }
+    var releaseId by remember(reader, page?.epoch, reading.blocks) { mutableStateOf<String?>(null) }
+    var releaseJob by remember(reader, page?.epoch, reading.blocks) { mutableStateOf<Job?>(null) }
     // The toolbar request is Compose's own release point: after the long press lifts and after
     // each handle drag ends. Saving there keeps ordinary copy, since the menu still opens.
     val platformToolbar = LocalTextContextMenuToolbarProvider.current
@@ -264,6 +269,26 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
+            val picked = passage
+            val selectedBlock = picked?.let { at -> reading.windows.singleOrNull { at.min >= it.start && at.min < it.end && at.max <= it.end }?.block }
+            val live = reader.latest
+            val epoch = live?.epoch
+            val actor = live?.target
+            if (selectedBlock != null && reader.workCurrent && page != null && page.workId == null &&
+                epoch != null && page.epoch == epoch && page.conversation == live.conversation && actor != null) {
+                val offer = selectedBlock.editFromHere
+                val row = selectedBlock.source
+                val item = row.word("item")
+                val turn = row.word("turn")
+                if (offer != null && !turn.isNullOrEmpty() && !item.isNullOrEmpty() && row.word("kind") == "item" &&
+                    row.word("thread") == actor.word("thread") && row.word("account") == actor.word("account") &&
+                    row.word("originThread") == null && row.word("itemKind") in setOf("user", "userMessage")) {
+                    TextButton(enabled = !busy && drafts.workPending == null, onClick = {
+                        val action = ReviewAvailableAction("message.edit", item)
+                        editPrompt = EditPrompt(WorkControl(reviewId(), actor, epoch, action), turn, offer.restoreFiles)
+                    }) { Text("Edit from here") }
+                }
+            }
             DraftRecoveryEntry(controller.draftRecovery)
             if (page?.workId == null && page?.conversation != null && page.lifecycle != null)
                 ConversationVisibilityButton(controller.reviewGateway, target.machineHandle,
@@ -282,29 +307,19 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     if (control != null) act { drafts.workControl(control, true, readerChanges.liveWorkspace) }
                 }) { Text("Open folder on host") }
             }
-            if (page != null && positioned) {
+            if (page != null && picked != null) {
                 val source = drafts.sideChatSource()
-                val selectedBlock = reading.windows.singleOrNull { selection.min >= it.start && selection.min < it.end && selection.max <= it.end }?.block
                 val row = selectedBlock?.source
                 val turn = row?.word("turn")
                 if (source != null && row != null && page.workId == null && reader.workCurrent &&
                     page.epoch == source.epoch && page.conversation == reader.latest?.conversation &&
                     row.word("kind") == "item" && row.word("thread") == source.target.word("thread") &&
                     row.word("account") == source.target.word("account") && !turn.isNullOrBlank() && turn != reader.latest?.currentRoot) {
-                    selectedBlock.editFromHere?.let { offer ->
-                        val item = row.word("item")
-                        if (item != null && row.word("originThread") == null) {
-                            TextButton(enabled = !busy && drafts.workPending == null, onClick = {
-                                val action = ReviewAvailableAction("message.edit", item)
-                                editPrompt = EditPrompt(WorkControl(reviewId(), source.target, source.epoch, action), turn, offer.restoreFiles)
-                            }) { Text("Edit from here") }
-                        }
-                    }
                     TextButton(enabled = !busy && !drafts.sideChatPending, onClick = { act {
                         controller.openSideChat(target, drafts.sideChat(source.copy(throughTurn = turn), null))
                     } }) { Text("Fork through this turn") }
                 }
-                reading.detail(selection.min, selection.max)?.let { detail ->
+                reading.detail(picked.min, picked.max)?.let { detail ->
                     val proposed = page.blocks.any { it.detail == detail && it.isProposedPlan() }
                     TextButton(enabled = !busy && reader.workCurrent, onClick = { act {
                         if (proposed) plan = SelectedPlan(detail, page, reader.readPlanExport(detail, page))
@@ -389,11 +404,25 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                                 lastSaved = null
                                 releaseId = null
                             }
-                            positioned = true
+                            passage = next.selection
                             selection = next.selection
                         }
                     }, readOnly = true,
-                        onTextLayout = { layout = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        onTextLayout = { layout = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                            .pointerInput(reading.blocks) {
+                                // Selecting words and scrolling keep their ordinary gestures. A short tap
+                                // also chooses a passage for its actions, including on a read-only field.
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    val up = waitForUpOrCancellation(pass = PointerEventPass.Initial) ?: return@awaitEachGesture
+                                    if (up.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
+                                        (up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+                                    val measured = layout ?: return@awaitEachGesture
+                                    val line = measured.getLineForVerticalPosition(up.position.y)
+                                    if (up.position.x !in measured.getLineLeft(line)..measured.getLineRight(line)) return@awaitEachGesture
+                                    passage = TextRange(measured.getOffsetForPosition(up.position))
+                                }
+                            },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
                 }
             }
