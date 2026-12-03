@@ -134,6 +134,11 @@ type ReviewResultBinding struct {
 	AcceptedItem string `json:"acceptedItem"`
 }
 
+// A saved archive can cancel an input before a native turn or item exists.
+func (r ReviewReceipt) CancelledByArchive() bool {
+	return r.State == "interrupted" && r.Reason == "cancelled_before_dispatch_by_archive" && r.ActualRoot == "" && r.AcceptedItem == ""
+}
+
 func (r ReviewReceipt) ResultBinding() ReviewResultBinding {
 	return ReviewResultBinding{Digest: r.Digest, Thread: r.Target.Thread, Epoch: r.Epoch, AcceptedItem: r.AcceptedItem}
 }

@@ -286,6 +286,7 @@ class Worker:
         self.restart_target = ""
         self.review_changed: dict[str, asyncio.Event] = {}
         self.closed = asyncio.Event()
+        self.parked_archive_inputs: set[str] = set()
         self.retiring: str | None = None
         self.view = self.terminal.review_view
         self.compaction_changed = asyncio.Event()
@@ -703,6 +704,11 @@ class Worker:
         self, action: str, state: str, *, root: str = "", item: str = "", reason: str = ""
     ) -> None:
         entry = self.inputs.entries[action]
+        if action in self.parked_archive_inputs or (
+            entry["state"] == "interrupted" and entry.get("reason") == "cancelled_before_dispatch_by_archive"
+        ):
+            return
+
         if state in ("accepted", "steered") and root and item:
             staged = entry.get("attachment_input", {})
             files = [(i, part["name"]) for i, part in prompt_files(staged)]
@@ -1951,6 +1957,9 @@ class Worker:
 
     async def _review_input(self, request: dict[str, Any]) -> dict[str, Any]:
         action, mode = request["action_id"], request["mode"]
+        entry, fresh = self.inputs.reserve(self._journal_request(request))
+        if not fresh:
+            return self.inputs.receipt(entry)
         scope = request.get("scope", "")
         fresh_context = request.get("fresh_context", False)
         explicit_compact = (
@@ -1973,7 +1982,7 @@ class Worker:
             and (bool(references) or media_unavailable)
         )
         references_valid = True
-        if references and not rich_question and action not in self.inputs.entries:
+        if references and not rich_question:
             try:
                 brief = self.conversation.resolve_references(
                     brief, references, request.get("verified_thread_references", []), action
@@ -1981,7 +1990,7 @@ class Worker:
             except (KeyError, TypeError, ValueError):
                 references_valid = False
         attachment_error = ""
-        if attachments and not rich_question and action not in self.inputs.entries:
+        if attachments and not rich_question:
             if media_unavailable:
                 attachment_error = "attachment_type_unavailable"
             else:
@@ -1993,7 +2002,7 @@ class Worker:
                 except (OSError, ValueError):
                     attachment_error = "sealed_attachments_invalid"
         destination_valid = True
-        if "sealed_input" in request and action not in self.inputs.entries:
+        if "sealed_input" in request:
             try:
                 async with asyncio.timeout(4):
                     settings = await self.provider.capture_settings()
@@ -2002,8 +2011,7 @@ class Worker:
                     )
             except (AgentRuntimeError, AgentRuntimeDefect, OSError, TimeoutError):
                 destination_valid = False
-        entry, fresh = self.inputs.reserve(self._journal_request(request))
-        if not fresh:
+        if entry["state"] != "claimed":
             return self.inputs.receipt(entry)
         compact_item = request.get("compact_before_send", "")
         sample = await self.claude_context_sample() if compact_item else None
@@ -2012,6 +2020,7 @@ class Worker:
             request["thread"] != self.provider.thread_id
             or not self.can_receive
             or self.closed.is_set()
+            or self.retiring
             or scope in ("main", "note")
             and request.get("epoch") != self.editor.epoch
         ):
@@ -2931,7 +2940,7 @@ class Worker:
                     "id": str(ident),
                     "lifecycle": dict(command),
                 } if (
-                    request.keys() - {"archive_sides"}
+                    request.keys() - {"archive_sides", "archive_delegating"}
                     == {"op", "session_protocol", "thread", "account", "id", "lifecycle"}
                     and protocol == _SESSION_PROTOCOL
                     and _valid_uuid(ident)
@@ -2947,6 +2956,7 @@ class Worker:
                             command,
                             self,
                             sides=request.get("archive_sides"),
+                            blocked="this conversation has running delegated tasks" if request.get("archive_delegating") else "",
                         )
                         end_writer = bool(
                             self.retiring == ident
@@ -3083,7 +3093,7 @@ class Worker:
                     checkpoint = selected[2].get("checkpoint") if selected else None
                     response = ({"state": "ready", "thread": native, "epoch": epoch, "prompt_checkout": checkpoint["root"]}
                                 if checkpoint else {"state": "changed"})
-                case {"op": "delegation-parent"} if request.keys() == {"op"}:
+                case {"op": "delegation-parent"} if request.keys() == {"op"} and not self.retiring:
                     response = {
                         "epoch": self.editor.epoch,
                         "thread": self.provider.thread_id,
@@ -3480,6 +3490,8 @@ class Worker:
                         await self._observe_binding(action)
                         self._track_result(action)
                         response = self.inputs.receipt(entry)
+                        if action in self.parked_archive_inputs and not entry.get("accepted_item"):
+                            response["reason"] = "parent_archive_pending"
                 case {
                     "op": "feedback-save",
                     "session_protocol": protocol,
@@ -3625,7 +3637,7 @@ def _seal(path: Path, outcome: Outcome, entry: dict[str, Any]) -> None:
         {k: entry[k] for k in ("action_id", "thread", "epoch", "actual_root", "accepted_item")}
     )
     header["digest"] = entry["request_digest"]
-    replace_file(path, json.dumps(header, separators=(",", ":")).encode() + b"\n", answer)
+    replace_file(path, json.dumps(header, separators=(",", ":")).encode() + b"\n", answer, exclusive=True)
 
 
 def _launch_refusal(

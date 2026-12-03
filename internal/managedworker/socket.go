@@ -14,15 +14,17 @@ import (
 )
 
 type ArchiveSide struct {
-	Thread  string `json:"thread"`
-	Native  string `json:"native"`
-	Account string `json:"account"`
-	Socket  string `json:"socket,omitempty"`
+	Delegating bool   `json:"delegating,omitempty"`
+	Thread     string `json:"thread"`
+	Native     string `json:"native"`
+	Account    string `json:"account"`
+	Socket     string `json:"socket,omitempty"`
 }
 
 type Request struct {
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
+	ArchiveDelegating        bool                        `json:"archive_delegating,omitempty"`
 	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`

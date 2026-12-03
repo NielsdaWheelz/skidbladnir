@@ -59,7 +59,14 @@ func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	receipt, err := g.sessions.ConversationAction(r.Context(), r.PathValue("id"), action)
+	active, release, err := g.archiveTasks(action.Operation == "app.archive")
+	if err != nil {
+		release()
+		writeError(w, errorInternal)
+		return
+	}
+	receipt, err := g.sessions.ConversationAction(r.Context(), r.PathValue("id"), action, active)
+	release()
 	switch {
 	case errors.Is(err, sessions.ErrConversationActionInvalid):
 		writeError(w, errorInvalidRequest)

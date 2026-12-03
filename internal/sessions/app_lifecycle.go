@@ -24,10 +24,12 @@ func (m *Manager) lifecycleCatalog(ctx context.Context, target map[string]any, o
 
 // An app settlement can commit immediately before the retired worker's JSON
 // ledger is updated. Its durable cancellation names the exact ledger and input.
-func (m *Manager) SettledQueueInput(ctx context.Context, thread, socket, id string) (bool, error) {
-	var out struct{ Cancelled bool }
+type ArchiveInput struct{ Reason, Digest, Epoch, Root string }
+
+func (m *Manager) ArchivedOrSettledInput(ctx context.Context, thread, socket, id string) (ArchiveInput, error) {
+	var out ArchiveInput
 	err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "ledger": "managed-" + filepath.Base(socket) + ".json", "cancelled": id}, &out)
-	return out.Cancelled, err
+	return out, err
 }
 
 func (m *Manager) ReadAppLifecycle(ctx context.Context, thread string) (api.AppLifecycle, error) {
@@ -40,7 +42,7 @@ func (m *Manager) ReadAppLifecycle(ctx context.Context, thread string) (api.AppL
 	return state, err
 }
 
-func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool) (api.AppLifecycleReceipt, error) {
 	var out api.AppLifecycleReceipt
 	if !api.ValidUUID(id) || !api.ValidUUID(thread) || request != nil && !request.Valid() {
 		return out, ErrConversationActionInvalid
@@ -51,11 +53,11 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 		}
 		defer m.release()
 	}
-	return m.appLifecycleAction(ctx, thread, id, request)
+	return m.appLifecycleAction(ctx, thread, id, request, delegating)
 }
 
 // Mutations run under the host gate, including those selected in the saved picker.
-func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool) (api.AppLifecycleReceipt, error) {
 	var out api.AppLifecycleReceipt
 	owner, err := m.describeConversation(ctx, thread, true)
 	if err != nil && request != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
@@ -121,6 +123,9 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 	}
 	var sides []managedworker.ArchiveSide
 	if request.Operation == "archive" {
+		if delegating[thread] {
+			query["blocked"] = "this conversation has running delegated tasks"
+		}
 		var children []string
 		if err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "sideChats": true}, &children); err != nil {
 			return out, err
@@ -131,7 +136,7 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 				return out, err
 			}
 			target := api.AgentConversation{Provider: bound.Provider, Account: bound.Account, Thread: child}
-			side := managedworker.ArchiveSide{Thread: child, Native: bound.Native, Account: bound.Account}
+			side := managedworker.ArchiveSide{Delegating: delegating[child], Thread: child, Native: bound.Native, Account: bound.Account}
 			if present {
 				live, err := m.liveConversation(ctx, target, nil, "")
 				if err != nil {
@@ -160,7 +165,7 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		}
 	}
 	if writer != nil {
-		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, ArchiveSides: sides})
+		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, ArchiveSides: sides, ArchiveDelegating: delegating[thread]})
 		if err != nil {
 			// A writer may have stopped after durably recording settlement and before its reply.
 			var prior api.AppLifecycleReceipt

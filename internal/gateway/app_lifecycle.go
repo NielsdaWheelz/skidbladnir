@@ -32,7 +32,15 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 			}
 			change = &in
 		}
-		out, err = g.sessions.AppLifecycleAction(r.Context(), thread, id, change)
+		active, release, e := g.archiveTasks(change != nil && change.Operation == "archive")
+
+		if e != nil {
+			release()
+			writeError(w, errorInternal)
+			return
+		}
+		out, err = g.sessions.AppLifecycleAction(r.Context(), thread, id, change, active)
+		release()
 	}
 	switch {
 	case err == nil:

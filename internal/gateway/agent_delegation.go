@@ -46,6 +46,34 @@ func (g *Gateway) saveDelegation(task api.AgentDelegation) error {
 	return privatefile.WriteFile(g.taskPath(task.ID), data)
 }
 
+// Archive and delegated admission must agree on whether a thread still owns a task.
+func (g *Gateway) archiveTasks(archive bool) (map[string]bool, func(), error) {
+	if !archive {
+		return nil, func() {}, nil
+	}
+	g.delegationMu.Lock()
+	active := make(map[string]bool)
+	files, err := os.ReadDir(filepath.Dir(g.taskPath("")))
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	for _, file := range files {
+		id := strings.TrimSuffix(file.Name(), ".json")
+		if !api.ValidUUID(id) {
+			continue
+		}
+		task, e := g.readDelegation(id)
+		if e != nil {
+			err = e
+			break
+		}
+		if task.State == "starting" || task.State == "sending" || task.State == "running" {
+			active[task.Parent.Thread] = true
+		}
+	}
+	return active, g.delegationMu.Unlock, err
+}
+
 func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !api.ValidUUID(id) {
@@ -81,6 +109,8 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDelegationRequest) (api.AgentDelegation, error) {
+	g.delegationMu.Lock()
+	defer g.delegationMu.Unlock()
 	task, err := g.readDelegation(id)
 	if err == nil {
 		if !reflect.DeepEqual(in, task.AgentDelegationRequest) {
@@ -105,16 +135,6 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	selected, ok := c.DelegationModes.Select(in.RuntimeMode, in.InteractionMode)
 	if !ok {
 		return task, review.ErrInvalid
-	}
-	g.delegationMu.Lock()
-	defer g.delegationMu.Unlock()
-	if task, e := g.readDelegation(id); e == nil {
-		if !reflect.DeepEqual(in, task.AgentDelegationRequest) {
-			return task, review.ErrStale
-		}
-		return task, nil
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return task, e
 	}
 	pending, e := os.ReadDir(g.stopPath(in.Parent, in.Run))
 	if e != nil && !errors.Is(e, os.ErrNotExist) {

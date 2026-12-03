@@ -29,7 +29,7 @@ type conversationActionRecord struct {
 
 // A lost reply can read the native state again. Only the first durable claim
 // can send a change, including after a process restart or a later manual edit.
-func (manager *Manager) ConversationAction(ctx context.Context, id string, input api.AgentConversationAction) (api.AgentConversationActionReceipt, error) {
+func (manager *Manager) ConversationAction(ctx context.Context, id string, input api.AgentConversationAction, delegating map[string]bool) (api.AgentConversationActionReceipt, error) {
 	result := api.AgentConversationActionReceipt{ActionID: id, State: "refused"}
 	appOp, appAction := strings.CutPrefix(input.Operation, "app.")
 	read := input.Operation == "thread.read"
@@ -85,7 +85,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 			}
 		}
 		scope := &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}
-		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope})
+		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope}, delegating)
 		if err != nil {
 			return record.Receipt, err
 		}

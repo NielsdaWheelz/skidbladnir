@@ -310,20 +310,9 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 		return receipt, err
 	}
 	var out managedworker.Response
-	if errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity {
+	departed := errors.Is(err, process.ErrProcessAbsent) || string(actor.StartIdentity) != t.Foreground.StartIdentity
+	if departed {
 		out, err = managedworker.DepartedReceipt(g.stateDir, claim.Socket, id, t.Thread)
-		if err == nil && out.State == "queued" && out.AcceptedItem == "" && workerReceiptMatches(receipt, out) {
-			delivery, e := g.reviews.Delivery(t.Session.Handle(), id)
-			if e == nil && delivery.Input.Automatic != "" {
-				cancelled, e := g.sessions.SettledQueueInput(ctx, t.Thread, claim.Socket, id)
-				if e != nil {
-					return receipt, e
-				}
-				if cancelled {
-					out.State, out.Reason = "refused", "conversation_settled"
-				}
-			}
-		}
 		if err == nil && (out.State == "unknown" || !workerReceiptMatches(receipt, out)) {
 			// A resumed launch can prove the prior item's association from history.
 			// This observation has no dispatch authority.
@@ -346,6 +335,16 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		out, err = managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: t.Thread})
+	}
+	if err != nil || !workerReceiptMatches(receipt, out) || out.State == "queued" && departed || out.State == "unknown" || out.Reason == "parent_archive_pending" {
+		disposition, e := g.sessions.ArchivedOrSettledInput(ctx, t.Thread, claim.Socket, id)
+		if e == nil && disposition.Reason == "conversation_archived" && disposition.Digest == receipt.Digest && disposition.Epoch == receipt.Epoch && disposition.Root == "" {
+			receipt.State, receipt.Reason = "interrupted", "cancelled_before_dispatch_by_archive"
+			return g.reviews.FinishInput(receipt)
+		}
+		if e == nil && disposition.Reason == "conversation_settled" && workerReceiptMatches(receipt, out) && out.State == "queued" {
+			out.State, out.Reason = "refused", disposition.Reason
+		}
 	}
 	if err != nil || !workerReceiptMatches(receipt, out) {
 		if receipt.State != "claimed" {

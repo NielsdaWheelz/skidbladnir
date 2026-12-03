@@ -6,7 +6,6 @@ claude work and work2 already have scoped cwd grants at `775bfff`. authorized na
 
 - **client qualification** · physical handset journeys are unrun. verify live archive and delete dispatch from both clients, including original receipt recovery after writer exit. verify client navigation, in-pane clear and claude's optional previous-session label.
 - **retention** · prior retained-window updates still need a physical handset check. signed claude and codex fixtures confirmed that parent archive and restore follow only attached side chats archived by that parent. a pre-archived child, independent fork and same-title sibling kept their states after reopen. the native codex delete refused a referenced parent and removed only a separate selected archive. dormant archive delete has a separate [handset gate](managed-archived-delete.md).
-- **queued and preparing runs** · skid asks the caller to resolve queued input or ongoing work before archive. stable t3 cancels queued and preparing runs during archive. closing this difference requires a durable cancellation outcome for each affected input, including after a dropped reply.
 - **launch and codex controls** · the codex destination fork retained its source and exact requested cwd in earlier trials. verify named/workspace-write handoff and actual destination admission before adding cwd grants.
 - **claude controls** · rename, tag and clear use the scoped [saved metadata grants](managed-claude-retained-edits.md). the pinned sdk exposes no equivalent idle-drain acknowledgement.
 

@@ -96,7 +96,14 @@ func resultPage(file *os.File, start int64, action string, m api.ReviewAsideResu
 
 func openWorkerResult(path string, receipt api.ReviewReceipt) (workerResult, error) {
 	if !api.ValidUUID(receipt.ActionID) || !api.ValidUUID(receipt.Epoch) || !api.ValidSHA256(receipt.Digest) ||
-		receipt.Target.Thread == "" || receipt.ActualRoot == "" || receipt.AcceptedItem == "" ||
+		receipt.Target.Thread == "" {
+		return workerResult{}, ErrInvalid
+	}
+	if receipt.CancelledByArchive() {
+		sum := sha256.Sum256(nil)
+		return workerResult{manifest: api.ReviewAsideResult{State: api.ReviewResultInterrupted, Reason: receipt.Reason, SHA256: hex.EncodeToString(sum[:])}}, nil
+	}
+	if receipt.ActualRoot == "" || receipt.AcceptedItem == "" ||
 		receipt.State != "accepted" && receipt.State != "steered" {
 		return workerResult{}, ErrInvalid
 	}
@@ -165,7 +172,7 @@ func (s *Store) AckInputResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 	path := s.workerResultPath(action)
 	return s.read(func(d *document) error {
 		claim, ok := d.Inputs[action]
-		if !ok || !claim.WantResult || claim.Receipt != receipt || receipt.ActualRoot == "" {
+		if !ok || !claim.WantResult || claim.Receipt != receipt || (receipt.ActualRoot == "" && !receipt.CancelledByArchive()) {
 			return ErrStale
 		}
 		result, resultErr := openWorkerResult(path, receipt)
@@ -194,7 +201,7 @@ func (s *Store) AckInputResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 				return ErrStale
 			}
 			// A departed worker's synthetic unknown can still become a real seal.
-			if !sealed {
+			if !sealed && !receipt.CancelledByArchive() {
 				return ErrResultPending
 			}
 			s.resultRetirements = nil // a failed sync can leave the rename visible
@@ -202,6 +209,9 @@ func (s *Store) AckInputResult(receipt api.ReviewReceipt, m api.ReviewAsideResul
 			if err := s.write(d); err != nil {
 				return err
 			}
+		}
+		if receipt.CancelledByArchive() {
+			return nil
 		}
 		if errors.Is(resultErr, errRetiredResultSeal) {
 			return privatefile.Sync(path)

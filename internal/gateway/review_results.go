@@ -79,7 +79,7 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrResultPending)
 		return
 	}
-	if receipt.ActualRoot == "" || receipt.AcceptedItem == "" {
+	if !receipt.CancelledByArchive() && (receipt.ActualRoot == "" || receipt.AcceptedItem == "") {
 		reviewError(w, review.ErrStale)
 		return
 	}
@@ -114,8 +114,20 @@ func (g *Gateway) reviewInputResult(w http.ResponseWriter, r *http.Request) {
 	// Workers atomically publish immutable per-action results.
 	ticks := time.NewTicker(350 * time.Millisecond)
 	defer ticks.Stop()
+	checkedArchive := false
 	for {
 		p, err := g.reviews.InputResult(receipt, offset)
+		if !checkedArchive && (errors.Is(err, review.ErrResultPending) || err == nil && p.State == api.ReviewResultUnknown && p.Reason == "worker_exited_before_result") {
+			checkedArchive = true
+			// An archive can commit just before the worker publishes its bound result.
+			claim, _, readErr := g.reviews.Input(id, true)
+			if readErr == nil {
+				prior, readErr := g.sessions.ArchivedOrSettledInput(ctx, receipt.Target.Thread, claim.Socket, id)
+				if readErr == nil && prior.Digest == receipt.Digest && prior.Epoch == receipt.Epoch && prior.Root == receipt.ActualRoot {
+					p, err = g.reviews.InputResult(receipt, offset)
+				}
+			}
+		}
 		if !errors.Is(err, review.ErrResultPending) {
 			reviewResult(w, p, err)
 			return
