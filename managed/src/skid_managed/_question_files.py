@@ -23,12 +23,14 @@ def extracted_path(path: Path) -> Path:
 def link_file(staged: Path, index: int, path: Path, length: int) -> bool:
     path.parent.mkdir(mode=0o700)
     os.link(staged / f"{index}.input", path)
+    path.chmod(0o400)
     if path.stat().st_size != length:
         raise ValueError("staged attachment length changed")
     try:
         os.link(staged / f"{index}.text", extracted_path(path))
     except FileNotFoundError:
         return False
+    extracted_path(path).chmod(0o400)
     return True
 
 
@@ -46,12 +48,11 @@ def retain_prompt_files(results: Path, socket_name: str, request: dict[str, Any]
     staged = root / "attachments" / socket_name / request["action_id"]
     destination = root / "question-files" / request["thread"] / request["action_id"]
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-        files = Path(temporary) / "files"
-        files.mkdir(mode=0o700)
-        for index, part in parts:
-            link_file(staged, index, files / named_file(index, part["name"]), part["length"])
-        files.rename(destination)
+    # The pending action owns this directory before the first link. Recovery
+    # can remove a partial copy, and dispatch starts only after this returns.
+    destination.mkdir(mode=0o700)
+    for index, part in parts:
+        link_file(staged, index, destination / named_file(index, part["name"]), part["length"])
 
 
 def attached_answer(results: Path, socket_name: str, request: dict[str, Any]) -> str:
