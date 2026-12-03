@@ -3354,7 +3354,13 @@ class Worker:
                         and request.get("want_result") is True
                     )
                     and request.get("automatic", "") in ("", "schedule", "workflow", "worktree-continuation")
-                    and (request.get("automatic") != "worktree-continuation" or (mode == "queue" and request.get("scope") == "note" and not request.get("attachments") and not request.get("thread_references")))
+                    and (
+                        request.get("automatic") != "worktree-continuation"
+                        or mode == "queue"
+                        and request.get("scope") == "note"
+                        and not request.get("attachments")
+                        and not request.get("thread_references")
+                    )
                     and (
                         "compact_command" not in request
                         or request["compact_command"] is True
