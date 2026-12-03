@@ -30,17 +30,122 @@ def _record(results: Path, socket_name: str, launch_id: str) -> Path:
     return results / "checkouts" / f"{launch_id}.json"
 
 
-def _run_project_create(results, record, row, permitted):
+def _project_member(source, checkout, planned, branch):
+    if not (checkout / ".git").exists():
+        return None
+    if checkout.resolve() != checkout or checkout == source:
+        raise LaunchRefused("project_worktree_layout_invalid_checkout")
+    records = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
+    if "worktree " + str(checkout) not in records:
+        raise LaunchRefused("project_worktree_layout_invalid_checkout")
+    member = dict(planned, source=str(source), root=str(checkout),
+                  common=_git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                  base=_git(checkout, "rev-parse", "--verify", "HEAD"))
+    member["registration"] = layout.verify_member(member, branch)
+    return member
+
+
+def _drop_unused_branch(member, branch, lease):
+    source = Path(member["source"])
+    ref = "refs/heads/" + branch
+    registrations = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
+    if "branch " + ref not in registrations:
+        _git(source, "update-ref", "-d", ref, member["base"], lease=lease)
+
+
+def _project_rollback_baseline(slots, branch, preferred):
+    # A command can also adopt an unselected repository or move an old worktree.
+    # Record what existed before the shell had a chance to change it.
+    before = {}
+    ref = "refs/heads/" + branch
+    for source, _, planned in slots:
+        try:
+            common = planned.get("common") or _git(source, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            admin = Path(common, "worktrees")
+            existing = set(admin.iterdir()) if admin.exists() else set()
+            refs = _git(source, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+            old_tip = dict(line.split(" ", 1) for line in refs.splitlines()).get(ref)
+            base = old_tip or planned.get("base")
+            if not base:
+                chosen = layout.repository_base(source, preferred)
+                base = _git(source, "rev-parse", "--verify", "--end-of-options", chosen + "^{commit}")
+            before[source] = (admin, existing, old_tip, base)
+        except (OSError, subprocess.SubprocessError):
+            continue  # A successful command can still use other readable repositories.
+    return before
+
+
+def _rollback_project_exit(row, slots, before, created, lease):
+    root, branch = Path(row["root"]), row["branch"]
+    try:
+        if not os.path.samestat(created, root.lstat()):
+            return False
+    except OSError:
+        return False
+    empty_parents = set()
+    retained = set()
+    ref = "refs/heads/" + branch
+    for source, checkout, planned in reversed(slots):
+        # Keep a parent checkout when a nested member could not be removed.
+        if source not in before or any(path.is_relative_to(checkout) for path in retained):
+            retained.add(checkout)
+            continue
+        admin, existing, old_tip, base = before[source]
+        try:
+            member = _project_member(source, checkout, planned, branch)
+            if member is None:
+                records = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
+                remaining = _git(source, "for-each-ref", "--format=%(refname)", ref).splitlines()
+                if "worktree " + str(checkout) in records or not old_tip and ref in remaining:
+                    retained.add(checkout)
+                continue
+            registration = Path(_git(checkout, "rev-parse", "--absolute-git-dir"))
+            if registration.parent != admin or registration in existing or member["base"] != base:
+                retained.add(checkout)
+                continue
+            single = {**row, "root": str(checkout), "repositories": [member]}
+            refs = _git(checkout, "for-each-ref", "--contains=HEAD", "--format=%(refname)",
+                        "refs/heads/", "refs/remotes/").splitlines()
+            if (not old_tip and not set(refs) - {ref}) or not layout.removable(single, allocating=True):
+                retained.add(checkout)
+                continue
+            _git(source, "worktree", "remove", "--", str(checkout), lease=lease)
+            if not old_tip:
+                _drop_unused_branch(member, branch, lease)
+            empty_parents.update(p for p in checkout.parents if p != root and p.is_relative_to(root))
+        except (LaunchRefused, OSError, subprocess.SubprocessError):
+            retained.add(checkout)
+    if not retained:
+        empty_parents.add(root)
+    for path in sorted(empty_parents, key=lambda p: -len(p.parts)):
+        try:
+            path.rmdir()
+        except OSError:
+            pass  # A remaining file, symlink or checkout must stay inspectable.
+    return not retained and not os.path.lexists(root)
+
+
+def _run_project_create(results, record, row, permitted, lease):
     project, root = Path(row["project"]), Path(row["root"])
     receipt = row["layoutCommand"]["create"]
     if receipt["state"] != "ready":
         # A disconnected shell may already have run. Reopening its launch
         # cannot authorize executing the same project side effects twice.
-        raise LaunchRefused("project_worktree_layout_unconfirmed")
+        raise LaunchRefused(receipt.get("reason", "project_worktree_layout_unconfirmed"), retained_root=root)
     text = commands.command(results, project, "create", permitted=permitted)
     if text is None or commands.digest(text) != receipt["sha256"]:
         raise LaunchRefused("project_worktree_layout_requires_approval")
+    candidates = {m["source"]: m for m in row["repositories"]}
+    sources = {project, *map(Path, row["tracked"]), *map(Path, candidates)}
+    anchor = Path(os.path.commonpath(list(sources)))
+    slots = [
+        (source, root / source.relative_to(anchor), candidates.get(str(source), {}))
+        for source in sorted(sources, key=lambda p: (len(p.parts), p))
+        if source != project or str(source) in candidates
+    ]
+    before = _project_rollback_baseline(slots, row["branch"], row["chosenBaseRef"])
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    created = root.lstat()
     receipt["state"] = "started"
     replace_file(record, json.dumps(row).encode())
     try:
@@ -48,37 +153,25 @@ def _run_project_create(results, record, row, permitted):
         project_path = Path(row["projectPath"])
         if not project_path.is_dir() or project_path.resolve() != project_path or root.resolve() != root:
             raise LaunchRefused("project_worktree_layout_invalid_checkout")
-        # Adopt the repositories the command actually placed in the layout.
-        # An ordinary clone or a different worktree on this branch is foreign.
-        candidates = {m["source"]:m for m in row["repositories"]}
-        sources = {project, *map(Path, row["tracked"]), *map(Path, candidates)}
-        anchor = Path(os.path.commonpath(list(sources)))
         adopted = []
-        for source in sorted(sources, key=lambda p: (len(p.parts), p)):
-            if source == project and str(source) not in candidates:
-                continue
-            checkout = root / source.relative_to(anchor)
-            if not (checkout / ".git").exists():
-                continue
-            if checkout.resolve() != checkout or checkout == source:
-                raise LaunchRefused("project_worktree_layout_invalid_checkout")
-            member = candidates.get(str(source), {})
-            member.update(source=str(source), root=str(checkout),
-                          common=_git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-                          base=_git(checkout, "rev-parse", "--verify", "HEAD"))
-            records = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
-            if "worktree " + str(checkout) not in records:
-                raise LaunchRefused("project_worktree_layout_invalid_checkout")
-            member["registration"] = layout.verify_member(member, row["branch"])
-            adopted.append(member)
+        for source, checkout, planned in slots:
+            member = _project_member(source, checkout, planned, row["branch"])
+            if member is not None:
+                adopted.append(member)
         row.update(repositories=adopted, common=adopted[0]["common"] if adopted else "",
                    base=adopted[0]["base"] if adopted else "", startedFromOrigin=False, laidOutByProject=True)
         row["layoutCommand"]["contentsSha256"] = commands.contents(row)
         receipt["state"] = "succeeded"
-    except (LaunchRefused, OSError, subprocess.SubprocessError):
-        receipt["state"] = "failed"
+    except (LaunchRefused, OSError, subprocess.SubprocessError) as error:
+        reason = error.code if isinstance(error, LaunchRefused) else "worktree_setup_required"
+        receipt.update(state="failed", reason=reason)
+        # Persist the original refusal even if rollback itself is interrupted.
         replace_file(record, json.dumps(row).encode())
-        raise
+        if isinstance(error, commands.CommandExited):
+            if _rollback_project_exit(row, slots, before, created, lease):
+                row["state"] = "removed"
+                replace_file(record, json.dumps(row).encode())
+        raise LaunchRefused(reason, retained_root=root if row["state"] != "removed" else None) from error
 
 
 def _prepare(
@@ -138,7 +231,8 @@ def _prepare(
             ):
                 raise LaunchRefused("worktree_selection_changed")
             if row["state"] == "removed":
-                raise LaunchRefused("worktree_removed")
+                failure = row.get("layoutCommand", {}).get("create", {}).get("reason")
+                raise LaunchRefused(failure or "worktree_removed")
         else:
             plan = layout.plan(
                 results,
@@ -165,7 +259,7 @@ def _prepare(
         active_branch = row.get("branch", "skid/" + launch_id)
         try:
             if "layoutCommand" in row:
-                _run_project_create(results, record, row, project_commands)
+                _run_project_create(results, record, row, project_commands, lock.fileno())
             else:
                 if "repositories" in row and not (Path(row["project"]) / ".git").exists():
                     layout.link_plain(
@@ -355,13 +449,7 @@ def discard_locked(record, row, lease):
         # conversation. Remove only a still-unclaimed ref at its original tip.
         for m in layout.members(row):
             if m.get("registration"):
-                source, ref = (
-                    Path(m["source"]),
-                    "refs/heads/" + row.get("branch", "skid/" + row["launchId"]),
-                )
-                registrations = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
-                if "branch " + ref not in registrations:
-                    _git(source, "update-ref", "-d", ref, m["base"], lease=lease)
+                _drop_unused_branch(m, row.get("branch", "skid/" + row["launchId"]), lease)
     except (OSError, LaunchRefused, subprocess.CalledProcessError):
         return False
     # Retain a tombstone even if allocation failed before it could obtain a stamp.

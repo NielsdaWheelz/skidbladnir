@@ -7,6 +7,7 @@ protocol invariants are defects.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 
@@ -63,8 +64,9 @@ class CredentialRejected(AgentRuntimeError):
 class LaunchRefused(AgentRuntimeError):
     """Native conversation admission and mutation have not occurred."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason, code=reason)
+    def __init__(self, reason: str, *, retained_root: Path | None = None) -> None:
+        message = f"{reason} · inspect the project worktree location at {retained_root}" if retained_root else reason
+        super().__init__(message, code=reason)
 
 
 class ExecutableUnavailable(AgentRuntimeError):

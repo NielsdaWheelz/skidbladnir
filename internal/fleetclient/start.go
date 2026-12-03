@@ -1,6 +1,7 @@
 package fleetclient
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -143,7 +144,7 @@ func (client *Client) startManaged(ctx context.Context, request Request) Result 
 	case "created", "reattached":
 		value.Creation = "created"
 	case "refused":
-		value.Failure = &Failure{Code: "launch_refused", Dispatch: "not_sent", Message: birth.Reason}
+		value.Failure = &Failure{Code: "launch_refused", Dispatch: "not_sent", Message: cmp.Or(birth.Message, birth.Reason)}
 		return success(value)
 	default:
 		value.Creation = "unknown"

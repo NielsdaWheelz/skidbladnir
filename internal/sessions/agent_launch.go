@@ -69,41 +69,47 @@ func (manager *Manager) birthPath(id string) string {
 // LaunchFailure belongs to one birth. A new generation can reuse its state
 // socket without inheriting an earlier provider refusal.
 func (manager *Manager) LaunchFailure(id, socket string) (string, error) {
+	reason, _, err := manager.launchFailure(id, socket)
+	return reason, err
+}
+
+func (manager *Manager) launchFailure(id, socket string) (string, string, error) {
 	if !api.ValidUUID(id) {
-		return "", errors.New("invalid launch id")
+		return "", "", errors.New("invalid launch id")
 	}
 	dir := filepath.Dir(manager.recovery.path)
 	if _, err := managedworker.SocketKey(dir, socket); err != nil {
-		return "", err
+		return "", "", err
 	}
-	data, err := privatefile.Read(filepath.Join(managedworker.ResultDirectory(dir), "launch-"+filepath.Base(socket)+".failed"), 4096)
+	data, err := privatefile.Read(filepath.Join(managedworker.ResultDirectory(dir), "launch-"+filepath.Base(socket)+".failed"), 1<<15)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return "", "", nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var failure struct {
-		ID     string `json:"id"`
-		State  string `json:"state"`
-		Reason string `json:"reason"`
+		ID      string `json:"id"`
+		State   string `json:"state"`
+		Reason  string `json:"reason"`
+		Message string `json:"message,omitempty"`
 	}
 	if strictjson.Decode(data, &failure) != nil || !api.ValidUUID(failure.ID) {
-		return "", errors.New("invalid worker launch failure record")
+		return "", "", errors.New("invalid worker launch failure record")
 	}
 	if failure.ID != id {
-		return "", nil
+		return "", "", nil
 	}
 	if failure.State != "refused" || len(failure.Reason) == 0 || len(failure.Reason) > 96 || strings.Trim(failure.Reason, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
-		return "", errors.New("invalid worker launch refusal")
+		return "", "", errors.New("invalid worker launch refusal")
 	}
 	// A refusal is written only after the worker releases its lease. A
 	// surviving native process can still hold it after the worker exits.
 	generation, err := manager.releasedWorkerGeneration(socket)
 	if err != nil || generation != id {
-		return "", errors.New("the native launch refusal has no verified exit")
+		return "", "", errors.New("the native launch refusal has no verified exit")
 	}
-	return failure.Reason, nil
+	return failure.Reason, failure.Message, nil
 }
 
 func (manager *Manager) readBirth(id string) (agentBirth, error) {
@@ -193,7 +199,7 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 		}
 		socket = held.Socket
 	}
-	reason, failureErr := manager.LaunchFailure(id, socket)
+	reason, message, failureErr := manager.launchFailure(id, socket)
 	if failureErr != nil {
 		return birth.Receipt
 	}
@@ -202,6 +208,7 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 			reason = "launch_not_sent"
 		}
 		done := birth
+		done.Receipt.Message = message
 		done.Receipt.State, done.Receipt.Reason, done.Receipt.Terminal, done.Receipt.Target = "refused", reason, birth.Receipt.Target, nil
 		if manager.writeBirth(done) != nil {
 			return birth.Receipt

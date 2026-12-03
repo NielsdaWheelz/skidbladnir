@@ -4321,11 +4321,14 @@ def main() -> None:
         ident = os.environ.get("SKID_LAUNCH_ID", "")
         reason = error.code
         if _valid_uuid(ident):
+            refusal = {"id": ident, "state": "refused", "reason": reason}
+            if error.message != reason:
+                refusal["message"] = error.message
             replace_file(
                 options.results / f"launch-{options.socket.name}.failed",
-                json.dumps({"id": ident, "state": "refused", "reason": reason}).encode(),
+                json.dumps(refusal).encode(),
             )
-        print(f"worker unavailable · {reason}", file=sys.stderr)
+        print(f"worker unavailable · {error.message}", file=sys.stderr)
         raise SystemExit(1) from None
     except (EOFError, KeyboardInterrupt):
         return

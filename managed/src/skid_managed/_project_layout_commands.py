@@ -62,6 +62,10 @@ def command(results: Path, project: Path, kind: str, *, permitted: bool = True) 
     return text
 
 
+class CommandExited(LaunchRefused):
+    """The project shell returned a known nonzero exit status."""
+
+
 def run(text: str, row: dict, kind: str) -> None:
     members = row["repositories"]
     paths = [member["source"] for member in members if member["source"] != row["project"]]
@@ -94,6 +98,15 @@ def run(text: str, row: dict, kind: str) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             raise LaunchRefused("project_worktree_layout_timed_out") from None
+    if status > 0 and kind == "create":
+        # The shell may have exited while its background children are still writing.
+        # Signal zero only checks for survivors in this invocation's process group.
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            raise CommandExited("project_worktree_layout_failed") from None
+        except OSError:
+            pass
     if status:
         raise LaunchRefused("project_worktree_layout_failed")
 
