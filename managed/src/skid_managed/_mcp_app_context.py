@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, overload
 
 from ._input_attachments import ComposedInput, Input
+from .errors import UnsupportedCapability
 
 if TYPE_CHECKING:
     from ._app_history import AppHistory
@@ -60,9 +61,9 @@ def freeze(history: AppHistory, entry: dict, *, separate: bool, all_notes: bool 
                 WHERE session=? AND context_text IS NOT NULL ORDER BY context_updated, id""",
             (history.session,),
         ).fetchall()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         logging.getLogger(__name__).warning("could not read app context for the current native visit")
-        return
+        raise UnsupportedCapability("App context is unavailable for this native visit") from exc
     notes = []
     for app, text, updated, seen in rows:
         digest = hashlib.sha256(text.encode()).hexdigest()
