@@ -294,7 +294,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         plan?.let { selected ->
-            ProposedPlanDialog(selected, reader, drafts, busy, act, target.session.cwd.orEmpty()) { plan = null }
+            ProposedPlanDialog(selected, reader, drafts, busy, act, controller.machineLabel(target.machineHandle)) { plan = null }
         }
         itemDetail?.let { detail ->
             AlertDialog(

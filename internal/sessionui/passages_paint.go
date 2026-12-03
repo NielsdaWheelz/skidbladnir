@@ -490,11 +490,11 @@ func (p *passageView) paint() string {
 		stage(p.height-2, dim.Styled("↑↓/pgup/pgdn read · r refresh inspection · esc back"))
 	} else if p.focus == passageConversation && p.selectedForkTurn() != "" {
 		hint := "f fork through this turn"
-		if p.selectedDetail() != nil {
+		if p.selectedDetailBlock() != nil {
 			hint += " · d " + p.detailLabel()
 		}
 		stage(p.height-2, dim.Styled(hint))
-	} else if p.focus == passageConversation && p.selectedDetail() != nil {
+	} else if p.focus == passageConversation && p.selectedDetailBlock() != nil {
 		stage(p.height-2, dim.Styled("d "+p.detailLabel()+" · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		stage(p.height-2, dim.Styled("pgup/pgdn read · r latest work output · esc back"))

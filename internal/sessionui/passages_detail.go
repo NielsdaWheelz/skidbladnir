@@ -29,26 +29,31 @@ type passageDetailRead struct {
 	err    error
 }
 
-func (p *passageView) selectedDetail() *api.ReviewItemDetail {
+func (p *passageView) selectedDetailBlock() *api.ReviewBlock {
 	caret := p.book.caret.block
 	if caret != p.book.anchor.block || caret < 0 || caret >= len(p.book.page.Blocks) ||
 		!p.workCurrent || p.window.Conversation == nil || p.latest.Conversation == nil ||
 		*p.window.Conversation != *p.latest.Conversation || p.window.Epoch != p.latest.Epoch || !api.ValidUUID(p.window.Epoch) {
 		return nil
 	}
-	return p.book.page.Blocks[caret].Detail
+	block := &p.book.page.Blocks[caret]
+	if block.Detail == nil {
+		return nil
+	}
+	return block
 }
 
 func (p *passageView) openDetail() tea.Cmd {
-	selected := p.selectedDetail()
-	if selected == nil {
+	block := p.selectedDetailBlock()
+	if block == nil {
 		return nil
 	}
+	selected := block.Detail
 	detail := &passageDetail{conversation: *p.window.Conversation, epoch: p.window.Epoch}
 	request := pageRequest(p.ref, "conversation", nil, "")
 	request.Conversation, request.Epoch, request.Detail = &detail.conversation, detail.epoch, selected
 	p.detail = detail
-	if p.book.page.Blocks[p.book.caret.block].IsProposedPlan() {
+	if block.IsProposedPlan() {
 		detail.plan = &passagePlan{selected: *selected}
 		p.notice = ""
 		return func() tea.Msg {

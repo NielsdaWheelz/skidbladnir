@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type passagePlan struct {
@@ -30,7 +31,7 @@ type passagePlanDownloaded struct {
 }
 
 func (p *passageView) detailLabel() string {
-	if p.book.page.Blocks[p.book.caret.block].IsProposedPlan() {
+	if block := p.selectedDetailBlock(); block != nil && block.IsProposedPlan() {
 		return "proposed plan"
 	}
 	return "item details"
@@ -41,9 +42,22 @@ func (p *passageView) planCurrent() bool {
 }
 
 func (p *passageView) canSavePlan() bool {
-	return p.planCurrent() && p.latest.Target != nil && !p.localUnavailable && slices.ContainsFunc(p.latest.AvailableActions, func(offer api.ReviewAvailableAction) bool {
+	return p.planCurrent() && p.latest.WorkspaceCWD != "" && p.latest.Target != nil && !p.localUnavailable && slices.ContainsFunc(p.latest.AvailableActions, func(offer api.ReviewAvailableAction) bool {
 		return offer.Operation == "plan.save" && offer.Target == "" && offer.Reason == ""
 	})
+}
+
+func (p *passageView) selectedPlanReceipt() *passageWorkReceipt {
+	receipt := p.local.WorkReceipt
+	if receipt == nil || p.detail == nil || p.detail.plan == nil || p.latest.Target == nil ||
+		receipt.Action.Operation != "plan.save" || receipt.Target != *p.latest.Target || receipt.Epoch != p.detail.epoch {
+		return nil
+	}
+	var selected api.ReviewItemDetail
+	if json.Unmarshal(receipt.Action.Arguments["detail"], &selected) != nil || selected != p.detail.plan.selected {
+		return nil
+	}
+	return receipt
 }
 
 func (p *passageView) paintPlan(stage func(int, string)) {
@@ -59,8 +73,35 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 		stage(4, "opening proposed plan…")
 	case plan.editing:
 		stage(4, "save plan to workspace")
-		stage(6, "enter a path relative to this workspace. an existing file at that path will be replaced.")
-		stage(8, "> "+displaytext.SingleLine(plan.path))
+		width := max(1, p.textW)
+		row := 6
+		for _, line := range strings.Split(ansi.Hardwrap("an existing file at this path will be replaced.", width, true), "\n") {
+			stage(row, line)
+			row++
+		}
+		host := p.ref.Machine
+		for _, machine := range p.client.Machines() {
+			if machine.Handle == host {
+				host = machine.Label
+				break
+			}
+		}
+		for _, line := range strings.Split(ansi.Hardwrap("workspace  "+displaytext.SingleLine(host+":"+p.latest.WorkspaceCWD), width, true), "\n") {
+			if row >= p.height-7 {
+				break
+			}
+			stage(row, line)
+			row++
+		}
+		row++
+		field := strings.Split(ansi.Hardwrap("> "+displaytext.SingleLine(plan.path), width, true), "\n")
+		if available := max(1, p.height-3-row); len(field) > available {
+			field = field[len(field)-available:]
+			field[0] = "…" + ansi.TruncateLeft(field[0], 1, "")
+		}
+		for i, line := range field {
+			stage(row+i, line)
+		}
 		hint = "enter save · ctrl+u clear · esc cancel"
 	default:
 		p.paintDetailText(plan.export.Markdown, stage)
@@ -68,12 +109,15 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 		if p.canSavePlan() {
 			hint += " · s save to workspace"
 		}
-		if p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == "plan.save" {
+		if p.selectedPlanReceipt() != nil {
 			hint += " · r check receipt"
 		}
 		hint += " · esc back"
 	}
-	stage(p.height-2, hint)
+	hints := strings.Split(ansi.Wordwrap(hint, max(1, p.textW), ""), "\n")
+	for i, line := range hints {
+		stage(p.height-1-len(hints)+i, line)
+	}
 	stage(p.height-1, displaytext.SingleLine(p.notice))
 }
 
@@ -109,7 +153,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 				return true, nil
 			}
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "check the pending control receipt"
+				p.notice = "a control is pending · option+w opens work"
 				return true, nil
 			}
 			selected, _ := json.Marshal(plan.selected)
@@ -138,7 +182,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 	case "s":
 		if p.canSavePlan() {
 			if p.local.WorkReceipt != nil || p.workBusy {
-				p.notice = "check the pending control receipt"
+				p.notice = "a control is pending · option+w opens work"
 				return true, nil
 			}
 			plan.editing = true
@@ -149,7 +193,7 @@ func (p *passageView) planKey(key tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	case "r":
-		if receipt := p.local.WorkReceipt; receipt != nil && receipt.Action.Operation == "plan.save" {
+		if receipt := p.selectedPlanReceipt(); receipt != nil {
 			return true, p.workRequest(receipt, false)
 		}
 	}

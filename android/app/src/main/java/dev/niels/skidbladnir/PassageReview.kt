@@ -302,7 +302,8 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             else if (chunk.filename != previous.filename || chunk.length != previous.length || chunk.sha256 != previous.sha256) {
                 throw ReviewCallFailure(409, "Selected plan changed")
             }
-            val data = java.util.Base64.getDecoder().decode(chunk.data)
+            val data = try { java.util.Base64.getDecoder().decode(chunk.data) }
+            catch (_: IllegalArgumentException) { throw ReviewCallFailure(409, "Invalid plan data") }
             if (data.size != minOf(CONTEXT_PAGE_BYTES, chunk.length - offset)) {
                 throw ReviewCallFailure(409, "Incomplete plan")
             }
@@ -310,7 +311,9 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             if (contents.size() == chunk.length) {
                 val bytes = contents.toByteArray()
                 if (sha256(bytes) != chunk.sha256) throw ReviewCallFailure(409, "Selected plan bytes changed")
-                return ReviewPlanExport(chunk.filename, bytes.decodeToString(throwOnInvalidSequence = true))
+                val markdown = try { bytes.decodeToString(throwOnInvalidSequence = true) }
+                catch (_: java.nio.charset.CharacterCodingException) { throw ReviewCallFailure(409, "Invalid plan text") }
+                return ReviewPlanExport(chunk.filename, markdown)
             }
         }
         throw ReviewCallFailure(409, "Conversation changed")

@@ -684,7 +684,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.save = m.Mod&tea.ModAlt != 0
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX-p.speakerWidth())
 		p.book.caret = p.book.anchor
-		if p.selectedDetail() != nil || p.selectedForkTurn() != "" {
+		if p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" {
 			p.focus, p.follow = passageConversation, false
 			p.book.top = p.rows[0].pos()
 		}
@@ -860,7 +860,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageWorkResult:
 		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
-		planSave := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == "plan.save"
+		receipt := p.selectedPlanReceipt()
+		planSave := receipt != nil && receipt.ID == event.id
 		p.settleWork(event)
 		if planSave && event.view == p {
 			p.notice = p.workNotice

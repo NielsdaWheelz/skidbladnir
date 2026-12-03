@@ -25,7 +25,7 @@ internal data class SelectedPlan(val detail: ReviewItemDetail, val page: Convers
 
 @Composable
 internal fun ProposedPlanDialog(plan: SelectedPlan, reader: ConversationReader, drafts: SessionDrafts, busy: Boolean,
-    act: (suspend () -> Unit) -> Unit, cwd: String, close: () -> Unit) {
+    act: (suspend () -> Unit) -> Unit, host: String, close: () -> Unit) {
     val context = LocalContext.current
     var editing by remember(plan) { mutableStateOf(false) }
     var path by remember(plan) { mutableStateOf(TextFieldValue("plan.md", TextRange(0, 7))) }
@@ -35,14 +35,17 @@ internal fun ProposedPlanDialog(plan: SelectedPlan, reader: ConversationReader, 
     val offer = page?.availableActions?.firstOrNull { it.operation == "plan.save" && it.target.isNullOrEmpty() && it.reason == null }
     val target = plan.page.target
     val epoch = plan.page.epoch
-    val canSave = current && offer != null && target != null && page?.target == target && epoch != null && !busy && drafts.workPending == null
+    val cwd = page?.workspaceCwd.orEmpty()
+    val canSave = current && cwd.isNotEmpty() && offer != null && target != null && page?.target == target && epoch != null && !busy && drafts.workPending == null
     val destination = path.text.trim()
     if (editing) {
         AlertDialog(onDismissRequest = { editing = false }, title = { Text("Save plan to workspace") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Enter a path relative to this workspace. An existing file at that path will be replaced.")
-                    OutlinedTextField(value = path, onValueChange = { path = it }, singleLine = true,
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("An existing file at this path will be replaced.")
+                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
+                    SelectionContainer { Text("$host:$cwd", fontFamily = NidavellirType.Data) }
+                    OutlinedTextField(value = path, onValueChange = { if ('\n' !in it.text && '\r' !in it.text) path = it }, maxLines = 3,
                         label = { Text("Workspace path") }, modifier = Modifier.fillMaxWidth())
                 }
             },
@@ -74,7 +77,7 @@ internal fun ProposedPlanDialog(plan: SelectedPlan, reader: ConversationReader, 
                 }) { Text("Copy plan") }
                 TextButton(enabled = canSave, onClick = { editing = true }) { Text("Save to workspace") }
                 val pending = drafts.workPending
-                if (pending?.offer?.operation == "plan.save" && pending.target == target &&
+                if (pending?.offer?.operation == "plan.save" && pending.target == target && pending.epoch == epoch &&
                     pending.arguments?.get("detail") == productJson.encodeToJsonElement(plan.detail)) {
                     TextButton(enabled = !busy, onClick = { act {
                         drafts.workControl(pending, false, cwd)
