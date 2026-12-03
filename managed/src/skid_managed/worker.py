@@ -4316,10 +4316,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
 
 
 def main() -> None:
-    if sys.argv[1:2] == ["--reference-catalog"]:
-        from ._conversations import catalog_main
-
-        return catalog_main(sys.argv[2:])
     if sys.argv[1:2] == ["--managed-worktree-handoff"]:
         from ._worktree_handoff import main as move
 

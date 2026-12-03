@@ -1,10 +1,14 @@
-"""Check the installed protocol without loading the agent session or its SDK."""
+"""Dispatch lightweight commands before loading the agent session and its SDK."""
 import sys
 
 from ._protocol import EXECUTION_BACKEND, PASSAGE_PROTOCOL, SESSION_PROTOCOL
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--reference-catalog"]:
+        from ._conversations import catalog_main
+
+        return catalog_main(sys.argv[2:])
     if sys.argv[1:] == ["--workflow-output-tool"]:
         from ._workflow_mcp import run_tool
 
