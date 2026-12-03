@@ -1008,6 +1008,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     else -> false
                 }
             })
+        if (live && !busy) {
+            drafts.pullRequestPick(note)?.let { pick ->
+                PullRequestComposer(drafts = drafts, pick = pick, field = field)
+            }
+        }
         if (note) drafts.noteFromAnotherConversation?.let { original ->
             Text("Recovered from ${original.target.word("profile")} · ${original.target.word("thread")}", color = Gold)
             val target = page?.target
@@ -1054,7 +1059,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         drafts.lost.forEachIndexed { index, lost ->
             Column(Modifier.fillMaxWidth().background(DeepSurface).padding(8.dp)) {
                 Text("not saved · written at revision ${lost.baseRevision}", color = Gold, style = MaterialTheme.typography.labelSmall)
-                Text(lost.segments.joinToString("") { it.text ?: "[${it.citation!!.text.take(24)}]" }, color = Bone)
+                Text(lost.segments.joinToString("") { it.text ?: it.pullRequest?.let { pr -> "[#${pr.number}]" } ?: "[${it.citation!!.text.take(24)}]" }, color = Bone)
                 Row {
                     TextButton(onClick = { act { drafts.reapply(index) } }) { Text("Reapply at caret") }
                     TextButton(onClick = { drafts.discardLost(index) }) { Text("Discard") }

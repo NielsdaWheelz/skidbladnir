@@ -125,7 +125,7 @@ type passageSendResponse struct {
 }
 
 func passageSegmentSize(segment api.ReviewSegment) int {
-	if segment.Citation != nil {
+	if segment.Citation != nil || segment.PullRequest != nil {
 		return 1
 	}
 	if segment.Text == nil {
@@ -708,6 +708,9 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 	if a.Text != nil && b.Text != nil {
 		return *a.Text == *b.Text
 	}
+	if a.PullRequest != nil && b.PullRequest != nil {
+		return *a.PullRequest == *b.PullRequest
+	}
 	return a.Citation != nil && b.Citation != nil && a.Citation.ID == b.Citation.ID
 }
 
@@ -1183,6 +1186,10 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 		return p.openInputHistory()
 	default:
 		if text := key.Text; text != "" && !strings.ContainsRune(text, 0) {
+			if text == "#" && p.canPickPull() && start == end && pullTriggerStart(*segments, start) {
+				cmd := p.insertText(text)
+				return tea.Batch(cmd, p.openPullPicker(true))
+			}
 			return p.insertText(text)
 		}
 	}

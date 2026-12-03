@@ -47,11 +47,11 @@ private fun PendingSend.frozenNote(): List<ReviewSegment>? {
     val segments = request["segments"] ?: return null
     return try {
         productJson.decodeFromJsonElement<List<ReviewSegment>>(segments)
-            .takeIf { list -> list.all { (it.text == null) != (it.citation == null) } }
+            .takeIf { list -> list.all { listOf(it.text, it.citation, it.pullRequest).count { field -> field != null } == 1 } }
     } catch (_: IllegalArgumentException) { null }
 }
 
-private fun List<ReviewSegment>.recoveryWords() = joinToString("") { it.text ?: it.citation?.text.orEmpty() }
+private fun List<ReviewSegment>.recoveryWords() = joinToString("") { it.text ?: it.citation?.text ?: it.pullRequest?.prompt().orEmpty() }
 
 @Composable
 internal fun DraftRecoveryEntry(recovery: DraftRecovery) {

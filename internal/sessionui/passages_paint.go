@@ -691,6 +691,11 @@ func (p *passageView) composer(width, y, height int) []string {
 		at++
 	}
 	for _, seg := range *current {
+		if seg.PullRequest != nil {
+			label := fmt.Sprintf("[#%d]", seg.PullRequest.Number)
+			write(label, len(label), nil)
+			continue
+		}
 		if seg.Citation != nil {
 			number++
 			label := fmt.Sprintf("[%d]", number)

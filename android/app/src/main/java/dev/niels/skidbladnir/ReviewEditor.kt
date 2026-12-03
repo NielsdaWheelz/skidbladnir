@@ -44,6 +44,7 @@ internal fun Modifier.passageKeys(send: (() -> Unit)?, queue: (() -> Unit)?, esc
 /** Shows each citation placeholder as its message-order number `[n]`, one atomic, tappable unit. */
 internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewThreadReference>) : VisualTransformation {
     val citations = mutableMapOf<Int, Pair<Int, ReviewCitation>>()
+    private val pulls = mutableMapOf<Int, PullRequestContext>()
     private val threadLinks = (if (threads.isEmpty()) emptyList() else threadReferenceLinks(segments.fieldText()))
         .filter { link -> threads.any { it.contextId == link.groupValues[1] } }
         .associateBy { it.range.first }
@@ -51,13 +52,13 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
         var at = 0
         var number = 0
         for (segment in segments) {
-            segment.citation?.let { citations[at] = ++number to it }
+            segment.citation?.let { citations[at] = ++number to it }; segment.pullRequest?.let { pulls[at] = it }
             at += segment.text?.length ?: 1
         }
     }
 
     override fun filter(text: AnnotatedString): TransformedText {
-        if (citations.isEmpty() && threadLinks.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        if (citations.isEmpty() && pulls.isEmpty() && threadLinks.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
         val starts = IntArray(text.length + 1)
         val originals = mutableListOf<Int>()
         val display = buildAnnotatedString {
@@ -72,6 +73,7 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
                     chip != null -> withAnnotation("citation", index.toString()) {
                         withStyle(SpanStyle(color = Ink, background = Gold)) { append("[${chip.first}]") }
                     }
+                    pulls[index] != null -> withStyle(SpanStyle(color = Ink, background = Gold)) { append("[#${pulls.getValue(index).number}]") }
                     thread != null -> withStyle(SpanStyle(color = Gold)) { append(thread.value.substringBefore("](") + "]") }
                     else -> append(text[index])
                 }

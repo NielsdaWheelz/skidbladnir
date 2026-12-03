@@ -1171,6 +1171,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.threadPicker != nil {
+			if picker := p.threadPicker; picker.pulls != nil {
+				return p, p.editPullQuery(event.Content, false)
+			}
 			p.threadPickerText(event.Content)
 			return p, nil
 		}
@@ -1433,6 +1436,11 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "alt+f":
 		if p.focus == passageEditor && p.child == nil {
 			p.openAttachmentPicker()
+		}
+		return nil
+	case "alt+#":
+		if p.focus == passageEditor && p.canPickPull() {
+			return p.openPullPicker(false)
 		}
 		return nil
 	case "alt+k":

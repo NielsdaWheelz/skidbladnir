@@ -34,7 +34,7 @@ internal const val CHIP = '￼'
 internal fun List<ReviewSegment>.fieldText() = joinToString("") { it.text ?: CHIP.toString() }
 
 /** Server editor units: graphemes of text, one per citation. */
-private fun List<ReviewSegment>.units(): List<Any> = flatMap { s -> s.text?.let(::graphemes) ?: listOf(s.citation!!) }
+private fun List<ReviewSegment>.units(): List<Any> = flatMap { s -> s.text?.let(::graphemes) ?: listOf(s) }
 
 private fun List<Any>.joined(): List<ReviewSegment> = buildList {
     val text = StringBuilder()
@@ -47,13 +47,13 @@ private fun List<Any>.joined(): List<ReviewSegment> = buildList {
     for (unit in this@joined) {
         if (unit is String) text.append(unit) else {
             appendText()
-            add(ReviewSegment(citation = unit as ReviewCitation))
+            add(unit as ReviewSegment)
         }
     }
     appendText()
 }
 
-private fun sameUnit(a: Any, b: Any) = if (a is ReviewCitation && b is ReviewCitation) a.id == b.id else a == b
+private fun sameUnit(a: Any, b: Any) = if (a is ReviewSegment && b is ReviewSegment && a.citation != null && b.citation != null) a.citation.id == b.citation.id else a == b
 
 /** The unit index of a utf-16 offset in [fieldText]. */
 private fun List<ReviewSegment>.unitAt(offset: Int): Int {
@@ -82,7 +82,7 @@ private fun List<ReviewSegment>.slice(start: Int, end: Int): List<ReviewSegment>
 }
 
 internal fun List<ReviewSegment>.replaced(start: Int, end: Int, insert: List<ReviewSegment>): List<ReviewSegment> =
-    (slice(0, start) + insert + slice(end, fieldText().length)).filter { it.text != "" }.flatMap { it.text?.let(::graphemes) ?: listOf(it.citation!!) }.joined()
+    (slice(0, start) + insert + slice(end, fieldText().length)).filter { it.text != "" }.flatMap { it.text?.let(::graphemes) ?: listOf(it) }.joined()
 
 /** One replacement that turns [base] into [local], in server units, or null when they agree. */
 private data class UnitDiff(val start: Int, val end: Int, val insert: List<ReviewSegment>)
@@ -138,7 +138,7 @@ private fun diff(base: List<ReviewSegment>, local: List<ReviewSegment>,
 private fun List<ReviewSegment>.deliveryText() = buildString {
     var number = 0
     for (segment in this@deliveryText) {
-        if (segment.text != null) append(segment.text) else {
+        if (segment.text != null) append(segment.text) else if (segment.pullRequest != null) append(segment.pullRequest.prompt()) else {
             if (isNotEmpty()) append('\n')
             val citation = requireNotNull(segment.citation)
             append("[${++number}]")
@@ -1057,6 +1057,35 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
         return draft == null || draft.target == composerPage?.target && draft.epoch == composerPage?.epoch &&
             (threads.isEmpty() || draft.target == threadReferenceTarget() && draft.environmentId == composerPage?.environmentId)
+    }
+
+    fun pullRequestPick(note: Boolean): PullRequestPick? {
+        val current = composerPage ?: return null
+        if ("review-pull-requests/1" !in current.capabilities || (if (note) notePending else mainPending) ||
+            !note && journal.base == null) return null
+        val target = current.target ?: return null
+        val epoch = current.epoch ?: return null
+        return PullRequestPick(target, epoch, note, (if (note) this.note else main).saved())
+    }
+
+    suspend fun pullRequests(pick: PullRequestPick, query: String, operation: String = "", row: PullRequestContext? = null, id: String? = null): PullRequestPage {
+        if (pullRequestPick(pick.note)?.target != pick.target || composerPage?.epoch != pick.epoch) {
+            throw ReviewCallFailure(null, "Conversation changed · reopen pull requests", notSent = true)
+        }
+        return api.read(pane.lifetime.machine, "POST", listOf("review-pull-requests"), buildJsonObject {
+            put("target", pick.target); put("epoch", pick.epoch); put("query", query)
+            if (row != null) {
+                put("operation", operation); put("reference", row.url); put("id", requireNotNull(id))
+            }
+        })
+    }
+
+    fun attachPullRequest(pick: PullRequestPick, row: PullRequestContext, range: TextRange) {
+        if (pick != pullRequestPick(pick.note)) throw ReviewCallFailure(null, "Draft changed · choose the pull request again", notSent = true)
+        val field = if (pick.note) note else main
+        field.selection = range
+        field.insert(listOf(ReviewSegment(pullRequest = row), ReviewSegment(text = " ")))
+        persist()
     }
 
     fun threadReferencePick(note: Boolean): ThreadReferencePick? {

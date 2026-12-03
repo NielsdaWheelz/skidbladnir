@@ -13,6 +13,9 @@ import (
 )
 
 type passageThreadPicker struct {
+	pulls        *api.ThreadPullRequests
+	pullStart    int
+	typedPull    bool
 	queue        *passageWorkConfirmation
 	target       api.ReviewTarget
 	note         bool
@@ -27,6 +30,7 @@ type passageThreadPicker struct {
 }
 
 type passageThreadResponse struct {
+	pulls   *api.ThreadPullRequests
 	view    *passageView
 	picker  *passageThreadPicker
 	query   string
@@ -96,6 +100,9 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 	query := picker.query
 	picker.loading = true
 	p.notice = ""
+	if picker.pulls != nil {
+		return p.queryPullPicker(picker, "", "")
+	}
 	return func() tea.Msg {
 		page, err := p.client.ReviewThreadReferences(p.ctx, picker.target, picker.epoch, query)
 		return passageThreadResponse{view: p, picker: picker, query: query, threads: page, err: err}
@@ -122,6 +129,9 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	if picker != event.picker {
 		return
 	}
+	if picker.pulls != nil && event.query != picker.query {
+		return
+	}
 	picker.loading = false
 	if !p.threadPickerCurrent() {
 		p.threadPicker = nil
@@ -130,6 +140,13 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	if event.err != nil {
 		p.notice = reviewError(event.err)
+		return
+	}
+	if event.pulls != nil {
+		picker.pulls, picker.row, picker.loaded = event.pulls, 0, event.query
+		if event.pulls.Unavailable {
+			p.notice = "forge unavailable · showing saved links"
+		}
 		return
 	}
 	picker.threads, picker.row, picker.loaded = event.threads.Threads, 0, event.query
@@ -147,6 +164,9 @@ func (p *passageView) threadPickerText(text string) {
 
 func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.threadPicker
+	if picker.pulls != nil {
+		return p.pullPickerKey(key)
+	}
 	switch key.String() {
 	case "esc", "alt+k":
 		p.threadPicker = nil
@@ -223,6 +243,10 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) paintThreadPicker(stage func(int, string)) {
 	picker := p.threadPicker
+	if picker.pulls != nil {
+		p.paintPullPicker(stage)
+		return
+	}
 	stage(2, "reference thread")
 	stage(3, "search threads  "+displaytext.SingleLine(picker.query))
 	count := max(1, p.height-7)

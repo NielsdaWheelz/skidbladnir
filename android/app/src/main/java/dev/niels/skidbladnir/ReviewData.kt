@@ -70,7 +70,8 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val allowsSkip: Boolean = false,
     val answerUnavailableReason: String? = null,
 )
-@Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null)
+@Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null,
+    val pullRequest: PullRequestContext? = null)
 @Serializable internal data class ReviewRecalledInput(val actionId: String,
     val threadReferences: List<ReviewThreadReference> = emptyList(), val freshContext: Boolean = false)
 @Serializable internal data class ReviewRestoredFiles(val edit: String, val source: String, val files: List<ReviewAttachment>)
