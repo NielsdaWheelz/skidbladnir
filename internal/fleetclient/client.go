@@ -128,6 +128,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.appHistory(ctx, request)
 	case "reference-read":
 		return client.readReference(ctx, request)
+	case "project-action":
+		return client.projectAction(ctx, request)
 	case "worktree-layout":
 		return client.worktreeLayout(ctx, request)
 	case "workspace-trust":
@@ -795,7 +797,7 @@ func (result Result) Encode(operation string) ([]byte, error) {
 	if operation == "result" {
 		limit = MaximumManagedResultBytes
 	}
-	if operation == "workspace-reference" || operation == "conversations" || operation == "worktrees" {
+	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "worktrees" {
 		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
 	}
 	if _, page := result.Value.(api.ReviewPage); page || operation == "draft-edit" || operation == "input-history" {

@@ -1,0 +1,182 @@
+"""Launch only locally activated action snapshots into dedicated, ordinary host PTYs."""
+
+from __future__ import annotations
+
+import base64
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from uuid import UUID
+
+from . import _project_action_definitions as saved
+from . import _worktree_layout as layout
+from . import _worktrees
+from ._worker_review import replace_file
+from .errors import LaunchRefused
+
+
+def _b64(value: str) -> str:
+    return base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
+
+
+def _host() -> dict:
+    host = json.loads(os.environ["SKID_PROJECT_TERMINAL"])
+    if not all(os.path.isabs(host[k]) for k in ("tmux", "helper", "shell")):
+        raise LaunchRefused("project_terminal_unavailable")
+    return host
+
+
+def _tmux(host: dict, *args, check=True):
+    return subprocess.run(
+        [host["tmux"], "-N", "-L", host["namespace"] or "default", *args],
+        capture_output=True,
+        text=True,
+        check=check,
+        timeout=8,
+    )
+
+
+def _public(path: Path, row: dict) -> dict:
+    result = {k: row[k] for k in ("id", "name", "state", "terminal")}
+    try:
+        code = int(path.with_suffix(".exit").read_text())
+    except FileNotFoundError:
+        return result
+    return {**result, "state": "succeeded" if code == 0 else "failed", "exitCode": code}
+
+
+def start(
+    results: Path,
+    thread: str,
+    project: Path,
+    cwd: Path,
+    worktree: bool,
+    ident: str,
+    action: dict,
+    trigger: str,
+) -> dict:
+    if str(UUID(ident)) != ident:
+        raise LaunchRefused("invalid_project_run")
+    directory = results / "project-runs" / thread
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / (ident + ".json")
+    identity = dict(id=ident, project=str(project), cwd=str(cwd), action=action, trigger=trigger)
+    with path.with_suffix(".lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            prior = json.loads(path.read_bytes())
+            if any(prior[k] != v for k, v in identity.items()):
+                raise LaunchRefused("project_run_id_conflict")
+            return _public(path, prior)
+        if action not in saved.definitions(results, project):
+            raise LaunchRefused("project_action_changed")
+        host = _host()
+        terminal = "action-" + ident
+        row = {**identity, "terminal": terminal, "name": action["name"], "state": "starting"}
+        # Keep the exact selected shell source out of tmux format strings and argv.
+        script = path.with_suffix(".sh")
+        replace_file(script, action["command"].encode())
+        quote = shlex.quote
+        status = path.with_suffix(".exit")
+        cmd = "export T3CODE_PROJECT_ROOT=" + quote(str(project)) + "\n"
+        cmd += (
+            "export T3CODE_WORKTREE_PATH=" + quote(str(cwd)) + "\n"
+            if worktree
+            else "unset T3CODE_WORKTREE_PATH\n"
+        )
+        cmd += "( builtin source " + quote(str(script)) + " )\n_skid_action_status=$?\n"
+        tmp = quote(str(status) + ".tmp")
+        cmd += (
+            "printf '%d\\n' \"$_skid_action_status\" >"
+            + tmp
+            + " && /bin/mv "
+            + tmp
+            + " "
+            + quote(str(status))
+            + "\n"
+        )
+        if trigger in ("setup", "settle"):
+            cmd += 'if [ "$_skid_action_status" = 0 ]; then exit 0; fi\n'
+        cmd += 'printf "\\nproject action exited %s\\n" "$_skid_action_status"'
+        replace_file(path, json.dumps(row).encode())
+        # The worker inherits the gateway's admitted tmux lifetime. A replacement
+        # server on the same socket cannot receive this launch.
+        argv = [
+            "new-session",
+            "-dP",
+            "-F",
+            "#{session_id}|#{pane_id}|#{pid}|#{start_time}",
+            "-s",
+            terminal,
+            "-c",
+            str(cwd).replace("#", "##"),
+            "-e",
+            "SKID_PROJECT_RUN=" + ident,
+            "--",
+            host["helper"],
+            "terminal-own",
+            host["tmux"],
+            host["raw"],
+            ident,
+            _b64(str(cwd)),
+            _b64(host["shell"]),
+            _b64(cmd),
+        ]
+        launch = shlex.join(argv) + " ; set-option -p -t =" + terminal + ": remain-on-exit off"
+        tm = _tmux(
+            host,
+            "if-shell",
+            "-F",
+            host["guard"],
+            launch,
+            "display-message -p -l changed",
+            check=False,
+        )
+        if tm.returncode != 0 or not re.fullmatch(r"\$\d+\|%\d+\|\d+\|\d+", tm.stdout.strip()):
+            # A lost answer may follow dispatch. Never start a second terminal on retry.
+            row["state"] = "unconfirmed"
+        else:
+            row["session"], row["pane"], row["server"], row["serverStart"] = (
+                tm.stdout.strip().split("|")
+            )
+            row["state"] = "started"
+        replace_file(path, json.dumps(row).encode())
+        return _public(path, row)
+
+
+def dispatch(results: Path, thread: str, cwd: Path, op: str, request: dict) -> dict:
+    record = _worktrees.attached_record(results, thread, cwd)
+    row = json.loads(record.read_bytes()) if record else None
+    if row:
+        layout.revision(row)
+        project = Path(row["project"])
+        target = cwd
+    else:
+        project, _, _ = layout.project_for_layout(cwd)
+        target = project
+    if op == "run":
+        if request.get("project") != str(project) or request.get("cwd") != str(target):
+            raise LaunchRefused("project_action_target_changed")
+        run = start(
+            results, thread, project, target, bool(row), request["id"], request["action"], "manual"
+        )
+        view = saved.edit(results, project, {"op": "inspect"})
+        view["run"] = run
+    else:
+        view = saved.edit(results, project, {**request, "op": op})
+    return {**view, "cwd": str(target)}
+
+
+def main(argv):
+    results, thread, cwd, op = argv
+    try:
+        view = dispatch(Path(results), thread, Path(cwd), op, json.load(sys.stdin))
+    except (LaunchRefused, ValueError, FileNotFoundError) as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(2) from None
+    print(json.dumps(view))

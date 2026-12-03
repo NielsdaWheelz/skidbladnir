@@ -52,6 +52,7 @@ sessions
   input-history    find previous inputs in the managed composer
   conversations    find threads to reference in the selected managed session
   worktrees        list this repository's skid worktrees and their saved owners
+  project-action   manage and run a thread’s named project actions
   worktree-layout  inspect, approve or revoke exact project commands
   worktree-remove  remove a selected clean skid worktree or read its receipt
   workspace-reference  list or resolve paths in the managed workspace
@@ -183,6 +184,11 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   those without a saved owner. a resumable owner has its exact account,
   conversation and working directory for skid start --conversation.
 `},
+	{"project-action", `skid project-action inspect (--machine NAME | --machine-id HANDLE) --thread UUID [--json]
+skid project-action (import | save | remove | run) (--machine NAME | --machine-id HANDLE) --thread UUID --stdin [--json]
+  inspect the thread's project, then submit its canonical project and selected action as json.
+  save creates a local action, or edits the exact previous row. import activates a reviewed repository action.
+  run needs the inspected cwd and a fresh request id (uuid). repeat the same request to inspect the original run.`},
 	{"worktree-layout", `skid worktree-layout inspect (--machine LABEL | --machine-id HANDLE) --cwd DIRECTORY [--json]
 skid worktree-layout (approve | revoke) (--machine LABEL | --machine-id HANDLE) --stdin [--json]
   approve the current {project,kind,command} from inspect. revoke using that
@@ -505,7 +511,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -718,6 +724,28 @@ func parse(args []string) (command, error) {
 	}
 	if values.has("--operation") || values.has("--until") {
 		return result, errors.New("operation and until are lifecycle options")
+	}
+	if result.request.Operation == "project-action" {
+		invalid := errors.New("choose one machine, one thread and one project action; mutations require --stdin")
+		if len(operands) != 1 || !api.ValidUUID(values["--thread"]) || (result.request.Machine == "") == (result.request.MachineID.String() == "") {
+			return result, invalid
+		}
+		for key := range values {
+			switch key {
+			case "--config", "--machine", "--machine-id", "--thread", "--stdin", "--json":
+			default:
+				return result, invalid
+			}
+		}
+		verb := operands[0]
+		if verb == "inspect" && result.stdin || verb != "inspect" && (!result.stdin || !slices.Contains([]string{"import", "save", "remove", "run"}, verb)) {
+			return result, invalid
+		}
+		result.request.ContextID, result.request.ProjectAction = values["--thread"], verb
+		return result, nil
+	}
+	if values.has("--thread") {
+		return result, errors.New("--thread requires project-action")
 	}
 	if result.request.Operation == "worktree-layout" {
 		err := result.worktreeLayoutOptions(operands, values)
@@ -1207,7 +1235,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = api.WorkspaceMarkdownWireLimit
 		case "draft-edit":
 			limit = api.PromptWireLimit
-		case "workspace-reference", "worktree-remove", "worktree-layout":
+		case "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
@@ -1234,7 +1262,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}
 			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0
-		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
+		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout", "project-action":
 			valid = len(text) > 0
 		case "input-history":
 			valid = true // The fleet read validates even an empty query.
@@ -1393,6 +1421,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		if operation == "workspace-trust" && command.request.TrustVerb == "grant" ||
 			operation == "worktree-layout" && command.request.LayoutVerb != "inspect" ||
+			operation == "project-action" && command.request.ProjectAction != "inspect" ||
 			(operation == "worktree-remove" || operation == "side-chat") && !command.request.Observe {
 			dispatch = "unknown"
 		}
@@ -1750,6 +1779,22 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			text = "group cleared\n"
 		}
 		io.WriteString(stdout, text)
+	case "project-action":
+		view := result.Value.(api.ProjectActions)
+		fmt.Fprintln(stdout, "project", displaytext.SingleLine(view.Project))
+		fmt.Fprintln(stdout, "working directory", displaytext.SingleLine(view.CWD))
+		for _, a := range view.Actions {
+			fmt.Fprintln(stdout, "active", displaytext.SingleLine(a.Name))
+		}
+		for _, a := range view.Available {
+			fmt.Fprintln(stdout, "available to import", displaytext.SingleLine(a.Name))
+		}
+		if view.Problem != "" {
+			fmt.Fprintln(stdout, displaytext.SingleLine(view.Problem))
+		}
+		if view.Run != nil {
+			fmt.Fprintln(stdout, displaytext.SingleLine(view.Run.Name), view.Run.State, view.Run.ID)
+		}
 	case "wait":
 		value := result.Value.(fleetclient.WaitResult)
 		request := fleetclient.Request{Ref: value.Target.Reference}

@@ -29,6 +29,14 @@ func (client Client) rawServer() Client {
 	return Client{path: client.path, socketName: fmt.Sprintf("skid-raw-%x", key[:8])}
 }
 
+// ProjectTerminalHost supplies the same binary, shell and socket namespace to
+// a checkout worker launching a project action on this managed terminal server.
+func (client Client) ProjectTerminalHost(server ServerIdentity) map[string]string {
+	exe, _ := os.Executable()
+	return map[string]string{"tmux": client.path, "namespace": client.socketName, "raw": client.rawServer().socketName, "helper": exe, "shell": client.shellPath,
+		"guard": andFormatConditions(serverLifetimeConditions(server))}
+}
+
 // RawTerminalCommand is used only for a new shell explicitly created through Skid.
 func (client Client) RawTerminalCommand(directory, generation string) ([]string, error) {
 	exe, err := os.Executable()
@@ -42,7 +50,7 @@ func (client Client) RawTerminalCommand(directory, generation string) ([]string,
 // OwnRawTerminal becomes the permanent tmux client in the outer pane. The shell
 // executes the normal login startup with its outer workspace's TMUX and TMUX_PANE.
 func OwnRawTerminal(args []string) error {
-	if len(args) != 5 || !filepath.IsAbs(args[0]) || !socketNamePattern.MatchString(args[1]) || !api.ValidUUID(args[2]) {
+	if (len(args) != 5 && len(args) != 6) || !filepath.IsAbs(args[0]) || !socketNamePattern.MatchString(args[1]) || !api.ValidUUID(args[2]) {
 		return errors.New("invalid owned terminal invocation")
 	}
 	outer, pane := os.Getenv("TMUX"), os.Getenv("TMUX_PANE")
@@ -94,10 +102,14 @@ func OwnRawTerminal(args []string) error {
 		names = append(names, name)
 	}
 	allowed := base64.RawURLEncoding.EncodeToString([]byte(strings.Join(names, "\x00")))
+	launch := ""
+	if len(args) == 6 {
+		launch = args[5]
+	}
 	argv := []string{args[0], "-u", "-S", filepath.Join(directory, args[1]), "-f", config,
 		"set-option", "-g", "history-limit", parts[3], ";", "new-session", "-s", args[2],
 		"-e", "SKID_RAW_ANCHOR=" + parts[2], "-e", "SKID_RAW_PANE=" + pane, "-c", formatLiteral(string(cwd)), "--",
-		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane, exe, "terminal-exec", args[3], "", args[4], allowed,
+		"/usr/bin/env", "TMUX=" + outer, "TMUX_PANE=" + pane, exe, "terminal-exec", args[3], launch, args[4], allowed,
 		";", "set-option", "-t", "=" + args[2] + ":", "history-limit", parts[3]}
 	return syscall.Exec(args[0], argv, environment)
 }

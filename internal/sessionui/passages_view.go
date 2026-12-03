@@ -1109,7 +1109,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		plain := p.takePlainPaste()
 		if d := p.terminalDrawer; d != nil {
-			if d.mode == "live" {
+			if d.mode == "project-edit" && d.project.field < 2 {
+				if d.project.field == 0 {
+					d.project.draft.Name += displaytext.SingleLine(event.Content)
+				} else {
+					d.project.draft.Command += event.Content
+				}
+			} else if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
 					p.notice = "shell paste unavailable"
 				}

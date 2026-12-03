@@ -5,6 +5,10 @@ from ._protocol import EXECUTION_BACKEND, PASSAGE_PROTOCOL, SESSION_PROTOCOL
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--project-actions"]:
+        from ._project_action_runs import main as project_actions
+
+        return project_actions(sys.argv[2:])
     if sys.argv[1:2] == ["--reference-catalog"]:
         from ._conversations import catalog_main
 

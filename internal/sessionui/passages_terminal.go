@@ -32,6 +32,7 @@ type shellViewport struct {
 
 type passageTerminal struct {
 	servers           []api.TerminalListener
+	project           *projectActionMenu
 	wraps, frozenWrap []bool
 	selection         reading
 	painted           shellViewport
@@ -55,13 +56,16 @@ type passageTerminal struct {
 // Each result belongs to one drawer visit. A delayed frame cannot be adopted
 // by a reopened drawer or change the snapshot a user is selecting from.
 type passageTerminalEvent struct {
-	servers *api.TerminalListeners
-	view    *passageView
-	drawer  *passageTerminal
-	choices []shellChoice
-	created *shellChoice
-	frame   api.TerminalGrid
-	err     error
+	servers           *api.TerminalListeners
+	project           *api.ProjectActions
+	projectError      string
+	projectSaveFailed bool
+	view              *passageView
+	drawer            *passageTerminal
+	choices           []shellChoice
+	created           *shellChoice
+	frame             api.TerminalGrid
+	err               error
 }
 
 func (p *passageView) openHostTerminal() tea.Cmd {
@@ -138,6 +142,24 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 	if d != event.drawer || d == nil {
 		return nil
 	}
+	if event.project != nil || event.projectError != "" {
+		if d.mode != "project-wait" || d.project == nil {
+			return nil
+		}
+		d.mode = "project"
+		if event.project != nil {
+			d.project.view = *event.project
+			d.project.selected = min(d.project.selected, max(0, len(event.project.Actions)+len(event.project.Available)-1))
+		}
+		d.project.problem = event.projectError
+		if event.projectSaveFailed {
+			d.mode = "project-edit"
+		}
+		if event.created != nil {
+			return p.visitShell(*event.created)
+		}
+		return nil
+	}
 	if event.servers != nil {
 		d.servers = event.servers.Rows
 		d.row = 0
@@ -174,6 +196,9 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 		p.closeHostTerminal()
 		return nil
 	}
+	if strings.HasPrefix(d.mode, "project") {
+		return p.projectActionKey(key)
+	}
 	switch d.mode {
 	case "loading", "starting":
 		if k == "esc" {
@@ -181,6 +206,8 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	case "choose":
 		switch k {
+		case "a":
+			return p.requestProjectAction("inspect", api.ProjectAction{})
 		case "esc":
 			p.closeHostTerminal()
 		case "down":
@@ -416,6 +443,10 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 	d := p.terminalDrawer
 	line := func(y int, s string) { place(x, y, width, displaytext.SingleLine(s)) }
 	line(0, "host terminal")
+	if strings.HasPrefix(d.mode, "project") {
+		p.paintProjectActions(line, width)
+		return
+	}
 	switch d.mode {
 	case "loading", "starting":
 		line(2, "opening host terminal…")
@@ -436,7 +467,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 			}
 			line(3+i-top, prefix+word)
 		}
-		line(p.height-2, "↑↓ choose · enter open · esc close")
+		line(p.height-2, "↑↓ choose · enter open · a project actions · esc close")
 	default:
 		line(1, d.choice.label)
 		rows, wraps := d.frame, d.wraps

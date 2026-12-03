@@ -28,6 +28,7 @@ type Request struct {
 	Lifecycle        *api.AppLifecycleChange
 	Operation        string
 	LayoutVerb       string
+	ProjectAction    string
 	TrustVerb        string
 	TrustLaunchID    string
 	ID               string
