@@ -160,7 +160,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		_, err = i.preflightWorkers(ctx, settings, true, installed.predecessor())
+		predecessor, err := i.needsPredecessorCheck(installed)
+		if err != nil {
+			return err
+		}
+		_, err = i.preflightWorkers(ctx, settings, true, predecessor)
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -289,7 +293,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	var before tmux.ServerObservation
 	var present bool
 	var restartConfig restartSettings
-	predecessor := installed.predecessor()
+	predecessor, err := i.needsPredecessorCheck(installed)
+	if err != nil {
+		return err
+	}
 	if *restartTerminals {
 		chosen, selectionErr := inspectRestartSelection(ctx)
 		if selectionErr != nil {
@@ -306,7 +313,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if *restartTerminals || installed.Version != "" {
+	if *restartTerminals || installed.Version != "" || predecessor {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
@@ -356,6 +363,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, true); err != nil {
+			if installed.Version == "" {
+				return fmt.Errorf("%w; the previous installation was removed. preserve the retained state and resolve the reported work with its original release", err)
+			}
 			reopen := "systemctl --user start skidbladnir.service"
 			if runtime.GOOS == "darwin" {
 				reopen = `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"`
@@ -608,7 +618,17 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 			result = fmt.Errorf("%s; removal incomplete: %w", completed, result)
 		}
 	}()
-	paths := []string{filepath.Join(i.dirs.Data, "current"), filepath.Join(i.dirs.Data, "releases"), filepath.Join(i.dirs.Data, "terminal-runtime"), filepath.Join(i.dirs.Bin, "skid")}
+	paths := []string{filepath.Join(i.dirs.Data, "current"), filepath.Join(i.dirs.Data, "terminal-runtime"), filepath.Join(i.dirs.Bin, "skid")}
+	releases := filepath.Join(i.dirs.Data, "releases")
+	payloads, err := os.ReadDir(releases)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range payloads {
+		if entry.Name() != retainedHost {
+			paths = append(paths, filepath.Join(releases, entry.Name()))
+		}
+	}
 	for _, s := range append(i.gatewayServices(), i.terminalService("")) {
 		paths = append(paths, s.path)
 	}
@@ -667,6 +687,9 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 	if err = removeShellBlocks(i.dirs.Home, zdir); err != nil {
 		return err
 	}
+	if err := i.recordUninstalledHost(); err != nil {
+		return err
+	}
 	paths = []string{filepath.Join(i.dirs.Bin, "skid"), filepath.Join(i.dirs.Data, "current")}
 	services := append(i.gatewayServices(), terminal)
 	for _, s := range services {
@@ -686,8 +709,12 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 			return err
 		}
 	}
-	if err = os.RemoveAll(filepath.Join(i.dirs.Data, "releases")); err != nil {
-		return err
+	for _, entry := range payloads {
+		if entry.Name() != retainedHost {
+			if err := os.RemoveAll(filepath.Join(releases, entry.Name())); err != nil {
+				return err
+			}
+		}
 	}
 	if err = os.RemoveAll(filepath.Join(i.dirs.Data, "terminal-runtime")); err != nil {
 		return err
