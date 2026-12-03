@@ -2828,7 +2828,7 @@ async def _thread_lifecycle(
 
 async def _rewind(
     worker: CodexWorker, state: _Controls, args: _Args, *, grant: str = "thread.rewind"
-) -> str:
+) -> tuple[str, set[str]]:
     _keys(args, "beforeTurnId")
     before = _string(args, "beforeTurnId", limit=128)
     thread_id = worker.thread.id
@@ -2867,7 +2867,7 @@ async def _rewind(
         recap_cut=(thread_id, retained),
     )
     state.recap = _retained_recap(worker)
-    return f"codex-rpc/{rpc_ids[0]}"
+    return f"codex-rpc/{rpc_ids[0]}", removed
 
 
 def _browser_url(value: object) -> bool:
@@ -3769,7 +3769,10 @@ async def _dispatch(
                 native = await _thread_lifecycle(worker, state, operation, args, authorize)
         case "thread.rewind":
             async with worker.view.lock:
-                native = await _rewind(worker, state, args)
+                native, removed = await _rewind(worker, state, args)
+                if history := worker.view.history:
+                    with history.db:
+                        history.discard_turns(removed)
         case "mcp.oauth":
             native = await _mcp_oauth(worker, state, target, args, authorize)
         case "preset.save" | "preset.clear":

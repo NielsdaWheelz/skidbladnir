@@ -1919,7 +1919,7 @@ class CodexWorker:
     def _goal_key(self) -> list[Any]:
         return [self._goal["createdAt"], self._goal["objective"]] if self._goal else ["", ""]
 
-    async def rewind_prompt(self, turn: str, item: str) -> str:
+    async def rewind_prompt(self, turn: str, item: str) -> tuple[str, set[str]]:
         state = controls._state(self)
         if state is None:
             raise UnsupportedCapability("Codex has not loaded this thread")

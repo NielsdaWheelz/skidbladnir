@@ -1275,7 +1275,7 @@ class ClaudeWorker:
             and all(root is self.root or root.result.done() for root in self.pending.values())
         )
 
-    async def rewind_prompt(self, turn: str, item: str) -> str:
+    async def rewind_prompt(self, turn: str, item: str) -> tuple[str, set[str]]:
         async with self.claude_controls.lock:
             base = await asyncio.to_thread(self.history.rewind_base, turn)
             if base is None or item != f"{turn}/0":

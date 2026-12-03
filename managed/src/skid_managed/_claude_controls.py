@@ -2602,7 +2602,7 @@ async def _set_fast_mode(worker: ClaudeWorker, arguments: dict[str, Any]) -> str
         return identifier
 
 
-async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any]) -> str:
+async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any]) -> tuple[str, set[str]]:
     target = arguments.get("target_message_uuid")
     last_seen = arguments.get("last_seen_user_message_uuid")
     if (
@@ -2676,6 +2676,9 @@ async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any
                 ) is None:
                     await asyncio.sleep(0.05)
                 await worker.rewind_view(removed)
+                if operation != "message.edit" and (history := view.history):
+                    with history.db:
+                        history.discard_turns(removed)
         except Exception as error:
             raise ProtocolDefect(
                 "Claude acknowledged the rewind but its view could not be verified"
@@ -2684,7 +2687,7 @@ async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any
         file_notice = "Files unchanged." if files[1] == "unchanged" else "File restore incomplete."
         worker._show_output(f"Claude restored the conversation. {file_notice}")
         raise IncompleteNativeAction(identifier, partial=True)
-    return identifier
+    return identifier, removed
 
 
 async def _preview_file_rewind(worker: ClaudeWorker, operation: str, target: str) -> list[str]:
@@ -3163,7 +3166,8 @@ async def apply(
             with _confirm_mutation(worker):
                 return await _compact(worker, arguments, compact_id, before_compact_write)
         if operation in ("rewind_conversation", "rewind_both"):
-            return await _rewind(worker, operation, arguments)
+            identifier, _ = await _rewind(worker, operation, arguments)
+            return identifier
         if operation == "rewind_files":
             message = _argument(arguments, "target_message_uuid")
             if not _native_id(message):
