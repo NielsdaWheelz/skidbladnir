@@ -212,17 +212,17 @@ func (m *model) retryDraftLaunches() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func (m *model) retryDraftLaunchAt(index int) tea.Cmd {
+func (m *model) retryableDraftLaunchAt(index int) (*desktopLaunch, int) {
 	for _, run := range m.launches {
 		if index >= 0 && index < len(run.rows) {
-			if !run.running[index] && run.rows[index].State == "refused" {
-				return m.advanceDraftRow(run, index, true)
+			if run.rows[index].State == "refused" && !run.running[index] {
+				return run, index
 			}
-			return nil
+			break
 		}
 		index -= len(run.rows)
 	}
-	return nil
+	return nil, 0
 }
 
 func (m *model) advanceDraftLaunch(run *desktopLaunch) tea.Cmd {

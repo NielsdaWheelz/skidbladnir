@@ -19,14 +19,14 @@ import (
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
-	open, waiting, background         bool
-	field, text, path, base, fileKind string
-	choices, selected                 []draftModel
-	row                               int
-	files                             []*fleetclient.ReviewAttachmentFile
-	requests                          []fleetclient.Request
-	next                              int
-	notice                            string
+	open, waiting, background, nextDraft bool
+	field, text, path, base, fileKind    string
+	choices, selected                    []draftModel
+	row                                  int
+	files                                []*fleetclient.ReviewAttachmentFile
+	requests                             []fleetclient.Request
+	next                                 int
+	notice                               string
 }
 
 type draftModel struct{ machine, profile, account, provider, model string }
@@ -310,6 +310,7 @@ func (m *model) advanceSubmittedDraft(background bool) {
 	p.text, p.path, p.field, p.notice = "", "", "", ""
 	p.requests, p.selected = nil, nil
 	p.waiting, p.open = false, true
+	p.nextDraft = background
 	m.field = formCreate
 	if !background {
 		p.field = "status"
@@ -344,10 +345,15 @@ func (m *model) initialPromptKeys() []key {
 	erase := key{keys: []string{"backspace"}, act: (*model).backspace}
 	switch p.field {
 	case "status":
-		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "scroll", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
+		keys := []key{back, {keys: []string{"up"}, show: "↑↓", label: "select", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
 			{keys: []string{"down"}, act: func(m *model) tea.Cmd { p.row = max(0, min(len(m.draftLaunchStatus())-1, p.row+1)); return nil }},
-			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches},
-			{keys: []string{"r"}, show: "r", label: "retry refused model", rank: 3, act: func(m *model) tea.Cmd { return m.retryDraftLaunchAt(p.row) }}}
+			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches}}
+		if run, i := m.retryableDraftLaunchAt(p.row); run != nil {
+			keys = append(keys, key{keys: []string{"r"}, show: "r", label: "retry this model", rank: 3, act: func(m *model) tea.Cmd {
+				return m.advanceDraftRow(run, i, true)
+			}})
+		}
+		return keys
 	case "models":
 		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "model", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
 			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.row = max(0, min(len(p.choices)-1, p.row+1)); return nil }},
@@ -419,9 +425,13 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 			break
 		}
 		at := min(p.row, len(status)-1)
-		add(fmt.Sprintf("submitted sessions · %d/%d", at+1, len(status)), true)
+		add(fmt.Sprintf("selected %d/%d · submitted sessions", at+1, len(status)), true)
 		available := max(1, capacity-1)
 		if p.notice != "" {
+			available = max(1, available-1)
+		}
+		retry, _ := m.retryableDraftLaunchAt(at)
+		if retry != nil {
 			available = max(1, available-1)
 		}
 		selected := wrapped("› "+status[at], width)
@@ -437,6 +447,15 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 				add(status[i], false)
 			}
 		}
+		if retry != nil {
+			saved := "saved input"
+			if n := len(retry.draft.Files); n == 1 {
+				saved += " · 1 file"
+			} else if n > 1 {
+				saved += fmt.Sprintf(" · %d files", n)
+			}
+			add(saved, false)
+		}
 	case "file":
 		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
 		for _, f := range p.files {
@@ -445,7 +464,14 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	case "base":
 		add("base branch · "+cmp.Or(p.base, "…"), true)
 	default:
-		add("initial message", true)
+		if status := m.draftLaunchStatus(); len(status) > 0 {
+			add("previous submission · "+status[len(status)-1], false)
+		}
+		if p.nextDraft {
+			add("next draft", true)
+		} else {
+			add("initial message", true)
+		}
 		for _, text := range wrapped("ctrl-a attach · ctrl-t models · ctrl-g base", width) {
 			add(text, false)
 		}
@@ -475,9 +501,6 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 					add("repos · "+strings.Join(repos, ", "), false)
 				}
 			}
-		}
-		if status := m.draftLaunchStatus(); len(status) > 0 {
-			add(status[len(status)-1]+" · ctrl-r for submitted sessions", false)
 		}
 	}
 	if p.waiting {
