@@ -335,6 +335,7 @@ class ClaudeWork:
                 row
                 for row in self.rows.values()
                 if row["kind"] == "subagent"
+                and row["id"] in self.progress
                 and (row.get("parent_id") == scope or row.get("parent_id") in phases)
             ),
         ]
@@ -508,10 +509,11 @@ class ClaudeWork:
                     continue
                 if attempt > prior_attempt:
                     old = workflow_member_id(key, index, prior_attempt)
-                    # Keep the old agent_owners entry for its own native transcript.
+                    # The original transcript remains readable by its own target.
                     self.stoppable.pop(old, None)
-                    self.rows.pop(old, None)
                     self.progress.pop(old, None)
+                    if old in self.rows and self.rows[old]["state"] not in _TERMINAL:
+                        self.rows[old]["state"] = "superseded"
                 child = workflow_member_id(key, index, attempt)
                 prior = self.progress.get(child, {})
                 prior_native = prior.get("agentId")
