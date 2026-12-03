@@ -3271,9 +3271,23 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             generation,
             cwd,
             fork_from=options.fork_from or "",
+            repositories=options.worktree_repo,
+            branch=options.worktree_branch,
+            base_ref=options.worktree_base_ref,
             provider=options.provider,
             account=worker.input_account,
         )
+        options.add_dir = list(
+            dict.fromkeys(
+                [
+                    *options.add_dir,
+                    *_worktrees.external_roots(options.results, options.socket.name, generation),
+                ]
+            )
+        )
+        if refusal := _check_additional_directories(options):
+            raise LaunchRefused(refusal)
+        worker.additional_directories = tuple(map(str, options.add_dir))
         if options.provider == "claude":
             from ._claude_trust import workspace_trusted
 
@@ -3289,23 +3303,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             worker.input_account,
             profile,
             str(cwd),
-            repositories=options.worktree_repo,
-            branch=options.worktree_branch,
-            base_ref=options.worktree_base_ref,
             generation,
         )
         resume = binding.resolve(requested or saved or None) or ""
-        options.add_dir = list(
-            dict.fromkeys(
-                [
-                    *options.add_dir,
-                    *_worktrees.external_roots(options.results, options.socket.name, generation),
-                ]
-            )
-        )
-        if refusal := _check_additional_directories(options):
-            raise LaunchRefused(refusal)
-        worker.additional_directories = tuple(map(str, options.add_dir))
         if saved and resume != saved:
             replacements, _ = AppHistory.context_visits(options.results, binding.public)
             if replacements.get(saved) != resume:
@@ -3605,6 +3605,11 @@ def main() -> None:
     parser.add_argument("--add-dir", action="append", type=Path, default=[])
     parser.add_argument("--trust-additional-dirs", action="store_true")
     parser.add_argument("--worktree", action="store_true")
+    repos = parser.add_mutually_exclusive_group()
+    repos.add_argument("--worktree-repo", action="append", type=Path)
+    repos.add_argument("--no-worktree-repos", dest="worktree_repo", action="store_const", const=[])
+    parser.add_argument("--worktree-branch")
+    parser.add_argument("--worktree-base-ref")
     parser.add_argument("--fork-from")
     parser.add_argument("--home-trust-launch")
     parser.add_argument("--permission-mode")
@@ -3615,6 +3620,10 @@ def main() -> None:
         # A direct personal worker and its operation qualification use Codex's
         # same default. Named host routes always supply the selected home.
         os.environ["CODEX_HOME"] = str(Path.home() / ".codex")
+    if (
+        options.worktree_repo is not None or options.worktree_branch or options.worktree_base_ref
+    ) and not options.worktree:
+        parser.error("repository selection requires a worktree")
     if options.fork_from is not None and (
         not options.worktree or not _valid_uuid(options.fork_from)
     ):
@@ -3627,11 +3636,6 @@ def main() -> None:
         parser.error("--permission-mode applies to claude")
     if options.trust_additional_dirs and (options.provider != "claude" or not options.add_dir):
         parser.error("additional directory trust requires selected Claude directories")
-    repos = parser.add_mutually_exclusive_group()
-    repos.add_argument("--worktree-repo", action="append", type=Path)
-    repos.add_argument("--no-worktree-repos", dest="worktree_repo", action="store_const", const=[])
-    parser.add_argument("--worktree-branch")
-    parser.add_argument("--worktree-base-ref")
     if options.provider == "claude" and (options.sandbox or options.approval_policy):
         parser.error("--sandbox and --approval-policy apply to codex")
     if checking:
@@ -3642,10 +3646,6 @@ def main() -> None:
         grants = qualification_checker(options.executable, options.provider, options)(None)
         if options.account_operation:
             if (
-    if (
-        options.worktree_repo is not None or options.worktree_branch or options.worktree_base_ref
-    ) and not options.worktree:
-        parser.error("repository selection requires a worktree")
                 options.account_operation not in ACCOUNT_OPERATIONS[options.provider]
                 or options.resume
                 or options.worktree
