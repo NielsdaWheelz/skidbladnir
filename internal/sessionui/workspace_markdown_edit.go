@@ -126,25 +126,30 @@ func (m *checkoutDiff) paintMarkdown(lines []string) {
 		status = m.notice
 	}
 	if status != "" {
-		lines[1] = " current working copy · " + displaytext.SingleLine(status)
+		lines[1] = m.fileHeading(status)
 	}
 	if m.markdownRecovery != "" {
-		copyHint := " c copy unsaved edit · p copy path"
-		if m.markdownWriter && pin.Length <= workdir.TextPreviewLimit {
-			copyHint += " · e edit current · t checklist"
-		}
+		hints := []string{"c copy recovery text", "p copy recovery path"}
 		if m.markdownPending {
-			copyHint = " r check save receipt · p copy path"
+			hints = []string{"r check save receipt", "p copy recovery path"}
+		} else if m.markdownWriter && pin.Length <= workdir.TextPreviewLimit {
+			hints = append(hints, "e edit workspace file", "t checklist")
 		}
-		rows := strings.Split(ansi.Wrap("recovery copy  "+displaytext.SingleLine(m.markdownRecovery), max(1, m.width-3), "/"), "\n")
-		for i := 0; i < min(len(rows), len(lines)-3); i++ {
-			prefix := "  "
-			if i == len(rows)-1 {
-				prefix = " "
+		keys := keyHintRows(m.width-1, hints...)
+		footer := max(2, len(lines)-len(keys))
+		path := displaytext.SingleLine(m.markdownRecovery)
+		rows := strings.Split(ansi.Wrap(path, max(1, m.width-3), "/"), "\n")
+		label := max(2, footer-len(rows)-1)
+		if label < footer {
+			lines[label] = " local recovery copy"
+			visible := footer - label - 1
+			for i, row := range rows[len(rows)-visible:] {
+				lines[label+1+i] = "  " + row
 			}
-			lines[len(lines)-2-i] = prefix + rows[len(rows)-1-i]
 		}
-		lines[len(lines)-1] = copyHint
+		for i, row := range keys[:len(lines)-footer] {
+			lines[footer+i] = " " + row
+		}
 	} else if m.markdownPending {
 		lines[len(lines)-1] = " r check save receipt"
 	} else if m.markdownWriter && !m.markdownPending && pin.Length <= workdir.TextPreviewLimit && m.notice == "" && m.copied == "" {
@@ -219,7 +224,7 @@ func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 		if cmd == nil {
 			m.markdownStatus = "clipboard unavailable"
 		} else if key == "c" {
-			m.markdownStatus = "copied unsaved edit"
+			m.markdownStatus = "copied recovery text"
 		} else {
 			m.markdownStatus = "copied recovery path"
 		}

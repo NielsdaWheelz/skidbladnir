@@ -85,13 +85,7 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		if picker.loading || !p.canInspectWorkspaceFile() {
 			return nil
 		}
-		path := picker.typed
-		if path == "" && len(picker.list.Entries) != 0 {
-			entry := picker.list.Entries[picker.row]
-			if entry.Kind == "file" {
-				path = entry.Path
-			}
-		}
+		path := picker.fileToView()
 		if !fs.ValidPath(path) || path == "." {
 			p.notice = "select a workspace file"
 			return nil
@@ -115,6 +109,18 @@ func (p *passageView) workspaceKey(key tea.KeyPressMsg) tea.Cmd {
 		p.workspaceType(key.Key().Text)
 	}
 	return nil
+}
+
+func (picker *passageWorkspacePicker) fileToView() string {
+	if picker.typed != "" {
+		return picker.typed
+	}
+	if len(picker.list.Entries) != 0 {
+		if entry := picker.list.Entries[picker.row]; entry.Kind == "file" {
+			return entry.Path
+		}
+	}
+	return ""
 }
 
 func (p *passageView) canInspectWorkspaceFile() bool {
@@ -186,8 +192,30 @@ func (p *passageView) acceptWorkspace(event passageWorkspaceResponse) tea.Cmd {
 func (p *passageView) paintWorkspace(stage func(int, string)) {
 	picker := p.workspacePicker
 	stage(2, "workspace reference · "+displaytext.SingleLine(picker.list.Directory))
-	stage(3, "relative path  "+displaytext.SingleLine(picker.typed))
-	count := max(1, p.height-7)
+	if picker.typed == "" {
+		stage(3, "type a relative path")
+	} else {
+		stage(3, "relative path  "+displaytext.SingleLine(picker.typed))
+	}
+	hints := []string{"↑↓ select"}
+	if !picker.loading {
+		if picker.typed != "" {
+			hints = append(hints, "enter/tab insert path")
+		} else if len(picker.list.Entries) > 0 && picker.list.Entries[picker.row].Kind == "directory" {
+			hints = append(hints, "enter open folder", "tab insert folder")
+		} else if len(picker.list.Entries) > 0 {
+			hints = append(hints, "enter/tab insert file")
+		}
+		if path := picker.fileToView(); p.canInspectWorkspaceFile() && fs.ValidPath(path) && path != "." {
+			hints = append(hints, "ctrl+o view file")
+		}
+		if picker.list.Parent != "" {
+			hints = append(hints, "← parent folder")
+		}
+	}
+	rows := keyHintRows(p.textW, append(hints, "esc close")...)
+	footer := max(4, p.height-1-len(rows))
+	count := footer - 4
 	start := min(max(0, picker.row-count+1), len(picker.list.Entries))
 	for index, row := range picker.list.Entries[start:min(start+count, len(picker.list.Entries))] {
 		prefix := "  "
@@ -200,11 +228,9 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 		}
 		stage(4+index, prefix+displaytext.SingleLine(name))
 	}
-	keys := "↑↓"
-	if p.canInspectWorkspaceFile() {
-		keys += " · ctrl+o view file"
+	for i, row := range rows {
+		stage(footer+i, row)
 	}
-	stage(p.height-2, keys+" · enter open/insert · tab insert · ← up · esc")
 	if picker.loading {
 		stage(p.height-1, "reading workspace…")
 	} else {

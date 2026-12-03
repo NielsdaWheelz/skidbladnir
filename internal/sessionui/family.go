@@ -114,11 +114,11 @@ func (l sessionLineage) family(ref fleetclient.Reference) familyView {
 	f := familyView{incomplete: l.incomplete || node.childrenUnresolved, canReveal: node.row.Available && len(node.children) > 0}
 	switch {
 	case node.unresolved:
-		f.parentNotice = "parent unresolved"
+		f.parentNotice = "parent session unresolved"
 	case node.row.Available && node.relatedParent != nil && node.relatedParent.row.Available:
 		f.parent = &node.relatedParent.row
 	case node.row.Session.Parent != nil:
-		f.parentNotice = "parent unavailable"
+		f.parentNotice = "parent session unavailable"
 	}
 	for _, child := range node.children {
 		f.children = append(f.children, child.row)

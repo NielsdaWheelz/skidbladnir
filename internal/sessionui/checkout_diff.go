@@ -276,6 +276,21 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *checkoutDiff) fileHeading(status string) string {
+	label := "current working copy"
+	if m.markdownRecovery != "" {
+		label = "workspace file on disk"
+	}
+	heading := " " + ansi.Style{}.Bold().Styled(label)
+	if status != "" {
+		return heading + " · " + displaytext.SingleLine(status)
+	}
+	if m.book.page.FilePreview != nil && visualDesktopAvailable() {
+		heading += "  ·  " + ansi.Style{}.Bold().Styled("v") + " preview on this device"
+	}
+	return heading
+}
+
 func (m *checkoutDiff) View() tea.View {
 	if m.width < 5 || m.height < 5 {
 		return tea.NewView("")
@@ -298,10 +313,7 @@ func (m *checkoutDiff) View() tea.View {
 		}
 	} else if m.request.Kind == "workspace-file" {
 		lines[0] = " file · " + displaytext.SingleLine(m.request.File.Path) + " · esc back"
-		lines[1] = " " + ansi.Style{}.Bold().Styled("current working copy")
-		if m.book.page.FilePreview != nil && visualDesktopAvailable() {
-			lines[1] += "  ·  " + ansi.Style{}.Bold().Styled("v") + " preview on this device"
-		}
+		lines[1] = m.fileHeading("")
 	} else if m.request.Kind == "edits" {
 		lines[0] = " native edits · [ older · ] newer · esc back"
 		scope := "all turns"

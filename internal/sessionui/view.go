@@ -604,6 +604,20 @@ func wrappedParagraphs(paragraphs []string, width int) []string {
 	return rows
 }
 
+// Keep each key with its action when the footer spans multiple rows.
+func keyHintRows(width int, hints ...string) []string {
+	var rows []string
+	for _, hint := range hints {
+		last := len(rows) - 1
+		if last >= 0 && ansi.StringWidth(rows[last])+3+ansi.StringWidth(hint) <= width {
+			rows[last] += " · " + hint
+		} else {
+			rows = append(rows, wrapped(hint, width)...)
+		}
+	}
+	return rows
+}
+
 func cell(text string, width int) string {
 	text = ansi.Truncate(displaytext.SingleLine(text), width, "…")
 	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
