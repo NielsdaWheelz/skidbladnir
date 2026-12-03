@@ -288,6 +288,7 @@ type ReviewResumeCompaction struct {
 }
 
 type ReviewPage struct {
+	WorktreeHandoff     *WorktreeHandoffOrigin  `json:"worktreeHandoff,omitempty"`
 	ResumeCompaction    *ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
 	Issues              []WorkflowIssueLink     `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle           `json:"lifecycle,omitempty"`

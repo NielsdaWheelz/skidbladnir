@@ -223,6 +223,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if in.Detail == nil && in.WorkID == "" && in.Kind != "edits" {
 		out.Target = &actor
+		if in.Latest {
+			out.WorktreeHandoff = g.sessions.WorktreeHandoffOrigin(actor, session.Agent.WorkerSocket)
+		}
 		if in.Latest && len(view.ReadRevision) <= 256 && !strings.ContainsFunc(view.ReadRevision, unicode.IsControl) {
 			out.ReadRevision = view.ReadRevision
 		}
