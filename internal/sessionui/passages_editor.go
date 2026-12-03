@@ -28,6 +28,7 @@ type passageLocalEdit struct {
 }
 
 type passageEditorState struct {
+	StashReceipt   *passageStashReceipt            `json:"stashReceipt,omitempty"`
 	ReceivedSwitch string                          `json:"receivedSwitch,omitempty"`
 	Switch         *passageSwitch                  `json:"switch,omitempty"`
 	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
@@ -261,6 +262,19 @@ func (p *passageView) readLocal() {
 			candidates = append(candidates, filepath.Join(dir, entry.Name()))
 		}
 	}
+	// Opening the same conversation must find the recipient even when several
+	// earlier readers left journals. A live recipient still holds its own lock.
+	if len(candidates) > 1 {
+		raw, _ := privatefile.ReadAll(filepath.Join(p.stateDir, "prompt-stash", "entries.json"))
+		var entries []passageStashEntry
+		if json.Unmarshal(raw, &entries) == nil {
+			claimed := make(map[string]int, len(entries))
+			for _, e := range entries {
+				claimed[e.Restoring] = 1
+			}
+			slices.SortStableFunc(candidates, func(a, b string) int { return claimed[b] - claimed[a] })
+		}
+	}
 	candidates = append(candidates, filepath.Join(dir, newUUID()+".json"))
 	for _, candidate := range candidates {
 		ctx, cancel := context.WithTimeout(p.ctx, 25*time.Millisecond)
@@ -329,6 +343,9 @@ func (p *passageView) persist() bool {
 func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
+	}
+	if p.local.StashReceipt != nil && (editor.ID != p.local.ID || editor.Revision != p.local.Revision) {
+		p.local.MainAttachments = nil
 	}
 	if recalled := editor.RecalledInput; recalled != nil && recalled.FreshContext && recalled.ActionID != "" &&
 		slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
@@ -439,10 +456,19 @@ func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
 	return edit
 }
 
-func (p *passageView) flushEditor() tea.Cmd {
+func (p *passageView) flushEditor() tea.Cmd { return p.flushLocalEdit(false) }
+
+func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
+	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
+		return nil
+	}
 	local, page := &p.local, p.latest
 	if !p.candidatePage() || p.editing || !local.Dirty || local.Conflict || local.Delivery != nil || page.Editor == nil ||
-		page.Target == nil || page.Epoch == "" || page.Editor.Pending != "" {
+		page.Target == nil || page.Epoch == "" {
+		return nil
+	}
+	observingRestore := !firstRestore && local.Edit != nil && local.Edit.StashID != ""
+	if page.Editor.Pending != "" && !observingRestore {
 		return nil
 	}
 	if local.Edit == nil {
@@ -462,6 +488,10 @@ func (p *passageView) flushEditor() tea.Cmd {
 	target := *page.Target
 	if original.Thread != target.Thread || original.Account != target.Account ||
 		original.Foreground.Provider != target.Foreground.Provider || original.Session != target.Session {
+		if edit.StashID != "" {
+			p.notice = "reopen the original conversation to check the stash restore"
+			return nil
+		}
 		if edit.Request.RequireIdle {
 			p.stopStashEdit(edit, *page.Editor)
 			return nil
@@ -483,10 +513,17 @@ func (p *passageView) flushEditor() tea.Cmd {
 			if err != nil {
 				return passageEditResponse{p, edit, api.ReviewEditorResult{}, err}
 			}
-			owned := store.claimed(edit.StashID, p.journal) >= 0
+			owned := store.claimed(edit.StashID, edit.ID, p.journal) >= 0
 			store.lock.Close()
 			if !owned {
 				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil}
+			}
+			if observingRestore {
+				result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
+				if err == nil && result.State == "conflict" {
+					err = errors.New("original stash receipt does not match")
+				}
+				return passageEditResponse{p, edit, result, err}
 			}
 		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
@@ -501,9 +538,41 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	p.editing = false
 	if msg.err != nil {
 		p.notice = "draft saved here · waiting for the session"
+		if msg.edit.StashID != "" {
+			p.notice = "stash restore awaiting its original editor receipt · reopen the receiving conversation"
+		}
 		return nil
 	}
 	result := msg.result
+	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
+		// The receipt settles this transfer even if someone edited the draft
+		// afterwards. Keep the newer editor and do not pair it with our files.
+		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
+			result.Editor = *latest
+		}
+		if result.Editor.ID != msg.edit.Request.Editor || result.AppliedRevision <= 0 || result.Editor.Revision < result.AppliedRevision ||
+			result.Editor.Revision == result.AppliedRevision && (!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) ||
+				!slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)) {
+			p.notice = "stash receipt does not match the restored editor · source kept"
+			return nil
+		}
+		old := p.local
+		if result.Editor.Revision > result.AppliedRevision {
+			p.local.MainAttachments = nil
+		}
+		p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
+		p.sendAfterEdit = nil
+		p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
+		p.observeEditor(&result.Editor)
+		p.local.StashReceipt = &passageStashReceipt{msg.edit.StashID, msg.edit.ID}
+		if !p.persist() {
+			p.local = old
+			return nil
+		}
+		p.completeStashReceipt()
+		p.pruneAttachmentCache()
+		return nil
+	}
 	if msg.edit.Request.RequireIdle {
 		accepted := (result.State == "applied" || result.State == "same") &&
 			(result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
@@ -552,7 +621,6 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if !p.persist() || p.local.Conflict {
 		return nil
 	}
-	p.finishStash(msg.edit.StashID, true)
 	if p.local.Dirty {
 		return p.flushEditor()
 	}

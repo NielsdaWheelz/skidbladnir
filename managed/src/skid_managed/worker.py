@@ -3075,7 +3075,7 @@ class Worker:
                             k: pending[k] for k in ("kind", "id", "request_id") if k in pending
                         })
                 case {
-                    "op": "managed-editor",
+                    "op": ("managed-editor" | "managed-editor-receipt") as operation,
                     "edit_id": str(edit_id),
                     "thread": str(thread),
                     "epoch": str(epoch),
@@ -3094,6 +3094,10 @@ class Worker:
                 ):
                     if thread != self.provider.thread_id or self.retiring:
                         response = {"state": "changed"}
+                    elif operation == "managed-editor-receipt":
+                        response = self.editor.edit_receipt(edit_id, epoch, edit) or {
+                            "state": "absent", "editor": self.editor.snapshot()
+                        }
                     else:
                         try:
                             response = self.editor.edit(edit_id, epoch, edit)

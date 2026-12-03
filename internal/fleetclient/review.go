@@ -39,6 +39,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		}
 	}
 	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") || strings.HasSuffix(path, "/terminal/grid") ||
+		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt") ||
 		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
 	if out == nil {

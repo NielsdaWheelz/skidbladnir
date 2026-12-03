@@ -239,17 +239,22 @@ class ReviewInputs:
                 self._cancel(pending["id"])
         return caret
 
-    def edit(self, edit_id: str, epoch: str, request: dict[str, Any]) -> dict[str, Any]:
+    def edit_receipt(self, edit_id: str, epoch: str, request: dict[str, Any]) -> dict[str, Any] | None:
+        # Match the original request even when another edit has advanced the live editor.
         if request.get("editor") != self.editor["id"]:
             return {"state": "conflict", "editor": self.snapshot()}
-        fingerprint = _digest([epoch, request])
-        edits = self.data["edits"]
-        if previous := edits.get(edit_id):
-            if previous["digest"] != fingerprint:
-                return {"state": "conflict", "editor": self.snapshot()}
-            return {k: v for k, v in previous.items() if k != "digest"} | {
-                "editor": self.snapshot()
-            }
+        previous = self.data["edits"].get(edit_id)
+        if previous is None:
+            return None
+        if previous["digest"] != _digest([epoch, request]):
+            return {"state": "conflict", "editor": self.snapshot()}
+        return {k: v for k, v in previous.items() if k != "digest"} | {
+            "editor": self.snapshot()
+        }
+
+    def edit(self, edit_id: str, epoch: str, request: dict[str, Any]) -> dict[str, Any]:
+        if previous := self.edit_receipt(edit_id, epoch, request):
+            return previous
         if epoch != self.epoch or request["expectedRevision"] != self.editor["revision"]:
             return {"state": "conflict", "editor": self.snapshot()}
         if (
@@ -266,7 +271,7 @@ class ReviewInputs:
             request.get("threadReferences"),
         )
         outcome = {"state": "applied", "caret": caret, "applied_revision": self.editor["revision"]}
-        edits[edit_id] = {"digest": fingerprint, **outcome}
+        self.data["edits"][edit_id] = {"digest": _digest([epoch, request]), **outcome}
         self.save()
         return {**outcome, "editor": self.snapshot()}
 

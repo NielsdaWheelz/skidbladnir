@@ -78,8 +78,13 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, err)
 		return
 	}
+	observe := r.Method == http.MethodPost
+	op := "managed-editor"
+	if observe {
+		op = "managed-editor-receipt"
+	}
 	out, err := managedworker.Call(r.Context(), socket, managedworker.Request{
-		Op: "managed-editor", Thread: in.Target.Thread, Epoch: in.Epoch, EditID: editID,
+		Op: op, Thread: in.Target.Thread, Epoch: in.Epoch, EditID: editID,
 		SessionProtocol: in.SessionProtocol,
 		Edit: &managedworker.EditorEdit{
 			Editor: in.Editor, ExpectedRevision: in.ExpectedRevision, RequireIdle: in.RequireIdle,
@@ -87,13 +92,21 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		reviewError(w, review.ErrDeliveryUnknown)
+		if observe {
+			reviewError(w, review.ErrStale)
+		} else {
+			reviewError(w, review.ErrDeliveryUnknown)
+		}
 		return
 	}
-	switch out.State {
-	case "invalid":
+	if observe && out.State == "applied" && out.AppliedRevision < 1 {
+		reviewError(w, review.ErrStale)
+		return
+	}
+	switch {
+	case out.State == "invalid":
 		reviewError(w, review.ErrInvalid)
-	case "applied", "conflict", "pending":
+	case out.State == "applied", out.State == "conflict", observe && out.State == "absent", !observe && out.State == "pending":
 		if out.Editor == nil {
 			reviewError(w, review.ErrStale)
 			return
@@ -103,7 +116,7 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 			g.projectRecalledInput(out.Editor, socket, in.Target, proofs)
 		}
 		result := api.ReviewEditorResult{State: out.State, Editor: *out.Editor, Caret: out.Caret, AppliedRevision: out.AppliedRevision}
-		if out.State == "applied" {
+		if out.State == "applied" || observe {
 			reviewResult(w, result, nil)
 		} else {
 			w.(*trackedResponseWriter).errorCode = "ReviewEditorConflict"

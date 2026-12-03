@@ -103,6 +103,7 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("POST "+api.ReviewWorkspacePath, g.reviewWorkspace)
 	handle("POST "+api.ReviewFeedbackPath, g.reviewFeedback)
 	handle("PUT /v1/sessions/{session}/managed/editor/{editId}", g.reviewEditor)
+	handle("POST /v1/sessions/{session}/managed/editor/{editId}/receipt", g.reviewEditor)
 	handle("DELETE /v1/sessions/{session}/managed/pending/{id}", g.cancelManagedPending)
 	handle("PUT "+questionAnswerRoute, g.reviewInteraction)
 	handle("POST "+questionAnswerRoute, g.reviewInteraction)

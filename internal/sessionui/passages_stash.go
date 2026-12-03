@@ -26,13 +26,19 @@ type passageStashOrigin struct {
 	Conversation api.ReviewConversation `json:"conversation"`
 }
 
+type passageStashReceipt struct {
+	StashID string `json:"stashId"`
+	EditID  string `json:"editId"`
+}
+
 type passageStashEntry struct {
-	Restoring string                      `json:"restoring,omitempty"`
-	ID        string                      `json:"id"`
-	Origin    passageStashOrigin          `json:"origin"`
-	Segments  []api.ReviewSegment         `json:"segments"`
-	Threads   []api.ReviewThreadReference `json:"threads,omitempty"`
-	Files     []passageAttachment         `json:"files,omitempty"`
+	RestoreEdit string                      `json:"restoreEdit,omitempty"`
+	Restoring   string                      `json:"restoring,omitempty"`
+	ID          string                      `json:"id"`
+	Origin      passageStashOrigin          `json:"origin"`
+	Segments    []api.ReviewSegment         `json:"segments"`
+	Threads     []api.ReviewThreadReference `json:"threads,omitempty"`
+	Files       []passageAttachment         `json:"files,omitempty"`
 }
 
 type passageStashPicker struct {
@@ -64,6 +70,25 @@ func (p *passageView) openStash() (*passageStashStore, error) {
 	if !errors.Is(err, os.ErrNotExist) && (err != nil || json.Unmarshal(data, &store.entries) != nil) {
 		lock.Close()
 		return nil, errors.New("could not read the private prompt stash")
+	}
+	// A reader can browse from another conversation before the recipient
+	// reopens. Its durable acknowledgement already consumed this exact entry.
+	for i := len(store.entries) - 1; i >= 0; i-- {
+		e := store.entries[i]
+		if e.Restoring == "" {
+			continue
+		}
+		raw, err := privatefile.ReadAll(e.Restoring)
+		var recipient struct {
+			StashReceipt *passageStashReceipt `json:"stashReceipt"`
+		}
+		if err == nil && json.Unmarshal(raw, &recipient) == nil && recipient.StashReceipt != nil &&
+			recipient.StashReceipt.StashID == e.ID && (e.RestoreEdit == "" || recipient.StashReceipt.EditID == e.RestoreEdit) {
+			if err := store.remove(i); err != nil {
+				lock.Close()
+				return nil, errors.New("could not finish the acknowledged stash restore")
+			}
+		}
 	}
 	// Prune unreferenced or expired snapshots on access. Keep their prompt
 	// and descriptors so an expired attachment can be replaced deliberately.
@@ -136,6 +161,9 @@ func (p *passageView) stashOrigin() passageStashOrigin {
 }
 
 func (p *passageView) stashReady() bool {
+	if p.local.StashReceipt != nil && !p.completeStashReceipt() {
+		return false
+	}
 	if !p.candidatePage() || !p.workCurrent || p.localUnavailable || p.journal == "" || p.child != nil || p.note || p.latest.Target == nil || p.editorPending() || p.latest.Editor.UnknownAction != "" || p.local.Conflict || p.local.Delivery != nil || p.local.Edit != nil || p.sending || p.editing || p.sendAfterEdit != nil || p.local.WaitRevision != 0 || p.latest.Editor.ID != p.local.ID || p.latest.Editor.Revision != p.local.Revision {
 		p.notice = "prompt stash needs a current main draft · finish the pending edit or delivery"
 		return false
@@ -264,16 +292,17 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 		}
 		files = append(files, copy)
 	}
-	// The journal lock identifies a live recipient. Keep the source and its
-	// files until that recipient durably accepts the worker's edit receipt.
-	s.entries[index].Restoring = p.journal
-	if err := s.write(s.entries); err != nil {
-		p.notice = "could not reserve prompt stash · retry"
+	// Both records carry the original edit identity before its one dispatch.
+	// If reservation fails, the journal cannot dispatch an unclaimed edit.
+	old := p.local
+	if !p.installStashDraft(entry.Segments, entry.Threads, files, entry.ID) {
 		return nil
 	}
-	if !p.installStashDraft(entry.Segments, entry.Threads, files, entry.ID) {
-		s.entries[index].Restoring = ""
-		_ = s.write(s.entries)
+	s.entries[index].Restoring, s.entries[index].RestoreEdit = p.journal, p.local.Edit.ID
+	if err := s.write(s.entries); err != nil {
+		p.local = old
+		p.persist()
+		p.notice = "could not reserve prompt stash · reopen to check"
 		return nil
 	}
 	p.stashPicker = nil
@@ -281,11 +310,10 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	if missing {
 		p.notice = "file expired or unavailable · remove or replace it with option+f before sending"
 	}
-	return p.flushEditor()
+	return p.flushLocalEdit(true)
 }
 
-// A closed/crashed reader releases its journal lock. A later reader can
-// recover the original entry; the old journal must check ownership on replay.
+// Releasing the journal lock proves the reader exited, not that its host edit failed.
 func (p *passageView) stashAvailable(entry passageStashEntry) bool {
 	if entry.Restoring == "" || entry.Restoring == p.journal {
 		return true
@@ -297,12 +325,25 @@ func (p *passageView) stashAvailable(entry passageStashEntry) bool {
 		p.notice = "restore pending in another reader · finish there or close it to recover here"
 		return false
 	}
-	lock.Close()
+	defer lock.Close()
+	// A dead writer can still have an applied edit with a lost reply. Its
+	// lock alone cannot authorize another restore of the same source.
+	raw, readErr := privatefile.ReadAll(entry.Restoring)
+	if !errors.Is(readErr, os.ErrNotExist) {
+		var owner passageEditorState
+		if readErr != nil || json.Unmarshal(raw, &owner) != nil ||
+			owner.Edit != nil && owner.Edit.StashID == entry.ID || owner.StashReceipt != nil && owner.StashReceipt.StashID == entry.ID {
+			p.notice = "reopen the receiving conversation to check its original stash receipt"
+			return false
+		}
+	}
 	return true
 }
 
-func (s *passageStashStore) claimed(id, journal string) int {
-	return slices.IndexFunc(s.entries, func(e passageStashEntry) bool { return e.ID == id && e.Restoring == journal })
+func (s *passageStashStore) claimed(id, edit, journal string) int {
+	return slices.IndexFunc(s.entries, func(e passageStashEntry) bool {
+		return e.ID == id && e.Restoring == journal && (e.RestoreEdit == "" || e.RestoreEdit == edit)
+	})
 }
 
 func (p *passageView) stopStashEdit(edit *passageLocalEdit, editor api.ReviewEditor) {
@@ -318,36 +359,55 @@ func (p *passageView) stopStashEdit(edit *passageLocalEdit, editor api.ReviewEdi
 	p.notice = "stash transfer stopped · check the current draft and prompt stash"
 	if p.persist() {
 		p.pruneAttachmentCache()
-		p.finishStash(edit.StashID, false)
+		p.releaseStash(edit)
 	}
 }
 
-func (p *passageView) finishStash(id string, accepted bool) {
-	if id == "" {
+func (p *passageView) completeStashReceipt() bool {
+	receipt := p.local.StashReceipt
+	s, err := p.openStash() // Reaps entries whose destination acknowledgement is durable.
+	if err != nil {
+		p.notice = err.Error()
+		return false
+	}
+	pending := s.claimed(receipt.StashID, receipt.EditID, p.journal) >= 0
+	s.lock.Close()
+	if pending {
+		p.notice = "could not verify the saved stash receipt"
+		return false
+	}
+	p.local.StashReceipt = nil
+	if !p.persist() {
+		p.local.StashReceipt = receipt
+		return false
+	}
+	return true
+}
+
+func (p *passageView) releaseStash(edit *passageLocalEdit) {
+	if edit.StashID == "" {
 		return
 	}
 	s, err := p.openStash()
 	if err == nil {
 		defer s.lock.Close()
-		if i := s.claimed(id, p.journal); i >= 0 {
-			if accepted {
-				err = s.remove(i)
-			} else {
-				s.entries[i].Restoring = ""
-				err = s.write(s.entries)
-			}
+		if i := s.claimed(edit.StashID, edit.ID, p.journal); i >= 0 {
+			s.entries[i].Restoring, s.entries[i].RestoreEdit = "", ""
+			err = s.write(s.entries)
 		}
 	}
 	if err != nil {
-		p.notice = "check the retained stash before restoring again"
+		p.notice = "could not release the stash entry · reopen to check"
 	}
 }
 
 func (s *passageStashStore) remove(index int) error {
 	entry := s.entries[index]
-	if err := s.write(slices.Delete(slices.Clone(s.entries), index, index+1)); err != nil {
+	entries := slices.Delete(slices.Clone(s.entries), index, index+1)
+	if err := s.write(entries); err != nil {
 		return err
 	}
+	s.entries = entries
 	for _, file := range entry.Files {
 		if api.ValidUUID(file.CacheID) {
 			_ = privatefile.Remove(filepath.Join(s.dir, "files", file.CacheID))
