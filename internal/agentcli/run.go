@@ -177,7 +177,7 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   reads a literal query from stdin. empty stdin lists recent inputs.
   returns the scoped history and the draft identity and revision.
 `},
-	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--remark REVIEW_ID] [--json]
+	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--watch-event EVENT_ID] [--remark REVIEW_ID] [--json]
 skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL | --watch NUMBER_OR_URL [--until checks|merged] | --unwatch URL) --id UUID [--json]
   chooses pull requests from the selected checkout. linking and unlinking change the saved thread.
   send --pull-request accepts a selected JSON row and attaches it to one prompt.
@@ -523,7 +523,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--watch-event", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -703,6 +703,12 @@ func parse(args []string) (command, error) {
 			}
 			result.request.PullRequestOperation, result.request.PullRequestReference = op, address
 		}
+	}
+	if values.has("--watch-event") {
+		if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || !api.ValidUUID(values["--watch-event"]) {
+			return result, errors.New("--watch-event requires a saved watch record id")
+		}
+		result.request.PullRequestEvent = values["--watch-event"]
 	}
 	if values.has("--remark") {
 		if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || values["--remark"] == "" {

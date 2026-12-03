@@ -1,5 +1,6 @@
 """One app history owns each watch cursor and the exact queued notice for its observation."""
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -79,6 +80,13 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                 else:
                     value.setdefault("delivery", cmd["delivery"])
             else:
+                saved = db.execute("SELECT result FROM lifecycle_receipts WHERE request='pullWatchEvent' AND id=?", (ident,)).fetchone()
+                if not saved:
+                    raise ValueError("pull request watch event is unavailable")
+                record = json.loads(saved[0])
+                for source in record["sources"]:
+                    source["event"]["delivery"] = cmd["receipt"]
+                db.execute("UPDATE lifecycle_receipts SET result=? WHERE id=? AND request='pullWatchEvent'", (json.dumps(record), ident))
                 for link in links.values():
                     if (event := link.get("lastEvent")) and event.get("id") == ident:
                         event["delivery"] = cmd["receipt"]
@@ -95,6 +103,7 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
             ):
                 return {"pending": []}
             quiet = bool(state.get("settledAt") or state.get("archivedAt") or _parent_archive(db, owner, state))
+            sources = []
             for u in updates:
                 link = links[u["url"].lower()]
                 if snapshot := u.get("snapshot"):
@@ -106,9 +115,14 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                 else:
                     link["watch"] = u["next"]
                 if u.get("kinds") and not quiet:
-                    link["lastEvent"] = {"id": ident, "at": cmd["at"], "kinds": u["kinds"],
-                                         "remarks": u.get("remarks") or []}
+                    event = {"id": ident, "at": cmd["at"], "kinds": u["kinds"], "remarks": u.get("remarks") or []}
+                    link["lastEvent"] = event
+                    summaries = link.setdefault("events", [])
+                    summaries.insert(0, {k: event[k] for k in ("id", "at", "kinds")})
+                    del summaries[20:]
+                    sources.append({"url": link["url"], "number": link["number"], "snapshot": link.get("snapshot"), "event": event})
             if ident and not quiet:
+                db.execute("INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, "pullWatchEvent", json.dumps({"sources":sources})))
                 pending.setdefault(ident, {"id": ident, "text": cmd["text"]})
         if pending:
             state["pullWatchPending"] = pending

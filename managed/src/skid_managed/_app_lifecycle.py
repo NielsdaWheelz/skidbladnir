@@ -203,6 +203,7 @@ def _purge_content(db: sqlite3.Connection) -> None:
     for table in ("messages", "details", "figure_bytes", "published_html", "mcp_apps", "prompt_sources", "fork_items", "issue_links",
                   "conversation_modes", "pending_modes", "empty_visit_settings"):
         db.execute(f"DELETE FROM {table}")
+    db.execute("DELETE FROM lifecycle_receipts WHERE request='pullWatchEvent'")
     db.execute("UPDATE authored SET body='' WHERE body!=''")
     db.execute("UPDATE handoffs SET editor='{}' WHERE editor!='{}'")
 

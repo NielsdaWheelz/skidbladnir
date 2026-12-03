@@ -32,7 +32,7 @@ def valid_remark(url: str, row: Any) -> bool:
 def public_links(links: dict) -> list[dict]:
     result: list[dict] = []
     for link in links.values():
-        row = {key: link[key] for key in ("number", "url", "snapshot", "lastEvent") if key in link}
+        row = {key: link[key] for key in ("number", "url", "snapshot", "lastEvent", "events") if key in link}
         if watch := link.get("watch"):
             row["watchUntil"] = watch.get("until", "checks")
             if "checksPending" in watch:
@@ -98,7 +98,9 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
     url, refresh = request.get("url"), request.get("refresh", [])
     # A missing canonical address means observe this exact receipt first. No
     # provider, forge or project lookup is required for an already saved link.
-    write = bool(refresh or url)
+    batch = operation in ("linkMany", "unlinkStates")
+    write = bool(refresh or url or batch)
+    outcome: dict = {}
     with closing(open_history(path, expected if write else None)) as db, db:
         if write:
             db.execute("BEGIN IMMEDIATE")
@@ -108,15 +110,14 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
         if state.get("deletedAt"):
             raise ValueError("conversation was deleted")
         links = state.get("pullRequests", {})
-        if operation == "watch" and url and (results / f"delegation-{owner['thread']}.json").is_file():
-            raise ValueError("delegated child conversations cannot own pull request watches")
-        if operation == "watch" and (state.get("settledAt") or state.get("archivedAt")) and url:
-            raise ValueError("open the conversation before starting a pull request watch")
+        if event := request.get("event"):
+            prior = db.execute("SELECT result FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (event,)).fetchone()
+            return {"linked": public_links(links), "sources": json.loads(prior[0])["sources"] if prior else []}
         if ident:
             until = request.get("until", "")
             if (
                 str(UUID(ident)) != ident
-                or operation not in ("link", "unlink", "watch", "unwatch")
+                or operation not in ("link", "unlink", "watch", "unwatch", "linkMany", "unlinkStates")
                 or until not in ("", "checks", "merged")
             ):
                 raise ValueError("invalid pull request action")
@@ -124,28 +125,50 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
                 ["pullRequests", operation, request["reference"], until], separators=(",", ":")
             )
             prior = db.execute(
-                "SELECT request FROM lifecycle_receipts WHERE id=?", (ident,)
+                "SELECT request,result FROM lifecycle_receipts WHERE id=?", (ident,)
             ).fetchone()
             if prior:
                 return {
                     "linked": public_links(links),
                     "recorded": prior[0] == command,
                     "conflict": prior[0] != command,
+                    "outcome": json.loads(prior[1]) if prior[0] == command else {},
                 }
-            if not url:
+            if operation == "watch" and url and (results / f"delegation-{owner['thread']}.json").is_file():
+                raise ValueError("delegated child conversations cannot own pull request watches")
+            if operation == "watch" and (state.get("settledAt") or state.get("archivedAt")) and url:
+                raise ValueError("open the conversation before starting a pull request watch")
+            if not url and not batch:
                 return {"linked": public_links(links)}
-            key = url.lower()
-            if operation == "unlink":
-                links.pop(key, None)
-            elif operation != "unwatch" or key in links:
-                link = links.setdefault(key, {"number": int(url.rsplit("/", 1)[-1]), "url": url})
-                if snapshot := request.get("snapshot"):
-                    observe_snapshot(link, snapshot)
-                if operation in ("watch", "unwatch"):
-                    change_watch(link, operation, until, ident)
+            if operation == "linkMany":
+                addresses = request["urls"]
+            elif operation == "unlinkStates":
+                addresses = [link["url"] for link in links.values() if link.get("snapshot", {}).get("state") in request["states"]]
+            elif isinstance(url, str) and url:
+                addresses = [url]
+            else:
+                raise ValueError("missing pull request address")
+            added, removed = [], []
+            for address in addresses:
+                key = address.lower()
+                if operation in ("unlink", "unlinkStates"):
+                    if links.pop(key, None) is not None:
+                        removed.append(address)
+                elif operation != "unwatch" or key in links:
+                    if key not in links:
+                        added.append(address)
+                    link = links.setdefault(key, {"number": int(address.rsplit("/", 1)[-1]), "url": address})
+                    if snapshot := request.get("snapshot"):
+                        observe_snapshot(link, snapshot)
+                    if operation in ("watch", "unwatch"):
+                        change_watch(link, operation, until, ident)
+            if operation in ("link", "linkMany"):
+                outcome["linkedUrls"] = added
+            if operation in ("unlink", "unlinkStates"):
+                outcome["unlinkedUrls"] = removed
             db.execute(
                 "INSERT INTO lifecycle_receipts(id,request,result) VALUES (?,?,?)",
-                (ident, command, "{}"),
+                (ident, command, json.dumps(outcome)),
             )
         changed = bool(ident)
         for snapshot in refresh:
@@ -157,4 +180,4 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
             else:
                 state.pop("pullRequests", None)
             _save(db, state)
-        return {"linked": public_links(links), "recorded": bool(ident)}
+        return {"linked": public_links(links), "recorded": bool(ident), "outcome": outcome}

@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import _sent_message
+from . import _pull_tools, _sent_message
 from ._worktree_request import HANDOFF, STATUS
 from .errors import AgentRuntimeDefect, AgentRuntimeError
 
@@ -21,7 +21,7 @@ NAME = "t3_submit_output"
 SERVER = "skid_workflow"
 CLAUDE_TOOL = f"mcp__{SERVER}__{NAME}"
 CLAUDE_SENT_MESSAGE = f"mcp__{SERVER}__{_sent_message.NAME}"
-CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__html_render", f"mcp__{SERVER}__html_preview", f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}")
+CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__html_render", f"mcp__{SERVER}__html_preview", f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}", *(f"mcp__{SERVER}__{tool}" for tool in _pull_tools.TOOLS))
 MAX_CHARS = 200_000
 _NOT_ASKED = "This turn was not asked for a result. Reply in your message instead."
 
@@ -110,6 +110,8 @@ class WorkflowOutput:
             or not provider.review_workspace
         ):
             return denied
+        if op in _pull_tools.TOOLS:
+            return _pull_tools.native_pulls(worker, op, args, root, call)
         if op in ("html_render", "html_preview"):
             from ._published_html import render
             return await render(worker, op, args, root, call)

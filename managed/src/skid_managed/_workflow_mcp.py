@@ -117,6 +117,9 @@ def run_tool() -> None:
         args = {"title": title, "height": height, "html": html, "path": path}
         return await invoke("html_render", {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx)
 
+    from ._pull_mcp import register
+    register(server, invoke)
+
     @server.tool(
         STATUS,
         description="Show this thread's project, attached worktree, branch and move result. Pass requestId to inspect an earlier move.",

@@ -17,7 +17,7 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Target.Thread) || (in.Until != "" && (in.Operation != "watch" || (in.Until != "checks" && in.Until != "merged"))) || len([]rune(in.Query)) > 2048 || strings.ContainsRune(in.Query, 0) ||
+	if (in.Event != "" && (!api.ValidUUID(in.Event) || in.Operation != "")) || !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Target.Thread) || (in.Until != "" && (in.Operation != "watch" || (in.Until != "checks" && in.Until != "merged"))) || len([]rune(in.Query)) > 2048 || strings.ContainsRune(in.Query, 0) ||
 		(in.Operation != "" && in.Operation != "link" && in.Operation != "unlink" && in.Operation != "watch" && in.Operation != "unwatch") || (in.Operation != "") != (in.Reference != "" && api.ValidUUID(in.ID)) || (in.Operation == "" && (in.ID != "" || in.Reference != "")) {
 		reviewError(w, review.ErrInvalid)
 		return
@@ -33,7 +33,7 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	query := sessions.ThreadPullRequestQuery{Thread: in.Target.Thread, ID: in.ID, Operation: in.Operation, Reference: in.Reference, Until: in.Until}
+	query := sessions.ThreadPullRequestQuery{Thread: in.Target.Thread, ID: in.ID, Operation: in.Operation, Reference: in.Reference, Until: in.Until, Event: in.Event}
 	read := func() (sessions.ThreadPullRequestLinks, bool) {
 		result, err := g.sessions.ThreadPullRequests(ctx, query)
 		if result.Conflict {
@@ -47,6 +47,14 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, ok := read()
 	if !ok {
+		return
+	}
+	if in.Event != "" {
+		if len(saved.Sources) == 0 {
+			reviewError(w, review.ErrMissing)
+			return
+		}
+		reviewResult(w, api.ThreadPullRequests{Sources: saved.Sources, Linked: saved.Linked, Matches: []api.PullRequestContext{}}, nil)
 		return
 	}
 	if saved.Recorded {

@@ -70,17 +70,20 @@ func (service *Service) forgeGraphQL(ctx context.Context, folder, query string, 
 	}
 	var reply struct {
 		Data   json.RawMessage
-		Errors []struct{ Message string }
+		Errors []struct{ Message, Type string }
 	}
 	err = json.NewDecoder(response.Body).Decode(&reply)
 	if err == nil && response.StatusCode == http.StatusOK {
 		for _, problem := range reply.Errors {
+			if problem.Type == "NOT_FOUND" {
+				return ErrPullWatchInaccessible
+			}
 			if unsupportedStatus.MatchString(problem.Message) {
 				return errWorkflowStatus
 			}
 		}
 	}
-	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusUnauthorized || (response.StatusCode == http.StatusForbidden && response.Header.Get("X-RateLimit-Remaining") != "0" && response.Header.Get("Retry-After") == "") {
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusUnauthorized {
 		return ErrPullWatchInaccessible
 	}
 	if runErr != nil || response.StatusCode != http.StatusOK {

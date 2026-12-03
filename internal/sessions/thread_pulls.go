@@ -8,6 +8,7 @@ import (
 )
 
 type ThreadPullRequestQuery struct {
+	Event     string                   `json:"event,omitempty"`
 	Thread    string                   `json:"thread"`
 	ID        string                   `json:"id,omitempty"`
 	Operation string                   `json:"operation,omitempty"`
@@ -19,6 +20,7 @@ type ThreadPullRequestQuery struct {
 }
 
 type ThreadPullRequestLinks struct {
+	Sources  []api.PullWatchSource       `json:"sources,omitempty"`
 	Linked   []api.ThreadPullRequestLink `json:"linked"`
 	Recorded bool                        `json:"recorded,omitempty"`
 	Conflict bool                        `json:"conflict,omitempty"`

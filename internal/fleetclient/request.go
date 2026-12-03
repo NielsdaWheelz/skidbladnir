@@ -23,6 +23,7 @@ const (
 type Request struct {
 	PullRequestUntil     string
 	PullRequestRemark    string
+	PullRequestEvent     string
 	PullRequestOperation string
 	PullRequestReference string
 	PullRequests         []api.PullRequestContext

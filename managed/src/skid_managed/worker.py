@@ -32,6 +32,7 @@ from . import (
     _plan_workspace,
     _prompt_edit,
     _prompt_suggestions,
+    _pull_tools,
     _queue_edit,
     _reply_figures,
     _shell_blocks,
@@ -3159,6 +3160,8 @@ class Worker:
                 ):
                     source["thread"] = native
             match request:
+                case {"op": str(pull_tool)} if self.outputs and pull_tool in _pull_tools.TOOLS:
+                    response = await self.outputs.caller_action(request)
                 case {"op": "t3_worktree_handoff" | "t3_worktree_status" | "html_render" | "html_preview"} if self.outputs:
                     response = await self.outputs.caller_action(request)
                 case {

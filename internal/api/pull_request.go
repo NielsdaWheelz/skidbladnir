@@ -97,7 +97,15 @@ type PullWatchEvent struct {
 	Delivery *ReviewReceipt    `json:"delivery,omitempty"`
 }
 
+type PullWatchSource struct {
+	URL      string              `json:"url"`
+	Number   int                 `json:"number"`
+	Snapshot *PullRequestContext `json:"snapshot,omitempty"`
+	Event    PullWatchEvent      `json:"event"`
+}
+
 type ThreadPullRequestLink struct {
+	Events        []PullWatchEvent    `json:"events,omitempty"`
 	ChecksPending *bool               `json:"checksPending,omitempty"`
 	LastEvent     *PullWatchEvent     `json:"lastEvent,omitempty"`
 	Number        int                 `json:"number"`
@@ -107,6 +115,7 @@ type ThreadPullRequestLink struct {
 }
 
 type ThreadPullRequests struct {
+	Sources     []PullWatchSource       `json:"sources,omitempty"`
 	Repository  string                  `json:"repository"`
 	Matches     []PullRequestContext    `json:"matches"`
 	Linked      []ThreadPullRequestLink `json:"linked"`
@@ -115,6 +124,7 @@ type ThreadPullRequests struct {
 }
 
 type ReviewPullRequestQuery struct {
+	Event     string       `json:"event,omitempty"`
 	Target    ReviewTarget `json:"target"`
 	Epoch     string       `json:"epoch"`
 	Query     string       `json:"query,omitempty"`

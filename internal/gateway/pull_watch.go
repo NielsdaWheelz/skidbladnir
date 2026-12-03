@@ -2,10 +2,8 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -141,9 +139,10 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 		return owner.Pending, nil
 	}
 	if len(messages) > 0 {
-		b, _ := json.Marshal(cmd.Updates)
-		cmd.ID = workflowID("pull request watch notice", fmt.Sprintf("%s/%x", owner.Thread, sha256.Sum256(b)))
-		cmd.Text = "Pull request watch update.\n" + strings.Join(messages, "\n")
+		// The event id is born with the cursor transaction. Identical CI failures
+		// separated by a successful rerun are two genuine observations.
+		cmd.ID = api.NewUUID()
+		cmd.Text = "Pull request watch update.\n" + strings.Join(messages, "\n") + "\nWatch record " + cmd.ID
 	}
 	page, err := g.sessions.PullWatch(ctx, cmd)
 	return page.Pending, err
