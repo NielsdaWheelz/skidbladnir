@@ -49,7 +49,11 @@ signed codex completed a feedback upload after the gateway stopped waiting. obse
 
 ## cutover gate
 
-the pr stays in draft. open checks include permission and model controls after a cold reopen, active-goal clear, account recovery, and idle claude compaction. check each [reference family](../managed-session-references.md) and run the final installed builds together through host drain, terminal and handset actions. the installed-host and phone results apply to the revisions exercised.
+ten policy cases passed on signed providers. after a crash during a change from full access to read-only, both providers reopened supervised. explicit confirmation restored a known choice. seven account cases passed against a local endpoint, including manual retry and switching away from the affected account and back. see `direct-conversations/ordinary-policy.md`, `account-limit-joined/verified.json` and the [remaining live account checks](managed-account-attention-live.md).
+
+the mac terminal, android emulator and jarvis each sent a draft once after confirmed claude compaction. keeping history sent without compacting. with before-expiry compaction enabled, signed claude compacted once at 180.46 seconds on a five-minute cache entry. turning the setting off or reopening the conversation skipped the timer. the native resume dialog passed protocol replay. the signed reference cli did not emit that optional dialog in the backdated-session rehearsal. evidence in `skid-native/worker/compaction-return-verification.json`, `skid-owned/claude-expiry-timer-completed`, `skid-owned/claude-expiry-reopened-before-window` and `skid-owned/return-dialog-joined`.
+
+the pr stays in draft. open work includes active goal clearing, typed composer commands and [rich file previews](managed-rich-file-preview.md). check each [reference family](../managed-session-references.md), then verify the assembled release through host drain, terminal and physical handset actions. earlier machine and phone results apply to the revisions exercised.
 
 ## earlier service-backed evidence
 

@@ -1,7 +1,5 @@
-# claude compaction on return
+# live claude resume dialog
 
-manual compaction works on both providers. stable t3 also offers a choice when someone returns to a large, idle claude conversation and can compact before cache expiry when the user enables that setting. skid's manual action alone does not cover those cases.
+the ordinary terminal, android emulator and jarvis can keep a large idle conversation in full or compact it before sending. the optional cache timer ran once against signed claude and stayed idle after disable or restart. [cutover evidence](managed-t3-cutover.md)
 
-at t3 v0.1.13, the stale-thread suggestion starts at 200,000 tokens and uses the reported cache lifetime or a 70-minute fallback. the separate before-expiry policy needs a known expiry, a completed eligible run and no interfering background work. the claude adapter can also receive a native resume dialog. [client rules](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/packages/client-runtime/src/state/contextWindow.ts) · [host rules](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/server/src/orchestration-v2/IdleCompaction.ts)
-
-close when a signed claude session can keep its context or compact once through the ordinary client after returning, a fresh or small session stays quiet, and opt-in before-expiry compaction respects the original run, provider and pending work across a restart.
+the separate provider-initiated resume dialog remains unobserved on the signed reference cli. reopening its two-hour-old conversation with 221,001 reported input tokens did not trigger it in the pinned t3 sdk. a controlled replay through skid's packaged sdk verified the choices, duplicate requests, withdrawal and a local receipt failure. close this evidence gap when a signed cli issues the dialog under ordinary eligibility and the requested choice completes once.
