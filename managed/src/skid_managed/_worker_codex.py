@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from . import _codex_stop, _project_init
 from . import _codex_worker_controls as controls
-from . import _project_init
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
 from ._codex_visible import assistant_markdown, delegated_output
@@ -82,6 +82,10 @@ class _Turn:
     input_vetoed: bool = False
     review: bool = False
     review_delegate: str | None = None
+    scope: _codex_stop.StopTurn = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.scope = _codex_stop.StopTurn(self.thread, self.id)
 
 
 @dataclass
@@ -189,6 +193,7 @@ class CodexWorker:
         self.root_id: str | None = None
         self._active: dict[str, _Turn] = {}
         self._last_turn: dict[str, dict[str, Any]] = {}
+        self._stop_lineage = _codex_stop.Lineage()
         self.portable_window: int | None = None
         self.portable_used: int | None = None
         self._native_controls: controls._Controls | None = None
@@ -203,6 +208,8 @@ class CodexWorker:
             for native in metadata.get("turns", []):
                 if native.get("status") == "inProgress":
                     self._event("turn/started", {"threadId": thread.id, "turn": native})
+                    if recovered := self._active.get(native["id"]):
+                        recovered.scope.partial_history = True
 
     @classmethod
     @asynccontextmanager
@@ -374,6 +381,9 @@ class CodexWorker:
                 if not await client.drain_managed():
                     worker._reader.cancel()
                 await asyncio.gather(worker._reader, return_exceptions=True)
+                for task in worker._stop_lineage.late_tasks:
+                    task.cancel()
+                await asyncio.gather(*worker._stop_lineage.late_tasks, return_exceptions=True)
                 await controls.close(worker)
                 for task in worker._requests.values():
                     task.cancel()
@@ -539,6 +549,7 @@ class CodexWorker:
         final = native["status"] in ("completed", "interrupted", "failed")
 
         def observe(item: dict[str, Any], cutoff: str | None) -> None:
+            self._observe_stop_item(child, turn_id, item, legacy=legacy)
             if row := _row(self.thread_id, child, turn_id, item, cutoff, streaming=not final):
                 self.view.observe(row, retain=False, conversation=self.thread_id, archival=True)
             if (
@@ -1609,6 +1620,7 @@ class CodexWorker:
                 turn = self._active[turn_id] = _Turn(
                     turn_id, thread, None if archival else self.qualification_settings()
                 )
+                self._stop_lineage.start(self, turn.scope, None)
             if turn.thread != thread:
                 raise ProtocolDefect("Codex reused a review turn across threads")
             turn.review = True
@@ -1628,21 +1640,27 @@ class CodexWorker:
                 # Native reports the delegate only here. Its root id explicitly
                 # points to the review that owns the items and terminal event.
                 review.review_delegate = turn_id
+                self._stop_lineage.turns[(thread, turn_id)] = review.scope
                 self.terminal.changed()
                 return
             if turn_id in self._active:
                 if self._active[turn_id].thread != thread:
                     raise ProtocolDefect("Codex reused an active turn across threads")
                 return
-            self._active[turn_id] = _Turn(
+            turn = self._active[turn_id] = _Turn(
                 turn_id, thread, None if archival else self.qualification_settings()
             )
+            self._stop_lineage.start(self, turn.scope, native.get("rootTurnId"))
+            for entry in native.get("items", []):
+                self._observe_stop_item(thread, turn_id, entry, legacy=self._history_mode(thread) == "legacy")
             if thread == self.thread.id:
                 self.root_id = turn_id
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
             self.terminal.changed()
             return
+        if method in ("item/started", "item/completed") and isinstance(item, dict):
+            self._observe_stop_item(thread, turn_id, item)
         turn = self._active.get(turn_id)
         if turn is None or turn.thread != thread:
             return
@@ -1790,6 +1808,17 @@ class CodexWorker:
         elif method.startswith("turn/") and method != "turn/moderationMetadata":
             self.view.note_gap("provider_projection_unverified")
         self.terminal.changed()
+
+    def _observe_stop_item(
+        self, thread: str, turn_id: str, item: dict[str, Any], *, legacy: bool = False
+    ) -> None:
+        scope = self._stop_lineage.turns.get((thread, turn_id))
+        if scope is None:
+            turn = self._active.get(turn_id)
+            if turn is None or turn.thread != thread:
+                return
+            scope = turn.scope
+        self._stop_lineage.item(self, scope, item, legacy=legacy)
 
     def _publish(self, turn: _Turn, item: dict[str, Any], *, live: bool) -> None:
         row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live)
@@ -2027,15 +2056,21 @@ class CodexWorker:
                 if on_native_reply:
                     on_native_reply(f"codex-rpc/{ids[0]}")
 
-            if turn.review or turn.done.done():
-                async with asyncio.timeout(8):
-                    state = (await asyncio.shield(turn.done)).state
-            else:
-                native = await self._turn_info(turn.thread, target_id)
-                state = native.get("status") if native else None
-                if state == "inProgress":
-                    async with asyncio.timeout(8):
-                        state = (await asyncio.shield(turn.done)).state
+            try:
+                if turn.done.done():
+                    state = turn.done.result().state
+                else:
+                    native = None if turn.review else await self._turn_info(turn.thread, target_id)
+                    state = "inProgress" if turn.review else native.get("status") if native else None
+                    if state == "inProgress":
+                        async with asyncio.timeout(8):
+                            if not refusal and not turn.done.done():
+                                await _codex_stop.contain(self, turn.scope, final=False)
+                            state = (await asyncio.shield(turn.done)).state
+            except TimeoutError:
+                if not refusal:
+                    self._stop_lineage.later(self, turn.scope, completion=turn.done)
+                raise
             if state in ("answered", "completed", "failed") or (refusal and state == "interrupted"):
                 raise AgentRuntimeError(
                     "The selected turn ended before it could be stopped",
@@ -2045,6 +2080,7 @@ class CodexWorker:
                 raise refusal
             if state != "interrupted":
                 raise ProtocolDefect("Codex did not confirm the interruption")
+            await _codex_stop.contain(self, turn.scope)
         elif operation in ("goal.set", "goal.clear"):
             await self.goal(operation.removeprefix("goal."), args, on_result_id=ids.append)
         else:

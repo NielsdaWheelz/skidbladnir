@@ -317,11 +317,14 @@ async def read_skills(client: CodexAppServerClient, cwd: str | None, *, reload: 
     return rows
 
 
+async def background_terminals(client: CodexAppServerClient, thread: str) -> dict[str, str]:
+    rows = await _pages(client, "thread/backgroundTerminals/list", {"threadId": thread})
+    return {_id(row.get("processId")): _id(row.get("itemId")) for row in rows}
+
+
 async def _refresh_background(worker: CodexWorker, state: _Controls) -> None:
-    rows = await _pages(
-        worker.client, "thread/backgroundTerminals/list", {"threadId": worker.thread.id}
-    )
-    state.terminals = {_id(row.get("processId")): {"item": _id(row.get("itemId"))} for row in rows}
+    terminals = await background_terminals(worker.client, worker.thread.id)
+    state.terminals = {process: {"item": item} for process, item in terminals.items()}
     state.background_available = True
 
 

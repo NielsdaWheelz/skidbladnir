@@ -396,6 +396,19 @@ def _buffer_observation(
 _MAX_REQUEST_ID = 2**63 - 1
 
 
+def spawned_threads(sender: str, item: Mapping[str, object]) -> list[str]:
+    receivers = item.get("receiverThreadIds")
+    if (
+        item.get("type") == "collabAgentToolCall"
+        and item.get("tool") == "spawnAgent"
+        and item.get("status") == "completed"
+        and item.get("senderThreadId") == sender
+        and isinstance(receivers, list)
+    ):
+        return [child for child in receivers if isinstance(child, str) and child and child != sender]
+    return []
+
+
 class CodexAppServerClient:
     """One direct connection; disconnecting never terminates its external server."""
 
@@ -730,6 +743,20 @@ class CodexAppServerClient:
 
     def _observe_child(self, method: str, params: Mapping[str, object]) -> None:
         if not self.config.managed_session or self._thread_id is None:
+            return
+        if method == "item/completed":
+            parent, item = params.get("threadId"), params.get("item")
+            if (
+                isinstance(parent, str)
+                and (parent == self._thread_id or parent in self.children)
+                and isinstance(item, dict)
+            ):
+                # Native can emit a child's turns without ever emitting its
+                # thread/started. The sending turn's final spawn receipt names
+                # its receivers before those events reach the scope filter.
+                for child in spawned_threads(parent, item):
+                    if child != self._thread_id:
+                        self.children.setdefault(child, parent)
             return
         if method == "thread/started":
             thread = params.get("thread")
