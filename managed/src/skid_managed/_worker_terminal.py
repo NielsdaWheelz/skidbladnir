@@ -19,7 +19,7 @@ from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.search import stop_search
-from wcwidth import iter_graphemes
+from wcwidth import iter_graphemes, wcwidth
 
 from ._prompt_text import trim_prompt, valid_prompt
 from ._question_history import QuestionFiles
@@ -31,6 +31,23 @@ from ._worker_terminal_focus import ReportFocus, TerminalFocus
 type Interaction = Literal["approval", "question"]
 _DRAFT_CONTROLS = {i: "�" for i in (*range(32), *range(127, 160)) if i not in (9, 10)}
 _ANSWER_UNAVAILABLE = "answer not verified for this request on this provider build and profile"
+
+
+def _display_draft(text: str) -> str:
+    # prompt_toolkit merges each zero-width code point into its preceding cell.
+    # Bound that cell's displayed text while keeping every editor offset intact.
+    cells = []
+    combining = 0
+    for char in text.translate(_DRAFT_CONTROLS):
+        if wcwidth(char) == 0:
+            combining += 1
+            if combining > 32:
+                char = "�"
+                combining = 0
+        else:
+            combining = 0
+        cells.append(char)
+    return "".join(cells)
 
 
 @dataclass
@@ -276,7 +293,7 @@ class WorkerTerminal:
             if self._editor and self._editor.claimed():
                 position = len(text)
         # Keep editor offsets while rendering authored controls as inert cells.
-        text = text.translate(_DRAFT_CONTROLS)
+        text = _display_draft(text)
         parked, self._parked_draft = self._parked_draft, None
         # Restore the exact visible position only if it still describes this draft.
         if parked is not None and parked.text == text:
