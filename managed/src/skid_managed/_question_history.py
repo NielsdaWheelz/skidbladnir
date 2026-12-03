@@ -1,4 +1,4 @@
-"""Own a submitted answer's host paths until its last retained native turn is gone."""
+"""Own submitted prompt and answer paths until its last retained native turn is gone."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class QuestionFiles:
     ) -> None:
         # Only these two, canonical app UUIDs can ever form a filesystem address.
         if str(UUID(origin)) != origin or str(UUID(action)) != action or not turn or not native:
-            raise ValueError("incomplete submitted question owner")
+            raise ValueError("incomplete submitted file owner")
         directory = self.root / origin / action
         paths = [directory / named_file(index, name) for index, name in names]
         label = "files attached to this answer" if question else "files attached to this prompt"

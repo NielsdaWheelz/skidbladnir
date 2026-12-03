@@ -148,6 +148,16 @@ func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, i
 		if err != nil {
 			return err
 		}
+		if attachment.Kind == "file" {
+			// The original upload already prepared any readable text.
+			if text, err := privatefile.ReadAll(from + ".text"); err == nil {
+				if err := privatefile.WriteFile(to+".text", text); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 		original.Manifest = want
 		if err := saveAttachment(to+".json", original); err != nil {
 			return err

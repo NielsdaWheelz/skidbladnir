@@ -38,7 +38,7 @@ func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 	var limit int64
 	switch kind {
 	case "question", "file":
-		limit = api.QuestionFileLimit
+		limit = api.ReviewFileLimit
 	case "image":
 		limit = api.ReviewImageLimit
 	case "document":

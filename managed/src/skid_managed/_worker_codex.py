@@ -141,7 +141,7 @@ class CodexWorker:
             if (
                 self.has_thread_references(action)
                 or isinstance(text, ComposedInput)
-                and not steering
+                and (not steering or text.has_files)
             ):
                 raise UnsupportedCapability(
                     "this input is unavailable during the Codex question",

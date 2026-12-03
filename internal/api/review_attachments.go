@@ -11,10 +11,12 @@ const (
 	ReviewAttachmentCount       = RequestBodyLimit / 128
 	ReviewImageLimit            = 1 << 30 // Codex's native local image input limit.
 	ReviewClaudeMediaLimit      = 32 << 20
-	QuestionAttachmentCount     = 100
+	ReviewFileCount             = 100
+	QuestionAttachmentCount     = ReviewFileCount
 	QuestionImageLimit          = 10 << 20
 	QuestionImagesTotalLimit    = 80 << 20
-	QuestionFileLimit           = 50 << 20
+	ReviewFileLimit             = 50 << 20
+	QuestionFileLimit           = ReviewFileLimit
 	// Worst-case JSON escaping for the answer, 100 names and MIME types, and their descriptors.
 	QuestionAnswerWireLimit = 6*(ReviewTextLimit+QuestionAttachmentCount*(255+255+128)) + RequestBodyLimit
 )
@@ -102,7 +104,7 @@ func (a ReviewAttachment) Valid(provider string) bool {
 		}
 	case "file":
 		return (strings.EqualFold(provider, "Codex") || strings.EqualFold(provider, "Claude")) &&
-			a.MediaType == "application/octet-stream" && a.Length <= QuestionFileLimit
+			a.MediaType == "application/octet-stream" && a.Length <= ReviewFileLimit
 	case "document":
 		return strings.EqualFold(provider, "Claude") && a.MediaType == "application/pdf" && a.Length <= ReviewClaudeMediaLimit
 	}

@@ -663,10 +663,8 @@ class Worker:
             state, root, item = "applied", "", ""
         # A bound Claude journal item already contains the verified inline bytes.
         # Codex uses a local path and can bind the item before materializing its rollout.
-        if state == "refused" and entry.get("files_prepared") and not entry.get("accepted_item"):
-            staged = entry["attachment_input"]
-            shutil.rmtree(self.terminal.question_files.root / staged["thread"] / action)
-            entry.pop("files_prepared")
+        if state == "refused":
+            self._discard_unsubmitted_files(entry)
         self.inputs.settle(
             action,
             state,
@@ -888,8 +886,14 @@ class Worker:
             except (ValueError, OSError):
                 self._record(action, "refused", reason="sealed_attachments_invalid")
                 return False
-            entry["files_prepared"] = True
         return True
+
+    def _discard_unsubmitted_files(self, entry: dict[str, Any]) -> None:
+        staged = entry.get("attachment_input", {})
+        if not entry.get("accepted_item") and any(prompt_files(staged)):
+            directory = self.terminal.question_files.root / staged["thread"] / staged["action_id"]
+            if directory.exists():
+                shutil.rmtree(directory)
 
     def _track_result(self, action: str) -> None:
         entry = self.inputs.entries[action]
@@ -955,11 +959,11 @@ class Worker:
             if not self.provider.connected:
                 self._record(action, "refused", reason="target_changed")
                 return
+            if not self._prepare_prompt_files(action):
+                return
             # Record the attempted boundary before the provider can take or move the input.
             self.inputs.entries[action]["steer_root"] = expected_root
             self.inputs.save()
-            if not self._prepare_prompt_files(action):
-                return
             accepted = await self.provider.steer(text, action)
             if accepted is None:
                 self._record(action, "refused", reason="turn_ended")
@@ -1160,6 +1164,7 @@ class Worker:
             if original.get("accepted_item"):
                 self.inputs.settle(action, "unknown", reason="outcome_unconfirmed")
                 return
+        self._discard_unsubmitted_files(original)
         restored = self.inputs.recall(action, target, revision, witness, note=note)
         self.terminal.changed(restored_draft=restored)
 
@@ -1992,6 +1997,8 @@ class Worker:
                 ):
                     self._record(action, "refused", reason="usage_limit_changed")
                     return
+            if not self._prepare_prompt_files(action):
+                return
             self.inputs.data["occupied"] = True
             if isinstance(text, str) and text.strip().lower() in ("/compact", "/logout"):
                 entry["native_maintenance"] = True
@@ -2000,8 +2007,6 @@ class Worker:
             if queued:
                 entry["state"] = "claimed"
             self.inputs.save()
-            if not self._prepare_prompt_files(action):
-                return
             try:
 
                 def admitted(root: str, item: str = "", *, steered: bool = False) -> None:

@@ -43,6 +43,7 @@ class InputAttachment:
 class ComposedInput:
     text: str
     attachments: tuple[InputAttachment, ...]
+    has_files: bool = False
 
 
 type Input = str | ComposedInput
@@ -167,7 +168,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
                 and media in IMAGE_TYPES
                 or kind == "document"
                 and media == "application/pdf"
-                or kind == "file" and media == FILE_TYPE and length <= 50 << 20
+                or kind == "file" and media == FILE_TYPE and length <= 50 << 20 and len(attachments) <= 100
             )
         ):
             return False
@@ -232,7 +233,7 @@ def load_composed_input(
         if kind != "file":
             loaded.append(InputAttachment(kind, media, name, sha256, path, data))
     text = provider_text(results, socket_name, request)
-    return ComposedInput(text, tuple(loaded))
+    return ComposedInput(text, tuple(loaded), has_files=len(loaded) < len(request["attachments"]))
 
 
 def provider_text(results: Path, socket_name: str, request: dict[str, Any]) -> str:

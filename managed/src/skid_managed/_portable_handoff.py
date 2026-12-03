@@ -7,7 +7,7 @@ import math
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ._app_history import AppHistory, message_id
@@ -35,9 +35,7 @@ class PortableContext:
     def inline(self, prompt: Input) -> Input:
         text = prompt.text if isinstance(prompt, ComposedInput) else prompt
         body = "\n\n".join([self.note, *(m[1] for m in self.messages), "User message:\n" + text])
-        return (
-            ComposedInput(body, prompt.attachments) if isinstance(prompt, ComposedInput) else body
-        )
+        return replace(prompt, text=body) if isinstance(prompt, ComposedInput) else body
 
 
 def selection(
