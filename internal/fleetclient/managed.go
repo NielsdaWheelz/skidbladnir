@@ -400,6 +400,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if len(request.ThreadRecords) != 0 {
 		threadReferences = request.ThreadRecords
 	}
+	if request.Operation == "send" && !api.ValidPromptText(request.Text) {
+		return Failed("input_limit", "not_sent")
+	}
 	var compactCommand bool
 	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 {
 		compactCommand = api.IsCompactCommand(request.Text)

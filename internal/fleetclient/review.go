@@ -31,8 +31,15 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 			return Failed("invalid_input", "not_sent").Error
 		}
 		limit := MaximumInputBytes
-		if _, ok := in.(api.ReviewInteractionAnswer); ok {
+		switch in.(type) {
+		case api.ReviewInteractionAnswer:
 			limit = api.QuestionAnswerWireLimit
+		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
+			limit = api.PromptWireLimit
+		default:
+			if strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
+				limit = api.PromptWireLimit
+			}
 		}
 		if len(body) > limit {
 			return Failed("input_limit", "not_sent").Error
@@ -58,6 +65,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		operation = "review_held"
 	}
 	limit := api.ReviewResponseLimit
+	if strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
+		limit = api.PromptResponseLimit
+	}
 	if strings.HasSuffix(path, "/terminal/grid") {
 		limit = 8 << 20
 	} // The whole visible PTY grid may exceed one review page.

@@ -187,7 +187,9 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	var result Response
 	limit := int64(4096)
 	switch request.Op {
-	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history", "review-thread-references":
+	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
+		limit = api.PromptResponseLimit
+	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)
@@ -267,7 +269,7 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
 	}
-	if err := call(ctx, path, input, &result, (1<<20)+1); err != nil {
+	if err := call(ctx, path, input, &result, api.PromptResponseLimit); err != nil {
 		if errors.Is(err, io.EOF) && errors.Is(CheckPassageProtocol(ctx, path), ErrPassageProtocol) {
 			return View{}, ErrPassageProtocol
 		}
@@ -452,6 +454,9 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 		switch {
 		case cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe":
 			maximum = api.QuestionAnswerWireLimit
+		case cmd.Op == "managed-editor" || cmd.Op == "managed-editor-receipt" || cmd.Op == "review-action" && cmd.Operation == "queue.edit" ||
+			cmd.Op == "review-input" && cmd.Automatic == "" && (cmd.Scope == "main" || cmd.Scope == "note"):
+			maximum = api.PromptWireLimit
 		case cmd.Op == "review-input" && cmd.Automatic == api.WorktreeContinuation:
 			maximum = api.WorktreeContinuationWireLimit
 		}

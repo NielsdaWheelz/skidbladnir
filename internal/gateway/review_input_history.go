@@ -45,7 +45,7 @@ func (g *Gateway) reviewInputHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, entry := range out.Entries {
-		if entry.Text == "" || len(entry.Text) > api.ReviewTextLimit || len(entry.Unavailable) > 256 ||
+		if entry.Text == "" || !api.ValidPromptText(entry.Text) || len(entry.Unavailable) > 256 ||
 			review.ValidateSegments([]api.ReviewSegment{{Text: &entry.Text}}) != nil {
 			reviewError(w, review.ErrInvalid)
 			return

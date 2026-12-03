@@ -24,6 +24,7 @@ from wcwidth import iter_graphemes
 from ._question_history import QuestionFiles
 from ._review_items import visible_text
 from ._review_view import ReviewView
+from ._prompt_text import trim_prompt, valid_prompt
 from ._worker_review import ReviewInputs, segment_units
 from ._worker_terminal_focus import ReportFocus, TerminalFocus
 
@@ -213,7 +214,7 @@ class WorkerTerminal:
         if self._editor is None:
             return
         if self._editor.claimed():
-            if len((self._later + text).encode()) > 32 << 10:
+            if (trimmed := trim_prompt(self._later + text)) and not valid_prompt(trimmed):
                 self.show("local text exceeds the editor limit")
                 return
             self._later += text

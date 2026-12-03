@@ -69,7 +69,7 @@ func (client *Client) replaceDraft(ctx context.Context, ref Reference, request R
 	if strictjson.Decode([]byte(request.Text), &in) != nil ||
 		!api.ValidUUID(request.ID) || !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.EditorID) ||
 		in.ExpectedRevision < 1 || in.End < 0 || !api.ValidSHA256(in.Conversation.Account) || in.Conversation.Thread == "" ||
-		len(in.Text) == 0 || len(in.Text) > api.ReviewTextLimit ||
+		len(in.Text) == 0 || !api.ValidPromptText(in.Text) ||
 		review.ValidateSegments([]api.ReviewSegment{{Text: &in.Text}}) != nil {
 		return Failed("invalid_input", "not_sent")
 	}

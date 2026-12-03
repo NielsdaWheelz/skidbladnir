@@ -50,7 +50,12 @@ func reviewResult(w http.ResponseWriter, result any, err error) {
 		return
 	}
 	failure := apiError{api.Error{Code: "ReviewResponseTooLarge", Message: "the review response exceeds the read limit."}, http.StatusRequestEntityTooLarge}
-	writeJSONWithin(w, http.StatusOK, result, api.ReviewResponseLimit, &failure)
+	limit := api.ReviewResponseLimit
+	switch result.(type) {
+	case api.ReviewDelivery, api.ReviewEditorResult, api.ReviewPage, api.ReviewInputHistory:
+		limit = api.PromptResponseLimit
+	}
+	writeJSONWithin(w, http.StatusOK, result, limit, &failure)
 }
 
 func requireManagedReviewProtocol(w http.ResponseWriter, protocol string) bool {

@@ -11,15 +11,16 @@ from heapq import merge
 from pathlib import Path
 from typing import Any
 
+from ._prompt_text import PROMPT_LIMIT, trim_prompt, valid_prompt
 from ._worker_review import editor_text
 
 CAPABILITY = "review-input-history/1"
 type InputBindings = dict[str, InputBinding]
 type TimedInput = tuple[int, str]
-_TEXT_BYTES = 32 * 1024
+_TEXT_BYTES = 3 * PROMPT_LIMIT  # A UTF-16 unit takes at most three UTF-8 bytes.
 _SCAN_BYTES = 16 * 1024 * 1024
 _ITEMS = 16
-_RESULT_BYTES = 48 * 1024
+_RESULT_BYTES = 6 * PROMPT_LIMIT + 1024
 _CLAUDE_PASTE = re.compile(r"\[Pasted text #(\d+)(?: \+\d+ lines)?\]")
 _CODEX_BINDING = re.compile(
     r"\[[$@][^\]\n]+\]\s*\(\s*(?:(?:app|mcp|plugin|skill|thread)://|[^)\n]*SKILL\.md\s*\))",
@@ -113,7 +114,7 @@ def read_history(
             more = True
             break
         seen.add(text)
-        if len(text.encode()) > _TEXT_BYTES:
+        if not valid_prompt(trim_prompt(text)):
             unavailable = "Input exceeds the draft limit"
             text = text[:256] + "…"
         entry = {"text": text, **({"unavailable": unavailable} if unavailable else {})}

@@ -66,7 +66,7 @@ from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
 from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
-from ._worktree_request import valid_continuation
+from ._prompt_text import PROMPT_LIMIT, trim_prompt, valid_prompt
 from .codex_app_server import CodexAppServerResponseError
 from .errors import (
     AgentRuntimeDefect,
@@ -82,7 +82,7 @@ from .errors import (
 )
 
 _BRIEF_BYTES = 32 * 1024
-_WIRE_BYTES = 6 * max(_BRIEF_BYTES, MAX_CHARS) + 2048  # JSON can escape every input byte.
+_WIRE_BYTES = max(6 * MAX_CHARS + 2048, 3 * 6 * PROMPT_LIMIT + 65_536)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
@@ -1124,7 +1124,7 @@ class Worker:
             if args["base_sha256"] != original["payload_sha256"]:
                 self.inputs.settle(action, "refused", reason="queue_changed")
                 return
-            text = args["text"]
+            text = trim_prompt(args["text"])
             refs = original.get("thread_references", [])
             if (
                 not refs
@@ -1970,6 +1970,8 @@ class Worker:
             mode = "queue"
         composed = None
         brief = request.get("brief", "")
+        if not request.get("automatic") and scope in ("main", "note"):
+            brief = trim_prompt(brief)
         references = request.get("thread_references", [])
         attachments = request.get("attachments", [])
         operation = (
@@ -2691,7 +2693,7 @@ class Worker:
             controls = self._review_controls()
             page.update(controls, activity=controls["state"], state="page")
             page["model"] = self.provider.model
-            if len(json.dumps(page, ensure_ascii=False).encode()) > 1 << 20:
+            if len(json.dumps(page, ensure_ascii=False).encode()) > 5 * 6 * PROMPT_LIMIT + 65_536:
                 return {"state": "oversize"}
             return page
         except SessionMismatch:
@@ -3417,7 +3419,7 @@ class Worker:
                             and isinstance(brief := request.get("brief", ""), str)
                             and (
                                 valid_attachment_request(request)
-                                and (not brief or _valid_brief(brief))
+                                and (not trim_prompt(brief) or _valid_brief(brief, request.get("automatic")))
                                 if "attachments" in request
                                 else _valid_brief(brief, request.get("automatic"))
                             )
@@ -3630,8 +3632,10 @@ def _valid_uuid(value: str) -> bool:
 
 
 def _valid_brief(brief: str, automatic: str | None = None) -> bool:
+    if not automatic:
+        return valid_prompt(trim_prompt(brief))
     if automatic == "worktree-continuation":
-        return valid_continuation(brief)
+        return valid_prompt(brief)
     return bool(brief) and "\0" not in brief and len(brief.encode("utf-8")) <= _BRIEF_BYTES
 
 

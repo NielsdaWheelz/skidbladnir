@@ -130,6 +130,9 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 		return zero, ErrInvalid
 	}
 	question, markers, err := renderSegments(req.Question)
+	if len(question) > api.ReviewTextLimit {
+		return zero, ErrOversize
+	}
 	if err != nil {
 		return zero, err
 	}

@@ -2,30 +2,24 @@ package api
 
 import (
 	"strings"
-	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 )
 
 // T3 counts UTF-16 code units after ECMAScript whitespace trimming. A unit can
 // occupy six bytes in an escaped JSON document, plus the surrounding envelope.
-const WorktreeContinuationLimit = 120_000
+const WorktreeContinuationLimit = PromptTextLimit
 const WorktreeContinuationWireLimit = 6*WorktreeContinuationLimit + RequestBodyLimit
 const WorktreeContinuation = "worktree-continuation"
 
 func TrimWorktreeContinuation(text string) string {
-	return strings.TrimFunc(text, func(r rune) bool { return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r) })
+	return TrimPromptText(text)
 }
 
 func ValidWorktreeContinuation(text string) bool {
 	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return false
 	}
-	size := 0
-	for _, r := range text {
-		size += utf16.RuneLen(r)
-	}
-	return size <= WorktreeContinuationLimit
+	return PromptTextLength(text) <= WorktreeContinuationLimit
 }
 
 // A worktree move derives its project and provider from the selected live visit.

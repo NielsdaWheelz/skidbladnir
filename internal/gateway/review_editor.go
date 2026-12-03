@@ -123,7 +123,7 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 			writeJSONWithin(w, http.StatusConflict, struct {
 				api.Error
 				api.ReviewEditorResult
-			}{api.Error{Code: "ReviewEditorConflict", Message: "draft changed", Dispatch: "not_sent"}, result}, api.ReviewResponseLimit, nil)
+			}{api.Error{Code: "ReviewEditorConflict", Message: "draft changed", Dispatch: "not_sent"}, result}, api.PromptResponseLimit, nil)
 		}
 	default:
 		reviewError(w, review.ErrStale)

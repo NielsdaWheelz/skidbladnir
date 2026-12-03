@@ -110,9 +110,9 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 			markers = append(markers, out.Len())
 			out.WriteString(renderCitation(number, *citation))
 		}
-		if out.Len() > api.ReviewTextLimit {
-			return "", nil, ErrOversize
-		}
+	}
+	if !api.ValidPromptText(out.String()) {
+		return "", nil, ErrOversize
 	}
 	return out.String(), markers, nil
 }

@@ -766,13 +766,16 @@ func (result Result) Encode(operation string) ([]byte, error) {
 	}
 	if operation == "info" {
 		// The CLI joins an inventory row and its managed review page.
-		limit = MaximumInventoryBytes + api.ReviewResponseLimit
+		limit = MaximumInventoryBytes + api.PromptResponseLimit
 	}
 	if operation == "result" {
 		limit = MaximumManagedResultBytes
 	}
-	if _, scoped := result.Value.(api.ReviewPage); scoped || operation == "workspace-reference" || operation == "draft-edit" || operation == "conversations" || operation == "worktrees" {
+	if operation == "workspace-reference" || operation == "conversations" || operation == "worktrees" {
 		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
+	}
+	if _, page := result.Value.(api.ReviewPage); page || operation == "draft-edit" || operation == "input-history" {
+		limit = api.PromptResponseLimit + 32
 	}
 	if operation != "close" && len(encoded)+1 > limit {
 		return nil, errOutputLimit

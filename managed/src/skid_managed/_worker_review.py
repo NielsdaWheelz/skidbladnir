@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from wcwidth import iter_graphemes
 
 from ._input_attachments import ComposedInput, Input, composed_digest
+from ._prompt_text import PROMPT_LIMIT, trim_prompt, valid_prompt
 from ._question_files import prompt_files
 from ._question_history import QuestionFiles
 
@@ -203,7 +204,10 @@ class ReviewInputs:
         parts = compact([*before[:start], *inserted, *before[end:]])
         if not 0 <= caret <= len(segment_units(parts)):
             raise ValueError("invalid editor caret")
-        if len(_encode(parts)) > 60 * 1024:
+        draft = "".join(part["text"] if "text" in part else part["citation"]["text"] for part in parts)
+        if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
+            raise ValueError("editor exceeds the prompt length limit")
+        if len(_encode(parts)) > 2 * 6 * PROMPT_LIMIT + 65_536:
             raise ValueError("editor exceeds the request limit")
         # Keep the immutable selected record only while its link remains in
         # the composed text. A pasted URI carries no record or read permission.

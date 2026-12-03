@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from . import _app_lifecycle, _worktrees
+from ._prompt_text import trim_prompt, valid_prompt
 from ._worker_review import replace_file
 
 if TYPE_CHECKING:
@@ -16,21 +17,6 @@ if TYPE_CHECKING:
 
 HANDOFF = "t3_worktree_handoff"
 STATUS = "t3_worktree_status"
-
-
-# ECMAScript WhiteSpace and LineTerminator, used by the pinned trimmed string schema.
-def trim_continuation(text: str) -> str:
-    return text.strip(
-        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-        "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-    )
-
-
-def valid_continuation(text: str) -> bool:
-    try:
-        return bool(text) and "\0" not in text and len(text.encode("utf-16-le")) <= 2 * 120_000
-    except UnicodeEncodeError:
-        return False
 
 
 def request_result(directory, ident, row, provider):
@@ -135,7 +121,7 @@ def submit(
         prompt = args["continuationPrompt"]
         if (
             not isinstance(prompt, str)
-            or not valid_continuation(prompt := trim_continuation(prompt))
+            or not valid_prompt(prompt := trim_prompt(prompt))
         ):
             return {"error": "Enter a continuation prompt of at most 120000 UTF-16 code units."}
         args["continuationPrompt"] = prompt

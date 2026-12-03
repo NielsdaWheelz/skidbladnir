@@ -1094,7 +1094,11 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 	case "send", "text":
-		if !result.stdin && !request.Observe && len(result.attachments) == 0 && !api.ValidTerminalText(request.Text) {
+		valid := api.ValidTerminalText(request.Text)
+		if request.Operation == "send" && request.ID != "" {
+			valid = api.ValidPromptText(request.Text) && (api.TrimPromptText(request.Text) != "" || len(result.attachments) != 0)
+		}
+		if !result.stdin && !request.Observe && !valid {
 			return result, invalid
 		}
 	case "keys":
@@ -1181,7 +1185,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumManagedResultBytes
 		case "answer":
 			limit = api.QuestionAnswerWireLimit
-		case "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
+		case "send":
+			if parsed.request.ID != "" {
+				limit = api.PromptWireLimit
+			}
+		case "draft-edit", "action":
+			limit = api.PromptWireLimit
+		case "workspace-reference", "worktree-remove", "worktree-layout":
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
@@ -1198,7 +1208,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch parsed.request.Operation {
 		case "action":
 			var action api.ReviewAction
-			valid = valid && strictjson.Decode(text, &action) == nil && action.Operation != ""
+			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid || action.Operation == "queue.edit")
+		case "send":
+			if parsed.request.ID != "" {
+				if !api.ValidPromptText(parsed.request.Text) {
+					return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
+				}
+				valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0
+			}
 		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
 			valid = len(text) > 0
 		case "input-history":

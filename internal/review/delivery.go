@@ -67,7 +67,11 @@ func validateInput(input api.ReviewInput) error {
 		if err != nil {
 			return ErrInvalid
 		}
-		if len(encoded) > api.RequestBodyLimit {
+		limit := api.RequestBodyLimit
+		if action.Operation == "queue.edit" {
+			limit = api.PromptWireLimit
+		}
+		if len(encoded) > limit {
 			return ErrOversize
 		}
 		return nil
@@ -111,11 +115,20 @@ func validateInput(input api.ReviewInput) error {
 		}
 		return nil
 	}
-	if len(input.Payload) > api.ReviewTextLimit {
+	limit := api.RequestBodyLimit
+	if input.Automatic == "" && (input.Scope == "main" || input.Scope == "note") {
+		if api.TrimPromptText(input.Payload) == "" && len(input.Attachments) == 0 {
+			return ErrInvalid
+		}
+		if !api.ValidPromptText(input.Payload) {
+			return ErrOversize
+		}
+		limit = api.PromptWireLimit
+	} else if len(input.Payload) > api.ReviewTextLimit {
 		return ErrOversize
 	}
 	b, _ := api.EncodeJSON(input)
-	if len(b) > api.RequestBodyLimit {
+	if len(b) > limit {
 		return ErrOversize
 	}
 	return nil
