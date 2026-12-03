@@ -751,7 +751,7 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                     "current": "on" if worker.orchestration else "off",
                 }
             )
-        if "compact" in worker.commands:
+        if worker.commands.get("compact", {}).get("builtin") is True:
             actions.append({"operation": "compact", "target": target})
         if state.rewind_enabled:
             actions.append({"operation": "rewind_conversation", "target": target})

@@ -553,6 +553,11 @@ class CodexWorker:
     def qualification_settings(self) -> dict[str, object]:
         native = self.effective
         settings: dict[str, object] = {"goal_readable": self._goals_available}
+        agent = self.client.metadata.get("userAgent")
+        settings["manual_compaction"] = (
+            isinstance(agent, str)
+            and agent.partition(" ")[0] == f"{self.client.config.client_name}/0.171.0"
+        )
         profile = native.get("activePermissionProfile")
         if "activePermissionProfile" in native and (
             profile is None or isinstance(profile, dict) and isinstance(profile.get("id"), str)

@@ -747,6 +747,7 @@ class ClaudeWorker:
             if isinstance(value, str) and value
         }
         settings["goal_builtin"] = self.commands.get("goal", {}).get("builtin") is True
+        settings["manual_compaction"] = self.commands.get("compact", {}).get("builtin") is True
         settings["interrupt_receipts"] = self.interrupt_receipts
         return settings
 

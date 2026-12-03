@@ -333,6 +333,8 @@ def qualification_checker(
             for mode in ("send", "steer", "queue"):
                 media = CLAUDE_TYPES if provider == "claude" and mode != "steer" else IMAGE_TYPES
                 operations |= {attachment_grant(mode, kind) for kind in media}
+            if settings.get("manual_compaction") is True:
+                operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
                 if settings.get("default_mode_request_user_input") == "true":
                     operations |= {"request.answer.question-default.root", "request.answer.question-default.child"}
