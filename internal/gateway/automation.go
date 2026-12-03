@@ -12,7 +12,6 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
-	"github.com/NielsdaWheelz/skidbladnir/internal/group"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -119,7 +118,7 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		}
 		scope.Thread = task.LaunchID
 	}
-	birth, err := g.sessions.LaunchAgent(ctx, task.LaunchID, request, group.Label{})
+	birth, err := g.sessions.LaunchScheduledAgent(ctx, task.LaunchID, request)
 	for err == nil && birth.State == "unknown" && birth.Target != nil {
 		select {
 		case <-ctx.Done():

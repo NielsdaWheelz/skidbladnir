@@ -398,6 +398,9 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		return result
 	}
+	if v := m.form.defaults; v != nil && v.editor != nil {
+		return m.newThreadEditorLines(width)
+	}
 	if p := m.form.send; p != nil && p.open {
 		return m.initialPromptLines(capacity, width)
 	}
@@ -415,6 +418,9 @@ func (m *model) draftLines(capacity, width int) []line {
 		names[formAdditionalDirectories] = "repos"
 	}
 	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
+	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+		values[formLaunch] = m.newThreadLabel()
+	}
 	if selected := m.form.retained; selected != nil {
 		values[formLaunch] += " · " + retainedLabel(selected.row)
 	}

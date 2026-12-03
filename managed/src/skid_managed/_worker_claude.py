@@ -217,6 +217,7 @@ class ClaudeWorker:
         additional_dirs: tuple[Path, ...] = (),
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
         saved_modes: Mapping[str, str] | None = None,
+        new_thread_permission: str | None = None,
         on_workspace: Callable[[Path], None] | None = None,
         session_home: bool = False,
         fork_from: str = "",
@@ -445,6 +446,10 @@ class ClaudeWorker:
             or (permission == "auto" and (saved_modes or not allow_auto))
         ):
             launch_permission = "default"
+        if new_thread_permission:
+            # Read this account and project's native settings before selecting
+            # a mode. No ordinary input is admitted during the handshake.
+            launch_permission = "default"
         options = sdk.ClaudeAgentOptions(
             session_id=None if resume else thread,
             resume=resume or None,
@@ -515,9 +520,38 @@ class ClaudeWorker:
         except sdk.ClaudeSDKError:
             raise SdkUnavailable("Claude worker could not start its native session") from None
         try:
-            await worker._load_settings(pin_endpoint=True)
+            native_settings = await worker._load_settings(pin_endpoint=True)
             await worker._model_choices()
             await _claude_controls.apply_permission_limits(worker)
+            if new_thread_permission:
+                state = worker.claude_controls
+                available = _claude_controls._mode_choices(worker)
+                rules = native_settings.get("permissions", {})
+                if state.permission_limits is None or not isinstance(rules, dict) or not state.mode:
+                    raise LaunchRefused("new_thread_permission_unavailable")
+                configured = permission or rules.get("defaultMode")
+                mode = "default"
+                if configured in ("plan", "dontAsk"):
+                    mode = configured
+                elif new_thread_permission == "Full access":
+                    if configured in ("acceptEdits", "auto") and configured in available.values():
+                        mode = configured
+                    elif (configured in (None, "bypassPermissions")
+                          and "Full access" in available
+                          and not (rules.get("deny") or rules.get("ask")
+                                   or native_settings.get("sandbox", {}).get("enabled"))):
+                        mode = available["Full access"]
+                    if mode != "bypassPermissions":
+                        state.permission_notice = "settings limit the new-thread choice Full access"
+                if state.mode != mode:
+                    if not qualification or "mode.set" not in qualification(
+                        worker.qualification_settings()
+                    ):
+                        raise LaunchRefused("new_thread_permission_unavailable")
+                    _, effect = await _claude_controls._request(worker, "set_permission_mode", mode=mode)
+                    if effect.get("mode") != mode:
+                        raise LaunchRefused("new_thread_permission_unavailable")
+                    state.mode = mode
             if saved_modes:
                 state = worker.claude_controls
                 if saved_modes.get("unconfirmed_permission"):

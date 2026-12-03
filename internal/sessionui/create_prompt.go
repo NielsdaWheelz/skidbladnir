@@ -225,8 +225,9 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 		res := draftPromptRead{owner: p}
 		for _, t := range targets {
 			member := request
-			member.ID, member.Profile, member.ExpectedAccount = newUUID(), t.profile, t.account
+			member.ID, member.ExpectedAccount = newUUID(), t.account
 			if isolated {
+				member.Profile, member.DefaultsRevision, member.Effort = t.profile, "", nil
 				opts, err := client.AsideModels(ctx, scope.machine, t.profile, t.account)
 				if err != nil || !slices.Contains(opts, t.model) {
 					res.problem = "selected model is no longer ready · " + t.profile + " · " + t.model
@@ -263,8 +264,9 @@ func (m *model) checkNextDraftWorkspace() tea.Cmd {
 			p.notice = "host unavailable"
 			return nil
 		}
+		profile := cmp.Or(req.Profile, m.resolvedDraftProfile())
 		i := slices.IndexFunc(peer.Profiles, func(t api.Profile) bool {
-			return t.Managed && t.Key == req.Profile && t.AccountScope == req.ExpectedAccount
+			return t.Managed && t.Key == profile && t.AccountScope == req.ExpectedAccount
 		})
 		if i < 0 {
 			p.notice = "selected provider account changed"

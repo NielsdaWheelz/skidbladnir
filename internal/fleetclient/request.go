@@ -70,6 +70,7 @@ type Request struct {
 	ReplyAddress     ReplyAddress
 	Kind             LaunchKind
 	Profile          string
+	DefaultsRevision string
 	Model            *string
 	Effort           *string
 	CWD              string

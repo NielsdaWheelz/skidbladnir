@@ -207,7 +207,7 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   when the session has several. ctrl-] then d detaches. use ssh or mosh
   for unmanaged shells.
 `},
-	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) --profile PROFILE [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
+	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --observe [--parent-ref REF]
 skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~'] [--group LABEL] [--delegate | --parent HANDLE]
@@ -1076,7 +1076,8 @@ func parse(args []string) (command, error) {
 				!request.Group.IsUnassigned() || request.ParentHandle != "" || result.delegate {
 				return result, invalid
 			}
-		} else if (request.Kind == fleetclient.LaunchAgent) != (request.Profile != "") ||
+		} else if request.Kind == fleetclient.LaunchTerminal && request.Profile != "" ||
+			request.Profile == "" && (result.delegate || request.Conversation != nil || request.ForkFrom != nil) ||
 			request.ID != "" && (request.Kind != fleetclient.LaunchAgent || result.stdin) {
 			return result, invalid
 		}

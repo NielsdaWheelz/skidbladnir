@@ -35,6 +35,9 @@ internal data class ForgeDraft(
     val expectedAccount: String? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
+    val implicitProfile: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
 )
 
 internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
@@ -67,11 +70,26 @@ internal data class ForgeForm(
     val scratch: Boolean = false,
     val additionalDirectoryText: String = "",
     val trustAdditionalDirs: Boolean = false,
+    val scopedDefaults: ScopedThreadDefaults? = null,
+    val options: ThreadSelection? = null,
 ) {
+    val defaults: NewThreadDefaults?
+        get() = scopedDefaults?.takeIf { it.machine == machineHandle && it.cwd == defaultsDirectory && it.profile == launch }?.report
+
+    val resolvedLaunch: LaunchChoice?
+        get() = launch ?: defaults?.effective?.selection?.let { LaunchChoice.Agent(ProfileKey(it.profile)) }
+
+    val defaultsDirectory: String?
+        get() = if (scratch) "" else when (val input = classifyWorkingDirectory(cwd)) {
+            WorkingDirectoryInput.Home -> "~"
+            is WorkingDirectoryInput.Literal -> input.path.encoded
+            else -> null
+        }
+
     constructor(draft: ForgeDraft) : this(
         draft.machineHandle,
         draft.cwd.takeIf { draft.retained == null }.orEmpty(),
-        draft.launch,
+        draft.launch.takeUnless { draft.implicitProfile },
         draft.optionalTmuxName,
         draft.objective,
         GroupDraft.Chosen(draft.group?.text.orEmpty()),
@@ -80,12 +98,14 @@ internal data class ForgeForm(
         newWorktree = draft.newWorktree, scratch = draft.scratch,
         additionalDirectoryText = draft.additionalDirectories.joinToString("\n"),
         trustAdditionalDirs = draft.trustAdditionalDirs,
+        options = draft.options, scopedDefaults = draft.scopedDefaults,
     )
 
     fun submission(): ForgeDraft? {
-        if (machineHandle == null || launch == null || parentQuery.isNotEmpty()) return null
+        val selected = resolvedLaunch ?: return null
+        if (machineHandle == null || parentQuery.isNotEmpty()) return null
         if (newWorktree && retained != null && retained.archived) return null
-        if (scratch && (retained != null || newWorktree || launch !is LaunchChoice.Agent)) return null
+        if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null
         val directory = if (scratch) "" else retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
             WorkingDirectoryInput.Home -> "~"
             is WorkingDirectoryInput.Literal -> input.path.encoded
@@ -94,9 +114,12 @@ internal data class ForgeForm(
         val chosen = group as? GroupDraft.Chosen ?: return null
         val extraDirectories = additionalDirectoryText.lineSequence().filter { it.isNotEmpty() }.toList()
         if (extraDirectories.any { !it.startsWith('/') } || extraDirectories.toSet().size != extraDirectories.size) return null
-        return ForgeDraft(machineHandle, directory, launch, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
+        return ForgeDraft(machineHandle, directory, selected, optionalTmuxName, objective.takeIf { retained == null }.orEmpty(),
             groupLabelOf(chosen.text), parent, retained, newWorktree, scratch = scratch, additionalDirectories = extraDirectories,
-            trustAdditionalDirs = trustAdditionalDirs)
+            trustAdditionalDirs = trustAdditionalDirs, implicitProfile = launch == null && retained == null,
+            scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
+            expectedAccount = (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
+            options = options.takeIf { retained == null })
     }
 }
 
@@ -117,7 +140,7 @@ internal data class ForgeState(
         val machineChanged = proposed.machineHandle != form.machineHandle
         val profileChanged = proposed.launch != form.launch
         val conversationContextChanged = machineChanged || profileChanged || proposed.cwd != form.cwd
-        val next = when {
+        val scoped = when {
             machineChanged -> proposed.copy(
                 cwd = "", retained = null, newWorktree = false, scratch = false, additionalDirectoryText = "", trustAdditionalDirs = false,
             )
@@ -125,6 +148,9 @@ internal data class ForgeState(
             conversationContextChanged -> proposed.copy(retained = null)
             else -> proposed
         }
+        val next = if (conversationContextChanged || scoped.scratch != form.scratch) {
+            scoped.copy(scopedDefaults = null, options = null)
+        } else scoped
         val target = next.quotaTarget()
         val nextQuota = quota?.takeIf { it.target == target } ?: target?.let(::ForgeQuotaState)
         val leaveSurface = machineChanged || (surface == ForgeSurface.Quota && nextQuota !== quota) ||

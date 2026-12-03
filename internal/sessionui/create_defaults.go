@@ -1,0 +1,356 @@
+package sessionui
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+)
+
+type draftDefaults struct {
+	host, cwd, profile string
+	page               api.NewThreadDefaults
+	problem            string
+	editor             *newThreadEditor
+}
+
+type newThreadEditor struct {
+	scope, field                       int
+	profile, model, effort, permission string
+	waiting                            bool
+	models                             []string
+}
+
+type defaultsRead struct {
+	owner      *draftDefaults
+	page       api.NewThreadDefaults
+	err        error
+	saved      bool
+	editor     *newThreadEditor
+	models     []string
+	forProfile string
+}
+
+func (m *model) newThreadCWD() string {
+	if m.form.scratch {
+		return ""
+	}
+	cwd, _, _ := parseDirectoryDraft(m.form.directory)
+	return cwd
+}
+
+func (m *model) loadNewThreadDefaults() tea.Cmd {
+	if m.form.launch.kind != fleetclient.LaunchAgent || m.form.retained != nil || m.form.agentLaunch != nil {
+		m.form.defaults = nil
+		return nil
+	}
+	v := &draftDefaults{host: m.form.machine.Handle, cwd: m.newThreadCWD(), profile: m.form.launch.profile}
+	m.form.defaults = v
+	client, ctx := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		q := url.Values{"cwd": {v.cwd}, "profile": {v.profile}}
+		msg := defaultsRead{owner: v}
+		msg.err = client.Review(ctx, v.host, http.MethodGet, "/v1/new-thread-defaults?"+q.Encode(), nil, &msg.page)
+		return msg
+	}
+}
+
+func (m *model) defaultsCurrent() *draftDefaults {
+	v := m.form.defaults
+	if v == nil || v.host != m.form.machine.Handle || v.profile != m.form.launch.profile || v.cwd != m.newThreadCWD() {
+		return nil
+	}
+	return v
+}
+
+func (m *model) refreshChangedDefaults() tea.Cmd {
+	if m.form.launch.kind == fleetclient.LaunchAgent && m.defaultsCurrent() == nil {
+		return m.loadNewThreadDefaults()
+	}
+	return nil
+}
+
+func (m *model) resolvedDraftProfile() string {
+	if key := m.form.launch.profile; key != "" {
+		return key
+	}
+	if v := m.defaultsCurrent(); v != nil && v.page.Effective.Selection != nil {
+		return v.page.Effective.Selection.Profile
+	}
+	return ""
+}
+
+func (m *model) newThreadLabel() string {
+	v := m.defaultsCurrent()
+	if v == nil || v.page.DefaultsRevision == "" {
+		if v != nil && v.problem != "" {
+			return "defaults unavailable · ctrl-e to retry"
+		}
+		return "reading new-thread defaults…"
+	}
+	s := v.page.Effective.Selection
+	if s == nil {
+		return "choose an enrolled profile"
+	}
+	model, effort := s.Model, s.Effort
+	if m.form.modelChoice != nil {
+		model = *m.form.modelChoice
+	}
+	if m.form.effortChoice != nil {
+		effort = *m.form.effortChoice
+	}
+	permission := v.page.Effective.Permission
+	if m.form.parent != nil {
+		permission = "Supervised"
+	}
+	return strings.Join([]string{s.Profile, cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission}, " · ")
+}
+
+func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
+	v := m.defaultsCurrent()
+	if m.fold.kind != foldDraft || v == nil || r.owner != v {
+		return nil
+	}
+	if r.editor != nil {
+		if v.editor != r.editor {
+			return nil
+		}
+		r.editor.waiting = false
+		if r.err != nil {
+			v.problem = r.err.Error()
+			return nil
+		}
+		if r.saved {
+			m.form.launch.profile = ""
+			m.form.modelChoice, m.form.effortChoice = nil, nil
+			return m.loadNewThreadDefaults()
+		}
+		if r.forProfile == r.editor.profile {
+			r.editor.models = r.models
+		}
+		return nil
+	}
+	v.page = r.page
+	if r.err != nil {
+		v.problem = r.err.Error()
+	}
+	return nil
+}
+
+var defaultScopes = []string{"this launch", "project default", "machine default"}
+
+func (m *model) openNewThreadEditor() tea.Cmd {
+	v := m.defaultsCurrent()
+	if v == nil || v.page.DefaultsRevision == "" {
+		return m.loadNewThreadDefaults()
+	}
+	v.problem = ""
+	v.editor = &newThreadEditor{}
+	m.seedDefaultEditor()
+	return nil
+}
+
+func (m *model) seedDefaultEditor() {
+	v := m.form.defaults
+	e := v.editor
+	prefs := v.page.Effective
+	switch e.scope {
+	case 1:
+		prefs = v.page.Project
+	case 2:
+		prefs = v.page.Environment
+	}
+	e.profile, e.model, e.effort, e.models = "", "", "", nil
+	if s := prefs.Selection; s != nil {
+		e.profile, e.model, e.effort = s.Profile, s.Model, s.Effort
+	}
+	e.permission = prefs.Permission
+	if e.scope == 0 {
+		if m.form.modelChoice != nil {
+			e.model = *m.form.modelChoice
+		}
+		if m.form.effortChoice != nil {
+			e.effort = *m.form.effortChoice
+		}
+	}
+}
+
+func (m *model) editDefaultsText(change func(string) string) {
+	e := m.form.defaults.editor
+	if e.waiting {
+		return
+	}
+	switch e.field {
+	case 2:
+		e.model = change(e.model)
+		e.effort = ""
+	case 3:
+		e.effort = change(e.effort)
+	}
+}
+
+func (m *model) changeDefaultOption(dir int) tea.Cmd {
+	v := m.form.defaults
+	e := v.editor
+	switch e.field {
+	case 0:
+		scopes := []int{0, 1, 2}
+		if m.form.scratch {
+			scopes = []int{0, 2}
+		}
+		e.scope = cycleChoice(scopes, e.scope, dir)
+		m.seedDefaultEditor()
+	case 1:
+		options := []string{""}
+		for _, p := range m.draftPeer().Profiles {
+			if p.Managed && p.Provider != "" && api.ValidSHA256(p.AccountScope) {
+				options = append(options, p.Key)
+			}
+		}
+		e.profile = cycleChoice(options, e.profile, dir)
+		e.model, e.effort, e.models = "", "", nil
+	case 2:
+		if len(e.models) > 0 {
+			e.model = cycleChoice(append([]string{""}, e.models...), e.model, dir)
+			e.effort = ""
+		}
+	case 4:
+		e.permission = cycleChoice([]string{"", "Supervised", "Full access"}, e.permission, dir)
+	}
+	return nil
+}
+
+func (m *model) saveDefaultEditor() tea.Cmd {
+	v := m.form.defaults
+	e := v.editor
+	var s *api.NewThreadSelection
+	if e.profile != "" {
+		peer := m.draftPeer()
+		if peer == nil || !peer.OK {
+			v.problem = "machine unavailable"
+			return nil
+		}
+		for _, p := range peer.Profiles {
+			if p.Key == e.profile && p.Managed && api.ValidSHA256(p.AccountScope) {
+				s = &api.NewThreadSelection{Profile: p.Key, Provider: p.Provider, Account: p.AccountScope, Model: e.model, Effort: e.effort}
+			}
+		}
+		if s == nil {
+			v.problem = "account changed · select a profile"
+			return nil
+		}
+	} else if e.model != "" || e.effort != "" {
+		v.problem = "choose a profile for these options"
+		return nil
+	}
+	if e.scope == 0 {
+		m.form.launch.profile = e.profile
+		m.form.modelChoice, m.form.effortChoice = nil, nil
+		if s != nil {
+			m.form.modelChoice, m.form.effortChoice = &s.Model, &s.Effort
+		}
+		return m.loadNewThreadDefaults()
+	}
+	cwd := v.cwd
+	if e.scope == 2 {
+		cwd = ""
+	}
+	body := struct {
+		CWD        string                  `json:"cwd"`
+		Selection  *api.NewThreadSelection `json:"selection"`
+		Permission string                  `json:"permission"`
+	}{cwd, s, e.permission}
+	e.waiting = true
+	client, ctx := m.client, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		var reply struct{}
+		err := client.Review(ctx, v.host, http.MethodPut, "/v1/new-thread-defaults", body, &reply)
+		return defaultsRead{owner: v, editor: e, saved: true, err: err}
+	}
+}
+
+func (m *model) newThreadEditorKeys() []key {
+	v := m.form.defaults
+	e := v.editor
+	if e.waiting {
+		return nil
+	}
+	step := func(delta int) tea.Cmd {
+		e.field = (e.field + 6 + delta) % 6
+		if e.scope == 0 && e.field == 4 {
+			e.field += delta
+		}
+		return nil
+	}
+	keys := []key{
+		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
+		{keys: []string{"tab", "down"}, show: "tab", label: "next", act: func(*model) tea.Cmd { return step(1) }},
+		{keys: []string{"shift+tab", "up"}, act: func(*model) tea.Cmd { return step(-1) }},
+		{keys: []string{"left"}, show: "←→", label: "choose", act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
+		{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
+		{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor},
+		{keys: []string{"backspace"}, act: (*model).backspace},
+		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }},
+	}
+	if e.field == 2 && e.profile != "" {
+		keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "list models", act: func(*model) tea.Cmd {
+			peer := m.draftPeer()
+			if peer == nil {
+				return nil
+			}
+			i := slices.IndexFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == e.profile })
+			if i < 0 {
+				return nil
+			}
+			p := peer.Profiles[i]
+			client, ctx := m.client, m.ctx
+			e.waiting = true
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+				defer cancel()
+				models, err := client.AsideModels(ctx, v.host, p.Key, p.AccountScope)
+				return defaultsRead{owner: v, editor: e, models: models, forProfile: p.Key, err: err}
+			}
+		}})
+	}
+	return keys
+}
+
+func (m *model) newThreadEditorLines(width int) []line {
+	v := m.form.defaults
+	e := v.editor
+	labels := []string{"apply to", "profile", "model", "effort", "permission", "apply"}
+	values := []string{defaultScopes[e.scope], cmp.Or(e.profile, "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), ""}
+	rows := []line{{{text: "new-thread settings", bold: true}}}
+	for i, label := range labels {
+		if i == 4 && e.scope == 0 {
+			continue
+		}
+		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4, i == 2 || i == 3))
+	}
+	if e.field == 2 {
+		rows = append(rows, line{{text: "type a model id or use ctrl-l for available models", role: quietRole}})
+	}
+	if e.field == 3 {
+		rows = append(rows, line{{text: "type an effort supported by the selected model", role: quietRole}})
+	}
+	if v.problem != "" {
+		rows = append(rows, line{{text: displaytext.SingleLine(v.problem), role: quietRole}})
+	}
+	if e.waiting {
+		rows = append(rows, line{{text: "waiting for machine…", role: quietRole}})
+	}
+	return rows
+}

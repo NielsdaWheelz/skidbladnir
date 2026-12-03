@@ -18,15 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
 
-// Scope is the durable destination. A pane or pid identifies only one visit.
-type Scope struct {
-	Provider, Profile, Account, Thread, CWD, Model, Effort string
-	Terminal                                               api.Target
-}
-
-func (s Scope) Matches(t Scope) bool {
-	return s.Provider == t.Provider && s.Profile == t.Profile && s.Account == t.Account && s.Thread == t.Thread
-}
+type Scope = api.AutomationScope
 
 // Timing follows T3's local interval, wall-clock and single-occurrence semantics.
 // Fixed-time runs missed by over ten minutes are skipped. Intervals use elapsed time.

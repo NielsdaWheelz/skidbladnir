@@ -1,0 +1,132 @@
+package sessions
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/newthread"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
+)
+
+func (m *Manager) newThreadStore() *newthread.Store {
+	return newthread.New(filepath.Dir(m.recovery.path))
+}
+
+func (m *Manager) newThreadProject(cwd string) (string, error) {
+	if cwd == "" {
+		return "", nil
+	}
+	path, err := m.workdir.ParseStart(cwd)
+	if err != nil || workdir.CheckStart(path) != nil {
+		return "", errors.New("choose an available project directory")
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults, error) {
+	project, err := m.newThreadProject(cwd)
+	if err != nil {
+		return api.NewThreadDefaults{}, err
+	}
+	runtime := m.settings.Load()
+	page, err := m.newThreadStore().View(project, profile, runtime.profiles)
+	if err != nil {
+		return page, err
+	}
+	if runtime.newThreadMaxPermission == "supervised" {
+		page.Effective.Permission = "Supervised"
+	}
+	data, err := json.Marshal(struct {
+		Project   string
+		Effective api.NewThreadPreferences
+	}{project, page.Effective})
+	if err != nil {
+		return page, err
+	}
+	page.DefaultsRevision = fmt.Sprintf("%x", sha256.Sum256(data))
+	return page, nil
+}
+
+func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs api.NewThreadPreferences) error {
+	if err := m.acquire(ctx); err != nil {
+		return err
+	}
+	defer m.release()
+	project, err := m.newThreadProject(cwd)
+	if err != nil {
+		return err
+	}
+	if prefs.Permission != "" && prefs.Permission != "Full access" && prefs.Permission != "Supervised" {
+		return errors.New("choose full access, supervised, or inherit")
+	}
+	if selected := prefs.Selection; selected != nil {
+		profile, ok := m.Profile(agentruntime.ProfileKey(selected.Profile))
+		if !ok || profile.Provider == "" || profile.Provider.String() != selected.Provider || agentruntime.ConfiguredAccountScope(profile) != selected.Account ||
+			selected.Model != "" && !validLaunchOption(selected.Model, 255) || selected.Effort != "" && !validLaunchOption(selected.Effort, 64) {
+			return errors.New("choose an enrolled profile, account and valid launch options")
+		}
+	}
+	return m.newThreadStore().Set(project, prefs)
+}
+
+// Resolve only after the original request digest and its birth have been checked.
+// Replays, exact reopen, handoffs, provider forks and delegated permission grants
+// each already have a selection with a different lifetime.
+func (m *Manager) resolveNewThread(request *api.AgentLaunchRequest) (permission string, remember *api.NewThreadSelection, err error) {
+	project := request.CWD
+	if request.Scratch {
+		project = ""
+	}
+	page, err := m.NewThreadDefaults(project, request.Profile)
+	if err != nil {
+		return "", nil, err
+	}
+	if request.DefaultsRevision != "" && request.DefaultsRevision != page.DefaultsRevision {
+		return "", nil, errors.New("new_thread_defaults_changed")
+	}
+	s := page.Effective.Selection
+	if s == nil {
+		return "", nil, errors.New("no enrolled profile is available for this new conversation")
+	}
+	if request.ExpectedAccount != "" && request.ExpectedAccount != s.Account {
+		return "", nil, errors.New("the selected profile account changed")
+	}
+	if request.Profile != "" || request.Model != nil || request.Effort != nil {
+		remember = &api.NewThreadSelection{Profile: s.Profile, Provider: s.Provider, Account: s.Account}
+		if request.Model != nil {
+			remember.Model = *request.Model
+		}
+		if request.Effort != nil {
+			remember.Effort = *request.Effort
+			if request.Model == nil {
+				remember.Model = s.Model
+			}
+		}
+	}
+	request.Profile, request.ExpectedAccount = s.Profile, s.Account
+	if request.Model == nil && s.Model != "" {
+		request.Model = &s.Model
+	}
+	if request.Effort == nil {
+		effort := s.Effort
+		if request.Model != nil && *request.Model != s.Model {
+			effort = page.ModelEfforts[*request.Model]
+		}
+		if effort != "" {
+			request.Effort = &effort
+		}
+	}
+	if request.Model != nil && *request.Model == "" {
+		request.Model = nil
+	}
+	if request.Effort != nil && *request.Effort == "" {
+		request.Effort = nil
+	}
+	return page.Effective.Permission, remember, nil
+}

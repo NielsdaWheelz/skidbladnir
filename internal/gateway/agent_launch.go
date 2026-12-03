@@ -40,7 +40,7 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.ResumeFrom != "" && !input.ValidExactResume(id) ||
-		input.ResumeFrom == "" && (input.Profile == "" || (input.CWD == "") != input.Scratch) ||
+		input.ResumeFrom == "" && ((input.CWD == "") != input.Scratch || input.Profile == "" && (input.Conversation != nil || input.ForkFrom != nil || input.DelegationModes != nil)) ||
 		input.Scratch && (input.Conversation != nil || input.ForkFrom != nil || input.NewWorktree || input.SelectedRetained || input.RestoreArchive) || (input.Parent == nil) != (input.Admission == "") ||
 		input.Parent != nil && (!sessions.ValidSessionRef(*input.Parent) || !sessions.ValidBranchID(input.Admission)) {
 		writeError(w, errorInvalidRequest)
@@ -55,6 +55,10 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		input.SelectedRetained && (input.Conversation == nil || input.ExpectedAccount != input.Conversation.Account ||
 			!api.ValidUUID(input.Conversation.Thread)) ||
 		input.RestoreArchive && (input.Conversation == nil || !api.ValidUUID(input.Conversation.Thread)) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if input.DefaultsRevision != "" && (!api.ValidSHA256(input.DefaultsRevision) || input.Conversation != nil || input.ForkFrom != nil || input.DelegationModes != nil) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
@@ -98,6 +102,8 @@ func writeAgentLaunch(w http.ResponseWriter, receipt api.AgentLaunchReceipt) {
 		switch receipt.Reason {
 		case api.AdditionalDirectoryTrustRequired:
 			receipt.Message = "Claude needs a fresh trust decision for the selected additional directories before starting this session."
+		case "new_thread_defaults_changed":
+			receipt.Message = "New-thread defaults changed. Review the current selection."
 		case "provider_unavailable":
 			receipt.Message = "provider account check unavailable"
 		case "native_writer_active":

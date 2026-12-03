@@ -94,6 +94,7 @@ LAUNCH_ENVIRONMENT = (
     "SKID_SWITCH_APP",
     "SKID_MANAGED_ENVIRONMENT",
     "SKID_MANAGED_PROFILE",
+    "SKID_MANAGED_NEW_THREAD_PERMISSION",
 )
 
 
@@ -3637,6 +3638,12 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         initial_delegation = bool(delegated_modes and not saved_modes)
         if initial_delegation:
             saved_modes = delegated_modes
+        new_thread_permission = None
+        if initial and not (resume or saved or saved_modes or binding.parent or binding.switch
+                            or options.fork_from or retained or binding.row):
+            new_thread_permission = os.environ.get("SKID_MANAGED_NEW_THREAD_PERMISSION") or None
+            if new_thread_permission not in (None, "Supervised", "Full access"):
+                raise LaunchRefused("new_thread_permission_unavailable")
         if options.provider == "codex":
             from ._codex_worker_controls import ArchiveSelectionUnavailable
             from ._worker_codex import CodexWorker
@@ -3674,6 +3681,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     restore_archive=restore_native and initial,
                     retained_account=retained if initial else "",
                     saved_modes=saved_modes,
+                    new_thread_permission=new_thread_permission,
                     qualification=check_operations,
                     owner_fd=owner_fd,
                     output=worker.outputs,
@@ -3718,6 +3726,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 additional_dirs=tuple(options.add_dir),
                 qualification=check_operations,
                 saved_modes=saved_modes,
+                new_thread_permission=new_thread_permission,
                 fork_from=initial_fork,
                 fork_cwd=source_cwd,
                 move_from=binding.worktree_source if resume and initial else None,

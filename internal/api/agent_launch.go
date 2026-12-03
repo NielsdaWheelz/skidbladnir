@@ -45,6 +45,7 @@ type AgentLaunchRequest struct {
 	NewWorktree      bool               `json:"newWorktree,omitempty"`
 	RestoreArchive   bool               `json:"restoreArchive,omitempty"`
 	SelectedRetained bool               `json:"selectedRetained,omitempty"`
+	DefaultsRevision string             `json:"defaultsRevision,omitempty"`
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
@@ -68,7 +69,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 	return ValidUUID(request.ResumeFrom) && request.ResumeFrom != id && request.Conversation != nil &&
 		request.Profile == "" && request.CWD == "" && request.Model == nil && request.Effort == nil &&
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
-		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" &&
+		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" && request.DefaultsRevision == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
 		!request.RequireGitProject && request.WorktreeRepositories == nil && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }

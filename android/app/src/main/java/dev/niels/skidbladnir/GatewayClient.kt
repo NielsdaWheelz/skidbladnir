@@ -118,8 +118,11 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
 )
 @Serializable private data class AgentLaunchRequest(
     @kotlinx.serialization.Required val sessionProtocol: String = MANAGED_SESSION_PROTOCOL,
-    val profile: String,
+    val profile: String? = null,
     val cwd: String,
+    val model: String? = null,
+    val effort: String? = null,
+    val defaultsRevision: String? = null,
     val optionalTmuxName: String? = null,
     val objective: String? = null,
     val group: String? = null,
@@ -140,7 +143,8 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
     val selected = draft.retained
     val fork = selected?.takeIf { draft.newWorktree }
     return productJson.encodeToString(AgentLaunchRequest(
-        profile = (draft.launch as LaunchChoice.Agent).profile.encoded, cwd = draft.cwd,
+        profile = (draft.launch as LaunchChoice.Agent).profile.encoded.takeUnless { draft.implicitProfile }, cwd = draft.cwd,
+        model = draft.options?.model, effort = draft.options?.effort, defaultsRevision = draft.scopedDefaults?.report?.defaultsRevision,
         optionalTmuxName = draft.optionalTmuxName.ifEmpty { null }, objective = draft.objective.ifEmpty { null },
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
         conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
@@ -165,7 +169,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         val fallback = checkNotNull(reason)
         val copy = message?.takeIf(String::isNotBlank) ?: attention?.description() ?: fallback
         return GatewayFailure.Api(ApiErrorCode.InvalidRequest, copy, MutationDispatch.NotSent,
-            launchAttention = attention)
+            wireCode = fallback, launchAttention = attention)
     }
 }
 

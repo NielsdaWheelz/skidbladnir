@@ -231,6 +231,7 @@ class CodexWorker:
         restore_archive: bool = False,
         retained_account: str = "",
         saved_modes: Mapping[str, str] | None = None,
+        new_thread_permission: str | None = None,
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
         owner_fd: int | None = None,
         output: WorkflowOutput | None = None,
@@ -279,6 +280,22 @@ class CodexWorker:
                 # The API accepts either sandbox or a named permissions profile.
                 settings.pop("sandbox", None)
                 settings.update(await controls.launch_permission(client, str(cwd), permission))
+            elif new_thread_permission:
+                scoped = await client.request("config/read", {"cwd": str(cwd), "includeLayers": True})
+                origins = scoped["origins"]
+                # Selectable presets can be wider than the policy actually configured
+                # for this project, account or named profile.
+                configured = any(
+                    key.split(".", 1)[0] in {
+                        "profile", "default_permissions", "permissions", "sandbox_mode",
+                        "sandbox_workspace_write", "approval_policy", "approvals_reviewer",
+                    } for key in origins
+                ) or bool(approval or sandbox)
+                custom_profile = scoped["config"].get("default_permissions")
+                if (not configured or new_thread_permission == "Supervised"
+                        and (not custom_profile or custom_profile in controls._BUILTIN_SANDBOXES)):
+                    settings.pop("sandbox", None)
+                    settings.update(await controls.launch_permission(client, str(cwd), new_thread_permission))
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
             if additional_dirs or moving:
                 settings["runtimeWorkspaceRoots"] = workspace_roots
@@ -363,6 +380,10 @@ class CodexWorker:
                 worker.daemon_cli = executable, Path(home).resolve()
             try:
                 await controls.initialize(worker)
+                if new_thread_permission == "Supervised" and worker.effective.get("sandbox") != {
+                    "type": "readOnly", "networkAccess": False,
+                }:
+                    raise LaunchRefused("new_thread_permission_unavailable")
                 if saved_modes:
                     worker.permits = lambda operation: bool(
                         qualification

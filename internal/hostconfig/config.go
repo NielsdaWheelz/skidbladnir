@@ -26,6 +26,7 @@ const DefaultYAML = `version: 1
 profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
+# new_thread_max_permission: supervised  # supervised or full-access for ordinary new threads
 # usage_history_retention_days: 92  # positive number of days, or unlimited
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
@@ -80,6 +81,7 @@ func (p AndroidPush) Validate() error {
 
 // Config is config.yaml. Its json form is the fleet's accepted settings.
 type Config struct {
+	NewThreadMaxPermission    string       `yaml:"new_thread_max_permission,omitempty" json:"new_thread_max_permission,omitempty"`
 	UsageHistoryRetentionDays string       `yaml:"usage_history_retention_days,omitempty" json:"usage_history_retention_days,omitempty"`
 	AndroidPush               *AndroidPush `yaml:"android_push,omitempty" json:"android_push,omitempty"`
 	Version                   int          `yaml:"version" json:"version"`
@@ -91,6 +93,7 @@ type Config struct {
 }
 
 type Settings struct {
+	NewThreadMaxPermission    string    `json:"newThreadMaxPermission,omitempty"`
 	UsageHistoryRetentionDays int       `json:"usageHistoryRetentionDays,omitempty"`
 	Shell                     string    `json:"shell"`
 	Terminal                  string    `json:"terminal"`
@@ -129,7 +132,17 @@ func Parse(data []byte) (Config, error) {
 
 // validate holds the rules the types cannot express and fills each blank label
 // with its profile name.
+func validateNewThreadPermission(value string) error {
+	if value != "" && value != "supervised" && value != "full-access" {
+		return errors.New("new_thread_max_permission: expected supervised or full-access")
+	}
+	return nil
+}
+
 func validate(c *Config) error {
+	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
+		return err
+	}
 	if c.AndroidPush != nil {
 		if err := c.AndroidPush.Validate(); err != nil {
 			return err
@@ -248,7 +261,10 @@ func (c Config) ValidateMachines(names []string) error {
 // execute ("" when there is no login shell fails it). Provider homes default and
 // expand against home.
 func Resolve(c Config, name, home, loginShell string) (Settings, error) {
-	s := Settings{Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
+		return Settings{}, err
+	}
+	s := Settings{NewThreadMaxPermission: c.NewThreadMaxPermission, Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
 	days, err := retentionDays(c.UsageHistoryRetentionDays)
 	if err != nil {
 		return Settings{}, err

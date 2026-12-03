@@ -407,7 +407,7 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 		if err != nil {
 			return h.receipt(), err
 		}
-		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h)
+		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h, false)
 		if err != nil {
 			return h.receipt(), err
 		}

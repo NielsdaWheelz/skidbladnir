@@ -89,7 +89,7 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	if err != nil {
 		return restartSettings{}, err
 	}
-	return restartSettings{config: sessions.Config{Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
+	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
 func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool) (map[string]bool, error) {

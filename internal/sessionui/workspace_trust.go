@@ -146,8 +146,12 @@ func (m *model) inspectCreateWorkspace(request fleetclient.Request, account stri
 	attempt := &createTrust{request: request}
 	m.form.trust, m.busy = attempt, true
 	ctx, client := m.ctx, m.client
+	profile := request.Profile
+	if profile == "" {
+		profile = m.resolvedDraftProfile()
+	}
 	return func() tea.Msg {
-		result, problem := inspectWorkspace(ctx, client, request.MachineID, request.Profile, account, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
+		result, problem := inspectWorkspace(ctx, client, request.MachineID, profile, account, request.CWD, request.ID, request.Conversation != nil, request.Scratch)
 		return createTrustResponse{attempt, result, problem}
 	}
 }

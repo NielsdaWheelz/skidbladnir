@@ -14,15 +14,16 @@ import (
 )
 
 type Config struct {
-	WorkerExecutable string
-	LaunchRouter     string
-	TmuxPath         string
-	ShellPath        string // a hostconfig.Resolve shell; sessions trusts it
-	SocketName       string
-	Workdir          *workdir.Service
-	Profiles         []agentruntime.Profile
-	Machine          machine.Handle
-	CheckpointPath   string
+	NewThreadMaxPermission string
+	WorkerExecutable       string
+	LaunchRouter           string
+	TmuxPath               string
+	ShellPath              string // a hostconfig.Resolve shell; sessions trusts it
+	SocketName             string
+	Workdir                *workdir.Service
+	Profiles               []agentruntime.Profile
+	Machine                machine.Handle
+	CheckpointPath         string
 }
 
 type TerminalInput struct {
@@ -46,6 +47,7 @@ type workerLaunch struct {
 	LaunchID, ResumeThread, ProfileCommand string
 	RestoreArchive                         string
 	RetainedAccount                        string
+	NewThreadPermission                    string
 	CheckpointDeadline                     time.Time
 }
 

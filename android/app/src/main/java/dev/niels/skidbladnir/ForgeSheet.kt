@@ -152,7 +152,7 @@ private fun ForgeFormContent(
     }
     val inventory = selected?.inventory?.lastSnapshot()
     val trust = forge.workspaceTrust
-    val agent = forge.form.launch as? LaunchChoice.Agent
+    val agent = forge.form.resolvedLaunch as? LaunchChoice.Agent
     val profile = inventory?.profiles?.singleOrNull { it.key == agent?.profile }
     val trustAction = if (forge.launchId == null && (profile?.provider == AgentProvider.Claude || trust != null)) {
         workspaceTrustAction(trust)
@@ -165,7 +165,8 @@ private fun ForgeFormContent(
     val retained = forge.form.retained
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
-    val canSubmitProfile = forge.launchId != null || agent == null || profile != null
+    val canSubmitProfile = forge.launchId != null || agent == null || profile != null &&
+        (retained != null || !profile.managed || forge.form.defaults != null)
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {
@@ -224,10 +225,14 @@ private fun ForgeFormContent(
         } else {
             SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
-                inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
+                listOf(SessionFormChoice<LaunchChoice?>(null, "Use new-thread defaults", fieldsEnabled)) +
+                    inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice?>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
                     SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
                 forge.form.launch,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
+            if (retained == null && forge.form.launch != LaunchChoice.Terminal && editable) {
+                NewThreadSettings(forge.form, selected, fieldsEnabled, controller)
+            }
             if (profile?.provider != null && (retained == null || !retained.archived)) {
                 SessionChoiceField(
                     "Checkout",
@@ -317,7 +322,7 @@ private fun ForgeFormContent(
                 autoCorrectEnabled = false,
             ),
         )
-        if (forge.form.launch is LaunchChoice.Agent && retained == null) OutlinedTextField(
+        if (forge.form.resolvedLaunch is LaunchChoice.Agent && retained == null) OutlinedTextField(
             value = forge.form.objective,
             onValueChange = { value -> controller.updateForgeDraft { it.copy(objective = value) } },
             modifier = Modifier.fillMaxWidth(),

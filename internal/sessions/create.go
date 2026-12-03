@@ -322,6 +322,7 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 	assignments = append(assignments,
 		"SKID_MANAGED_ENVIRONMENT="+quoteLaunchArgument(environment),
 		"SKID_SWITCH_APP="+quoteLaunchArgument(launch.SwitchThread),
+		"SKID_MANAGED_NEW_THREAD_PERMISSION="+quoteLaunchArgument(launch.NewThreadPermission),
 		"SKID_FORK_PARENT="+quoteLaunchArgument(parent),
 		"SKID_FORK_MODE="+quoteLaunchArgument(mode),
 		"SKID_FORK_TURN="+quoteLaunchArgument(launch.ForkTurn),

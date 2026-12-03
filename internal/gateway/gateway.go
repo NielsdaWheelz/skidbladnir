@@ -156,6 +156,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
 	gateway.routes.HandleFunc("PUT "+api.AgentConversationActionsPath+"{id}", gateway.agentConversationAction)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
+	gateway.routes.Handle("GET /v1/new-thread-defaults", endpoint{HandlerFunc: gateway.getNewThreadDefaults, query: true})
+	mutation("PUT /v1/new-thread-defaults", gateway.putNewThreadDefaults)
 	gateway.routes.Handle("GET "+api.UsageHistoryPath, endpoint{HandlerFunc: gateway.readUsageHistory, query: true})
 	gateway.routes.Handle("GET "+api.QuotaProfilesPath, endpoint{HandlerFunc: gateway.readProfileUsage, query: true})
 	gateway.routes.HandleFunc("GET "+api.QuotaProfilesPath+"/{key}/prepare", gateway.prepareReset)

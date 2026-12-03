@@ -49,6 +49,8 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		if value := change(query); value != query {
 			return m.searchConversations(value)
 		}
+	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
+		m.editDefaultsText(change)
 	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
 		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
@@ -297,6 +299,9 @@ func (m *model) tableKeys() []key {
 				if saved := m.parkedLaunch; saved != nil {
 					m.parkedLaunch = nil
 					return m.openDraft(*saved, formCreate, false)
+				}
+				if i := m.peerIndex(defaultMachine.Handle); i >= 0 && len(m.peers[i].Profiles) > 0 {
+					draft.launch = launchChoice{kind: fleetclient.LaunchAgent}
 				}
 				return m.openDraft(draft, formMachine, false)
 			}},

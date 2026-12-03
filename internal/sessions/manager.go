@@ -60,34 +60,35 @@ func New(config Config) (*Manager, error) {
 		mutations:        make(chan struct{}, 1),
 		recovery:         workspaceRecovery{path: config.CheckpointPath, machine: config.Machine, fact: api.Recovery{State: api.RecoveryTracking}},
 	}
-	manager.settings.Store(&runtimeSettings{profiles: config.Profiles, byKey: profilesByKey, shellPath: config.ShellPath, revision: 1})
+	manager.settings.Store(&runtimeSettings{profiles: config.Profiles, byKey: profilesByKey, shellPath: config.ShellPath, newThreadMaxPermission: config.NewThreadMaxPermission, revision: 1})
 	return manager, nil
 }
 
 // runtimeSettings is the immutable launch snapshot shared with callers.
 type runtimeSettings struct {
-	profiles  []agentruntime.Profile
-	byKey     map[agentruntime.ProfileKey]agentruntime.Profile
-	shellPath string
-	revision  uint64
+	profiles               []agentruntime.Profile
+	byKey                  map[agentruntime.ProfileKey]agentruntime.Profile
+	shellPath              string
+	newThreadMaxPermission string
+	revision               uint64
 }
 
 // ApplySettings returns true if the requested settings are current, including when already applied.
 // It returns false if cancellation prevented admission.
-func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath string) bool {
+func (manager *Manager) ApplySettings(ctx context.Context, profiles []agentruntime.Profile, shellPath, newThreadMaxPermission string) bool {
 	if err := manager.acquire(ctx); err != nil {
 		return false
 	}
 	defer manager.release()
 	current := manager.settings.Load()
-	if current.shellPath == shellPath && slices.Equal(current.profiles, profiles) {
+	if current.shellPath == shellPath && current.newThreadMaxPermission == newThreadMaxPermission && slices.Equal(current.profiles, profiles) {
 		return true
 	}
 	byKey := make(map[agentruntime.ProfileKey]agentruntime.Profile, len(profiles))
 	for _, p := range profiles {
 		byKey[p.Key] = p
 	}
-	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, revision: manager.SettingsRevision() + 1})
+	manager.settings.Store(&runtimeSettings{profiles: profiles, byKey: byKey, shellPath: shellPath, newThreadMaxPermission: newThreadMaxPermission, revision: manager.SettingsRevision() + 1})
 	return true
 }
 

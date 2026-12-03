@@ -108,6 +108,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 		SelectedRetained: request.SelectedRetained,
 		ExpectedAccount:  request.ExpectedAccount,
+		DefaultsRevision: request.DefaultsRevision,
 		ResumeFrom:       request.ResumeFrom,
 
 		RequireGitProject: request.RequireGitProject, WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,

@@ -18,20 +18,17 @@ import (
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
-	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/newthread"
 )
 
-var ErrWorkflowsOff = errors.New("workflows are off on this machine")
+var ErrWorkflowsOff = newthread.ErrWorkflowsOff
 var ErrWorkflowRejected = errors.New("workflow engine reported a failure")
 
 type AgentStep func(context.Context, string, json.RawMessage) (any, error)
-type WorkflowSettings struct {
-	WebhooksDisabled bool `json:"webhooksDisabled,omitempty"`
-	Enabled          bool
-	Projects         map[string]Scope
-}
+type WorkflowSettings = newthread.WorkflowSettings
 type Workflows struct {
 	root, bin    string
+	preferences  *newthread.Store
 	step         AgentStep
 	mu           sync.Mutex
 	engine       *engine
@@ -42,21 +39,13 @@ type Workflows struct {
 }
 
 func NewWorkflows(root, bin string, step AgentStep) *Workflows {
-	return &Workflows{root: filepath.Join(root, "workflows"), bin: bin, step: step, changed: make(chan struct{}, 1)}
+	return &Workflows{preferences: newthread.New(root), root: filepath.Join(root, "workflows"), bin: bin, step: step, changed: make(chan struct{}, 1)}
 }
 func (w *Workflows) DefinitionsDir() string {
 	return filepath.Join(w.root, "definitions")
 }
 func (w *Workflows) Settings() (WorkflowSettings, error) {
-	var c WorkflowSettings
-	data, err := privatefile.ReadAll(filepath.Join(w.root, "settings.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(data, &c)
-	}
-	return c, err
+	return w.preferences.Workflow()
 }
 func (w *Workflows) Installed() bool {
 	if !filepath.IsAbs(w.bin) {
@@ -70,36 +59,9 @@ func (w *Workflows) Installed() bool {
 	}
 	return true
 }
-func (w *Workflows) writeSettings(c WorkflowSettings) error {
-	if err := os.MkdirAll(w.root, 0700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	return privatefile.WriteFile(filepath.Join(w.root, "settings.json"), b)
-}
-
-func (c *WorkflowSettings) selectProject(scope Scope) {
-	if c.Projects == nil {
-		c.Projects = make(map[string]Scope)
-	}
-	c.Projects[scope.CWD] = scope
-}
-
 func (w *Workflows) SetProjectDefaults(scope Scope) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	c, err := w.Settings()
-	if err != nil {
-		return err
-	}
-	if !c.Enabled {
-		return ErrWorkflowsOff
-	}
-	c.selectProject(scope)
-	return w.writeSettings(c)
+	_, err := w.preferences.ConfigureWorkflow(nil, scope)
+	return err
 }
 
 func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) error {
@@ -111,20 +73,13 @@ func (w *Workflows) Enable(ctx context.Context, enabled bool, defaults Scope) er
 	if enabled && !w.Installed() {
 		return errors.New("the installed release lacks its workflow engine")
 	}
-	c, err := w.Settings()
+	changed, err := w.preferences.ConfigureWorkflow(&enabled, defaults)
 	if err != nil {
 		return err
 	}
-	if c.Enabled != enabled {
+	if changed {
 		w.startFailure = nil
 		w.lastExit = time.Time{}
-		c.Enabled = enabled
-		if _, known := c.Projects[defaults.CWD]; enabled && !known {
-			c.selectProject(defaults)
-		}
-		if err = w.writeSettings(c); err != nil {
-			return err
-		}
 		select {
 		case w.changed <- struct{}{}:
 		default:

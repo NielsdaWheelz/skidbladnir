@@ -232,7 +232,7 @@ func (g *Gateway) workflowOffers(ctx context.Context, target api.ReviewTarget) w
 	text := func(key, label string) api.ReviewActionField {
 		return api.ReviewActionField{Key: key, Label: label, Kind: "text", Required: true}
 	}
-	actions = append(actions, workflowOffer("defaults", target.Thread, "Use this session's provider and model for new workflow threads in this folder"))
+	actions = append(actions, workflowOffer("defaults", target.Thread, "Use this session's provider and model for new threads in this folder"))
 	actions = append(actions, workflowOffer("save", target.Thread, "Save a TypeScript workflow", text("file", "Definition filename (.ts)"), text("source", "Trusted TypeScript source")))
 	var work []api.ReviewWork
 	for _, f := range state.Files {

@@ -221,6 +221,9 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if r, ok := message.(defaultsRead); ok {
+		return m, m.settleDefaults(r)
+	}
 	if r, ok := message.(draftPromptRead); ok {
 		return m, m.acceptDraftPrompt(r)
 	}

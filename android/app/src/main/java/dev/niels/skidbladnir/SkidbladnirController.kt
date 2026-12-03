@@ -1066,6 +1066,21 @@ internal class SkidbladnirController(
 
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
+    fun setNewThreadSelection(selection: ThreadSelection?) {
+        updateForgeDraft { it.copy(launch = selection?.let { s -> LaunchChoice.Agent(ProfileKey(s.profile)) }) }
+        updateForgeDraft { it.copy(options = selection) }
+    }
+
+    fun applyNewThreadDefaults(machine: MachineHandle, cwd: String, launch: LaunchChoice?, defaults: NewThreadDefaults?) {
+        val forge = activeForge() ?: return
+        if (forge.form.machineHandle != machine || forge.form.defaultsDirectory != cwd || forge.form.launch != launch ||
+            forge.form.retained != null || forge.pending || forge.launchId != null) return
+        val updated = forge.withForm(forge.form.copy(scopedDefaults = defaults?.let { ScopedThreadDefaults(machine, cwd, launch, it) }))
+        updateForge { updated.copy(failure = forge.failure,
+            workspaceTrust = updated.workspaceTrust.takeIf { forge.form.resolvedLaunch == updated.form.resolvedLaunch }) }
+        if (updated.quota !== forge.quota) pollForgeQuota()
+    }
+
     fun openUsageHistory() {
         val forge = activeForge() ?: return
         if (forge.surface != ForgeSurface.Form || forge.pending || forge.launchId != null ||
@@ -1346,6 +1361,11 @@ internal class SkidbladnirController(
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == agent?.profile }
         if (forge.launchId == null && agent != null && profile == null) return
+        if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults == null) return
+        if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
+            updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
+            return
+        }
         if (forge.launchId == null && draft.additionalDirectories.isNotEmpty() && profile?.accountScope == null) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account is unavailable.")) }
             return
@@ -1376,6 +1396,7 @@ internal class SkidbladnirController(
         val launchId = forge.launchId ?: shownTrust?.selection?.launchId ?: if (agent != null) reviewId() else null
         val submission = when {
             shownTrust != null -> draft.copy(cwd = if (draft.scratch) "" else shownTrust.target.cwd, expectedAccount = shownTrust.target.account)
+            draft.retained == null && profile?.accountScope != null -> draft.copy(expectedAccount = profile.accountScope)
             draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
             else -> draft
         }
@@ -1422,6 +1443,7 @@ internal class SkidbladnirController(
                     if (failure is GatewayFailure.Api && gatewayRefusedBeforeDispatch(failure)) {
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
+                            form = if (failure.wireCode == "new_thread_defaults_changed") it.form.copy(scopedDefaults = null) else it.form,
                             failure = ForgeFailure.Definite(failure), surface = ForgeSurface.Form) }
                     } else if (launchId != null) {
                         updateForge { it.copy(pending = false,

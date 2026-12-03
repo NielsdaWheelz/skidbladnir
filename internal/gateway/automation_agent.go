@@ -256,7 +256,18 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 			}
 			scope.CWD = folder
 		}
-		if in.Model != nil {
+		if in.Model == nil {
+			view, err := g.sessions.NewThreadDefaults(folder, "")
+			if err != nil {
+				return nil, err
+			}
+			sel := view.Effective.Selection
+			if sel == nil {
+				return nil, errors.New("no enrolled provider is available for this workflow project")
+			}
+			scope.Profile, scope.Provider, scope.Account = sel.Profile, sel.Provider, sel.Account
+			scope.Model, scope.Effort = sel.Model, sel.Effort
+		} else {
 			profile, ok := g.sessions.Profile(agentruntime.ProfileKey(in.Model.InstanceID))
 			if !ok || profile.Provider == "" || in.Model.Model == "" {
 				return nil, errors.New("unknown provider instance or model")
