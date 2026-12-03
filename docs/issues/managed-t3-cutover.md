@@ -89,7 +89,7 @@ on the same physical build, codex and claude each opened a pending approval from
 
 | remaining work | what closes it |
 | --- | --- |
-| composer and workspace | qualify typed commands, the full ordinary prompt limit, [editing an earlier prompt](managed-edit-from-here.md), [rich file previews](managed-rich-file-preview.md), terminal markdown edits and the delegated child's starting commit. |
+| composer and workspace | qualify typed commands, the full ordinary prompt limit, [rich file previews](managed-rich-file-preview.md), terminal markdown edits and the delegated child's starting commit. |
 | upgrades and recovery | install the same candidate on mac and linux. prove old-host settlement, both mixed-version directions, a compatible update with an occupied shell and exact reattachment after process loss. |
 | installed clients | repeat the affected journeys on the assembled release. on the final matched host and handset, open the native workflow phase and selected child output, stop that child and match the receipt to its native id. verify the sibling continues and the draft survives. the signed emulator rehearsal passed at `fcc5f074` (`android-native-workflow/joined.json`). the owner leaves google push delivery unverified for this release. retain the device-side notification results and record real account events separately from disposable inference. |
 
