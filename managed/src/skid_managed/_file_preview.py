@@ -203,31 +203,44 @@ def source_notice(size: int | None) -> str:
     return f"<small>Showing the first 1 MiB of {original}.</small>"
 
 
+def render_mermaid(source: str) -> tuple[str, bytes]:
+    """Render complete, local Mermaid source in the packaged document reader."""
+    data = source.encode()
+    if len(data) > TEXT_LIMIT:
+        return "limited", b""
+    lib = Path(sys.executable).resolve().parent.parent / "libexec"
+    bundle = lib / "skid-document-text.cjs"
+    try:
+        diagram = subprocess.run(
+            [lib / "skid-workflow-node", "--permission", f"--allow-fs-read={bundle}",
+             "--max-old-space-size=192", bundle, "-", "", "diagram-preview"],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return "limited", b""
+    except OSError:
+        return "unavailable", b""
+    if diagram.returncode == 0:
+        return "rendered", diagram.stdout
+    if diagram.returncode == 2:
+        return "invalid", b""
+    if diagram.returncode == 3 or diagram.returncode < 0:
+        return "limited", b""
+    return "unavailable", b""
+
+
 def render_text(kind: str, name: str, text: str, clipped: bool, size: int | None = None) -> str:
     suffix = Path(name).suffix.lower()
     notice = source_notice(size) if clipped else ""
     if kind == "text":
         return notice + "<pre>" + escape(text) + "</pre>"
     if kind == "mermaid":
-        lib = Path(sys.executable).resolve().parent.parent / "libexec"
         if clipped:
             return notice + "<p>Open the source to inspect this diagram.</p>"
-        diagram = subprocess.run(
-            [
-                lib / "skid-workflow-node",
-                "--max-old-space-size=192",
-                lib / "skid-document-text.cjs",
-                "-",
-                suffix,
-                "diagram-preview",
-            ],
-            input=text.encode(),
-            capture_output=True,
-            timeout=15,
-        )
-        if diagram.returncode:
+        status, rendered = render_mermaid(text)
+        if status != "rendered":
             return "<p>Could not render this diagram. Open the source to inspect it.</p>"
-        svg = base64.b64encode(diagram.stdout).decode("ascii")
+        svg = base64.b64encode(rendered).decode("ascii")
         return f'<img alt="{escape(name)}" src="data:image/svg+xml;base64,{svg}">'
     if kind == "markdown":
         return notice + passive(

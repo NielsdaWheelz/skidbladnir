@@ -175,7 +175,7 @@ internal fun WorkspaceVisualDialog(gateway: ReviewGateway, machine: MachineHandl
 }
 
 @Composable
-private fun LocalImagePreview(file: File, name: String, failed: (String) -> Unit) {
+internal fun LocalImagePreview(file: File, name: String, failed: (String) -> Unit) {
     var picture by remember(file) { mutableStateOf<Pair<Drawable, Size>?>(null) }
     LaunchedEffect(file) {
         try {
@@ -279,7 +279,7 @@ private fun LocalMediaPreview(file: File, name: String, video: Boolean, failed: 
 }
 
 @Composable
-private fun LocalWebPreview(file: File, name: String) {
+internal fun LocalWebPreview(file: File, name: String, diagram: Boolean = false) {
     val home = "https://skid-preview.invalid/"
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
         WebView(ctx).apply {
@@ -295,8 +295,17 @@ private fun LocalWebPreview(file: File, name: String) {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
                     val url = request.url.toString()
+                    if (diagram && url == home + "diagram.svg" && !request.isForMainFrame) {
+                        return WebResourceResponse("image/svg+xml", "utf-8", 200, "OK",
+                            mapOf("Cache-Control" to "no-store", "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'"), file.inputStream())
+                    }
                     if (url != home || !request.isForMainFrame) {
                         return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(byteArrayOf()))
+                    }
+                    if (diagram) {
+                        val page = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>img{max-width:100%}</style><img alt="Diagram" src="/diagram.svg">"""
+                        return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store",
+                            "Content-Security-Policy" to "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'"), page.byteInputStream())
                     }
                     return WebResourceResponse("text/html", "utf-8", 200, "OK",
                         mapOf("Cache-Control" to "no-store", "Content-Security-Policy" to "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"), file.inputStream())

@@ -22,6 +22,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
 	SettlementSnapshot       *api.SettlementSnapshot     `json:"settlement_snapshot,omitempty"`
@@ -272,6 +273,7 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	input := Request{Op: "review_page", Account: account, Thread: thread, WorkID: request.WorkID, Latest: request.Latest, Delta: request.Delta, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
 	if request.Detail != nil {
 		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
+		input.Figure = request.Figure
 	}
 	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
@@ -330,6 +332,9 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 				return View{}, ErrReviewViewIncompatible
 			}
 			block := result.Blocks[0]
+			if (block.Figure != nil) != (request.Figure != nil) || (block.Figure != nil && !block.Figure.Matches(*request.Figure)) {
+				return View{}, ErrReviewViewIncompatible
+			}
 			if (block.PlanExport != nil) != (request.PlanOffset != nil) ||
 				block.PlanExport != nil && (!block.IsProposedPlan() || !block.PlanExport.Valid(*request.PlanOffset)) {
 				return View{}, ErrReviewViewIncompatible

@@ -74,6 +74,8 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	clickedFigure     *passageFigureButton
+	figureButton      passageFigureButton
 	promptHit         promptHint
 	promptClick       promptHint
 	triage            *triageNotice
@@ -766,8 +768,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX-p.speakerWidth())
 		p.book.caret = p.book.anchor
 		if p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" || p.selectedOutputBlock() != nil {
-			p.focus, p.follow = passageConversation, false
-			p.book.top = p.rows[0].pos()
+			p.focus = passageConversation
 		}
 		p.copy = ""
 	case tea.MouseMotionMsg:
@@ -794,13 +795,14 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 				p.book.caret = p.book.atX(row, max(0, m.X-p.startX-p.speakerWidth()))
 			}
-			if p.save {
-				return p.saveSelection()
-			}
+			// Keep the painted rows under the pointer until the release has been read.
 			p.copy = p.book.selectedText()
-			if p.copy != "" && len(p.rows) != 0 {
+			if (p.focus == passageConversation || p.copy != "") && len(p.rows) != 0 {
 				p.book.top = p.rows[0].pos()
 				p.follow = false
+			}
+			if p.save {
+				return p.saveSelection()
 			}
 		}
 	}
@@ -949,9 +951,23 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.notice = "downloaded " + event.path
 			}
 		}
+	case passageFigureRead:
+		return p, p.acceptFigure(event)
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
+			if button := p.detail.openPublication; button != nil {
+				p.detail.openPublication = nil
+				if event.err == nil && p.ref == button.ref && p.planCurrent() && event.block != nil &&
+					event.block.Detail != nil && *event.block.Detail == button.item {
+					if i := slices.Index(event.block.Figures, button.figure); i >= 0 {
+						p.detail.figureIndex = i
+						_, cmd := p.figureKey("enter")
+						return p, cmd
+					}
+					p.detail.problem = "selected publication changed"
+				}
+			}
 			if event.err == nil && p.detail.plan != nil {
 				p.detail.plan.export = event.export
 			}
@@ -1137,6 +1153,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
 			return p, nil
 		}
+		if pressed := p.clickedFigure; pressed != nil {
+			p.clickedFigure = nil
+			return p, p.pressFigure(*pressed)
+		}
 		if detail := p.detail; detail != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {
 				switch wheel.Button {
@@ -1314,6 +1334,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if detail := p.detail; detail != nil {
+		if handled, cmd := p.figureKey(key.String()); handled {
+			return cmd
+		}
 		if detail.plan != nil && key.String() != "ctrl+]" {
 			if handled, cmd := p.planKey(key); handled {
 				return cmd

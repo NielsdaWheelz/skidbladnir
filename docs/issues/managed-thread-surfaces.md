@@ -5,7 +5,7 @@ the first 17-family audit began with a list of known actions. checking the contr
 | action | observable result to compare |
 | --- | --- |
 | bring material into the composer | android external share, live-thread prompt confirmation and retained-reference paste passed on the enrolled emulator. the open checks are attaching a pull request and the [archived draft link](managed-archived-draft-link.md). device and signed-host receipts are in `reference-composer-entry/android`. |
-| inspect rendered output | inspect a tool-result image or diagram. open a published visual after its source images are removed. reopen an app from its original tool call, then authorize a live action. a working-file preview has a different source and lifetime. |
+| inspect rendered output | static reply diagrams and native tool-result images have signed host and terminal proofs. qualify their installed phone display. open a published visual after its source images are removed. reopen an app from its original tool call, then authorize a live action. a working-file preview has a different source and lifetime. |
 | inspect a branch or project | choose a comparison base. link and watch more than one pull request. run a named project action at its configured lifecycle event, and inspect or stop a selected listening process. verify the repository, run and target. |
 | optional assistance | check optional transcript cleanup and capture of a selected window into a draft against the agreed input scope. separately compare scheduling and cancelling a resume at a reported account reset. |
 

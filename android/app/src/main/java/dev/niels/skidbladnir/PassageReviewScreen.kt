@@ -351,11 +351,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     } }) { Text("Fork through this turn") }
                 }
                 reading.detail(picked.min, picked.max)?.let { detail ->
+                    val offered = selectedBlock?.takeIf { it.detail == detail }
                     val proposed = page.blocks.any { it.detail == detail && it.isProposedPlan() }
                     TextButton(enabled = !busy && reader.workCurrent, onClick = { act {
                         if (proposed) plan = SelectedPlan(detail, page, reader.readPlanExport(detail, page))
-                        else reader.openItemDetail(detail, page)
-                    } }) { Text(if (proposed) "Proposed plan" else "Item details") }
+                        else reader.openItemDetail(detail, page, offered?.singlePublication)
+                    } }) { Text(if (proposed) "Proposed plan" else offered?.figureDetailLabel() ?: "Item details") }
                 }
             }
             val selected = if (selection.collapsed) null else reading.text.substring(selection.min, selection.max)
@@ -395,18 +396,25 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             ProposedPlanDialog(selected, reader, drafts, busy, act, controller.machineLabel(target.machineHandle)) { plan = null }
         }
         itemDetail?.let { detail ->
-            AlertDialog(
-                onDismissRequest = reader::closeItemDetail,
-                title = { Text("Item details") },
-                text = {
-                    SelectionContainer {
-                        Box(Modifier.verticalScroll(rememberScrollState())) {
-                            Text(detail.block.visibleText, color = Bone, fontFamily = NidavellirType.Data)
+            if (detail.block.figures.isNotEmpty()) {
+                key(reader, detail) {
+                    FigureDetails(detail.block, { figure, source, output -> reader.readFigure(detail, figure, source, output) },
+                        detail.publication, reader::closeItemDetail)
+                }
+            } else {
+                AlertDialog(
+                    onDismissRequest = reader::closeItemDetail,
+                    title = { Text("Item details") },
+                    text = {
+                        SelectionContainer {
+                            Box(Modifier.verticalScroll(rememberScrollState())) {
+                                Text(detail.block.visibleText, color = Bone, fontFamily = NidavellirType.Data)
+                            }
                         }
-                    }
-                },
-                confirmButton = { TextButton(onClick = reader::closeItemDetail) { Text("Close") } },
-            )
+                    },
+                    confirmButton = { TextButton(onClick = reader::closeItemDetail) { Text("Close") } },
+                )
+            }
         }
         page?.workId?.let { workId ->
             TextButton(onClick = ::back) { Text("Back to conversation") }

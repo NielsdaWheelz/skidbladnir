@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any, BinaryIO
 from xml.etree import ElementTree
 
-from . import _sent_message
+from . import _sent_message, _tool_images
 from ._claude_guidance import retained_guidance
 from ._idle_compaction import ClaudeContextSample, context_sample
 from ._input_attachments import (
@@ -166,14 +166,17 @@ def _tool_edge(row: dict[str, Any]) -> dict[str, Any]:
             }
     if (
         row["type"] == "user"
-        and len(parts) == 1
-        and isinstance(part := parts[0], dict)
-        and part.get("type") == "tool_result"
-        and isinstance(tool := part.get("tool_use_id"), str)
         and isinstance(source := row.get("sourceToolAssistantUUID"), str)
         and source == row.get("parentUuid")
     ):
-        return {"parallel_result": (source, tool)}
+        edge = {}
+        if len(parts) == 1 and isinstance(part := parts[0], dict) and (
+            part.get("type") == "tool_result" and isinstance(tool := part.get("tool_use_id"), str)
+        ):
+            edge["parallel_result"] = (source, tool)
+        if outputs := _tool_images.claude_outputs(parts, row.get("toolUseResult")):
+            edge["image_results"] = [(source, call) for call in outputs]
+        return edge
     return {}
 
 
@@ -283,6 +286,7 @@ def content_blocks(
     tool_result: Any = None,
     sent_calls: set[str] | None = None,
     declined: bool = False,
+    tool_images: dict[str, object] | None = None,
 ) -> list[dict[str, Any]]:
     """Use the same provider row and content indices in the journal and live reader."""
     parts = content if isinstance(content, list) else [{"type": "text", "text": content}]
@@ -319,9 +323,17 @@ def content_blocks(
             continue
         if isinstance(text, str) and text:
             row = block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text)
+            if kind == "tool_use" and part.get("name") == "mcp__skid_workflow__html_render" and isinstance(part.get("id"), str):
+                from ._published_html import PublishedCall
+                row = PublishedCall(row, part["id"])
+            if kind == "tool_use" and tool_images and part.get("id") in tool_images:
+                if media := _tool_images.images(tool_images[part["id"]]):
+                    row = _tool_images.ToolImages(row, media)
             if kind == "assistant":
+                from . import _reply_figures
                 from ._shell_blocks import commands
 
+                row = _reply_figures.assistant(row, text)
                 if lines := commands(text):
                     row["shellLines"] = lines
             result.append(row)
@@ -386,6 +398,11 @@ def child_items(
         if msg.type == "assistant"
         for call in sent_message_calls(msg.message.get("content"))
     }
+    tool_images = {}
+    for msg in messages:
+        if msg.type == "user":
+            structured, _ = (tool_results or {}).get(msg.uuid, (None, False))
+            tool_images.update(_tool_images.claude_outputs(msg.message.get("content"), structured))
     for msg in reversed(messages):
         if msg.session_id != thread or not msg.uuid:
             raise SessionMismatch("The native Claude child changed conversations")
@@ -405,6 +422,7 @@ def child_items(
             tool_result=native_result,
             sent_calls=sent_calls,
             declined=declined,
+            tool_images=tool_images,
         )
         for row in rows:
             row["workId"] = work
@@ -460,6 +478,7 @@ class ClaudeHistory:
         self.positions: dict[str, int] = {}
         self.review_rows = self.visible
         self.review_positions = self.positions
+        self.image_results: dict[tuple[str, str], dict[str, Any]] = {}
         self.finished: dict[str, list[int]] = {}
         self.goal: dict[str, Any] | None = None
         self.command_effects: dict[str, dict[str, Any]] = {}
@@ -483,6 +502,7 @@ class ClaudeHistory:
             self.positions.clear()
             self.review_rows = self.visible
             self.review_positions = self.positions
+            self.image_results.clear()
             self.finished.clear()
             self.goal = None
             self.command_effects.clear()
@@ -832,6 +852,9 @@ class ClaudeHistory:
             review = [*reversed(restored), *review]
         self.review_rows = review
         self.review_positions = {row["uuid"]: index for index, row in enumerate(review)}
+        self.image_results = {
+            edge: addr for addr in review for edge in addr.get("image_results", ())
+        }
 
     @staticmethod
     def _compacted_prefix(
@@ -1534,6 +1557,20 @@ class ClaudeHistory:
             source_index = self.review_positions.get(edge[0])
             if source_index is not None and (source := self.review_rows[source_index])["turn"] == root:
                 sent_calls = source.get("sent_calls")
+        tool_images = {}
+        if calling := addr.get("parallel_call"):
+            for call in calling[1]:
+                result = self.image_results.get((addr["uuid"], call))
+                if result is None or result["turn"] != root:
+                    continue
+                stream.seek(result["offset"])
+                native = json.loads(stream.readline())
+                if native.get("uuid") != result["uuid"] or native.get("sessionId") != self.thread:
+                    raise SessionMismatch("The native Claude tool result changed")
+                if (addr["uuid"], call) in _tool_edge(native).get("image_results", ()):
+                    tool_images.update(_tool_images.claude_outputs(
+                        native["message"]["content"], native.get("toolUseResult")
+                    ))
         return content_blocks(
             self.thread,
             root,
@@ -1544,6 +1581,7 @@ class ClaudeHistory:
             tool_result=row.get("toolUseResult"),
             sent_calls=sent_calls,
             declined=declined,
+            tool_images=tool_images,
         )
 
     def page(

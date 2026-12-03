@@ -193,7 +193,7 @@ def status(
 
 def _purge_content(db: sqlite3.Connection) -> None:
     # Native journals, fork copies, durable action/result bindings and file owners remain independent.
-    for table in ("messages", "details", "prompt_sources", "fork_items", "issue_links",
+    for table in ("messages", "details", "figure_bytes", "published_html", "prompt_sources", "fork_items", "issue_links",
                   "conversation_modes", "pending_modes", "empty_visit_settings"):
         db.execute(f"DELETE FROM {table}")
     db.execute("UPDATE authored SET body='' WHERE body!=''")

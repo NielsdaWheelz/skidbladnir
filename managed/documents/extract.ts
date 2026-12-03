@@ -4,6 +4,14 @@ import { extractDocumentText } from "./documentTextWorker.ts";
 
 async function main() {
   const [, , path, extension, purpose] = process.argv;
+  if (purpose === "published-html") {
+    const { preparePublishedHTML } = await import("./publishedHTML.ts");
+    try {
+      return JSON.stringify(preparePublishedHTML(JSON.parse(readFileSync(0, "utf8"))));
+    } catch (error) {
+      return JSON.stringify({ error: error instanceof Error ? error.message : "Could not prepare the page." });
+    }
+  }
   if (purpose === "source-preview") {
     const bytes = readFileSync(0);
     const prefix = bytes.subarray(0, 1024 * 1024);
@@ -27,9 +35,15 @@ async function main() {
     const source = readFileSync(0, "utf8");
     // T3's MermaidViewer disallows resource URLs, markup and custom config before diagram layout.
     if (/%%\s*\{|^\s*---|<\/?[A-Za-z]|<[!?]|@\s*\{|\b(?:img|image)\s*:|url\s*\(|@import|(?:https?|data|blob|file):/im.test(source)) {
-      throw new Error("Show the diagram source to inspect its configuration.");
+      process.exitCode = 3;
+      return "";
     }
-    return render(source).svg;
+    const svg = render(source).svg;
+    if (Buffer.byteLength(svg) > 64 * 1024 * 1024) {
+      process.exitCode = 3;
+      return "";
+    }
+    return svg;
   }
   return extractDocumentText(path, extension, purpose === "file-preview" ? 50 * 1024 * 1024 : undefined);
 }
