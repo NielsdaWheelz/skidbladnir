@@ -1975,6 +1975,8 @@ class Worker:
                 elif previous != self.provider.thread_id:
                     self._record(action, "refused", reason="target_changed")
                     return
+            if not self._prepare_prompt_files(action):
+                return
             if history := self.conversation.history:
                 history.occupy()
             try:
@@ -1996,8 +1998,6 @@ class Worker:
                 ):
                     self._record(action, "refused", reason="usage_limit_changed")
                     return
-            if not self._prepare_prompt_files(action):
-                return
             self.inputs.data["occupied"] = True
             if isinstance(text, str) and text.strip().lower() in ("/compact", "/logout"):
                 entry["native_maintenance"] = True

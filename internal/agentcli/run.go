@@ -813,7 +813,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		for _, part := range result.attachments {
-			if operation == "answer" && part.kind != "file" {
+			if operation == "answer" && part.kind != "file" || part.kind == "file" && len(result.attachments) > api.ReviewFileCount {
 				return result, invalid
 			}
 		}
