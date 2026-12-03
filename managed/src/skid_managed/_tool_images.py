@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 from ._input_attachments import IMAGE_TYPES, image_header_type
@@ -34,7 +35,10 @@ def _image(part: object, *, dynamic: bool = False) -> tuple[str, object] | None:
         case {"type": "inputImage", "imageUrl": str(url)} if dynamic:
             header, comma, data = url.partition(",")
             header = header.lower()
-            if not comma or not data or not header.startswith("data:") or not header.endswith(";base64"):
+            if (
+                not comma or not header.startswith("data:") or not header.endswith(";base64")
+                or not re.fullmatch(r"[A-Za-z0-9+/=]+", data)
+            ):
                 return None
             mime = header[5:-7]
         case _:
@@ -42,7 +46,9 @@ def _image(part: object, *, dynamic: bool = False) -> tuple[str, object] | None:
     return (mime.lower(), data) if mime.lower() in IMAGE_TYPES else None
 
 
-def images(content: object, fallback: object = None, *, dynamic: bool = False) -> list[tuple[int, str, bytes]]:
+def images(
+    content: object, fallback: object = None, *, dynamic: bool = False
+) -> list[tuple[int, str, bytes]]:
     blocks = [_image(part, dynamic=dynamic) for part in _blocks(content)]
     if not any(blocks):
         blocks = [_image(part) for part in _blocks(fallback)]
