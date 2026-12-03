@@ -1,0 +1,209 @@
+package dev.niels.skidbladnir
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+
+@Serializable private data class ConversationLocation(val conversation: ReviewConversation, val pane: BranchTarget, val launchId: String)
+internal data class PromptReplacement(val target: SessionTarget, val pick: MainEditorPick, val text: String, val removed: Int)
+
+internal class ComposerEntry(context: Context, private val controller: SkidbladnirController, private val scope: CoroutineScope) {
+    private val files = ComposerShares(context)
+    var inbox by mutableStateOf(emptyList<ComposerShare>())
+        private set
+    var offer by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
+    var replacement by mutableStateOf<PromptReplacement?>(null)
+        private set
+    var showMain by mutableStateOf<PaneRef?>(null)
+    private var linkJob: Job? = null
+    private var link: ThreadPromptLink? = null
+    private var importing: String? = null
+
+    init { showInbox() }
+
+    fun showInbox() {
+        try {
+            inbox = files.pending()
+            offer = inbox.firstOrNull()?.id
+        } catch (failure: IOException) { notice = failure.message }
+    }
+
+    fun removeShare(share: ComposerShare): Boolean {
+        if (importing == share.id) return false
+        return try {
+            files.remove(share)
+            inbox = files.pending()
+            if (offer == share.id) offer = null
+            true
+        } catch (failure: ReviewCallFailure) { notice = failure.message; false }
+        catch (failure: IOException) { notice = failure.message; false }
+    }
+
+    fun pinForge(share: ComposerShare, launch: ComposerShareForge): Boolean = try {
+        files.pinForge(share, launch).also { inbox = files.pending() }
+    } catch (failure: IOException) { notice = failure.message; false }
+
+    fun releaseForge(shareId: String, launchId: String) {
+        try {
+            files.releaseForge(shareId, launchId)
+            inbox = files.pending()
+        } catch (failure: IOException) { notice = failure.message }
+    }
+
+    private suspend fun locate(machine: MachineHandle, thread: String): ConversationLocation {
+        val location = controller.reviewGateway.read<ConversationLocation>(machine, "GET", listOf("agent-conversations", thread, "pane"))
+        if (location.conversation.thread != thread) throw ReviewCallFailure(null, "The linked conversation changed")
+        return location
+    }
+
+    private fun selected(target: SessionTarget) =
+        (controller.state as? SkidbladnirUiState.Terminal)?.target?.pane == target.pane && controller.conversationShown
+
+    fun applyShare(share: ComposerShare, target: SessionTarget) {
+        val pin = share.forge ?: return
+        if (importing != null || share !in inbox || target.machineHandle != pin.machine) return
+        importing = share.id
+        scope.launch {
+            try {
+                val reader = controller.reader(target)
+                reader.poll(expected = null, fullPage = true)
+                val page = reader.latest ?: throw ReviewCallFailure(null, "The destination draft is unavailable")
+                val thread = page.conversation?.thread ?: throw ReviewCallFailure(null, "The destination conversation is unavailable")
+                val location = locate(pin.machine, thread)
+                val pane = location.pane
+                if (!reader.workCurrent || location.conversation != page.conversation || location.launchId != pin.launchId ||
+                    pane.tmuxId != target.lifetime.tmuxId || pane.identityToken != target.lifetime.identityToken ||
+                    pane.paneId != target.pane.paneId || page.environmentId != pin.machine.encoded ||
+                    page.conversation.account != pin.account || page.conversation.provider != pin.provider.name ||
+                    page.target?.word("profile") != pin.profile.encoded || !selected(target)) {
+                    throw ReviewCallFailure(null, "The destination changed · the share is still in your inbox")
+                }
+                val draft = controller.drafts(target)
+                draft.observe(page)
+                val skipped = draft.importShare(share, files) { selected(target) && share in inbox }
+                files.remove(share)
+                inbox = files.pending()
+                showMain = target.pane
+                if (skipped.isNotEmpty()) notice = "Files unavailable in this draft: " + skipped.joinToString()
+            } catch (failure: ReviewCallFailure) { notice = failure.message }
+            catch (failure: IOException) { notice = failure.message }
+            catch (_: IllegalArgumentException) { notice = "Could not verify the shared draft" }
+            finally { importing = null }
+        }
+    }
+
+    fun cancelLink() {
+        linkJob?.cancel()
+        linkJob = null
+        link = null
+        replacement = null
+    }
+
+    fun takeLink(uri: Uri?) {
+        controller.claimNavigation()
+        link = try { parseThreadPromptLink(requireNotNull(uri)) }
+        catch (failure: IllegalArgumentException) { notice = failure.message; null }
+        resolveLink()
+    }
+
+    fun resolveLink() {
+        val pending = link ?: return
+        if (!controller.entryReady || linkJob?.isActive == true) return
+        linkJob = scope.launch {
+            try {
+                val route = locate(pending.machine, pending.thread)
+                val ref = SessionLifetime(pending.machine, route.pane.tmuxId, route.pane.identityToken)
+                val session = controller.awaitSession(ref) { it.managed && it.activePaneId == route.pane.paneId }
+                    ?: throw ReviewCallFailure(null, "The linked conversation is no longer available")
+                val target = SessionTarget(pending.machine, session)
+                val reader = controller.reader(target)
+                reader.poll(expected = route.conversation, fullPage = true)
+                val page = reader.latest
+                if (link !== pending || !reader.workCurrent || page?.environmentId != pending.machine.encoded ||
+                    page.conversation != route.conversation || page.target?.word("thread") != pending.thread) {
+                    throw ReviewCallFailure(null, "The linked conversation changed")
+                }
+                controller.showEntryTarget(target)
+                if (!selected(target)) throw ReviewCallFailure(null, "Could not open the exact linked conversation")
+                showMain = target.pane
+                val words = pending.text ?: return@launch
+                val draft = controller.drafts(target)
+                draft.observe(page)
+                val pick = draft.mainEditorPick() ?: throw ReviewCallFailure(null, "The linked draft is not ready to edit")
+                val current = draft.main.value.text
+                when {
+                    current == words -> notice = promptNotice(pending.removed)
+                    current.isBlank() -> {
+                        draft.replaceMainText(pick, words)
+                        notice = promptNotice(pending.removed)
+                    }
+                    else -> replacement = PromptReplacement(target, pick, words, pending.removed)
+                }
+            } catch (failure: ReviewCallFailure) { notice = failure.message }
+            catch (failure: IOException) { notice = failure.message }
+            catch (_: IllegalArgumentException) { notice = "Could not verify the linked conversation" }
+            finally { if (link === pending) link = null }
+        }
+    }
+
+    fun keepMine() { replacement = null }
+
+    fun replace(shown: PromptReplacement) {
+        if (replacement !== shown) return
+        replacement = null
+        if (!selected(shown.target)) return
+        linkJob = scope.launch {
+            try {
+                val reader = controller.reader(shown.target)
+                reader.poll(fullPage = true)
+                if (!selected(shown.target)) return@launch
+                val draft = controller.drafts(shown.target)
+                draft.observe(requireNotNull(reader.latest))
+                draft.replaceMainText(shown.pick, shown.text)
+                notice = promptNotice(shown.removed)
+            } catch (failure: ReviewCallFailure) { notice = failure.message }
+            catch (failure: IOException) { notice = failure.message }
+            catch (_: IllegalArgumentException) { notice = "Could not verify the linked draft" }
+        }
+    }
+}
+
+private fun promptNotice(removed: Int) = if (removed == 0) "Prompt from a link · ready to review"
+    else "Prompt from a link · removed $removed hidden characters"
+
+@Composable
+internal fun ComposerEntryDialogs(controller: SkidbladnirController) {
+    val entry = controller.composerEntry
+    entry.notice?.let {
+        AlertDialog(onDismissRequest = { entry.notice = null }, text = { Text(it) },
+            confirmButton = { TextButton(onClick = { entry.notice = null }) { Text("Close") } })
+        return
+    }
+    entry.replacement?.let { shown ->
+        AlertDialog(onDismissRequest = entry::keepMine, title = { Text("Replace this draft?") },
+            text = { Text(promptNotice(shown.removed) + "\n\n" + shown.text, maxLines = 10) },
+            dismissButton = { TextButton(onClick = entry::keepMine) { Text("Keep mine") } },
+            confirmButton = { TextButton(onClick = { entry.replace(shown) }) { Text("Replace") } })
+        return
+    }
+    val share = entry.inbox.find { it.id == entry.offer } ?: return
+    if (controller.state is SkidbladnirUiState.Dashboard || controller.state is SkidbladnirUiState.Terminal) {
+        AlertDialog(onDismissRequest = { entry.offer = null }, title = { Text("Shared content") },
+            text = { Text((listOf(share.text) + share.attachments.map { it.descriptor.name } + share.warnings)
+                .filter { it.isNotEmpty() }.joinToString("\n"), maxLines = 12) },
+            dismissButton = { TextButton(onClick = { entry.removeShare(share) }) { Text("Discard") } },
+            confirmButton = { TextButton(onClick = {
+                entry.offer = null
+                controller.openShareForge(share)
+            }) { Text(if (share.forge == null) "New conversation" else "Check launch") } })
+    }
+}

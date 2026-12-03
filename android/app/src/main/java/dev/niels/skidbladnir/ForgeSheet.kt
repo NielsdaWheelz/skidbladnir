@@ -168,6 +168,10 @@ private fun ForgeFormContent(
     val rejection = forge.failure.launchRejection
     val inspection = forge.failure as? ForgeFailure.InspectTerminal
     val retained = forge.form.retained
+    val shareId = forge.form.shareId
+    val share = controller.composerEntry.inbox.singleOrNull { it.id == shareId }
+    val canUseShare = shareId == null || share != null && (forge.launchId != null ||
+        profile?.managed == true && profile.provider != null && !profile.accountScope.isNullOrBlank())
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || agent == null || profile != null &&
@@ -183,7 +187,7 @@ private fun ForgeFormContent(
             }
             Button(
                 onClick = { controller.forge(trust) },
-                enabled = forge.admissibleSubmission() != null &&
+                enabled = canUseShare && forge.admissibleSubmission() != null &&
                     (if (receiptRead) selected?.access == MachineAccess.Ready
                     else selected?.canMutate == true && canSubmitProfile && canSubmitConversation),
                 modifier = Modifier.fillMaxWidth(),
@@ -206,6 +210,23 @@ private fun ForgeFormContent(
         SheetTitle("Create dwarf")
         Canvas(Modifier.fillMaxWidth().height(12.dp)) {
             drawFretBand(Gold.copy(alpha = 0.40f))
+        }
+        if (share != null) {
+            Text("Shared draft", color = Gold)
+            if (share.text.isNotEmpty()) Text(share.text, maxLines = 4)
+            for (file in share.attachments) Text(file.descriptor.name)
+            for (warning in share.warnings) Text(warning, color = Muted)
+            TextButton(enabled = !forge.pending, onClick = { controller.discardForgeShare(share) }) { Text("Discard share") }
+        } else if (shareId != null) {
+            Text("Shared draft unavailable", color = Muted)
+        } else if (editable) {
+            for (item in controller.composerEntry.inbox) {
+                val label = item.text.lineSequence().firstOrNull { it.isNotBlank() } ?: item.attachments.firstOrNull()?.descriptor?.name
+                TextButton(onClick = { controller.openShareForge(item) }) {
+                    Text(listOfNotNull(if (item.forge == null) "Use shared draft" else "Check shared draft launch", label)
+                        .joinToString(" · "), maxLines = 2)
+                }
+            }
         }
         SessionChoiceField(
             "Machine",
@@ -230,9 +251,13 @@ private fun ForgeFormContent(
         } else {
             SessionChoiceField(
                 "Launch on ${selected.machine.label.text}",
-                listOf(SessionFormChoice<LaunchChoice?>(null, "Use new-thread defaults", fieldsEnabled)) +
-                    inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice?>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
-                    SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
+                buildList<SessionFormChoice<LaunchChoice?>> {
+                    add(SessionFormChoice(null, "Use new-thread defaults", fieldsEnabled))
+                    for (choice in inventory?.profiles.orEmpty()) {
+                        if (shareId == null || choice.managed) add(SessionFormChoice(LaunchChoice.Agent(choice.key), choice.label, fieldsEnabled))
+                    }
+                    if (shareId == null) add(SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled))
+                },
                 forge.form.launch, wrap = true,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
             if (retained == null && forge.form.launch != LaunchChoice.Terminal && editable) {
@@ -278,7 +303,7 @@ private fun ForgeFormContent(
                     TextButton(onClick = { controller.inspectRefusedLaunch(it.pane) }) { Text("Inspect terminal") }
                 }
             }
-            if (conversationScope != null && forge.launchId == null) {
+            if (shareId == null && conversationScope != null && forge.launchId == null) {
                 val focus = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
                 TextButton(

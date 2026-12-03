@@ -32,7 +32,7 @@ import kotlinx.serialization.json.put
 
 internal const val INPUT_HISTORY_CAPABILITY = "review-input-history/1"
 
-internal data class InputHistoryPick(val target: JsonObject, val epoch: String, val cwd: String?,
+internal data class MainEditorPick(val target: JsonObject, val epoch: String, val cwd: String?,
     val editor: ReviewEditor, val words: List<ReviewSegment>)
 
 private enum class HistoryScope(val label: String, val wire: String?) {
@@ -44,7 +44,7 @@ private enum class HistoryScope(val label: String, val wire: String?) {
     val recallable get() = unavailable.isNullOrEmpty() && text.isNotEmpty() && '\u0000' !in text
 }
 
-@Composable internal fun InputHistoryDialog(api: ReviewGateway, machine: MachineHandle, pick: InputHistoryPick,
+@Composable internal fun InputHistoryDialog(api: ReviewGateway, machine: MachineHandle, pick: MainEditorPick,
     current: Boolean, ready: Boolean, onClose: () -> Unit, onRestore: suspend (String) -> Unit) {
     val claude = pick.target.objectAt("foreground")?.word("provider").equals("Claude", ignoreCase = true)
     var query by remember { mutableStateOf("") }

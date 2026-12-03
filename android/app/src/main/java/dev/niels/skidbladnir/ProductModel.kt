@@ -21,6 +21,18 @@ internal sealed interface LaunchChoice {
     data object Terminal : LaunchChoice
 }
 
+@Serializable internal data class ComposerShareForge(
+    val launchId: String,
+    val machine: MachineHandle,
+    val cwd: String,
+    val profile: ProfileKey,
+    val provider: AgentProvider,
+    val account: String,
+    val parent: SessionLifetime?,
+    val scratch: Boolean,
+    val newWorktree: Boolean,
+)
+
 internal data class ForgeDraft(
     val machineHandle: MachineHandle,
     val cwd: String,
@@ -38,6 +50,7 @@ internal data class ForgeDraft(
     val implicitProfile: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
     val options: ThreadSelection? = null,
+    val shareId: String? = null,
 )
 
 internal fun compareCaseInsensitiveUtf8(first: String, second: String): Int {
@@ -72,6 +85,7 @@ internal data class ForgeForm(
     val trustAdditionalDirs: Boolean = false,
     val scopedDefaults: ScopedThreadDefaults? = null,
     val options: ThreadSelection? = null,
+    val shareId: String? = null,
 ) {
     val defaults: NewThreadDefaults?
         get() = scopedDefaults?.takeIf { it.machine == machineHandle && it.cwd == defaultsDirectory && it.profile == launch }?.report
@@ -98,12 +112,13 @@ internal data class ForgeForm(
         newWorktree = draft.newWorktree, scratch = draft.scratch,
         additionalDirectoryText = draft.additionalDirectories.joinToString("\n"),
         trustAdditionalDirs = draft.trustAdditionalDirs,
-        options = draft.options, scopedDefaults = draft.scopedDefaults,
+        options = draft.options, scopedDefaults = draft.scopedDefaults, shareId = draft.shareId,
     )
 
     fun submission(): ForgeDraft? {
         val selected = resolvedLaunch ?: return null
         if (machineHandle == null || parentQuery.isNotEmpty()) return null
+        if (shareId != null && (selected !is LaunchChoice.Agent || retained != null)) return null
         if (newWorktree && retained != null && retained.archived) return null
         if (scratch && (retained != null || newWorktree || selected !is LaunchChoice.Agent)) return null
         val directory = if (scratch) "" else retained?.cwd ?: when (val input = classifyWorkingDirectory(cwd)) {
@@ -119,7 +134,7 @@ internal data class ForgeForm(
             trustAdditionalDirs = trustAdditionalDirs, implicitProfile = launch == null && retained == null,
             scopedDefaults = scopedDefaults?.takeIf { defaults != null && retained == null },
             expectedAccount = (options?.account ?: defaults?.effective?.selection?.account)?.takeIf { retained == null && selected is LaunchChoice.Agent },
-            options = options.takeIf { retained == null })
+            options = options.takeIf { retained == null }, shareId = shareId)
     }
 }
 

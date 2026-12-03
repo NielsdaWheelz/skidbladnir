@@ -186,6 +186,21 @@ internal class SkidbladnirController(
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
     val reviewGateway = ReviewGateway(machines::credential, applicationContext.noBackupFilesDir, app)
+    val composerEntry = ComposerEntry(applicationContext, this, app)
+
+    val entryReady get() = foreground != null && state != SkidbladnirUiState.Booting
+
+    fun showEntryTarget(target: SessionTarget) {
+        val dashboard = state as? SkidbladnirUiState.Dashboard
+        if (dashboard?.forge != null || dashboard?.groupEditor != null || dashboard?.close != null)
+            throw ReviewCallFailure(null, "Finish the open form, then open the conversation link again")
+        savedComposer = null
+        inspectingClose = null
+        val shown = state as? SkidbladnirUiState.Terminal
+        if (shown?.target?.pane != target.pane || shown.attempt.rawPane != null) {
+            enterTerminal(target.machineHandle, target.session, rawPane = null)
+        } else showConversation(true)
+    }
     fun retryPassageFocusClose(report: PassageFocusReport) {
         app.launch { reviewGateway.retryPassageFocusClose(report) }
     }
@@ -526,6 +541,7 @@ internal class SkidbladnirController(
                 }
             }
             resolveSessionOpen()
+            composerEntry.resolveLink()
         }
     }
 
@@ -722,6 +738,50 @@ internal class SkidbladnirController(
                 surface = ForgeSurface.Form,
             ),
         )
+    }
+
+    fun openShareForge(share: ComposerShare) {
+        if (share !in composerEntry.inbox) return
+        val active = activeForge()
+        if (active?.pending == true || active?.quota?.spending != null ||
+            active?.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt ||
+            active?.launchId != null && active.form.shareId != share.id) return
+        if (active?.form?.retained != null || active?.form?.launch == LaunchChoice.Terminal ||
+            active != null && share.forge != null && active.form.shareId != share.id) {
+            composerEntry.notice = "Finish the open form first · the share is saved"
+            return
+        }
+        if (state is SkidbladnirUiState.Terminal) detachToSessions()
+        val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+        if (dashboard.close != null || dashboard.groupEditor != null) return
+        val pinned = share.forge
+        if (pinned == null) {
+            if (dashboard.forge == null) openForge()
+            updateForgeDraft { form -> form.copy(shareId = share.id, retained = null,
+                launch = form.launch.takeUnless { it == LaunchChoice.Terminal }) }
+        } else {
+            claimNavigation()
+            cancelDirectorySearch()
+            // The host owns the launch parameters. Recovery observes this id and never resubmits them.
+            val form = ForgeForm(pinned.machine, pinned.cwd, LaunchChoice.Agent(pinned.profile), "", "",
+                parent = pinned.parent?.let { ParentChoice(it, it.tmuxId) }, newWorktree = pinned.newWorktree,
+                scratch = pinned.scratch, shareId = share.id)
+            state = dashboard.copy(forge = ForgeState(form, pending = false, failure = ForgeFailure.None,
+                surface = ForgeSurface.Form, launchId = pinned.launchId))
+        }
+    }
+
+    fun discardForgeShare(share: ComposerShare) {
+        val forge = activeForge() ?: return
+        if (forge.pending || forge.form.shareId != share.id || share !in composerEntry.inbox) return
+        composerEntry.removeShare(share)
+        if (composerEntry.inbox.none { it.id == share.id }) {
+            val dashboard = state as? SkidbladnirUiState.Dashboard ?: return
+            state = dashboard.copy(
+                forge = forge.withForm(forge.form.copy(shareId = null)).takeIf { share.forge == null },
+                forgeRecovery = dashboard.forgeRecovery?.takeUnless { it.draft.shareId == share.id },
+            )
+        }
     }
 
     fun browseWorkingDirectoryHome() {
@@ -1442,6 +1502,8 @@ internal class SkidbladnirController(
         val draft = forge.admissibleSubmission() ?: return
         val handle = draft.machineHandle
         val agent = draft.launch as? LaunchChoice.Agent
+        val share = draft.shareId?.let { id -> composerEntry.inbox.singleOrNull { it.id == id } ?: return }
+        if (share != null && share.forge?.launchId != forge.launchId) return
         if (forge.workspaceTrust !== shownTrust) return
         val machine = machines[handle]
         if (forge.launchId == null && shownTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) {
@@ -1454,6 +1516,8 @@ internal class SkidbladnirController(
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == agent?.profile }
         if (forge.launchId == null && agent != null && profile == null) return
+        if (share != null && forge.launchId == null &&
+            (profile?.managed != true || profile.provider == null || profile.accountScope.isNullOrBlank())) return
         if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
@@ -1493,6 +1557,15 @@ internal class SkidbladnirController(
             draft.additionalDirectories.isNotEmpty() -> draft.copy(expectedAccount = profile?.accountScope)
             else -> draft
         }
+        if (share != null && forge.launchId == null) {
+            val pin = ComposerShareForge(checkNotNull(launchId), handle, submission.cwd, checkNotNull(profile).key,
+                checkNotNull(profile.provider), checkNotNull(submission.expectedAccount), draft.parent?.lifetime,
+                draft.scratch, draft.newWorktree)
+            if (!composerEntry.pinForge(share, pin)) {
+                updateForge { it.copy(failure = ForgeFailure.Unresolved("Shared draft changed · reopen it before creating a conversation")) }
+                return
+            }
+        }
         claimNavigation()
         state = current.copy(
             forge = forge.copy(
@@ -1507,6 +1580,7 @@ internal class SkidbladnirController(
             else branches.createAgent(it, submission, launchId, observe = forge.launchId != null)
         }, beforeAccessLoss = { failure ->
             if (forge.launchId == null && gatewayRefusedBeforeDispatch(failure)) {
+                if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                 updateForge { active ->
                     if (active.pending && active.form === forge.form) active.copy(launchId = null, workspaceTrust = null)
                     else active
@@ -1520,6 +1594,7 @@ internal class SkidbladnirController(
                 is GatewayResult.Success -> {
                     val target = SessionTarget(handle, result.value.session)
                     result.value.refusal?.let { rejection ->
+                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
                             failure = ForgeFailure.InspectTerminal(rejection, target.pane)) }
@@ -1529,11 +1604,23 @@ internal class SkidbladnirController(
                         pendingDashboardNotice = it
                         android.widget.Toast.makeText(applicationContext, it, android.widget.Toast.LENGTH_LONG).show()
                     }
+                    val pinnedShare = share?.let { original ->
+                        composerEntry.inbox.singleOrNull { it.id == original.id && it.forge?.launchId == launchId }
+                    }
+                    val pin = pinnedShare?.forge
+                    if (share != null && (pin == null || target.session.agent?.provider != pin.provider ||
+                            target.session.agent.profile?.let { it != pin.profile } == true)) {
+                        machines.settle(handle)
+                        updateForge { it.copy(pending = false, failure = ForgeFailure.Unresolved("Shared draft destination changed · check launch")) }
+                        return@mutate
+                    }
                     enterCreatedTerminal(target)
+                    if (pinnedShare != null) composerEntry.applyShare(pinnedShare, target)
                 }
                 is GatewayResult.Failure -> {
                     val failure = result.failure
                     if (failure is GatewayFailure.Api && gatewayRefusedBeforeDispatch(failure)) {
+                        if (share != null && launchId != null) composerEntry.releaseForge(share.id, launchId)
                         machines.settle(handle)
                         updateForge { it.copy(pending = false, launchId = null, workspaceTrust = null,
                             form = if (failure.wireCode == "new_thread_defaults_changed") it.form.copy(scopedDefaults = null) else it.form,
@@ -1780,6 +1867,7 @@ internal class SkidbladnirController(
 
     /** A newer local choice or notification owns navigation, including while the fleet starts. */
     fun claimNavigation() {
+        composerEntry.cancelLink()
         val previous = sessionOpen
         sessionOpen = null
         previous?.read?.cancel()
