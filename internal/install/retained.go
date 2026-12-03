@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 
@@ -79,25 +78,11 @@ func (i *installer) recordUninstalledHost() error {
 	if err != nil {
 		return err
 	}
-	gateway := i.gatewayServices()[0]
-	definition, err := os.ReadFile(gateway.path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	owned := !manifest.predecessor()
-	for _, key := range []struct{ name, path string }{{"XDG_DATA_HOME", i.dirs.Data}, {"XDG_STATE_HOME", i.dirs.State}} {
-		value := filepath.Dir(key.path)
-		field := "<key>" + key.name + "</key><string>" + xmlText(value) + "</string>"
-		if runtime.GOOS == "linux" {
-			field = "\nEnvironment=" + systemdQuote(key.name+"="+value) + "\n"
-		}
-		owned = owned && strings.Contains(string(definition), field)
-	}
 	identity, err := i.retainedHostIdentity()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if !owned || identity == "" {
+	if manifest.predecessor() || identity == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

@@ -178,6 +178,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("another skid installation operation is running")
 	}
+	if err := i.checkGatewayBinding(ctx); err != nil {
+		return err
+	}
 	if action == "uninstall" {
 		return i.uninstall(ctx)
 	}
