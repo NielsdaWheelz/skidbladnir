@@ -25,6 +25,7 @@ type passageFigure struct {
 }
 
 type passageFigureRead struct {
+	view       *passageView
 	figure     *passageFigure
 	data       []byte
 	mime       string
@@ -104,7 +105,7 @@ func (p *passageView) figureKey(key string) (bool, tea.Cmd) {
 		d.figure, d.top = view, 0
 		return true, func() tea.Msg {
 			bytes, mime, superseded, err := p.client.ReviewFigure(ctx, p.ref, d.conversation, d.epoch, *d.block.Detail, f, view.source)
-			return passageFigureRead{figure: view, data: bytes, mime: mime, superseded: superseded, err: err}
+			return passageFigureRead{view: p, figure: view, data: bytes, mime: mime, superseded: superseded, err: err}
 		}
 	default:
 		return false, nil
@@ -151,7 +152,7 @@ func (p *passageView) acceptFigure(r passageFigureRead) tea.Cmd {
 				err = openLocalVisual(f.ctx, mode, figureTitle(f.descriptor), path, "")
 			}
 		}
-		return passageFigureRead{figure: f, closed: true, err: err}
+		return passageFigureRead{view: p, figure: f, closed: true, err: err}
 	}
 }
 
