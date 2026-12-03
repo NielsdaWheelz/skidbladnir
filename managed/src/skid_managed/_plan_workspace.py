@@ -7,6 +7,7 @@ import os
 import sqlite3
 import stat
 import unicodedata
+from codecs import BOM_UTF8
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -35,7 +36,7 @@ def workspace(worker: Worker) -> Path | None:
         root = Path(cwd).resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    if str(root) != worker.conversation.scope["cwd"] or not os.access(root, os.W_OK | os.X_OK):
+    if str(root) != worker.conversation.scope.get("cwd") or not os.access(root, os.W_OK | os.X_OK):
         return None
     return root
 
@@ -50,22 +51,45 @@ def _git_directory(path: Path) -> bool:
     )
 
 
-def _replace(root: Path, path: str, data: bytes) -> bool:
-    # Keep each directory open; no component or destination link supplies a write target.
+def _destination(root: Path, path: str) -> tuple[str, ...]:
     parts = path.split("/")
-    if (
-        any(part in ("", ".", "..") or _git_name(part) for part in parts)
-        or any(_git_name(part) for part in root.parts)
-        or any(_git_directory(parent) for parent in (root, *root.parents))
+    name_limit = os.pathconf(root, "PC_NAME_MAX")
+    if any(
+        part in ("", ".", "..") or (name_limit > 0 and len(os.fsencode(part)) > name_limit)
+        for part in parts
     ):
         raise ValueError("invalid workspace path")
+    current = root
+    for i, part in enumerate(parts):
+        current /= part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError:
+            current = current.joinpath(*parts[i + 1 :])
+            break
+        if stat.S_ISLNK(mode):
+            try:
+                current = current.resolve(strict=True)
+            except RuntimeError as error:
+                raise ValueError("symlink loop") from error
+            if not current.is_relative_to(root):
+                raise ValueError("outside workspace")
+    for candidate in (root / path, current):
+        if any(_git_name(part) for part in candidate.parts) or any(
+            _git_directory(parent) for parent in candidate.parents
+        ):
+            raise ValueError("git metadata")
+    if current == root:
+        raise ValueError("destination is the workspace")
+    return current.relative_to(root).parts
+
+
+def _replace(root: Path, path: str, data: bytes) -> bool:
+    # Resolve existing links, then open only their checked in-tree destination below the root.
+    parts = _destination(root, path)
     directory = os.open(root, _DIRECTORY)
     try:
-        parent = root
         for segment in parts[:-1]:
-            parent /= segment
-            if _git_directory(parent):
-                raise ValueError("git metadata")
             try:
                 child = os.open(segment, _DIRECTORY, dir_fd=directory)
             except FileNotFoundError:
@@ -73,6 +97,8 @@ def _replace(root: Path, path: str, data: bytes) -> bool:
                     os.mkdir(segment, mode=0o755, dir_fd=directory)
                 except FileExistsError:
                     pass
+                else:
+                    os.fsync(directory)
                 child = os.open(segment, _DIRECTORY, dir_fd=directory)
             os.close(directory)
             directory = child
@@ -84,10 +110,18 @@ def _replace(root: Path, path: str, data: bytes) -> bool:
         if mode is not None:
             if not stat.S_ISREG(mode):
                 raise ValueError("destination is not a regular file")
-            # Atomic replacement must respect the permissions on the selected file too.
-            os.close(os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory))
+            # Preserve an existing UTF-8 BOM and respect the permissions on the file itself.
+            old = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(old, "rb") as source:
+                if not data.startswith(BOM_UTF8) and source.read(len(BOM_UTF8)) == BOM_UTF8:
+                    data = BOM_UTF8 + data
         temp = ".plan-" + str(uuid4())
-        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+        fd = os.open(
+            temp,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o666 if mode is None else 0o600,
+            dir_fd=directory,
+        )
         try:
             with os.fdopen(fd, "wb") as out:
                 if mode is not None:
