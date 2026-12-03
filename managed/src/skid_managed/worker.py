@@ -868,6 +868,8 @@ class Worker:
                     action, root, item, body,
                     output_schema=entry.get("output_schema"),
                     digest=entry["request_digest"],
+                    app_context=entry.get("mcp_context"),
+                    clear_app_context=bool(entry.get("fresh_context") and entry.get("automatic") != "schedule"),
                 )
             ):
                 self.conversation.note_user(body)
@@ -885,6 +887,9 @@ class Worker:
             state, root, item = "applied", "", ""
         # A bound Claude journal item already contains the verified inline bytes.
         # Codex uses a local path and can bind the item before materializing its rollout.
+        if (state in ("accepted", "steered") and root and item) or state in ("refused", "interrupted"):
+            entry.pop("mcp_context", None)
+            entry.pop("mcp_payload_sha256", None)
         if state == "refused":
             self._discard_unsubmitted_files(entry)
             if entry.get("queue_model_receipt") and reason != "model_changed_before_send":
@@ -1204,6 +1209,30 @@ class Worker:
             if not path.exists():
                 _seal(path, outcome, entry)
 
+    def _model_context(self, action: str, prompt: Input, *, operation: str) -> Input:
+        from . import _mcp_app_context
+
+        entry = self.inputs.entries[action]
+        history = self.conversation.history
+        if (
+            history is None or history.native != self.provider.thread_id or "authored_text" not in entry
+            or entry.get("automatic") or entry.get("fresh_context") or self.provider.blocking_question
+            or history.provider == "claude" and entry.get("queue_text", entry["authored_text"]).lstrip().startswith("/")
+        ):
+            return prompt
+        native_context = operation in ("start", "steer") and history.provider == "codex"
+        _mcp_app_context.freeze(
+            history, entry, separate=native_context, all_notes=history.provider == "codex" and operation != "steer"
+        )
+        if offer := entry.get("mcp_context"):
+            if offer["session"] != history.session:
+                raise UnsupportedCapability("The app context visit changed", reason="target_changed")
+            offer.setdefault("base_text", prompt if isinstance(prompt, str) else prompt.text)
+            prompt = _mcp_app_context.project(prompt, offer)
+            entry["mcp_payload_sha256"] = composed_digest(prompt)
+            self.inputs.save()
+        return prompt
+
     async def _review_steer(self, text: Input, action: str, expected_root: str) -> None:
         try:
             if self.retiring or "steer" not in self.qualified_operations:
@@ -1229,6 +1258,7 @@ class Worker:
             # Record the attempted boundary before the provider can take or move the input.
             self.inputs.entries[action]["steer_root"] = expected_root
             self.inputs.save()
+            text = self._model_context(action, text, operation="steer")
             accepted = await self.provider.steer(text, action)
             if accepted is None:
                 self._record(action, "refused", reason="turn_ended")
@@ -1384,8 +1414,12 @@ class Worker:
             original["recalling"] = action
             self.inputs.save()
             try:
+                if expected is not None and (offer := original.get("mcp_context")):
+                    from ._mcp_app_context import project
+
+                    expected = project(expected, offer)
                 witness = await self.provider.recall_queued(
-                    target, original["payload_sha256"], expected
+                    target, original.get("mcp_payload_sha256") or original["payload_sha256"], expected
                 )
             except (RecallNotSent, UnsupportedCapability) as error:
                 reason = error.code if isinstance(error, RecallNotSent) else "control_unavailable"
@@ -2067,11 +2101,20 @@ class Worker:
                 expected = None
             if expected is not None and composed_digest(expected) != entry["payload_sha256"]:
                 return
+            if offer := entry.get("mcp_context"):
+                from ._mcp_app_context import project
+
+                history = self.conversation.history
+                if history is None or offer["session"] != history.session or history.native != provider.thread_id:
+                    return
+                expected = project(expected or ComposedInput(offer["base_text"], ()), offer)
+                if composed_digest(expected) != entry["mcp_payload_sha256"]:
+                    return
             if entry.get("queued") and entry.get("payload_sha256") and not entry.get("native_id"):
                 # Check live custody before scanning the retained conversation.
                 try:
                     pending = await provider.queued_item(
-                        action, entry["payload_sha256"], expected
+                        action, entry.get("mcp_payload_sha256") or entry["payload_sha256"], expected
                     )
                 except CodexAppServerResponseError:
                     pending = None
@@ -2573,9 +2616,9 @@ class Worker:
                     outcome = Outcome("answered", answer="conversation compacted")
                 elif queued or recovery or compact:
                     # Native queue admission always starts a distinct turn, even if automatic work wins a race.
-                    outcome = await self.provider.enqueue(text, action, admitted)
+                    outcome = await self.provider.enqueue(self._model_context(action, text, operation="queue"), action, admitted)
                 else:
-                    outcome = await self.provider.run(text, admitted, action)
+                    outcome = await self.provider.run(self._model_context(action, text, operation="start"), admitted, action)
             except UnsupportedCapability as error:
                 outcome = Outcome("failed", error.reason)
             except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):

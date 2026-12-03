@@ -137,6 +137,20 @@ function localMCPActions(frame, request, checkDocument) {
       if (["refused","discarded","cancelled","canceled"].includes(receipt.state))
         refuse("Message " + receipt.state + " · " + actionId);
       if (!["accepted","queued","steered","completed"].includes(receipt.state)) refuse("Check message receipt " + actionId);
+    } else if (method === "ui/update-model-context") {
+      const {content, structuredContent} = params;
+      if ((content !== undefined && (!Array.isArray(content) || !content.every(b => b?.type === "text" && typeof b.text === "string"))) ||
+          (structuredContent !== undefined && !object(structuredContent))) refuse("Invalid model context");
+      const update = {};
+      if (content !== undefined) update.content = content.map(b => ({type:"text",text:b.text}));
+      if (structuredContent !== undefined) update.structuredContent = structuredContent;
+      const parts = (update.content || []).map(b => b.text);
+      if (structuredContent !== undefined) parts.push(JSON.stringify(structuredContent));
+      const text = parts.join("\n");
+      if (utf8.encode(text).length > 16*1024) refuse("Model context exceeds 16 KiB");
+      await consent(call, text.trim() ? "Update" : "Clear", text.trim() ? "Use this context for messages and steers in this conversation until replaced or cleared.\n\n" + text :
+        "Clear this app’s context for future messages and steers.");
+      await request(method, update);
     } else if (method === "ui/download-file") {
       if (!nativeFiles || !Array.isArray(params.contents) || !params.contents.length) refuse("File save unavailable");
       const files = params.contents.map(download);

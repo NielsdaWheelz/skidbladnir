@@ -1015,6 +1015,8 @@ class CodexWorker:
         params: dict[str, Any] = {
             "threadId": self.thread.id,
             "clientUserMessageId": action,
+            **({"additionalContext": text.additional_context}
+               if mode != "queue" and isinstance(text, ComposedInput) and text.additional_context else {}),
             "input": (
                 await asyncio.to_thread(_native_input, text, inline_images=True)
                 if mode == "queue" and isinstance(text, ComposedInput)
@@ -1186,6 +1188,8 @@ class CodexWorker:
                         "threadId": self.thread.id,
                         "expectedTurnId": expected,
                         "clientUserMessageId": action,
+                        **({"additionalContext": text.additional_context}
+                           if isinstance(text, ComposedInput) and text.additional_context else {}),
                         "input": _native_input(text),
                     },
                     on_write=check_write,

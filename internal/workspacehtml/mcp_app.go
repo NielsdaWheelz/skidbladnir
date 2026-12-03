@@ -51,7 +51,7 @@ func serveAppRPC(ctx context.Context, w http.ResponseWriter, r *http.Request, or
 		return
 	}
 	switch req.Method {
-	case "open", "resources/read", "tools/info", "tools/call", "app/authorize", "ui/message":
+	case "open", "resources/read", "tools/info", "tools/call", "app/authorize", "ui/message", "ui/update-model-context":
 	default:
 		http.Error(w, "method unavailable", 400)
 		return

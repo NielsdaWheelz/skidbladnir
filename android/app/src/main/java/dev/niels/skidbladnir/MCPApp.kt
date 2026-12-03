@@ -29,7 +29,7 @@ import kotlinx.serialization.json.*
 }
 
 private val appGatewayMethods = setOf("open", "tools/info", "tools/call", "resources/read",
-    "app/authorize", "ui/message")
+    "app/authorize", "ui/message", "ui/update-model-context")
 private val appLocalMethods = setOf("client/save-file", "client/open-file", "client/copy-text")
 
 internal class MCPAppCall(val offer: ReviewMCPApp, val machine: MachineHandle, private val gateway: ReviewGateway,

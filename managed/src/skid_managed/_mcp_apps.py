@@ -203,17 +203,25 @@ async def live(worker: Worker, thread: str, ident: str, request: dict) -> dict:
     if row[5] is not None:
         source["registration"] = row[5]
     method, params = request["method"], request["params"]
-    if method == "app/authorize" and params:
+    if method == "app/authorize" and params or method == "ui/update-model-context" and (
+        not isinstance(params, dict) or bool(params.keys() - {"content", "structuredContent"})
+    ):
         return {"state": "invalid"}
     try:
         async with asyncio.timeout(20):
-            if method == "app/authorize":
+            if method in ("app/authorize", "ui/update-model-context"):
                 await dispatch(source, "app/authorize", {})
                 if worker.conversation.history is not history or history.session != row[0] or not worker.provider.connected:
                     return {"state": "stopped"}
                 if not history.db.execute("SELECT 1 FROM mcp_apps WHERE id=? AND session=?", (ident, history.session)).fetchone():
                     return {"state": "missing"}
                 value = {}
+                if method == "ui/update-model-context":
+                    from . import _mcp_app_context
+                    try:
+                        value = _mcp_app_context.update(history, ident, params)
+                    except ValueError:
+                        return {"state": "invalid"}
             else:
                 value = await dispatch(source, method, params)
     except PermissionError:

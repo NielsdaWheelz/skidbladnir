@@ -78,6 +78,7 @@ CREATE VIEW IF NOT EXISTS turnless_visits AS SELECT s.* FROM sessions s
 CREATE TABLE IF NOT EXISTS mcp_apps(
   id TEXT PRIMARY KEY, session INTEGER NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, item TEXT NOT NULL,
   call TEXT NOT NULL, environment TEXT, registration TEXT, metadata TEXT NOT NULL, document BLOB NOT NULL,
+  context_text TEXT, context_updated TEXT, context_seen TEXT,
   UNIQUE(session,turn,item));
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
@@ -361,6 +362,8 @@ class AppHistory:
         *,
         output_schema: dict[str, Any] | None = None,
         digest: str = "",
+        app_context: dict | None = None,
+        clear_app_context: bool = False,
     ) -> bool:
         """A native admission binds the app-authored words to the actual user item."""
         args = action, self.session, turn, item, body
@@ -372,6 +375,16 @@ class AppHistory:
                     (action, _json(output_schema), digest),
                 )
             if inserted.rowcount:
+                if clear_app_context:
+                    self.db.execute(
+                        """UPDATE mcp_apps SET context_text=NULL,context_updated=NULL,context_seen=NULL
+                           WHERE session=(SELECT prior FROM context_breaks WHERE action=? AND destination=?)""",
+                        (action, self.session),
+                    )
+                elif app_context:
+                    from ._mcp_app_context import acknowledge
+
+                    acknowledge(self, app_context)
                 if body:
                     kind = "userMessage" if self.provider == "codex" else "user"
                     source = block(self.provider, self.native, turn, item, kind, None, body)[
@@ -632,6 +645,7 @@ class AppHistory:
             self.db.execute(
                 "INSERT INTO context_breaks VALUES (?,?,?)", (action, previous, destination)
             )
+
         self.session, self.native = destination, native
 
     @staticmethod

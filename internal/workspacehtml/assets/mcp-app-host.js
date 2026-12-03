@@ -63,7 +63,7 @@
         if (actions.clipboardGranted(call)) port.postMessage({clipboard:true});
         post({id, result:{protocolVersion:"2026-01-26",hostInfo:{name:"skid",version:"1"},
           hostCapabilities:{serverResources:{},serverTools:{},openLinks:{},message:{text:{}},
-            ...(actions.nativeFiles ? {downloadFile:{}} : {}),
+            updateModelContext:{text:{},structuredContent:{}}, ...(actions.nativeFiles ? {downloadFile:{}} : {}),
             sandbox:actions.clipboardGranted(call) ? {permissions:{clipboardWrite:{}}} : {}},
           hostContext:{styles:{variables:{}},containerDimensions:{width:frame.clientWidth,height:frame.clientHeight},displayMode:"fullscreen",availableDisplayModes:["fullscreen"],
             platform:native?"mobile":"desktop",locale:navigator.language,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,theme:matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"}}});

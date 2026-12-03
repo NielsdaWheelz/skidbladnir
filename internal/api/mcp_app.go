@@ -38,6 +38,31 @@ func (q MCPAppRequest) Valid() bool {
 		return len(q.Params) == 2 && json.Unmarshal(q.Params["text"], &message) == nil &&
 			TrimPromptText(message) != "" && ValidPromptText(message) &&
 			json.Unmarshal(q.Params["actionId"], &id) == nil && ValidUUID(id)
+	case "ui/update-model-context":
+		for key, raw := range q.Params {
+			switch key {
+			case "content":
+				var content []struct {
+					Type string
+					Text *string
+				}
+				if json.Unmarshal(raw, &content) != nil || content == nil {
+					return false
+				}
+				for _, block := range content {
+					if block.Type != "text" || block.Text == nil {
+						return false
+					}
+				}
+			case "structuredContent":
+				if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
 	case "resources/read":
 		return len(q.Params) == 1 && text("uri")
 	case "tools/info":

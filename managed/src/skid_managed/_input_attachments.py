@@ -48,6 +48,7 @@ class ComposedInput:
     text: str
     attachments: tuple[InputAttachment, ...]
     has_files: bool = False
+    additional_context: dict[str, dict[str, str]] | None = None
 
 
 type Input = str | ComposedInput
