@@ -122,7 +122,7 @@ private fun committedPaste(before: TextFieldValue, after: TextFieldValue): Pair<
     }
     val pasteKeys = if (onPaste == null || !enabled) Modifier else Modifier.onPreviewKeyEvent { e ->
         if (e.key != Key.V || !e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return@onPreviewKeyEvent false
-        e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && pasteFromClipboard(e.isShiftPressed)
+        e.type == KeyEventType.KeyDown && (e.nativeKeyEvent.repeatCount > 0 || pasteFromClipboard(e.isShiftPressed))
     }.appendTextContextMenuComponents {
         item(key = "skid-paste-plain", label = "Paste as text") { pasteFromClipboard(true); close() }
     }

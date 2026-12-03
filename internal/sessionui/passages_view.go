@@ -1071,8 +1071,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
-		plain := p.plainPaste
-		p.plainPaste = false
+		plain := p.takePlainPaste()
 		if d := p.terminalDrawer; d != nil {
 			if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
@@ -1132,11 +1131,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return p, nil
 }
 
-func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
-	if p.plainPaste && p.notice == "next paste stays inline" {
+func (p *passageView) takePlainPaste() bool {
+	plain := p.plainPaste
+	if plain && p.notice == "next paste stays inline" {
 		p.notice = ""
 	}
 	p.plainPaste = false
+	return plain
+}
+
+func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	p.takePlainPaste()
 	if p.promptEdit != nil {
 		return p.confirmPromptEdit(key.String())
 	}

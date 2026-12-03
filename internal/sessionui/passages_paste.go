@@ -80,7 +80,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewAttachmentCount ||
 		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
 		if overflow {
-			p.notice = "pasted text exceeds the message limit · remove text or an attachment"
+			p.notice = "pasted text exceeds the message limit · draft kept"
 			return nil
 		}
 		return p.insertText(text)
@@ -94,6 +94,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		p.notice = "could not save pasted text · draft kept"
 		return nil
 	}
+	awaitingSend := !p.note && p.sendAfterEdit != nil
 	previous := *files
 	*files = append(slices.Clone(previous), part)
 	var cmd tea.Cmd
@@ -109,8 +110,12 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 		// The next journal open prunes files it does not reference.
 		return nil
 	}
-	p.selection, p.sendAfterEdit = nil, nil
+	p.selection = nil
 	p.notice = "attached " + part.Descriptor.Name + " · ctrl+v before paste keeps text inline"
+	if awaitingSend {
+		p.sendAfterEdit = nil
+		p.notice = "attached " + part.Descriptor.Name + " · draft changed before sending · send again"
+	}
 	return cmd
 }
 
