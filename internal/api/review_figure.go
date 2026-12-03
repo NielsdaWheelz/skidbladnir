@@ -15,10 +15,21 @@ type ReviewFigureSelection struct {
 	View    string `json:"view,omitempty"`
 }
 
+const publishedHTMLLimit = 25 << 20
+
 func (s ReviewFigureSelection) Valid() bool {
-	return (s.Kind == "diagram" || s.Kind == "image") && s.Ordinal >= 0 &&
-		s.Offset >= 0 && s.Offset <= WorkspaceRenderedLimit && s.Offset%ReviewPageSize == 0 &&
-		(s.View == "" || s.Kind == "diagram" && s.View == "source")
+	if s.Ordinal < 0 || s.Offset < 0 || s.Offset > WorkspaceRenderedLimit || s.Offset%ReviewPageSize != 0 {
+		return false
+	}
+	switch s.Kind {
+	case "diagram":
+		return s.View == "" || s.View == "source"
+	case "image":
+		return s.View == ""
+	case "html":
+		return s.Ordinal == 0 && s.View == "" && s.Offset < publishedHTMLLimit
+	}
+	return false
 }
 
 type ReviewFigurePage struct {
@@ -36,7 +47,7 @@ type ReviewFigurePage struct {
 }
 
 func (p ReviewFigurePage) Matches(s ReviewFigureSelection) bool {
-	if s.Kind != p.Kind || s.Ordinal != p.Ordinal || s.Offset != p.Offset || len(p.Source) > ReviewPageSize || (p.Offset > 0 || s.Kind != "diagram") && p.Source != "" {
+	if !s.Valid() || s.Kind != p.Kind || s.Ordinal != p.Ordinal || s.Offset != p.Offset || len(p.Source) > ReviewPageSize || (p.Offset > 0 || s.Kind != "diagram") && p.Source != "" {
 		return false
 	}
 	switch p.Status {
@@ -47,6 +58,9 @@ func (p ReviewFigurePage) Matches(s ReviewFigureSelection) bool {
 		}
 		if s.View == "source" {
 			return p.MIMEType == "text/plain; charset=utf-8"
+		}
+		if s.Kind == "html" {
+			return p.MIMEType == "text/html" && p.Length > 0 && p.Length <= publishedHTMLLimit
 		}
 		if s.Kind == "diagram" {
 			return p.MIMEType == "image/svg+xml" && p.Length > 0
