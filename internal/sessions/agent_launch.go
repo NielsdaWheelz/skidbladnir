@@ -292,8 +292,9 @@ type worktreeSetupResult struct {
 
 type checkoutProgress struct {
 	LayoutCommand *struct {
-		Create *layoutCommandStatus `json:"create,omitempty"`
-		Remove *layoutCommandStatus `json:"remove,omitempty"`
+		Create         *layoutCommandStatus `json:"create,omitempty"`
+		Remove         *layoutCommandStatus `json:"remove,omitempty"`
+		ContentsSHA256 string               `json:"contentsSha256,omitempty"`
 	} `json:"layoutCommand,omitempty"`
 	LaidOutByProject bool                 `json:"laidOutByProject,omitempty"`
 	SetupScript      *worktreeSetupResult `json:"setupScript,omitempty"`
