@@ -323,6 +323,9 @@ def content_blocks(
             continue
         if isinstance(text, str) and text:
             row = block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text)
+            if kind == "tool_use" and part.get("name") == "mcp__skid_workflow__html_render" and isinstance(part.get("id"), str):
+                from ._published_html import PublishedCall
+                row = PublishedCall(row, part["id"])
             if kind == "tool_use" and tool_images and part.get("id") in tool_images:
                 if media := _tool_images.images(tool_images[part["id"]]):
                     row = _tool_images.ToolImages(row, media)

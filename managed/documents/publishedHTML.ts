@@ -1,5 +1,6 @@
 // Image discovery and CSS sizing follow T3 v0.1.13, bc0f04da (LICENSE.t3).
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
+import { injectHtmlRenderBootstrap } from "./publishedHTMLTheme.ts";
 import { extname, isAbsolute, sep } from "node:path";
 
 const IMAGE_LIMIT = 10 * 1024 * 1024;
@@ -156,7 +157,9 @@ export function preparePublishedHTML(input: {
     const found = VIEWPORT_HEIGHT_UNIT.exec(sheet ?? doubleQuoted ?? singleQuoted ?? unquoted ?? "");
     if (found) throw new Error(`Use content or fixed sizing instead of ${found[0]}.`);
   }
+  source = injectHtmlRenderBootstrap(source);
   let size = Buffer.byteLength(source);
+  if (size > PAGE_LIMIT) throw new RangeError("The prepared HTML exceeds 25 MiB.");
   const images = new Map<string, string | null>();
   const chunks: string[] = [];
   let offset = 0;

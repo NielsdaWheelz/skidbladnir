@@ -11,7 +11,45 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    from ._app_history import AppHistory
     from .worker import Worker
+
+
+class PublishedCall(dict[str, Any]):
+    """A provider tool item whose output may have committed while it was displayed."""
+
+    def __init__(self, row: dict[str, Any], call: str):
+        super().__init__(row)
+        self.call = call
+
+
+def retain(history: AppHistory, row: PublishedCall) -> None:
+    identity = (history.session, row["source"]["turn"], row.call)
+    saved = history.db.execute(
+        "SELECT reference,sha256,size,item FROM published_html WHERE session=? AND turn=? AND call_id=?",
+        identity,
+    ).fetchone()
+    if saved is None:
+        return
+    reply, sha, size, item = saved
+    if item is not None and item != row["id"]:
+        return
+    ref = json.loads(reply)["htmlRender"]
+    revision = hashlib.sha256((ref["attachmentId"] + sha).encode()).hexdigest()
+    if item is None:
+        # Transfer byte custody in the host's existing observation transaction.
+        history.db.execute(
+            """INSERT INTO figure_bytes SELECT session,?,?,0,document FROM published_html
+               WHERE session=? AND turn=? AND call_id=?""", (row["id"], revision, *identity),
+        )
+        history.db.execute(
+            "UPDATE published_html SET item=?,document=NULL WHERE session=? AND turn=? AND call_id=?",
+            (row["id"], *identity),
+        )
+    row["visibleText"] = ref["title"]
+    row["figures"] = [{"kind": "html", "ordinal": 0, "label": ref["title"]}]
+    manifest = [{"ordinal": 0, "length": size, "sha256": sha, "mimeType": "text/html"}]
+    history._insert_detail(row, ref["title"], revision=revision, private={"assetManifest": manifest})
 
 
 async def publish(
@@ -72,8 +110,8 @@ async def publish(
     reply = {"htmlRender": ref, "message": "Shown in this conversation. Reply with what the page doesn't already say."}
     with history.db:
         history.db.execute(
-            "INSERT INTO published_html VALUES (?,?,?,?,?,?) ON CONFLICT(session,turn,call_id) DO NOTHING",
-            (*identity, digest, json.dumps(reply, ensure_ascii=False), document),
+            "INSERT INTO published_html VALUES (?,?,?,?,?,?,?,NULL,?) ON CONFLICT(session,turn,call_id) DO NOTHING",
+            (*identity, digest, json.dumps(reply, ensure_ascii=False), hashlib.sha256(document).hexdigest(), len(document), document),
         )
         stored, saved = history.db.execute(
             "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?", identity,

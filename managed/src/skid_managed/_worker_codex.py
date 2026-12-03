@@ -2748,6 +2748,9 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER and item.get("tool") == "html_render":
+        from ._published_html import PublishedCall
+        row = PublishedCall(row, item["id"])
     if item["type"] == "agentMessage" and not streaming:
         from . import _reply_figures
         from ._shell_blocks import commands

@@ -2727,7 +2727,7 @@ class Worker:
                 if figure is None:
                     return {"state": "position_unavailable"}
                 detail = {**detail, "visibleText": "", "figure": figure}
-            detail.pop("imageManifest", None)
+            detail.pop("assetManifest", None)
             if detail.get("figures") and len(detail["visibleText"].encode()) > 64 * 1024:
                 # Large source uses the selected figure's paged source representation.
                 detail = {**detail, "visibleText": ""}

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-from . import _reply_figures
+from . import _published_html, _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import ProposedPlan, block, item_position
 from ._worker_review import replace_file
@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS workflow_outputs(
   digest TEXT NOT NULL, ending TEXT, value_json TEXT);
 CREATE TABLE IF NOT EXISTS published_html(
   session INTEGER NOT NULL, turn TEXT NOT NULL, call_id TEXT NOT NULL, digest TEXT NOT NULL,
-  reference TEXT NOT NULL, document BLOB NOT NULL, PRIMARY KEY(session,turn,call_id));
+  reference TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, item TEXT, document BLOB,
+  CHECK((item IS NULL)=(document IS NOT NULL)), PRIMARY KEY(session,turn,call_id));
 CREATE TABLE IF NOT EXISTS workflow_output_calls(
   session INTEGER NOT NULL, turn TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL,
   PRIMARY KEY(session,turn,call_id));
@@ -747,7 +748,7 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if (isinstance(row, (ProposedPlan, _reply_figures.ReplyMarkdown)) or getattr(row, "images", None)) and "detail" not in row:
+        if (isinstance(row, (ProposedPlan, _reply_figures.ReplyMarkdown, _published_html.PublishedCall)) or getattr(row, "images", None)) and "detail" not in row:
             # Claude may first supply a full ExitPlanMode item in its canonical journal.
             # Retain that occurrence along with its revision so an inclusive fork can inherit it.
             self.observe(row, origin="native")

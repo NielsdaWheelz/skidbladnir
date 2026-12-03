@@ -82,6 +82,11 @@ def image_manifest(images):
 
 def retained(history, row):
     """Persist the small detail manifest and its exact bytes in the message transaction."""
+    from ._published_html import PublishedCall, retain
+
+    if isinstance(row, PublishedCall):
+        retain(history, row)
+        return
     if isinstance(row, ReplyMarkdown):
         markdown = row.markdown
         figures = [
@@ -106,7 +111,7 @@ def retained(history, row):
             {"kind": "image", "ordinal": m["ordinal"], "label": f"image {m['ordinal'] + 1}"}
             for m in manifest
         ]
-        private = {"imageManifest": manifest}
+        private = {"assetManifest": manifest}
         history.db.executemany(
             "INSERT OR IGNORE INTO figure_bytes VALUES(?,?,?,?,?)",
             ((history.session, row["id"], revision, n, data) for n, _, data in images),
@@ -132,14 +137,14 @@ async def page(history, detail, selection, pick):
         pick.get("view", ""),
     )
     if (
-        kind not in ("image", "diagram")
+        kind not in ("image", "diagram", "html")
         or type(ordinal) is not int
         or ordinal < 0
         or type(offset) is not int
         or offset < 0
         or offset % _PAGE
         or view not in ("", "source")
-        or kind == "image"
+        or kind in ("image", "html")
         and view
     ):
         return None
@@ -173,7 +178,7 @@ async def page(history, detail, selection, pick):
         digest = hashlib.sha256(data).hexdigest()
         chunk = data[offset : offset + _PAGE]
     else:
-        meta = next((m for m in detail.get("imageManifest", []) if m["ordinal"] == ordinal), None)
+        meta = next((m for m in detail.get("assetManifest", []) if m["ordinal"] == ordinal), None)
         if not meta:
             return None
         mime, total, digest = meta["mimeType"], meta["length"], meta["sha256"]
@@ -192,7 +197,7 @@ async def page(history, detail, selection, pick):
         if len(stored) != 1 or stored[0][0] != total:
             return None
         chunk = stored[0][1]
-    if total > _LIMIT:
+    if total > (25 << 20 if kind == "html" else _LIMIT):
         return {**result, "status": "limited", "reason": "figure exceeds transfer limit"}
     if offset > total or offset == total and offset != 0:
         return None
