@@ -6,12 +6,12 @@ import asyncio
 import hashlib
 import json
 import sys
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from . import _html_preview
-from ._review_items import visible_text
 
 if TYPE_CHECKING:
     from ._app_history import AppHistory
@@ -49,7 +49,7 @@ def retain(history: AppHistory, row: PublishedCall) -> None:
             "UPDATE published_html SET item=?,document=NULL WHERE session=? AND turn=? AND call_id=?",
             (row["id"], *identity),
         )
-    title = visible_text(ref["title"]).replace("\n", " ").strip() or "HTML"
+    title = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in ref["title"]).strip() or "HTML"
     row["visibleText"] = title
     row["figures"] = [{"kind": "html", "ordinal": 0, "label": title}]
     manifest = [{"ordinal": 0, "length": size, "sha256": sha, "mimeType": "text/html"}]
@@ -90,10 +90,14 @@ async def render(
         if previous:
             return json.loads(previous[1]) if previous[0] == digest else {"error": "The tool call changed."}
 
-    def can_read() -> bool:
-        return source == "html" or (worker.provider.delegation_modes() or {}).get("permission") == "Full access"
+    def roots() -> tuple[str, ...] | None:
+        if (worker.provider.delegation_modes() or {}).get("permission") == "Full access":
+            return None
+        workspace = worker.provider.review_workspace
+        return (workspace, *worker.additional_directories) if workspace else ()
 
-    if not can_read():
+    allowed = roots()
+    if source == "path" and allowed is not None:
         return {"error": "Only full-access sessions may provide a path. Pass inline HTML."}
     lib = Path(sys.executable).resolve().parent.parent / "libexec"
     proc = await asyncio.create_subprocess_exec(
@@ -102,7 +106,7 @@ async def render(
     )
     try:
         data, _ = await proc.communicate(json.dumps({
-            source: args[source], "privateRoot": str(worker.results.parent), "preview": preview,
+            source: args[source], "privateRoot": str(worker.results.parent), "allowedRoots": allowed, "preview": preview,
         }, ensure_ascii=False).encode())
     finally:
         if proc.returncode is None:
@@ -117,7 +121,7 @@ async def render(
         return (
             worker.conversation.history is history and worker.provider.connected
             and not worker.closed.is_set() and not worker.retiring and worker.provider.root_id == root
-            and can_read()
+            and roots() == allowed
         )
 
     changed = {"error": "The calling turn or its permissions changed."}

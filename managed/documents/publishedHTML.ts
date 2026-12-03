@@ -114,17 +114,20 @@ const afterDoctype = (text: string, from: number) => {
   return -1;
 };
 
-function readFile(path: string, limit: number, privateRoot: string, page: boolean): Buffer {
+function readFile(path: string, limit: number, privateRoot: string, allowedRoots: string[] | null, page: boolean): Buffer {
   if (!isAbsolute(path) || path.startsWith("//")) throw new Error("Choose an absolute local file.");
   const resolved = realpathSync(path);
   if (resolved === privateRoot || resolved.startsWith(privateRoot + sep)) {
     throw new Error("The selected file is private to skid.");
   }
+  if (allowedRoots && !allowedRoots.some(root => resolved.startsWith(root.endsWith(sep) ? root : root + sep))) {
+    throw new Error("The file is outside the selected workspace.");
+  }
   if (page && !/^\.html?$/i.test(extname(resolved))) throw new Error("Choose an HTML document.");
   const fd = openSync(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || (page && info.nlink !== 1)) throw new Error("Choose a regular file.");
+    if (!info.isFile() || ((page || allowedRoots !== null) && info.nlink !== 1)) throw new Error("Choose a regular file.");
     if (info.size > limit) throw new RangeError(page ? "HTML exceeds 25 MiB." : "An image exceeds 10 MiB.");
     const bytes = Buffer.alloc(info.size);
     let offset = 0;
@@ -140,12 +143,13 @@ function readFile(path: string, limit: number, privateRoot: string, page: boolea
 }
 
 export function preparePublishedHTML(input: {
-  html?: string; path?: string; privateRoot: string; preview: boolean;
+  html?: string; path?: string; privateRoot: string; allowedRoots: string[] | null; preview: boolean;
 }): {html: string; missing: string[]} {
   const root = realpathSync(input.privateRoot);
+  const allowedRoots = input.allowedRoots?.map(root => realpathSync(root)) ?? null;
   let source: string;
   if (input.path !== undefined && input.html === undefined) {
-    const bytes = readFile(input.path, PAGE_LIMIT, root, true);
+    const bytes = readFile(input.path, PAGE_LIMIT, root, allowedRoots, true);
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     if (!/^\s*<(?:!doctype\s+html|html)[\s>]/i.test(source)) throw new Error("Choose an HTML document.");
   } else if (typeof input.html === "string" && input.path === undefined && input.html.length > 0 && input.html.length <= 512000) {
@@ -167,7 +171,7 @@ export function preparePublishedHTML(input: {
     if (!images.has(ref.path)) {
       let value = null;
       try {
-        const bytes = readFile(filePathFor(ref.path), IMAGE_LIMIT, root, false);
+        const bytes = readFile(filePathFor(ref.path), IMAGE_LIMIT, root, allowedRoots, false);
         if (isImageBytes(bytes)) value = dataUriPrefix(ref.path) + bytes.toString("base64");
       } catch (error) {
         if (error instanceof RangeError) throw error;
