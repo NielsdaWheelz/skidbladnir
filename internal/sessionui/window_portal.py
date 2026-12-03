@@ -12,7 +12,7 @@ except ImportError:
     sys.exit(3)
 
 def watch_client():
-    sys.stdin.buffer.read(1)
+    os.read(0, 1)
     os._exit(2)  # The client's lifetime pipe closed, including on abrupt client exit.
 
 
