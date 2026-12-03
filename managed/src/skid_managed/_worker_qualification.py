@@ -333,7 +333,8 @@ def qualification_checker(
             if settings.get("prompt_rewind") is True and (
                 provider == "claude" or settings.get("history_mode") == "paginated"
             ):
-                operations |= {"message.edit"}
+                # Editing and conversation-only rewind use the same verified history cut.
+                operations |= {"message.edit", "thread.rewind" if provider == "codex" else "rewind_conversation"}
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
