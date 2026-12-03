@@ -50,7 +50,8 @@ def request_result(directory, ident, row, provider):
             outcome = json.loads((settled / f"{ident}.receipt").read_bytes())
         except FileNotFoundError:
             outcome = {"state": "submitted"}
-        if outcome.get("continuation", {}).get("status") == "pending":
+        continuation = outcome.get("continuation")
+        if isinstance(continuation, dict) and continuation.get("status") == "pending":
             path = directory.parent / "worktree-continuations" / f"{ident}.receipt"
             try:
                 outcome["continuation"] = json.loads(path.read_bytes())
