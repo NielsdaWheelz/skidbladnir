@@ -756,8 +756,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX-p.speakerWidth())
 		p.book.caret = p.book.anchor
 		if p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" || p.selectedOutputBlock() != nil {
-			p.focus, p.follow = passageConversation, false
-			p.book.top = p.rows[0].pos()
+			p.focus = passageConversation
 		}
 		p.copy = ""
 	case tea.MouseMotionMsg:
@@ -784,13 +783,14 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 				row := p.rows[max(0, min(len(p.rows)-1, m.Y-p.startY))]
 				p.book.caret = p.book.atX(row, max(0, m.X-p.startX-p.speakerWidth()))
 			}
-			if p.save {
-				return p.saveSelection()
-			}
+			// Keep the painted rows under the pointer until the release has been read.
 			p.copy = p.book.selectedText()
-			if p.copy != "" && len(p.rows) != 0 {
+			if (p.focus == passageConversation || p.copy != "") && len(p.rows) != 0 {
 				p.book.top = p.rows[0].pos()
 				p.follow = false
+			}
+			if p.save {
+				return p.saveSelection()
 			}
 		}
 	}
