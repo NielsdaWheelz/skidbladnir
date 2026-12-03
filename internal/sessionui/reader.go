@@ -68,7 +68,7 @@ func (m *model) resumeReader(p *passageView) tea.Cmd {
 		old.retireCheckout()
 	}
 	m.managed = p
-	p.readPainted, p.appPainted = "", ""
+	p.readPainted, p.appPainted, p.appRun = "", "", ""
 	if p.follow && p.latest.Revision != "" && (p.window.Revision != p.latest.Revision || p.window.Epoch != p.latest.Epoch) {
 		p.showPage(p.latest, true)
 	}

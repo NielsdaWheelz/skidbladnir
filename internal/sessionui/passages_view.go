@@ -91,6 +91,7 @@ type passageView struct {
 	speechTop         int
 	rootPainted       bool
 	appPainted        string
+	appRun            string
 	appAttempted      string
 	appReadID         string
 	appInFlight       bool
@@ -217,21 +218,7 @@ func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 	if !p.visible() || p.blurred || page.Conversation == nil {
 		return nil
 	}
-	var appRead tea.Cmd
-	if painted := p.appPainted; !p.appInFlight && painted != "" && page.Lifecycle != nil && painted == page.Lifecycle.CompletedRevision {
-		if p.appAttempted != painted {
-			p.appAttempted, p.appReadID = painted, newUUID()
-		}
-		if p.appReadID != "" {
-			p.appInFlight = true
-			id := p.appReadID
-			thread := page.Conversation.Thread
-			appRead = func() tea.Msg {
-				_, err := p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, id, &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: painted})
-				return appReadReply{view: p, revision: painted, err: err}
-			}
-		}
-	}
+	appRead := p.acknowledgeApp(page)
 	if revision == "" || revision == p.readAttempted || revision != page.ReadRevision ||
 		p.profile == "" || p.cwd == "" || page.Conversation.Provider != "Codex" {
 		return appRead
@@ -242,6 +229,30 @@ func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 		_, _ = p.client.ChangeConversation(p.ctx, p.ref.Machine, newUUID(), request)
 		return nil
 	})
+}
+
+// A manual rewind stays unread until a new visit or a different completion.
+func (p *passageView) acknowledgeApp(page api.ReviewPage) tea.Cmd {
+	life := page.Lifecycle
+	revision := p.appPainted
+	if life == nil || life.Read == nil || revision == "" || revision != life.CompletedRevision || page.Conversation == nil {
+		return nil
+	}
+	if p.appRun != life.LatestRunID {
+		p.appRun, p.appAttempted, p.appReadID = life.LatestRunID, revision, ""
+		if !*life.Read {
+			p.appReadID = newUUID()
+		}
+	}
+	if *life.Read || p.appAttempted != revision || p.appInFlight || p.appReadID == "" {
+		return nil
+	}
+	p.appInFlight = true
+	id, thread := p.appReadID, page.Conversation.Thread
+	return func() tea.Msg {
+		_, err := p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, id, &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: revision})
+		return appReadReply{view: p, revision: revision, err: err}
+	}
 }
 
 func (p *passageView) Init() tea.Cmd {
@@ -942,7 +953,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.speech != nil && p.speech.recording && !p.speech.finishing {
 			p.cancelDictation()
 		}
-		p.readPainted, p.readAttempted, p.appPainted, p.appAttempted = "", "", "", ""
+		p.readPainted, p.readAttempted, p.appPainted, p.appRun = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
 	case passageTick:

@@ -160,8 +160,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         workspacePick != null || threadPick != null || inputHistory != null
     ReportPassageFocus(controller, reader, obscured)
     val painted = layout?.let { reading.text.isNotEmpty() && it.layoutInput.text.text == reading.text } == true
+    var visitedRun by remember(reader, windowFocused) { mutableStateOf<String?>(null) }
     val completion = page?.lifecycle?.takeIf { state ->
-        state.read == false && page.blocks.any { block ->
+        state.read != null && page.blocks.any { block ->
             block.sealed && block.source.word("turn") == state.latestRunId &&
                 block.source.word("itemKind") in setOf("assistant", "agentMessage", "plan")
         }
@@ -171,7 +172,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             page?.session != target.lifetime || page.workId != null) return@LaunchedEffect
         val thread = page.conversation?.thread ?: return@LaunchedEffect
         withFrameNanos { }
-        if (reader.window?.lifecycle?.completedRevision != completion) return@LaunchedEffect
+        val life = reader.window?.lifecycle ?: return@LaunchedEffect
+        if (life.completedRevision != completion || visitedRun == life.latestRunId) return@LaunchedEffect
+        visitedRun = life.latestRunId
+        if (life.read != false) return@LaunchedEffect
         val id = java.util.UUID.randomUUID().toString()
         while (true) {
             try {
