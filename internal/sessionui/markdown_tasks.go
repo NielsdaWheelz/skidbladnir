@@ -1,13 +1,16 @@
 package sessionui
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 type markdownTask struct {
@@ -16,7 +19,27 @@ type markdownTask struct {
 	Label        string
 }
 
-var taskMarkdown = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Footnote))
+// Retain the bullet's position before the parser consumes its container prefix.
+// A paragraph can become the first visible child after a reference definition.
+type sourceListItem struct{ parser.BlockParser }
+
+func (p sourceListItem) Open(parent ast.Node, reader text.Reader, ctx parser.Context) (ast.Node, parser.State) {
+	_, line := reader.PeekLine()
+	node, state := p.BlockParser.Open(parent, reader, ctx)
+	if node != nil {
+		node.SetAttributeString("bulletOffset", line.Start)
+	}
+	return node, state
+}
+
+var taskMarkdown = goldmark.New(
+	goldmark.WithExtensions(extension.Table, extension.Footnote),
+	goldmark.WithParserOptions(parser.WithBlockParsers(util.Prioritized(sourceListItem{parser.NewListItemParser()}, 399))),
+)
+
+// A following line can introduce a task only after a bare bullet. The rest
+// of its prefix may contain the indentation and blockquotes of the list.
+var taskPrefix = regexp.MustCompile(`^[ \t]*(?:[-+*]|[0-9]+[.)])(?:[ \t]+|\n(?:[ \t]*>)*[ \t]*)$`)
 
 // A task starts the first paragraph of a parsed list item. A literal marker in
 // a code block, a later paragraph, or a link label is ordinary markdown.
@@ -56,6 +79,10 @@ func markdownTasks(source string) []markdownTask {
 			return ast.WalkContinue, nil
 		}
 		segment := first.Lines().At(0)
+		bullet, ok := n.AttributeString("bulletOffset")
+		if !ok || !taskPrefix.Match(raw[bullet.(int):segment.Start]) {
+			return ast.WalkContinue, nil
+		}
 		line := raw[segment.Start:segment.Stop]
 		if len(line) < 3 || line[0] != '[' || line[2] != ']' || strings.IndexByte(" xX", line[1]) < 0 {
 			return ast.WalkContinue, nil
