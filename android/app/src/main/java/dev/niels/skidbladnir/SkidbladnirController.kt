@@ -189,7 +189,12 @@ internal class SkidbladnirController(
     val draftRecovery = prepareDraftLayout(applicationContext.noBackupFilesDir)
     // A session can visit multiple panes. Keep each reader and private draft at its own address.
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
-    private val drafts = mutableMapOf<PaneRef, SessionDrafts>()
+    private val drafts = mutableStateMapOf<PaneRef, SessionDrafts>()
+    var savedComposer by mutableStateOf<Pair<SessionDrafts, Composer>?>(null)
+    val savedComposers get() = drafts.values.filter {
+        val machine = machines[it.pane.lifetime.machine]
+        machine != null && it.composerPage?.target != null && (!machine.canMutate || it.outbox.isNotEmpty())
+    }
     private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
     private val keepFullHistory = mutableStateMapOf<Pair<String, String>, Boolean>()
     /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
@@ -291,7 +296,9 @@ internal class SkidbladnirController(
         val pane = pick.pane
         val reader = reader(pane)
         if (pick.question == null) reader.composer = if (pick.note) Composer.Note else Composer.Main
-        if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != pane) {
+        if (pick.onPhone || pick.question == null && machines[pane.lifetime.machine]?.canMutate == false) {
+            savedComposer = drafts(pane) to (if (pick.note) Composer.Note else Composer.Main)
+        } else if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != pane) {
             val life = pane.lifetime
             claimNavigation()
             openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
@@ -445,6 +452,24 @@ internal class SkidbladnirController(
             machines.install(stored.credentials)
             machines.start(span)
             notifications.fleetChanged()
+            span.launch {
+                for (pane in draftRecovery.savedComposers) drafts(pane)
+                while (isActive) {
+                    for (draft in drafts.values.toList()) {
+                        if (draft.outbox.none { it.failure == null } || machines[draft.pane.lifetime.machine]?.canMutate != true) continue
+                        try {
+                            draft.replayOnPhone()
+                        } catch (failure: ReviewCallFailure) {
+                            reader(draft.pane).notice = failure.message
+                        } catch (failure: IOException) {
+                            reader(draft.pane).notice = failure.localizedMessage
+                        } catch (_: IllegalArgumentException) {
+                            reader(draft.pane).notice = "queued message response could not be read"
+                        }
+                    }
+                    delay(2_000)
+                }
+            }
             when {
                 stored.unreadable -> state = SkidbladnirUiState.FleetConnect(
                     mode = connectState?.mode ?: FleetConnectMode.Install,

@@ -168,6 +168,9 @@ internal fun SkidbladnirApp(
     onAttachmentPick: (ReviewAttachmentPick) -> Unit,
 ) {
     val state = controller.state
+    controller.savedComposer?.let { (draft, composer) ->
+        SavedComposer(draft, composer, onAttachmentPick, close = { controller.savedComposer = null })
+    }
     val onTranscriptPick = rememberTranscriptPicker(controller)
     controller.closeActions.details.find { it.id == controller.inspectingClose }?.let {
         CloseReport(it, controller)

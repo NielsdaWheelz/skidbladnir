@@ -19,7 +19,7 @@ internal fun draftFile(directory: File, pane: PaneRef) =
 internal fun draftAttachmentsDirectory(journal: File) =
     File(journal.parentFile, "${journal.nameWithoutExtension}-attachments")
 
-internal data class DraftRecovery(val drafts: List<RecoveredDraft>, val incomplete: Boolean)
+internal data class DraftRecovery(val drafts: List<RecoveredDraft>, val incomplete: Boolean, val savedComposers: List<PaneRef> = emptyList())
 internal data class RecoveredDraft(val file: File, val journal: DraftJournal?) {
     val name get() = file.nameWithoutExtension.removePrefix("passages-")
 }
@@ -30,6 +30,7 @@ private val paneId = Regex("""%[0-9]+""")
 
 /** Before opening any composer, publish the pane layout and set its private completion marker. */
 internal fun prepareDraftLayout(directory: File): DraftRecovery {
+    val savedComposers = mutableListOf<PaneRef>()
     val archive = directory.resolve("draft-recovery")
     val marker = PrivateFile(directory.resolve("passages-pane-layout"))
     val incomplete = try {
@@ -38,7 +39,7 @@ internal fun prepareDraftLayout(directory: File): DraftRecovery {
             for (source in files.filter { lifetimeJournal.matches(it.name) && it.isFile }) {
                 val journal = source.readDraft()
                 val target = journal?.let { draft ->
-                    draft.recordedPane(source.name)?.let { draftFile(directory, it) }
+                    draft.recordedPane()?.takeIf { source.name == "passages-${it.lifetime.reviewHandle}.json" }?.let { draftFile(directory, it) }
                         ?.takeIf { draft.canPublish(source, it) }
                 }
                 val from = draftAttachmentsDirectory(source)
@@ -55,7 +56,14 @@ internal fun prepareDraftLayout(directory: File): DraftRecovery {
         }
         val files = directory.listFiles() ?: throw IOException("could not list private drafts")
         for (source in files.filter { paneJournal.matches(it.name) && it.isFile }) {
-            if (!requiresReferenceDrain(source.readText())) continue
+            val text = source.readText()
+            if (!requiresReferenceDrain(text)) {
+                if ("\"queueContext\"" in text) {
+                    val draft = try { productJson.decodeFromString<DraftJournal>(text) } catch (_: IllegalArgumentException) { continue }
+                    if (draft.queueContext != null) draft.recordedPane()?.takeIf { draftFile(directory, it) == source }?.let(savedComposers::add)
+                }
+                continue
+            }
             Files.createDirectories(archive.toPath())
             val archived = archive.resolve(source.name)
             val assets = draftAttachmentsDirectory(source)
@@ -69,7 +77,7 @@ internal fun prepareDraftLayout(directory: File): DraftRecovery {
             val journal = try { file.readDraft() } catch (_: IOException) { unreadable = true; null }
             RecoveredDraft(file, journal)
         }
-    return DraftRecovery(retained, incomplete || unreadable)
+    return DraftRecovery(retained, incomplete || unreadable, savedComposers)
 }
 
 // Keep obsolete journals as original bytes. Pending effects must be checked
@@ -93,13 +101,12 @@ private fun File.readDraft() = try {
 } catch (_: IllegalArgumentException) { null }
 catch (_: java.nio.charset.CharacterCodingException) { null }
 
-private fun DraftJournal.recordedPane(filename: String): PaneRef? {
-    val actor = target ?: return null
+private fun DraftJournal.recordedPane(): PaneRef? {
+    val actor = queueContext?.target ?: target ?: return null
     val session = actor.objectAt("session") ?: return null
     val lifetime = try { productJson.decodeFromJsonElement<SessionLifetime>(session) }
         catch (_: IllegalArgumentException) { return null }
     val pane = actor.word("paneId")?.takeIf(paneId::matches) ?: return null
-    if (filename != "passages-${lifetime.reviewHandle}.json") return null
 
     return PaneRef(lifetime, pane)
 }
@@ -117,7 +124,7 @@ private fun DraftJournal.canOpenOnRecordedPane(): Boolean {
 }
 
 internal val DraftJournal.savedAttachments: List<PickedAttachment>
-    get() = mainAttachments + noteAttachments + queuedAttachments.flatMap { it.files }
+    get() = (mainAttachments + noteAttachments + queuedAttachments.flatMap { it.files } + outbox.flatMap { it.files }).distinctBy { it.id }
 
 private fun DraftJournal.canPublish(source: File, target: File): Boolean {
     if (target.exists()) return false

@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,7 @@ internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
     val source: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,
-    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null)
+    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null, val onPhone: Boolean = false)
 @Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
 
 private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", FILE_MEDIA_TYPE)
@@ -114,6 +115,7 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
                 }
                 output.fd.sync()
             }
+            FileChannel.open(path.parentFile!!.toPath()).use { it.force(true) }
             val kind = when {
                 image -> "image"
                 question || mediaType == FILE_MEDIA_TYPE -> "file"
@@ -130,7 +132,7 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
 internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, action: String, target: JsonObject,
     epoch: String, index: Int, attachment: ReviewAttachment, path: File, interactionId: String? = null) = withContext(Dispatchers.IO) {
     RandomAccessFile(path, "r").use { file ->
-        if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(null, "attachment changed · select it again")
+        if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(422, "attachment changed · select it again", notSent = true)
         val wire = productJson.encodeToJsonElement(attachment)
         var offset = 0
         while (offset < attachment.length) {
@@ -151,7 +153,8 @@ internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, acti
                 !result.sealed && result.nextOffset % CONTEXT_PAGE_BYTES != 0) {
                 throw ReviewCallFailure(null, "attachment upload acknowledgement is invalid")
             }
-            offset = next
+            offset = result.nextOffset
+            file.seek(offset.toLong())
         }
     }
 }

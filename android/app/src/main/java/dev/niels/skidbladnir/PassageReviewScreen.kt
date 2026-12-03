@@ -683,20 +683,43 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         dismissButton = { TextButton(onClick = { open = false }) { Text("Back") } })
 }
 
+@Composable internal fun SavedComposer(drafts: SessionDrafts, initial: Composer, pick: (ReviewAttachmentPick) -> Unit, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var composer by rememberSaveable(drafts.pane.toString(), initial) { mutableStateOf(initial) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val target = drafts.composerPage?.target
+    AlertDialog(onDismissRequest = close, title = { Text("Saved draft") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(listOfNotNull(target?.word("profile"), target?.word("thread")).joinToString(" · "))
+            ComposerPanel(drafts, composer, target?.word("profile").orEmpty(), busy || drafts.readingAttachment, false,
+                onComposer = { composer = it }, act = { block ->
+                    if (!busy) {
+                        busy = true
+                        scope.launch { try { guarded({ notice = it }, block) } finally { busy = false } }
+                    }
+                }, jump = { notice = "Reconnect to open this citation" }, onAttachmentPick = pick, onWorkspacePick = null,
+                onThreadPick = null, onSideChat = null, onHistory = null, cwd = null, fieldFocus = Modifier, escape = close)
+            notice?.let { Text(it, color = Gold) }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("Done") } })
+}
+
 @Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
     onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
     onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, escape: () -> Unit) {
-    val page = drafts.page
-    val modes = if (live) page?.modes.orEmpty() else emptyList()
+    val page = drafts.composerPage
+    val modes = if (live) page?.modes.orEmpty() else page?.modes.orEmpty().filter { it == "queue" }
     val unavailable = if (live) page?.unavailableModes.orEmpty() else emptyMap()
     val note = composer == Composer.Note
     val field = if (note) drafts.note else drafts.main
     val files = drafts.attachments(note)
     val threadReferences = drafts.threadReferences(note)
     val referencesCurrent = drafts.threadReferencesCurrent(note)
-    val types = drafts.attachmentTypes(note)
-    val unsettled = if (note) drafts.notePending else drafts.mainPending
+    val types = drafts.attachmentTypes(note, offline = !live)
+    val heldMain = !note && drafts.mainOnPhone
+    val unsettled = if (note) drafts.notePending else drafts.mainPending && !heldMain
     val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
     val clearCommand = !note && !unsettled && drafts.isClearCommand()
@@ -725,21 +748,27 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             if (mode == "direct" && onSideChat != null) onSideChat(drafts.sideChatCommand(note))
             return@act
         }
+        if (mode == "queue" && !unsettled) {
+            val preview = field.segments.firstOrNull()?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+            val id = drafts.queueOnPhone(note)
+            val receipt = if (live) drafts.replayOnPhone()?.takeIf { it.actionId == id } else null
+            outcome = receipt?.let { receiptLabel(it, name) }
+            queuedPreview = preview.takeIf { receipt?.state == "queued" }
+            return@act
+        }
         sendingFiles = files.isNotEmpty() && !unsettled
         try {
-            val preview = if (mode == "queue" && !unsettled) field.segments.firstOrNull()?.text?.lineSequence()
-                ?.firstOrNull { it.isNotBlank() } else null
             val receipt = if (note) drafts.sendNote(mode) else drafts.sendMain(mode)
             outcome = receiptLabel(receipt, name)
-            queuedPreview = preview.takeIf { receipt.state == "queued" }
+            queuedPreview = null
         } finally {
             sendingFiles = false
         }
     } }
-    val canSend = live && !busy && !unsettled && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
+    val canSend = !busy && !unsettled && !heldMain && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
     fun supports(mode: String) = page?.offersDelivery(mode, fresh) == true &&
         files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
-    val direct = { send("direct") }.takeIf { canSend &&
+    val direct = { send("direct") }.takeIf { live && canSend &&
         if (clearCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
     val queue = { send("queue") }.takeIf { canSend && !sideCommand && !clearCommand && supports("queue") }
     val density = LocalDensity.current
@@ -772,7 +801,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 try { if (note) drafts.editNote(it) else drafts.editMain(it) }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
-            threadReferences = threadReferences, compact = compact)
+            threadReferences = threadReferences, compact = compact, enabled = !heldMain)
         if (fresh) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Next message starts a fresh context", color = Gold, style = MaterialTheme.typography.labelMedium)
             TextButton(enabled = !busy && !unsettled, onClick = drafts::cancelFresh) { Text("Cancel") }
@@ -787,6 +816,23 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         (if (sendingFiles) "sending attachments…" else outcome)?.let {
             Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
             queuedPreview?.let { line -> Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Bone) }
+        }
+        for (message in drafts.outbox.filter { it.note == note }) {
+            val sending = drafts.sendingOnPhone == message.send.id
+            val removable = !sending && (!message.submitted || message.failure != null)
+            val status = message.failure ?: when {
+                message.submitted -> "checking delivery"
+                sending -> "sending"
+                else -> "queued on this phone"
+            }
+            Text("$status · " + (message.words.fieldText().takeIf { it.isNotBlank() }
+                ?: message.files.firstOrNull()?.descriptor?.name.orEmpty()), maxLines = 2, color = Gold)
+            if (removable) Row {
+                TextButton(enabled = !busy, onClick = { act { drafts.cancelOnPhone(message) } }) { Text("Cancel queued message") }
+                if (note && field.segments.isEmpty() && files.isEmpty()) {
+                    TextButton(enabled = !busy, onClick = { act { drafts.restorePhoneNote(message) } }) { Text("Return to note") }
+                }
+            }
         }
         drafts.lost.forEachIndexed { index, lost ->
             Column(Modifier.fillMaxWidth().background(DeepSurface).padding(8.dp)) {
@@ -856,8 +902,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Text(if (unsettled) "Check delivery" else directLabel)
             }
             if ("queue" in modes || "queue" in unavailable) TextButton(enabled = queue != null, onClick = { send("queue") }) { Text("Queue") }
-            if (live && types.isNotEmpty() && !unsettled) TextButton(enabled = !busy && files.size < ATTACHMENT_COUNT, onClick = {
-                drafts.attachmentPick(note)?.let(onAttachmentPick)
+            if (types.isNotEmpty() && !unsettled && !heldMain) TextButton(enabled = !busy && files.size < ATTACHMENT_COUNT, onClick = {
+                drafts.attachmentPick(note, offline = !live)?.let(onAttachmentPick)
             }) { Text("Attach file") }
             if (unsettled) TextButton(enabled = !busy, onClick = { drafts.abandon(note); outcome = null }) { Text("Start fresh") }
             if (modes.isEmpty() && unavailable.isEmpty() && !unsettled) {

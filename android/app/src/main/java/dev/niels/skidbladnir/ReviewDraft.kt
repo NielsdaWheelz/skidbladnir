@@ -102,6 +102,14 @@ private fun diff(base: List<ReviewSegment>, local: List<ReviewSegment>,
 @Serializable internal data class LostWords(val baseRevision: Long, val segments: List<ReviewSegment>,
     val references: DraftThreadReferences? = null)
 @Serializable internal data class PendingSend(val id: String, val request: JsonObject, val freshArm: String? = null)
+/** The phone owns these bytes until the host acknowledges this exact delivery. */
+@Serializable internal data class OutboxMessage(
+    val send: PendingSend, val words: List<ReviewSegment>, val files: List<PickedAttachment>,
+    val editorId: String? = null, val submitted: Boolean = false, val failure: String? = null,
+) {
+    val note get() = send.request.word("scope") == "note"
+}
+
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable internal data class QueuedAttachments(
     val action: String, val digest: String, val target: JsonObject, val epoch: String,
@@ -111,6 +119,17 @@ private fun diff(base: List<ReviewSegment>, local: List<ReviewSegment>,
     val freshContext: Boolean = false,
 ) {
     val recoverable get() = (refused || recalled) && (scope != "note" || originalNote != null)
+}
+
+/** The host reserves this expanded text, alongside the original citation anchors. */
+private fun List<ReviewSegment>.deliveryText() = buildString {
+    var number = 0
+    for (segment in this@deliveryText) {
+        if (segment.text != null) append(segment.text) else {
+            if (isNotEmpty()) append('\n')
+            append("[${++number}]\n> ").append(requireNotNull(segment.citation).text.replace("\n", "\n> ")).append('\n')
+        }
+    }
 }
 
 private val recalledActionId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -154,6 +173,8 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val lost: List<LostWords> = emptyList(),
     val note: LocalText = LocalText(),
     val child: ChildDraft? = null,
+    val queueContext: ConversationPage? = null,
+    val outbox: List<OutboxMessage> = emptyList(),
     val mainSend: PendingSend? = null,
     val noteSend: PendingSend? = null,
     val work: WorkControl? = null,
@@ -261,17 +282,22 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         private set
     val hasSavedDraft get() = file.isFile
     val base get() = journal.base
-    val mainPending get() = journal.mainSend != null
+    val outbox get() = journal.outbox
+    val mainOnPhone get() = outbox.any { !it.note }
+    val mainPending get() = journal.mainSend != null || mainOnPhone
+    val composerPage get() = page ?: journal.queueContext
+    var sendingOnPhone by mutableStateOf<String?>(null)
+        private set
     val notePending get() = journal.noteSend != null
     val sideChatPending get() = journal.sideChat != null
-    private val freshKey get() = page?.let { p -> p.environmentId?.let { env -> p.conversation?.let { env to it.thread } } }
+    private val freshKey get() = composerPage?.let { p -> p.environmentId?.let { env -> p.conversation?.let { env to it.thread } } }
     val freshArm get() = freshKey?.let(freshContexts::get)?.arm
     val keepingHistory get() = freshKey?.let(keepFullHistory::get) == true
     fun chooseKeepHistory(keep: Boolean) {
         freshKey?.let { if (keep) keepFullHistory[it] = true else keepFullHistory.remove(it) }
     }
     fun resumeCompaction(note: Boolean): ResumeCompaction? {
-        val current = page ?: return null
+        val current = composerPage ?: return null
         if (freshKey == null || !note && freshArm != null) return null
         val text = (if (note) this.note else main).value.text.trimStart()
         if (text.takeWhile { !it.isWhitespace() }.equals("/compact", ignoreCase = true)) return null
@@ -293,7 +319,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     init {
         val retained = (journal.mainAttachments + journal.noteAttachments +
-            journal.queuedAttachments.flatMap { it.files } + journal.questions.values.flatMap { it.files }).mapTo(mutableSetOf()) { it.id }
+            journal.outbox.flatMap { it.files } + journal.queuedAttachments.flatMap { it.files } + journal.questions.values.flatMap { it.files }).mapTo(mutableSetOf()) { it.id }
         // A draft upgrade can have moved the attachments before it could publish their journal.
         if (file.isFile && !referenceDrainRequired) attachmentDir.listFiles()?.filter { it.name !in retained }?.forEach { it.delete() }
     }
@@ -332,6 +358,20 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 persist { copy(questions = questions - expired.keys) }
                 expired.values.flatMap { it.files }.forEach { File(attachmentDir, it.id).delete() }
             }
+        }
+        val target = next.target
+        if (target != null && next.conversation != null && !next.epoch.isNullOrBlank() &&
+            target.objectAt("foreground")?.word("provider") == next.conversation.provider &&
+            target.word("account") == next.conversation.account && target.word("thread") == next.conversation.thread &&
+            target.word("paneId") == pane.paneId && next.session == pane.lifetime &&
+            target.objectAt("session") == productJson.encodeToJsonElement(pane.lifetime) &&
+            MANAGED_SESSION_PROTOCOL in next.capabilities) {
+            // Keep only the facts needed to compose for this account and thread after a cold start.
+            val context = ConversationPage(next.session, target = target, epoch = next.epoch,
+                conversation = next.conversation, environmentId = next.environmentId, capabilities = next.capabilities,
+                modes = next.modes, attachmentTypes = next.attachmentTypes, currentRoot = next.currentRoot,
+                resumeCompaction = next.resumeCompaction)
+            if (context != journal.queueContext) persist { copy(queueContext = context) }
         }
         val editor = next.editor ?: return
         val recalled = editor.recalledInput
@@ -466,7 +506,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             val current = page ?: throw ReviewCallFailure(null, "Conversation unavailable")
             val target = current.target ?: throw ReviewCallFailure(null, "Conversation changed")
             if (profile?.accountScope == null || current.epoch.isNullOrBlank() ||
-                mainPending || notePending || sideChatPending || readingAttachment || flushing ||
+                mainPending || notePending || sideChatPending || readingAttachment || outbox.isNotEmpty() || flushing ||
                 main.composition != null || journal.edit != null || journal.target != target) {
                 throw ReviewCallFailure(null, "Finish the pending edit or delivery before switching")
             }
@@ -551,11 +591,12 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (journal.receivedSwitch == id) return
         val current = requireNotNull(page)
         val actor = requireNotNull(current.target)
-        if (journal.edit != null || journal.base?.segments != main.segments || note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
+        if (mainPending || notePending || journal.edit != null || journal.base?.segments != main.segments ||
+            note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
             journal.noteAttachments.isNotEmpty()) throw ReviewCallFailure(null, "Existing local drafts kept in both sessions")
         val previous = source.journal
         val dirtyMain = previous.base != null && previous.base.segments != source.main.segments
-        if (previous.edit != null || previous.mainSend != null || previous.noteSend != null ||
+        if (previous.edit != null || source.mainPending || source.notePending ||
             dirtyMain && previous.base?.segments != current.editor?.segments) {
             throw ReviewCallFailure(null, "Unresolved draft kept in the original pane")
         }
@@ -696,8 +737,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     fun attachments(note: Boolean) = if (note) journal.noteAttachments else journal.mainAttachments
 
-    fun attachmentTypes(note: Boolean) = listOf("direct", "queue").flatMap { mode ->
-        val types = page?.attachmentTypesFor(mode, !note && freshArm != null).orEmpty()
+    fun attachmentTypes(note: Boolean, offline: Boolean = false) = (if (offline) listOf("queue") else listOf("direct", "queue")).flatMap { mode ->
+        val types = composerPage?.attachmentTypesFor(mode, !note && freshArm != null).orEmpty()
         if (attachments(note).all { it.descriptor.mediaType in types }) types else emptyList()
     }.distinct()
 
@@ -743,12 +784,12 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         File(attachmentDir, file.id).delete()
     }
 
-    fun attachmentPick(note: Boolean): ReviewAttachmentPick? {
-        val current = page ?: return null
-        val types = attachmentTypes(note)
+    fun attachmentPick(note: Boolean, offline: Boolean = false): ReviewAttachmentPick? {
+        val current = composerPage ?: return null
+        val types = attachmentTypes(note, offline)
         if (types.isEmpty() || attachments(note).size >= ATTACHMENT_COUNT) return null
         return ReviewAttachmentPick(pane, note, types, current.conversation?.provider, current.target ?: return null,
-            current.epoch ?: return null)
+            current.epoch ?: return null, onPhone = offline)
     }
 
     fun inputHistoryPick(): InputHistoryPick? {
@@ -837,7 +878,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun threadReferences(note: Boolean) = if (note) journal.noteThreadReferences?.items.orEmpty() else mainThreadReferences()
 
     private fun threadReferenceTarget(): JsonObject? {
-        val current = page ?: return null
+        val current = composerPage ?: return null
         val target = current.target ?: return null
         val account = target.word("account") ?: return null
         val threadId = target.word("thread") ?: return null
@@ -854,17 +895,17 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun threadReferencesCurrent(note: Boolean): Boolean {
         val source = recalledInput(note)
         if (source != null && (source.threadReferences.isEmpty() && !source.freshContext ||
-                source != page?.editor?.recalledInput)) return false
+                source != (page?.editor ?: journal.base)?.recalledInput)) return false
         val draft = if (note) journal.noteThreadReferences else null
         val text = (if (note) this.note else main).value.text
         val threads = threadReferences(note)
-        if (threads.isNotEmpty() || THREAD_REFERENCE_CAPABILITY in page?.capabilities.orEmpty()) {
+        if (threads.isNotEmpty() || THREAD_REFERENCE_CAPABILITY in composerPage?.capabilities.orEmpty()) {
             if (!validThreadReferences(threads, text)) return false
             if (!note && threads.isNotEmpty() && (journal.target != threadReferenceTarget() ||
-                    journal.epoch != page?.epoch)) return false
+                    journal.epoch != composerPage?.epoch)) return false
         }
-        return draft == null || draft.epoch == page?.epoch &&
-            (threads.isEmpty() || draft.target == threadReferenceTarget() && draft.environmentId == page?.environmentId)
+        return draft == null || draft.epoch == composerPage?.epoch &&
+            (threads.isEmpty() || draft.target == threadReferenceTarget() && draft.environmentId == composerPage?.environmentId)
     }
 
     fun threadReferencePick(note: Boolean): ThreadReferencePick? {
@@ -959,9 +1000,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 persist { copy(questions = questions + (prompt.id to current.copy(files = files + picked))) }
                 return
             }
-            val current = page
-            if (attachments(note) != files || current != null && (current.target != pick.target || current.epoch != pick.epoch ||
-                    picked.descriptor.mediaType !in attachmentTypes(note))) {
+            val current = composerPage
+            if (attachments(note) != files || current?.target != pick.target || current.epoch != pick.epoch ||
+                    picked.descriptor.mediaType !in attachmentTypes(note)) {
                 throw ReviewCallFailure(null, "conversation changed · select the file again")
             }
             val selected = files + picked
@@ -1372,16 +1413,21 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
     }
 
-    private suspend fun deliver(send: PendingSend, submit: Boolean, exactText: String? = null): ReviewReceipt {
+    private suspend fun deliver(send: PendingSend, submit: Boolean, exactText: String? = null,
+        outboxEntry: OutboxMessage? = null): ReviewReceipt {
         val delivery = try {
             api.read<ReviewDelivery>(pane.lifetime.machine, if (submit) "PUT" else "GET",
                 deliveryPath(send.id), if (submit) send.request else null)
         } catch (failure: ReviewCallFailure) {
-            if (!submit && failure.missing && exactText != null) return deliver(send, submit = true, exactText)
+            if (!submit && failure.missing && (exactText != null || outboxEntry != null)) {
+                return deliver(send, submit = true, exactText, outboxEntry)
+            }
             if (!submit && failure.missing) throw ReviewCallFailure(null, "no receipt · inspect the conversation before starting fresh")
             throw failure
         }
-        val receipt = delivery.receipt ?: throw ReviewCallFailure(null, "awaiting receipt · check again")
+        val receipt = delivery.receipt ?: if (!submit && outboxEntry != null) {
+            return deliver(send, submit = true, outboxEntry = outboxEntry)
+        } else throw ReviewCallFailure(null, "awaiting receipt · check again")
         if (delivery.id != send.id || receipt.actionId != send.id || receipt.digest.isBlank() ||
             receipt.digest != delivery.digest || receipt.target != send.request.objectAt("target") ||
             send.request.word("sessionProtocol") == MANAGED_SESSION_PROTOCOL && receipt.epoch != send.request.word("epoch")) {
@@ -1405,11 +1451,16 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 delivery.input.word("scope") != "note" || delivery.input.word("mode") != "direct")) {
             throw ReviewCallFailure(null, "Side chat question receipt changed · check again")
         }
-        if ((parts != null || threads != noThreads || reservedThreads != noThreads ||
+        if (outboxEntry != null && (delivery.input.word("home") != pane.lifetime.reviewHandle ||
+                !recalledDigest.matches(receipt.digest) || delivery.input.word("payload") != outboxEntry.words.deliveryText() ||
+                listOf("sessionProtocol", "target", "scope", "mode", "epoch", "editorRevision", "observedRoot").any {
+                    delivery.input[it] != send.request[it]
+                })) throw ReviewCallFailure(null, "queued message receipt changed · check again")
+        if ((outboxEntry != null || parts != null || threads != noThreads || reservedThreads != noThreads ||
                 note && receipt.state == "queued") &&
             (listOf("target", "epoch", "scope", "mode", "attachments").any { delivery.input[it] != send.request[it] } ||
                 receipt.state == "queued" && send.request.word("mode") != "queue" && !fresh ||
-                parts != null && parts != productJson.encodeToJsonElement(attachments(note).map { it.descriptor }) ||
+                parts != null && parts != productJson.encodeToJsonElement((outboxEntry?.files ?: attachments(note)).map { it.descriptor }) ||
                 threads != reservedThreads)) {
             throw ReviewCallFailure(null, "delivery input changed · check again")
         }
@@ -1417,7 +1468,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     }
 
     private fun envelope(scope: String, mode: String) = buildJsonObject {
-        val current = page ?: throw ReviewCallFailure(null, "conversation not loaded")
+        val current = (if (mode == "queue") composerPage else page) ?: throw ReviewCallFailure(null, "conversation not loaded")
         if (MANAGED_SESSION_PROTOCOL !in current.capabilities) throw ReviewCallFailure(null, "Reconnect to the live conversation to send")
         val fresh = scope == "main" && freshArm != null
         if (fresh && FRESH_CONTEXT_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null, "fresh context unavailable · cancel it to send")
@@ -1455,7 +1506,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     api.stageRecalledAttachment(pane.lifetime.machine, id, target, epoch, index, file.descriptor, source)
                 }
             } catch (_: IOException) {
-                throw ReviewCallFailure(null, "could not read ${file.descriptor.name} · select it again")
+                throw ReviewCallFailure(422, "could not read ${file.descriptor.name} · select it again", notSent = true)
             }
         }
         return JsonObject(frozen + ("attachments" to productJson.encodeToJsonElement(files.map { it.descriptor })))
@@ -1482,8 +1533,153 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (queued == null) files.forEach { File(attachmentDir, it.id).delete() }
     }
 
+    fun queueOnPhone(note: Boolean): String {
+        val field = if (note) this.note else main
+        val files = attachments(note)
+        val words = field.segments
+        if (readingAttachment || (if (note) notePending else mainPending) ||
+            words.fieldText().isBlank() && files.isEmpty()) throw ReviewCallFailure(null, "nothing available to queue")
+        val body = envelope(if (note) "note" else "main", "queue")
+        val destination = body.objectAt("target")
+        if (destination != journal.queueContext?.target || destination?.word("thread").isNullOrBlank() ||
+            !note && (journal.target != destination || journal.epoch != body.word("epoch") || base == null)) {
+            throw ReviewCallFailure(null, "open the saved conversation before queueing")
+        }
+        checkReviewPayload(words.deliveryText())
+        val request = if (note) JsonObject(body + ("segments" to productJson.encodeToJsonElement(words))) else body
+        val message = OutboxMessage(PendingSend(reviewId(), request, freshArm.takeUnless { note }), words, files,
+            editorId = base?.id.takeUnless { note })
+        val saved = field.saved()
+        val composing = field.composition
+        field.composition = null
+        if (note) field.reset(emptyList())
+        try {
+            persist {
+                if (note) copy(outbox = outbox + message, noteAttachments = emptyList(), noteThreadReferences = null)
+                else copy(outbox = outbox + message)
+            }
+        } catch (failure: IOException) {
+            field.restore(saved, composing)
+            throw failure
+        }
+        return message.send.id
+    }
+
+    fun cancelOnPhone(message: OutboxMessage) {
+        if (message !in outbox || message.send.id == sendingOnPhone || message.submitted && message.failure == null) return
+        persist { copy(outbox = outbox - message) }
+        if (message.note) message.files.forEach { File(attachmentDir, it.id).delete() }
+    }
+
+    fun restorePhoneNote(message: OutboxMessage) {
+        val req = message.send.request
+        if (!message.note || message !in outbox || message.send.id == sendingOnPhone ||
+            message.submitted && message.failure == null || notePending || note.segments.isNotEmpty() ||
+            attachments(true).isNotEmpty() || composerPage?.target != req.objectAt("target") ||
+            composerPage?.epoch != req.word("epoch")) throw ReviewCallFailure(null, "restore into an empty note in the original conversation")
+        val refs = req["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
+        val owner = if (refs.isEmpty()) null else DraftThreadReferences(requireNotNull(req.objectAt("target")),
+            requireNotNull(req.word("epoch")), refs, recalledFrom = null, environmentId = requireNotNull(composerPage?.environmentId))
+        val saved = note.saved()
+        note.reset(message.words)
+        try {
+            persist { copy(outbox = outbox - message, noteAttachments = message.files, noteThreadReferences = owner) }
+        } catch (failure: IOException) {
+            note.restore(saved, null)
+            throw failure
+        }
+    }
+
+    /** Uploads may restart at offset zero. After submission, only the frozen request may fill a missing receipt. */
+    suspend fun replayOnPhone(): ReviewReceipt? {
+        var entry = outbox.firstOrNull { it.failure == null } ?: return null
+        if (sendingOnPhone != null) return null
+        val id = entry.send.id
+        sendingOnPhone = id
+        fun record(next: OutboxMessage) {
+            persist { copy(outbox = outbox.map { if (it == entry) next else it }) }
+            entry = next
+        }
+        try {
+            val previouslySubmitted = entry.submitted
+            if (!previouslySubmitted) {
+                val request = entry.send.request
+                val current = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), buildJsonObject {
+                    put("target", pane.wire())
+                    put("kind", "conversation")
+                    put("latest", true)
+                })
+                if (current.target == null && current.activity == "offline") return null
+                if (current.session != pane.lifetime || current.target != request.objectAt("target") ||
+                    current.epoch != request.word("epoch") || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
+                    record(entry.copy(failure = "conversation changed"))
+                    return null
+                }
+                if ("queue" !in current.modes) {
+                    if (current.unavailableModes["queue"] == "queue_unverified") record(entry.copy(failure = "queue unavailable for this provider"))
+                    return null
+                }
+                observe(current)
+                if (entry.files.any { it.descriptor.mediaType !in current.attachmentTypesFor("queue") }) {
+                    record(entry.copy(failure = "attachment type unavailable"))
+                    return null
+                }
+                var body = request
+                if (!entry.note) {
+                    flush(entry.words)
+                    if (flushing || journal.edit != null) return null
+                    val editor = base
+                    if (editor == null || editor.id != entry.editorId || journal.target != current.target || journal.epoch != current.epoch ||
+                        main.segments != entry.words || editor.segments != entry.words ||
+                        editor.threadReferences != mainThreadReferences() || attachments(false) != entry.files) {
+                        record(entry.copy(failure = "shared draft changed"))
+                        return null
+                    }
+                    if (editor.pending != null || editor.unknownAction != null) return null
+                    body = JsonObject(body + ("editorRevision" to JsonPrimitive(editor.revision)))
+                }
+                body = stageAttachments(id, "queue", body, entry.files)
+                record(entry.copy(send = entry.send.copy(request = body), submitted = true))
+            }
+            val receipt = deliver(entry.send, submit = !previouslySubmitted, outboxEntry = entry)
+            if (!receipt.settlesMessage) return null
+            if (receipt.state !in setOf("accepted", "queued")) {
+                record(entry.copy(failure = receipt.label("agent")))
+                return receipt
+            }
+            val req = entry.send.request
+            val refs = req["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
+            val queued = if (receipt.state == "queued") QueuedAttachments(id, receipt.digest, receipt.target,
+                requireNotNull(receipt.epoch), requireNotNull(req.word("scope")), entry.files, threadReferences = refs,
+                freshContext = entry.send.freshArm != null) else null
+            persist { copy(outbox = outbox - entry, queuedAttachments = queuedAttachments + listOfNotNull(queued),
+                mainAttachments = if (entry.note) mainAttachments else mainAttachments - entry.files.toSet()) }
+            if (queued == null) entry.files.forEach { File(attachmentDir, it.id).delete() }
+            if (entry.send.freshArm != null && freshArm == entry.send.freshArm) cancelFresh()
+            return receipt
+        } catch (failure: ReviewCallFailure) {
+            if (failure.status in setOf(400, 403, 404, 409, 413, 422)) {
+                // A PUT can return conflict for a recorded refusal. Look up the receipt before permitting removal.
+                if (entry.submitted) {
+                    val found = try {
+                        api.read<ReviewDelivery>(pane.lifetime.machine, "GET", deliveryPath(id))
+                    } catch (lookup: ReviewCallFailure) {
+                        if (!lookup.missing) throw lookup
+                        null
+                    }
+                    if (found != null) return null
+                }
+                record(entry.copy(failure = failure.message ?: "queue refused"))
+                return null
+            } else throw failure
+        } finally {
+            sendingOnPhone = null
+        }
+    }
+
     /** Finish composition, flush, await acknowledgement, then freeze the accepted revision as one message. */
     suspend fun sendMain(mode: String): ReviewReceipt {
+        if (mainOnPhone) throw ReviewCallFailure(null, "check the message queued on this phone")
         val retained = journal.mainSend
         val send = retained ?: run {
             val arm = freshArm
