@@ -22,6 +22,9 @@ func (g *Gateway) runSettlements(ctx context.Context) {
 	defer tick.Stop()
 	branches := make(map[settlementBranch]settlementObservation)
 	for ctx.Err() == nil {
+		if err := g.resumeDueConversations(ctx); err != nil && ctx.Err() == nil {
+			g.logger.Warn("Conversation.UsageRecoveryUnavailable", "error", err)
+		}
 		if err := g.settleIdleConversations(ctx, branches); err != nil && ctx.Err() == nil {
 			g.logger.Warn("Conversation.AutoSettlementUnavailable", "error", err)
 		}

@@ -24,14 +24,35 @@ type SettlementCandidates struct {
 
 func (m *Manager) SettlementCandidates(ctx context.Context, after string) (SettlementCandidates, error) {
 	var page SettlementCandidates
-	if _, err := os.Stat(managedworker.ResultDirectory(filepath.Dir(m.recovery.path))); errors.Is(err, os.ErrNotExist) {
-		return page, nil
-	}
-	data, err := json.Marshal(map[string]string{"environment": m.recovery.machine.String(), "settlementCandidates": after})
-	if err == nil {
-		err = m.readConversationCatalog(ctx, data, &page)
-	}
+	err := m.maintenancePage(ctx, "settlementCandidates", after, &page)
 	return page, err
+}
+
+type UsageRecoveryCandidate struct {
+	ConversationDescriptor
+	RequestID, RunID, ResetAt string
+}
+
+type UsageRecoveryCandidates struct {
+	Candidates []UsageRecoveryCandidate
+	Next       string
+}
+
+func (m *Manager) UsageRecoveryDue(ctx context.Context, after string) (UsageRecoveryCandidates, error) {
+	var page UsageRecoveryCandidates
+	err := m.maintenancePage(ctx, "usageRecoveryDue", after, &page)
+	return page, err
+}
+
+func (m *Manager) maintenancePage(ctx context.Context, kind, after string, page any) error {
+	if _, err := os.Stat(managedworker.ResultDirectory(filepath.Dir(m.recovery.path))); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	data, err := json.Marshal(map[string]string{"environment": m.recovery.machine.String(), kind: after})
+	if err == nil {
+		err = m.readConversationCatalog(ctx, data, page)
+	}
+	return err
 }
 
 func (m *Manager) AutoSettle(ctx context.Context, c SettlementCandidate) error {

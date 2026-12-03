@@ -121,14 +121,18 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		}
 		scope.Thread = task.LaunchID
 	}
-	birth, err := g.sessions.LaunchScheduledAgent(ctx, task.LaunchID, request)
+	return g.launchAutomationDestination(ctx, task.LaunchID, request, scope)
+}
+
+func (g *Gateway) launchAutomationDestination(ctx context.Context, id string, request api.AgentLaunchRequest, scope automation.Scope) (api.ReviewTarget, managedworker.Response, error) {
+	birth, err := g.sessions.LaunchScheduledAgent(ctx, id, request)
 	for err == nil && birth.State == "unknown" && birth.Target != nil {
 		select {
 		case <-ctx.Done():
 			return api.ReviewTarget{}, managedworker.Response{}, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
-		birth, err = g.sessions.AgentLaunch(ctx, task.LaunchID)
+		birth, err = g.sessions.AgentLaunch(ctx, id)
 	}
 	if err != nil {
 		return api.ReviewTarget{}, managedworker.Response{}, err

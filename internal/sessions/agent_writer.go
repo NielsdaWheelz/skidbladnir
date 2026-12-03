@@ -76,6 +76,25 @@ func (manager *Manager) RecordedConversationPane(c api.AgentConversation) (api.T
 	return *held.Target, true
 }
 
+// ExactReopenBirth returns the launch settings of the last writer of this visit.
+// Observing its birth also resolves a launch interrupted by a previous gateway.
+func (manager *Manager) ExactReopenBirth(ctx context.Context, owner ConversationDescriptor) (string, error) {
+	c := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: owner.Thread}
+	held, err := manager.readWriter(c)
+	if err != nil {
+		return "", err
+	}
+	source := held.birthID()
+	if _, err := manager.AgentLaunch(ctx, source); err != nil {
+		return "", err
+	}
+	settings, err := manager.exactLaunchSettings(source, c)
+	if err != nil || settings.Profile != owner.Profile || settings.CWD != owner.CWD {
+		return "", ErrRetainedUnavailable
+	}
+	return source, nil
+}
+
 func (manager *Manager) writeWriter(held agentWriter) error {
 	data, err := json.Marshal(held)
 	if err != nil {
