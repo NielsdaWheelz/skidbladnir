@@ -19,7 +19,7 @@ CAPABILITY = "review-attachments/1"
 CODEX_ROOT_QUESTION_STEER = "steer.question.root"
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 FILE_TYPE = "application/octet-stream"
-# T3 v0.1.13, packages/shared/src/composerContextReferences.ts (MIT, _conversation_search_LICENSE).
+# T3 v0.1.13, packages/shared/src/composerContextReferences.ts (MIT, LICENSE.t3).
 ATTACHMENT_ONLY = (
     "[User attached one or more files without additional text. "
     "Respond using the conversation context and the attached files.]"

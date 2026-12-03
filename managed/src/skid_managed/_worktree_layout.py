@@ -1,7 +1,7 @@
 """The selected project's layout inside one isolated thread folder.
 
 Ported from T3 Tools Inc., TaskFolders.ts, WorkspaceFolders.ts and schemaJson.ts at
-bc0f04da94f64b5e487c598761a43b4cf06b2ac9. MIT, see _worktree_layout_LICENSE.
+bc0f04da94f64b5e487c598761a43b4cf06b2ac9. MIT, see LICENSE.t3.
 """
 
 from __future__ import annotations

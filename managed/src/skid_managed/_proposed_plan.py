@@ -1,6 +1,6 @@
 """Stable T3 plan export, ported from proposedPlanText.ts and apps/web/src/proposedPlan.ts.
 
-Copyright (c) 2026 T3 Tools Inc. See _proposed_plan_LICENSE.
+Copyright (c) 2026 T3 Tools Inc. See LICENSE.t3.
 """
 
 import base64
