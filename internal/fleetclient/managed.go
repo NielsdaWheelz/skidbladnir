@@ -588,7 +588,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			return Failed("invalid_input", "not_sent")
 		}
 	}
-	if len(attachments) != 0 {
+	if len(attachments) != 0 && request.Operation == "send" {
 		if !slices.Contains(view.Capabilities, api.ReviewAttachmentsCapability) {
 			return Failed("ReviewAttachmentsUnavailable", "not_sent")
 		}
@@ -613,8 +613,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	var out api.ReviewReceipt
-	input := api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Target: *view.Target, Epoch: view.Epoch, Attachments: attachments}
+	input := api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Target: *view.Target, Epoch: view.Epoch}
 	if request.Operation == "send" {
+		input.Attachments = attachments
 		input.Scope, input.Home = "note", ref.Handle()
 		input.FreshContext = request.FreshContext
 		input.CompactBeforeSend = request.CompactBeforeSend
@@ -626,6 +627,11 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		var action api.ReviewAction
 		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {
 			return Failed("invalid_input", "not_sent")
+		}
+		if len(attachments)+len(request.QueueParts) != 0 {
+			if err := client.stageQueueParts(ctx, ref, request, view, &action); err != nil {
+				return reviewFailure(err)
+			}
 		}
 		input.Action = &action
 		body := struct {

@@ -33,11 +33,13 @@ func (s *Store) RecalledMainInput(socket string, target api.ReviewTarget, action
 			in.Target.Session == target.Session && in.Target.Account == target.Account &&
 			in.Target.Thread == target.Thread && in.Target.Foreground.Provider == target.Foreground.Provider &&
 			in.Scope == "main" && receiptMode(in) == "queue" && in.SessionProtocol == api.ManagedSessionProtocol &&
-			proof.ActionID == action && proof.Digest == delivery.Digest && proof.Epoch == in.Epoch &&
-			proof.State == "interrupted" && proof.Reason == "queue_recalled" &&
-			proof.Thread == target.Thread && delivery.Digest == digest(in) &&
-			api.ValidReviewThreadReferences(in.Payload, in.ThreadReferences) {
-			result = &api.ReviewRecalledInput{ActionID: action, ThreadReferences: in.ThreadReferences, FreshContext: in.FreshContext}
+			delivery.Digest == digest(in) && api.ValidReviewThreadReferences(in.Payload, in.ThreadReferences) {
+			if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), socket, claim.Receipt); recovered != nil {
+				result = &api.ReviewRecalledInput{ActionID: action, ThreadReferences: recovered.Message.ThreadReferences, FreshContext: in.FreshContext}
+			} else if proof.ActionID == action && proof.Digest == delivery.Digest && proof.Epoch == in.Epoch &&
+				proof.State == "interrupted" && proof.Reason == "queue_recalled" && proof.Thread == target.Thread {
+				result = &api.ReviewRecalledInput{ActionID: action, ThreadReferences: in.ThreadReferences, FreshContext: in.FreshContext}
+			}
 		}
 		return nil
 	})
@@ -84,7 +86,7 @@ func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, i
 		claim := d.Inputs[source.Action]
 		r := claim.Receipt
 		if claim.Socket != originalSocket || claim.Home != r.Target.Session.Handle() || r.ActionID != source.Action ||
-			r.State != "interrupted" || r.Reason != "queue_recalled" || r.Target.Thread != stage.Target.Thread ||
+			r.Target.Thread != stage.Target.Thread ||
 			r.Target.Session.Machine != stage.Target.Session.Machine ||
 			(originalSocket == socket && (r.Target != stage.Target || r.Epoch != stage.Epoch)) {
 			return ErrStale
@@ -94,24 +96,57 @@ func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, i
 			return err
 		}
 		old := home.reservation(source.Action)
-		if old == nil || old.Delivery.Digest != r.Digest || old.Delivery.Input.Scope != "note" ||
-			receiptMode(old.Delivery.Input) != "queue" || source.Index >= len(old.Delivery.Input.Attachments) ||
-			old.Delivery.Input.Attachments[source.Index] != attachment {
+		if old == nil || old.Delivery.Digest != r.Digest || receiptMode(old.Delivery.Input) != "queue" {
+			return ErrStale
+		}
+		files, upload := old.Delivery.Input.Attachments, source.Action
+		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), originalSocket, r); recovered != nil {
+			if old.Delivery.Input.Scope != "main" && old.Delivery.Input.Scope != "note" {
+				return ErrStale
+			}
+			files, upload = recovered.Message.Attachments, recovered.Upload
+		} else if old.Delivery.Input.Scope != "note" || r.State != "interrupted" || r.Reason != "queue_recalled" {
+			return ErrStale
+		}
+		if source.Index >= len(files) || files[source.Index] != attachment {
 			return ErrStale
 		}
 
 		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: attachment}
+		owner := d.Inputs[upload]
+		if owner.Socket != originalSocket || owner.Receipt.ActionID != upload || owner.Receipt.Target.Thread != r.Target.Thread {
+			return ErrStale
+		}
 		sourceDir, err := s.attachmentDir(originalSocket)
 		if err != nil {
 			return err
 		}
-		from := filepath.Join(sourceDir, source.Action, strconv.Itoa(source.Index))
+		from := filepath.Join(sourceDir, upload, strconv.Itoa(source.Index))
 		original, err := readAttachment(from + ".json")
 		if err != nil {
 			return err
 		}
-		prior := api.ReviewAttachmentManifest{Target: r.Target, Epoch: r.Epoch, Attachment: attachment}
+		prior := api.ReviewAttachmentManifest{Target: owner.Receipt.Target, Epoch: owner.Receipt.Epoch, Attachment: attachment}
 		if !original.Sealed || original.Manifest != prior {
+			return ErrStale
+		}
+		out, err = stageRetainedPart(d, dir, from, action, index, want)
+		return err
+	})
+	return out, err
+}
+
+// StageQueuedAttachment copies a selected live queue part from its current sealed upload.
+func (s *Store) StageQueuedAttachment(socket, upload, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
+	dir, err := s.attachmentDir(socket)
+	if err != nil {
+		return out, err
+	}
+	from := filepath.Join(dir, upload, strconv.Itoa(stage.Source.Index))
+	want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}
+	err = s.read(func(d *document) error {
+		prior, e := readAttachment(from + ".json")
+		if e != nil || !prior.Sealed || prior.Manifest.Attachment != want.Attachment || prior.Manifest.Target != want.Target || prior.Manifest.InteractionID != "" {
 			return ErrStale
 		}
 		out, err = stageRetainedPart(d, dir, from, action, index, want)
@@ -137,6 +172,17 @@ func (s *Store) StageEditedAttachment(socket, action string, index int, stage ap
 	for _, set := range editor.RestoredFiles {
 		if set.Edit != source.Edit || set.Source != source.Action || source.Index >= len(set.Files) || set.Files[source.Index] != stage.Attachment {
 			continue
+		}
+		if source.Edit == source.Action {
+			// A recovered queue uses its original run ID as its editor group and source.
+			claim, _, err := s.Input(source.Action, false)
+			if err != nil {
+				return out, err
+			}
+			restored := *source
+			restored.Edit = ""
+			stage.Source = &restored
+			return s.StageRecalledAttachment(socket, claim.Socket, action, index, stage)
 		}
 		from := filepath.Join(filepath.Dir(s.attachmentRoot()), "prompt-files", stage.Target.Thread, source.Action, strconv.Itoa(source.Index))
 		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}

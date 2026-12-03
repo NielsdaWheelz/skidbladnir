@@ -27,6 +27,7 @@ type passageAttachment struct {
 }
 
 type passageAttachmentPicker struct {
+	queue       *passageWorkConfirmation
 	question    *api.ReviewInteraction
 	imageReader string
 	note        bool
@@ -111,6 +112,9 @@ func (p *passageView) composerAttachments(note bool) *[]passageAttachment {
 }
 
 func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAttachment {
+	if picker.queue != nil {
+		return picker.queue.queue.added
+	}
 	if picker.question != nil {
 		return p.questionDraft().Files
 	}
@@ -118,6 +122,10 @@ func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAtta
 }
 
 func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []passageAttachment) bool {
+	if picker.queue != nil {
+		picker.queue.queue.added = files
+		return true
+	}
 	if picker.question != nil {
 		d := p.questionDraft()
 		if len(files) > len(d.Files) && d.Choice < len(p.answer.Choices) {
@@ -141,7 +149,7 @@ func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []pa
 }
 
 func (p *passageView) pickerRecoveries(picker *passageAttachmentPicker) []passageQueuedAttachments {
-	if picker.question != nil {
+	if picker.question != nil || picker.queue != nil {
 		return nil
 	}
 	return p.attachmentRecoveries(picker.note)
@@ -325,7 +333,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 				return picked
 			}
 			defer file.Close()
-			if picker.question != nil || kind == "file" {
+			if picker.question != nil || kind == "file" && picker.queue == nil {
 				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
 				picked.files = []passageAttachment{part}
 				sealed, err := file.Snapshot(p.attachmentPath(part))
@@ -379,6 +387,12 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 			p.notice = "question file limit reached"
 			return
 		}
+	} else if picker.queue != nil {
+		if !p.queueFormCurrent(picker.queue) || !p.attachmentsFit("queue", picker.queue.queueFiles(append(slices.Clone(picker.queue.queue.added), event.files...))) {
+			discard()
+			p.notice = "these files do not fit this queued message"
+			return
+		}
 	} else if p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
 		discard()
 		p.notice = "attachment type became unavailable"
@@ -394,7 +408,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 		}
 		files = append(files, file)
 	}
-	if picker.question == nil {
+	if picker.question == nil && picker.queue == nil {
 		problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files))
 		if problem == "" && !p.attachmentsFit("direct", files) && !p.attachmentsFit("queue", files) {
 			problem = "these attachments do not fit an available send mode"

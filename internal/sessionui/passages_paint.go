@@ -363,7 +363,7 @@ func (p *passageView) paint() string {
 		p.paintDetail(stage)
 		return strings.Join(lines, "\n")
 	}
-	if p.work != nil {
+	if p.work != nil && p.threadPicker == nil {
 		p.paintWork(stage)
 		return strings.Join(lines, "\n")
 	}

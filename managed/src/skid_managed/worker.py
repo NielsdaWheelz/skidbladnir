@@ -31,6 +31,7 @@ from . import (
     _idle_compaction,
     _plan_workspace,
     _prompt_edit,
+    _queue_edit,
     _shell_blocks,
     _usage_recovery,
     _workspace_write,
@@ -52,9 +53,7 @@ from ._input_attachments import (
     attachment_grant,
     attachment_sizes_fit,
     composed_digest,
-    input_digest,
     load_composed_input,
-    provider_text,
     valid_attachment_request,
 )
 from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
@@ -62,11 +61,13 @@ from ._input_history import InputBindings, TimedInput, read_admissions, read_his
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
 from ._prompt_text import (
+    BRIEF_BYTES,
     PROMPT_RESPONSE_LIMIT,
     PROMPT_WORKER_WIRE_LIMIT,
+    compact_instructions,
     composer_command,
     trim_prompt,
-    valid_prompt,
+    valid_brief,
 )
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
@@ -90,7 +91,6 @@ from .errors import (
     UnsupportedCapability,
 )
 
-_BRIEF_BYTES = 32 * 1024
 _WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT, _workspace_write.MARKDOWN_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
@@ -155,11 +155,6 @@ class Outcome:
                 object.__setattr__(self, "reason", reason)
 
 
-def _compact_instructions(text: str) -> str | None:
-    name, argument = composer_command(text)
-    return argument if name.casefold() == "/compact" else None
-
-
 def _valid_composer_command(request: dict[str, Any]) -> bool:
     flags = request.keys() & {"compact_command", "goal_command"}
     if not flags:
@@ -175,7 +170,7 @@ def _valid_composer_command(request: dict[str, Any]) -> bool:
     if not isinstance(text, str):
         return False
     if "compact_command" in flags:
-        return request["compact_command"] is True and _compact_instructions(text) is not None
+        return request["compact_command"] is True and compact_instructions(text) is not None
     return request["goal_command"] is True and composer_command(text)[0] == "/goal"
 
 
@@ -220,6 +215,7 @@ class Provider(Protocol):
         self, home: Path, account: str, threads: dict[str, InputBindings], project: str | None, /
     ) -> tuple[list[TimedInput], bool]: ...
     async def models(self) -> list[str]: ...
+    async def select_queued_model(self, model: str, *, on_native_reply: Callable[[str], None]) -> None: ...
     async def page(
         self, cursor: str, direction: str = "asc", *, work_id: str = ""
     ) -> dict[str, Any]: ...
@@ -796,6 +792,8 @@ class Worker:
         # Codex uses a local path and can bind the item before materializing its rollout.
         if state == "refused":
             self._discard_unsubmitted_files(entry)
+            if entry.get("queue_model_receipt") and reason != "model_changed_before_send":
+                reason = "model_changed_before_send/" + reason
         self.inputs.settle(
             action,
             state,
@@ -935,6 +933,7 @@ class Worker:
                     self.terminal.changed()
                     continue
                 digest = entry["payload_sha256"]
+                revision = _queue_edit.revision(entry)
                 if entry["thread"] != self.conversation.public:
                     self._record(action, "refused", reason="target_changed")
                     continue
@@ -945,18 +944,18 @@ class Worker:
                             raise ValueError("queued input changed")
                         self.provider.validate_input(text, "queue")
                     except (OSError, ValueError, InvalidAgentRequest):
-                        if entry["state"] == "queued" and entry["payload_sha256"] == digest:
+                        if entry["state"] == "queued" and _queue_edit.revision(entry) == revision:
                             self._record(action, "refused", reason="sealed_attachments_invalid")
                         continue
                 else:
                     text = entry["payload"]
                 if (
                     entry["state"] == "queued"
-                    and entry["payload_sha256"] == digest
+                    and _queue_edit.revision(entry) == revision
                     and not self.inputs.data.get("queue_paused")
                     and not self._queue_waiting(entry)
                 ):
-                    self.turn = asyncio.create_task(self._turn(text, action, queued=True))
+                    self.turn = asyncio.create_task(self._turn(text, action, queued=True), name=action)
                     await self.turn
         finally:
             self.queue_task = None
@@ -1116,6 +1115,11 @@ class Worker:
                 return
             if not self._prepare_prompt_files(action):
                 return
+            if not await _queue_edit.select_model(self, action):
+                return
+            if self.provider.root_id != expected_root:
+                self._record(action, "refused", reason="turn_changed")
+                return
             # Record the attempted boundary before the provider can take or move the input.
             self.inputs.entries[action]["steer_root"] = expected_root
             self.inputs.save()
@@ -1158,7 +1162,7 @@ class Worker:
         action, target = request["action_id"], request.get("target_id", "")
         operation, args = request["operation"], request.get("arguments", {})
         original = self.inputs.entries.get(target, {})
-        can_change = original.get("state") == "queued" and (
+        can_change = (not self.turn or self.turn.get_name() != target) and original.get("state") == "queued" and (
             operation == "queue.remove" or not (original.get("goal_clear") or original.get("goal_control"))
         )
         if operation != "queue.edit" and args:
@@ -1171,56 +1175,8 @@ class Worker:
             self.queue_held_for_restart = False
             self.inputs.data["queue_paused"] = operation == "queue.pause"
         elif operation == "queue.edit":
-            text = args.get("text")
-            automatic = original.get("automatic")
-            if isinstance(text, str) and (not automatic or automatic == "worktree-continuation"):
-                text = trim_prompt(text)
-            if (
-                set(args) != {"text", "base_sha256"}
-                or not isinstance(text, str)
-                or not (
-                    _valid_brief(text, automatic)
-                    or original.get("attachment_input") and not trim_prompt(text)
-                )
-            ):
-                self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            if not await _queue_edit.apply(self, request, original):
                 return
-            if not can_change or args["base_sha256"] != original["payload_sha256"]:
-                self.inputs.settle(action, "refused", reason="queue_changed")
-                return
-            refs = original.get("thread_references", [])
-            if (
-                not refs
-                and not original.get("attachment_input")
-                and not original.get("automatic")
-                and "output_schema" not in original
-                and ((_compact_instructions(text) is not None) != ("compact_thread" in original)
-                     or composer_command(text)[0] == "/goal")
-            ):
-                self.inputs.settle(action, "refused", reason="queue_command_changed")
-                return
-            try:
-                payload = self.conversation.resolve_references(text, refs, refs, target)
-            except (KeyError, ValueError):
-                self.inputs.settle(action, "invalid", reason="thread_reference_unavailable")
-                return
-            if staged := original.get("attachment_input"):
-                staged["brief"] = payload
-                original["payload_sha256"] = input_digest(
-                    provider_text(self.results, self.socket_name, staged),
-                    (
-                        (part["kind"], part["mediaType"], part["sha256"])
-                        for part in staged["attachments"] if part["kind"] != "file"
-                    ),
-                )
-            else:
-                if "output_schema" in original:
-                    payload = workflow_prompt(payload, original["output_schema"])
-                original.update(payload=payload, payload_sha256=composed_digest(payload))
-            original["queue_text"] = text
-            original.pop("source_segments", None)
-            if "queued_editor" in original:
-                original["queued_editor"]["segments"] = [{"text": text}]
         elif not can_change:
             self.inputs.settle(action, "refused", reason="queue_changed")
             return
@@ -1245,6 +1201,7 @@ class Worker:
                 self.inputs.settle(action, "refused", reason="control_unavailable")
                 return
             digest = original["payload_sha256"]
+            revision = _queue_edit.revision(original)
             if staged := original.get("attachment_input"):
                 try:
                     prompt = await self._load_attachments(staged)
@@ -1258,7 +1215,7 @@ class Worker:
                 prompt = original["payload"]
             if (
                 original["state"] != "queued"
-                or original["payload_sha256"] != digest
+                or _queue_edit.revision(original) != revision
                 or (self.provider.root_id or "") != root
                 or self.steering
                 or self.provider.input_blocked()
@@ -2099,7 +2056,7 @@ class Worker:
         scope = request.get("scope", "")
         fresh_context = request.get("fresh_context", False)
         explicit_compact = (
-            _compact_instructions(request["brief"]) if request.get("compact_command") else None
+            compact_instructions(request["brief"]) if request.get("compact_command") else None
         )
         if fresh_context or explicit_compact is not None:
             mode = "queue"
@@ -2399,7 +2356,7 @@ class Worker:
                     return
             entry = self.inputs.entries[action]
             command = (
-                _compact_instructions(text)
+                compact_instructions(text)
                 if "compact_thread" in entry and isinstance(text, str)
                 else None
             )
@@ -2445,6 +2402,8 @@ class Worker:
             self.inputs.data["occupied"] = True
             if command is not None or isinstance(text, str) and text.strip().lower() == "/logout":
                 entry["native_maintenance"] = True
+            if entry.get("queue_model") and not await _queue_edit.select_model(self, action):
+                return
             if self.provider.connected:
                 entry["start_dispatched"] = True
             if queued:
@@ -2860,16 +2819,21 @@ class Worker:
             if not latest or queued["state"] != "queued":
                 return {"state": "unavailable"}
             # Fetch the whole draft on selection. Ordinary status pages stay small.
+            details = await _queue_edit.describe(self, queued)
+            if queued["state"] != "queued":
+                return {"state": "unavailable"}
             return {
                 "state": "page",
                 "work_id": work_id,
                 "thread": thread,
                 "epoch": self.editor.epoch,
-                "revision": queued["payload_sha256"],
+                "revision": _queue_edit.revision(queued),
+                "queue_upload": queued.get("attachment_input", {}).get("upload_id", work_id),
                 "blocks": [],
                 "queued_message": {
                     "text": queued["queue_text"],
-                    "digest": queued["payload_sha256"],
+                    "digest": _queue_edit.revision(queued),
+                    **details,
                 },
             }
         kind = next((row["kind"] for row in self.provider.work() if row["id"] == work_id), "")
@@ -3402,7 +3366,7 @@ class Worker:
                             "attachments",
                         }
                         or not isinstance(note, str)
-                        or len(answer.encode()) + len(note.encode()) > _BRIEF_BYTES
+                        or len(answer.encode()) + len(note.encode()) > BRIEF_BYTES
                         or "\0" in answer
                         or "\0" in note
                     ):
@@ -3510,6 +3474,7 @@ class Worker:
                     and thread
                     and operation
                     and isinstance(request.get("target_id", ""), str)
+                    and ("verified_thread_references" not in request or operation == "queue.edit" and isinstance(request["verified_thread_references"], list))
                     and ("verified_checkout" not in request or operation == "message.edit" and isinstance(request["verified_checkout"], str))
                     and isinstance(request.get("arguments", {}), dict)
                     and not request.keys()
@@ -3523,6 +3488,7 @@ class Worker:
                         "operation",
                         "target_id",
                         "verified_checkout",
+                        "verified_thread_references",
                         "arguments",
                     }
                 ):
@@ -3578,9 +3544,9 @@ class Worker:
                             and isinstance(brief := request.get("brief", ""), str)
                             and (
                                 valid_attachment_request(request)
-                                and (not trim_prompt(brief) or _valid_brief(brief, request.get("automatic")))
+                                and (not trim_prompt(brief) or valid_brief(brief, request.get("automatic")))
                                 if "attachments" in request
-                                else _valid_brief(brief, request.get("automatic"))
+                                else valid_brief(brief, request.get("automatic"))
                             )
                         )
                         or (
@@ -3668,7 +3634,7 @@ class Worker:
                         or not _valid_digest(account)
                         or not _valid_uuid(thread)
                         or not _valid_uuid(epoch)
-                        or len(report.encode()) > _BRIEF_BYTES
+                        or len(report.encode()) > BRIEF_BYTES
                         or "\0" in report
                     ):
                         response = {"state": "invalid"}
@@ -3772,14 +3738,6 @@ def _valid_uuid(value: str) -> bool:
         return value == str(UUID(value))
     except (ValueError, TypeError, AttributeError):
         return False
-
-
-def _valid_brief(brief: str, automatic: str | None = None) -> bool:
-    if not automatic:
-        return valid_prompt(trim_prompt(brief))
-    if automatic == "worktree-continuation":
-        return valid_prompt(brief)
-    return bool(brief) and "\0" not in brief and len(brief.encode("utf-8")) <= _BRIEF_BYTES
 
 
 def _seal(path: Path, outcome: Outcome, entry: dict[str, Any]) -> None:

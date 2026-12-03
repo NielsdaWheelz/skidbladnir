@@ -1553,11 +1553,17 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 else -> null
             }
             if (entry.scope == "note" && (refused || receipt.queueRecalled) && originalNote == null) continue
+            val edited = delivery.editedQueue
+            val files = edited?.attachments?.mapIndexed { index, part ->
+                PickedAttachment(reviewId(), part, ReviewAttachmentSource(entry.action, index))
+            } ?: entry.files
+            val sharedMainRecall = edited != null && entry.scope == "main" && receipt.queueRecalled
             when {
-                (receipt.queueRecalled || refused) &&
-                    (originalNote != null || entry.files.isNotEmpty()) -> persist {
-                    val recovery = entry.copy(refused = refused, recalled = receipt.queueRecalled, originalNote = originalNote)
-                    copy(queuedAttachments = queuedAttachments.map { if (it == entry) recovery else it })
+                !sharedMainRecall && (receipt.queueRecalled || refused) && (originalNote != null || files.isNotEmpty()) -> {
+                    val recovery = entry.copy(refused = refused, recalled = receipt.queueRecalled, originalNote = originalNote,
+                        files = files, threadReferences = edited?.threadReferences ?: entry.threadReferences)
+                    persist { copy(queuedAttachments = queuedAttachments.map { if (it == entry) recovery else it }) }
+                    if (edited != null) entry.files.forEach { File(attachmentDir, it.id).delete() }
                 }
                 receipt.settlesMessage && receipt.state != "queued" -> {
                     persist { copy(queuedAttachments = queuedAttachments - entry) }
@@ -1590,10 +1596,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 input.objectAt("target") != target || input.word("epoch") != epoch || input.word("home") != home ||
                 input.word("scope") != "note" || input.word("mode") != "queue" ||
                 input.word("sessionProtocol") != MANAGED_SESSION_PROTOCOL) continue
-            val descriptors = try {
+            val descriptors = delivery.editedQueue?.attachments ?: try {
                 input["attachments"]?.let { productJson.decodeFromJsonElement<List<ReviewAttachment>>(it) }.orEmpty()
             } catch (_: IllegalArgumentException) { continue }
-            val threads = try {
+            val threads = delivery.editedQueue?.threadReferences ?: try {
                 input["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
             } catch (_: IllegalArgumentException) { continue }
             if (!validThreadReferences(threads, note.fieldText())) continue
@@ -1726,7 +1732,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val threads = if (consumed) {
             send.request["threadReferences"]?.let { productJson.decodeFromJsonElement<List<ReviewThreadReference>>(it) }.orEmpty()
         } else emptyList()
-        val queued = if (receipt.state == "queued" && (note || files.isNotEmpty() || threads.isNotEmpty())) {
+        val queued = if (receipt.state == "queued") {
             QueuedAttachments(receipt.actionId, receipt.digest, receipt.target, requireNotNull(receipt.epoch),
                 if (note) "note" else "main", files, threadReferences = threads, freshContext = send.request.word("freshContext") == "true")
         } else null

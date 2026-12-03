@@ -65,6 +65,23 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		out, err = g.reviews.StageAttachment(r.Context(), socket, id, index, offset, req)
 	} else if offset != 0 || req.Page != "" {
 		err = review.ErrInvalid
+	} else if req.Source.Queue {
+		src := req.Source
+		if src.Edit != "" || !api.ValidUUID(src.Action) || src.Action == id || src.Index < 0 {
+			err = review.ErrInvalid
+		} else {
+			t := req.Target
+			page, e := managedworker.ReadView(r.Context(), socket, t.Foreground.Provider, t.Account, api.ReviewPageRequest{
+				Latest: true, WorkID: src.Action, Conversation: &api.ReviewConversation{Thread: t.Thread},
+			})
+			if e != nil || page.Thread != t.Thread || page.Epoch != req.Epoch || page.QueuedMessage == nil ||
+				!page.QueuedMessage.RichEdit || src.Index >= len(page.QueuedMessage.Attachments) ||
+				page.QueuedMessage.Attachments[src.Index] != req.Attachment || !api.ValidUUID(page.QueueUpload) {
+				err = review.ErrStale
+			} else {
+				out, err = g.reviews.StageQueuedAttachment(socket, page.QueueUpload, id, index, req)
+			}
+		}
 	} else if req.Source.Edit != "" {
 		var status managedworker.Response
 		status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})

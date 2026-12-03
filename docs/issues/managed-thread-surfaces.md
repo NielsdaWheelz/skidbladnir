@@ -4,7 +4,6 @@ the first 17-family audit began with a list of known actions. checking the contr
 
 | action | observable result to compare |
 | --- | --- |
-| edit queued work | change a queued message's attachments, references and model while keeping its run and the current unsent draft. check the saved queue/steer preference and one-send override alongside the agreed enter/tab bindings. |
 | bring material into the composer | paste a retained reference, attach a pull request, open a prompt link over an existing draft with confirmation, or share into skid from another android app. check large paste separately. |
 | inspect rendered output | inspect a tool-result image or diagram. open a published visual after its source images are removed. reopen an app from its original tool call, then authorize a live action. a working-file preview has a different source and lifetime. |
 | manage saved threads | read/unread, automatic settlement and exemption, conditional lifecycle receipts, and exact app deletion have signed local proofs. the open comparisons are manual placement, ordinary grouped actions and undo, a mark-unread while the thread stays open, and title regeneration. verify selection, reopen, and same-id recovery on the affected clients. |

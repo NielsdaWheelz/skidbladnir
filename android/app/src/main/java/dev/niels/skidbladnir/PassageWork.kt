@@ -142,7 +142,7 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 
 @Serializable internal data class FeedbackDraft(val text: String, val note: Boolean, val revision: Long?)
 @Serializable internal data class WorkControl(
-    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null, val queuedMessage: QueuedMessage? = null, val feedbackDraft: FeedbackDraft? = null,
+    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null, val queuedMessage: QueuedMessage? = null, val queueChanges: QueueEditChanges? = null, val feedbackDraft: FeedbackDraft? = null,
 ) {
     fun body() = buildJsonObject {
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
@@ -168,10 +168,11 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 }
 
 @Composable
-internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts, busy: Boolean,
+internal fun PassageWorkDialog(api: ReviewGateway, reader: ConversationReader, drafts: SessionDrafts, busy: Boolean,
     act: (suspend () -> Unit) -> Unit, cwd: String, host: String, openFork: suspend (PassageFork) -> Unit,
     rootChanges: PassageChanges?, activePane: PaneRef, openChanges: (PassageChanges) -> Unit,
     openOutput: (String, ConversationPage) -> Unit, opening: String? = null, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val page = reader.latest
     val rows = page.workWithTargets().tree()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -198,7 +199,8 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
             act {
                 val row = reader.queuedMessage(offer.target, page)
                 if (control.stillOffered(reader.latest, reader.pane)) {
-                    confirming = control.copy(queuedMessage = row)
+                    confirming = control.copy(queuedMessage = row, queueChanges = if (row.richEdit)
+                        QueueEditChanges(row.attachments.indices.toList(), emptyList(), row.threadReferences, row.model) else null)
                 }
             }
         } else {
@@ -224,6 +226,11 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                 val action = confirming
                 if (action != null && form != null) {
                     PassageActionForm(action.offer, form)
+                    if (action.queueChanges != null && action.queuedMessage != null && page != null) {
+                        QueueEditControls(action, form, page, api, reader.pane, !busy && reader.workCurrent) { changes ->
+                            if (confirming?.id == action.id) confirming = action.copy(queueChanges = changes)
+                        }
+                    }
                     if (action.offer.operation == "session.interrupt") {
                         Text("Affects the turn running when the provider receives it", color = Muted)
                     }
@@ -300,7 +307,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
             if (showCommands) TextButton(onClick = { showCommands = false }) { Text("Back to work") }
             else if (action == null) TextButton(onClick = onDismiss) { Text("Done") }
             else {
-                val args = form?.arguments()
+                val args = form?.arguments(attachmentOnly = action.queueChanges?.hasFiles == true)
                 TextButton(enabled = !busy && args != null, onClick = {
                     val request = action.copy(arguments = args ?: return@TextButton)
                     act {
@@ -319,11 +326,26 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                                 return@act
                             }
                         }
-                        confirming = null
                         if (!action.stillOffered(reader.latest, reader.pane)) {
                             drafts.workNotice = "Control changed · review work again"
                         } else {
-                            drafts.workControl(request, submit = true, cwd)
+                            val prepared = if (action.queueChanges != null && action.queuedMessage != null) {
+                                try {
+                                    action.queueChanges.prepare(request, action.queuedMessage, requireNotNull(reader.latest), context, api, activePane)
+                                } catch (failure: ReviewCallFailure) {
+                                    drafts.workNotice = failure.message
+                                    return@act
+                                } catch (_: java.io.IOException) {
+                                    drafts.workNotice = "Could not read the selected file · select it again"
+                                    return@act
+                                }
+                            } else request
+                            if (!action.stillOffered(reader.latest, reader.pane)) {
+                                drafts.workNotice = "Queued message changed · reopen it"
+                                return@act
+                            }
+                            confirming = null
+                            drafts.workControl(prepared, submit = true, cwd)
                         }
                     }
                 }) { Text("Confirm") }

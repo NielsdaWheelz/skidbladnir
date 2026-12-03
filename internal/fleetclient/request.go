@@ -57,6 +57,7 @@ type Request struct {
 	ThroughTurn      string
 	ContextID        string
 	ReferenceAfter   string
+	QueueParts       map[int]int // final position to index in the selected pending run
 	Attachments      []*ReviewAttachmentFile
 	ThreadReferences []api.ReviewThreadRef
 	ThreadRecords    []api.ReviewThreadReference

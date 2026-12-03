@@ -3,6 +3,7 @@ package sessionui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -43,6 +44,8 @@ type passageWorkConfirmation struct {
 	epoch     string
 	form      passageActionForm
 	queueBase string
+	queue     *passageQueueContents
+	queueID   string
 }
 
 type passageWorkReceipt struct {
@@ -225,6 +228,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if panel.confirm != nil && panel.confirm.queue != nil && panel.confirm.queue.staging {
+		return nil
+	}
 	if key == "esc" || key == "alt+w" {
 		p.windowGeneration++
 		if panel.confirm != nil {
@@ -243,12 +249,27 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 				return tea.SetClipboard(link)
 			}
 		}
+		if confirm.queue != nil {
+			switch key {
+			case "alt+f":
+				p.attachmentPicker = &passageAttachmentPicker{queue: confirm, choices: p.attachmentTypes("queue")}
+				return nil
+			case "alt+k":
+				if p.canReferenceThreads() {
+					p.threadPicker = &passageThreadPicker{queue: confirm, target: confirm.target, epoch: confirm.epoch, environment: p.latest.EnvironmentID}
+					return p.searchThreadPicker()
+				}
+				return nil
+			case "enter":
+				return p.saveQueueEdit(confirm)
+			}
+		}
 		if confirm.offer.Operation == "queue.edit" {
 			if confirm.queueBase == "" {
 				return nil
 			}
 			if key == "alt+enter" {
-				confirm.form.insert(confirm.offer, "\n")
+				confirm.form.insert(confirm.inputOffer(), "\n")
 				return nil
 			}
 		}
@@ -261,7 +282,7 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			panel.confirm = nil
 			return p.confirmWork(*confirm, args)
 		}
-		confirm.form.edit(confirm.offer, event)
+		confirm.form.edit(confirm.inputOffer(), event)
 		return nil
 	}
 	if key == "r" && p.local.WorkReceipt != nil {
@@ -376,6 +397,9 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 		args["base_sha256"], _ = json.Marshal(confirm.queueBase)
 	}
 	action := api.ReviewAction{Operation: confirm.offer.Operation, TargetID: confirm.offer.Target, Arguments: args}
+	if confirm.queueID != "" {
+		return p.submitWorkReceipt(&passageWorkReceipt{ID: confirm.queueID, Target: confirm.target, Epoch: confirm.epoch, Action: action})
+	}
 	return p.startConfirmedWork(confirm.target, confirm.epoch, action, confirm.feedback)
 }
 
@@ -525,7 +549,11 @@ func (p *passageView) paintWork(stage func(int, string)) {
 	rows := p.workRows()
 	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
 	if panel.confirm != nil {
-		panel.confirm.form.paint(panel.confirm.offer, stage, end, p.textW)
+		if panel.confirm.queue != nil {
+			stage(end, fmt.Sprintf("alt+f files (%d added) · alt+k link a conversation", len(panel.confirm.queue.added)))
+			end--
+		}
+		panel.confirm.form.paint(panel.confirm.inputOffer(), stage, end, p.textW)
 	} else if panel.detail != "" {
 		var paragraphs []string
 		if panel.detail == "usage limits" {

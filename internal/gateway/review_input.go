@@ -169,19 +169,25 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 			return g.reviews.FinishInput(receipt)
 		}
 	}
-	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot, input.FreshContext), input.Attachments); err != nil {
+	parts, refs := input.Attachments, input.ThreadReferences
+	operation := api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot, input.FreshContext)
+	if a := input.Action; a != nil && a.Operation == "queue.edit" {
+		edit, _ := a.QueueEdit() // validated when claiming this input
+		parts, refs, operation = edit.Attachments, edit.ThreadReferences, "queue"
+	}
+	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, operation, parts); err != nil {
 		receipt.State, receipt.Reason = "conflict", "sealed attachments unavailable or destination changed."
 		return g.reviews.FinishInput(receipt)
 	}
-	if len(input.ThreadReferences) != 0 {
+	if len(refs) != 0 {
 		controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
-		if err != nil || !threadReferenceScope(controls, thread, input.Epoch) || controls.EnvironmentID != input.Target.Session.Machine || !g.verifyThreadReferences(ctx, input.Target, input.ThreadReferences) {
+		if err != nil || !threadReferenceScope(controls, thread, input.Epoch) || controls.EnvironmentID != input.Target.Session.Machine || !g.verifyThreadReferences(ctx, input.Target, refs) {
 			receipt.State, receipt.Reason = "conflict", "thread_reference_unavailable"
 			return g.reviews.FinishInput(receipt)
 		}
 	}
 	request := managedworker.Request{
-		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
+		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: refs,
 		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,

@@ -227,6 +227,7 @@ type View struct {
 	ExecutionBackend string `json:"execution_backend"`
 	EnvironmentID    string `json:"environment_id"`
 	WorkView
+	QueueUpload    string                    `json:"queue_upload"`
 	QueuedMessage  *api.ReviewQueuedMessage  `json:"queued_message"`
 	WorkInspection *api.ReviewWorkInspection `json:"work_inspection"`
 	WorkID         string                    `json:"work_id"`

@@ -260,8 +260,10 @@ func expireAttachments(dir, staging, socket string, d document, consumed map[str
 		if claim, claimed := d.Inputs[action]; claimed {
 			receipt := claim.Receipt
 			proof := consumed[action]
-			if claim.Socket != socket || proof.ActionID != action || proof.Digest != receipt.Digest ||
-				proof.Epoch != receipt.Epoch || proof.Thread != receipt.Target.Thread {
+			rejectedEdit := claim.QueueEditUpload && (claim.Socket == "" || claim.Socket == socket) &&
+				(receipt.State == "refused" || receipt.State == "conflict" || receipt.State == "invalid")
+			if !rejectedEdit && (claim.Socket != socket || proof.ActionID != action || proof.Digest != receipt.Digest ||
+				proof.Epoch != receipt.Epoch || proof.Thread != receipt.Target.Thread) {
 				continue
 			}
 		} else {

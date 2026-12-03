@@ -1032,7 +1032,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	switch receipt.State {
 	case "accepted", "steered", "queued", "applied":
 		files := p.composerAttachments(delivery.Scope == "note")
-		if receipt.State == "queued" && (len(delivery.ThreadReferences) != 0 || len(delivery.Attachments) != 0 || delivery.Scope == "note") {
+		if receipt.State == "queued" {
 			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
 				Action: msg.action, Digest: receipt.Digest, Target: delivery.Target, Epoch: delivery.Epoch,
 				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences, FreshContext: delivery.FreshContext,

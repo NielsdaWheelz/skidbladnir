@@ -931,6 +931,22 @@ class ClaudeWorker:
     async def models(self) -> list[str]:
         return list(await self._model_choices())
 
+    async def select_queued_model(
+        self, model: str, on_native_reply: Callable[[str], None],
+    ) -> None:
+        async with self.claude_controls.lock:
+            if not self.connected:
+                raise UnsupportedCapability("Claude model settings are unavailable")
+            await self._load_settings()
+            models = await self._model_choices()
+            if not self.permits("model.set") or not self.permits("send"):
+                raise UnsupportedCapability("Claude did not qualify a model change for this session")
+            if model not in models:
+                raise InvalidAgentRequest("Claude did not advertise that model choice")
+            if models[model] == self.model:
+                return
+            await _claude_controls.set_model_or_effort(self, "model", model, on_native_reply)
+
     def replace_commands(self, commands: Any) -> None:
         if not isinstance(commands, list):
             return

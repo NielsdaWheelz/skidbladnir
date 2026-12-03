@@ -89,7 +89,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	}
 	// Attachments are paged. Bound each exchange so a large, progressing
 	// transfer can finish while cancellation still stops the whole operation.
-	if len(request.Attachments) == 0 || request.Operation != "send" && request.Operation != "answer" {
+	if len(request.Attachments) == 0 || request.Operation != "send" && request.Operation != "answer" && request.Operation != "action" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

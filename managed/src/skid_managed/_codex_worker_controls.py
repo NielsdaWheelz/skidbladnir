@@ -2149,7 +2149,8 @@ def _validate_model(
 
 
 async def _update_model(
-    worker: CodexWorker, state: _Controls, args: _Args, authorize: Callable[[], None]
+    worker: CodexWorker, state: _Controls, args: _Args, authorize: Callable[[], None],
+    *, active_root: str | None = None, on_native_reply: Callable[[str], None] | None = None,
 ) -> str:
     _keys(args, "model", "effort")
     current = worker.effective.get("model")
@@ -2171,8 +2172,9 @@ async def _update_model(
         authorize()
         worker.require_permits("settings.update")
         if (
-            worker.root_id is not None
-            or worker._waiting
+            worker.root_id != active_root
+            or any(not entry.observed or entry.observed[0].id != active_root
+                   for entry in worker._waiting.values())
             or worker.qualification_settings() != before
         ):
             raise UnsupportedCapability("the native settings changed before dispatch")
@@ -2189,6 +2191,7 @@ async def _update_model(
         "thread/settings/update",
         {"threadId": worker.thread.id, **selection},
         seen,
+        on_native_reply,
     )
     # Turn/start must use Core's new effort instead of an earlier launch override.
     worker.effort = state.settings["effort"]

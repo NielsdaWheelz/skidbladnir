@@ -239,12 +239,20 @@ func (g *Gateway) readAttachedThread(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, err)
 		return
 	}
-	if claim.Socket == "" || slices.Contains([]string{"invalid", "conflict", "refused"}, claim.Receipt.State) {
+	if claim.Socket == "" || claim.Mode == "action" || slices.Contains([]string{"invalid", "conflict", "refused"}, claim.Receipt.State) {
 		reviewError(w, review.ErrMissing)
 		return
 	}
 	target := claim.Receipt.Target
-	for _, ref := range claim.ThreadReferences {
+	refs := claim.ThreadReferences
+	if claim.QueueEditAttempted {
+		refs, _, err = managedworker.QueueSources(g.stateDir, claim.Socket, claim.Receipt)
+		if err != nil {
+			reviewError(w, review.ErrMissing)
+			return
+		}
+	}
+	for _, ref := range refs {
 		if ref.ContextID != contextID {
 			continue
 		}

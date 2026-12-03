@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +16,57 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
+
+func (client *Client) stageQueueParts(ctx context.Context, ref Reference, request Request, view ManagedView, action *api.ReviewAction) error {
+	if action.Operation != "queue.edit" || action.Arguments["attachments"] != nil {
+		return Failed("invalid_input", "not_sent").Error
+	}
+	edit, err := action.QueueEdit()
+	if err != nil {
+		return Failed("invalid_input", "not_sent").Error
+	}
+	t := *view.Target
+	request.WorkID, request.Epoch = action.TargetID, view.Epoch
+	request.Conversation = &api.ReviewConversation{Thread: t.Thread, Provider: t.Foreground.Provider, Account: t.Account}
+	result := client.managedWorkPage(ctx, ref, request)
+	if !result.OK {
+		return result.Error
+	}
+	row := result.Value.(api.ReviewPage).QueuedMessage
+	if row == nil || !row.RichEdit || row.Digest != edit.Base {
+		return Failed("ReviewStale", "not_sent").Error
+	}
+	parts := make([]api.ReviewAttachment, len(request.QueueParts)+len(request.Attachments))
+	next := 0
+	for i := range parts {
+		if from, retained := request.QueueParts[i]; retained {
+			if from < 0 || from >= len(row.Attachments) {
+				return Failed("invalid_attachment", "not_sent").Error
+			}
+			parts[i] = row.Attachments[from]
+		} else {
+			parts[i] = request.Attachments[next].Descriptor
+			next++
+		}
+	}
+	if api.ReviewAttachmentLimitError(t.Foreground.Provider, parts) != "" || !api.ReviewAttachmentFitsFrame(t.Foreground.Provider, "queue", parts) {
+		return Failed("ReviewAttachmentLimit", "not_sent").Error
+	}
+	next = 0
+	for i, part := range parts {
+		if from, retained := request.QueueParts[i]; retained {
+			err = client.StageRecalledAttachment(ctx, t, view.Epoch, request.ID, i, part, api.ReviewAttachmentSource{Queue: true, Action: action.TargetID, Index: from})
+		} else {
+			err = client.UploadReviewAttachment(ctx, t, view.Epoch, request.ID, i, request.Attachments[next])
+			next++
+		}
+		if err != nil {
+			return err
+		}
+	}
+	action.Arguments["attachments"], err = json.Marshal(parts)
+	return err
+}
 
 type ReviewAttachmentFile struct {
 	Descriptor api.ReviewAttachment

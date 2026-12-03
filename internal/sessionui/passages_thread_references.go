@@ -13,6 +13,7 @@ import (
 )
 
 type passageThreadPicker struct {
+	queue        *passageWorkConfirmation
 	target       api.ReviewTarget
 	note         bool
 	recalledFrom string
@@ -103,6 +104,9 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 
 func (p *passageView) threadPickerCurrent() bool {
 	picker := p.threadPicker
+	if picker != nil && picker.queue != nil {
+		return p.queueFormCurrent(picker.queue) && p.canReferenceThreads()
+	}
 	sourceID := ""
 	if source := p.recalledMainInput(p.note); source != nil {
 		sourceID = source.ActionID
@@ -171,6 +175,25 @@ func (p *passageView) threadPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		row := picker.threads[picker.row]
 		reference := row.WithContext(newUUID())
+		if confirm := picker.queue; confirm != nil {
+			text := confirm.form.values["text"]
+			used := matchingThreadReferences([]api.ReviewSegment{{Text: &text}}, confirm.queue.refs)
+			if len(used) >= 64 || row.EnvironmentID == picker.environment && row.ThreadID == picker.target.Thread ||
+				slices.ContainsFunc(used, func(ref api.ReviewThreadReference) bool {
+					return ref.EnvironmentID == row.EnvironmentID && ref.ThreadID == row.ThreadID
+				}) {
+				p.notice = "thread reference unavailable or limit reached"
+				return nil
+			}
+			confirm.form.field = 0
+			confirm.form.caret = len(text)
+			confirm.form.insert(confirm.inputOffer(), " "+fleetclient.ThreadReferenceLink(reference)+" ")
+			if confirm.form.problem == "" {
+				confirm.queue.refs = append(used, reference)
+			}
+			p.threadPicker = nil
+			return nil
+		}
 		segments, caret := p.editorText()
 		slot := p.threadReferences(picker.note)
 		current := matchingThreadReferences(*segments, *slot)
