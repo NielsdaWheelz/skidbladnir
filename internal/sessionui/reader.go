@@ -224,6 +224,9 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case workspaceMarkdownResult:
 		owner = event.view
+	case filePreviewClosed:
+		_, command := event.view.Update(event)
+		return command, true
 	case passageSourceResolved:
 		if p == event.from && !m.terminalLent {
 			return m.followCitation(event), true

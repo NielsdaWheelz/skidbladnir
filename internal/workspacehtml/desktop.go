@@ -2,6 +2,7 @@
 package workspacehtml
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"io"
@@ -52,6 +53,10 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 	authority := listener.Addr().String()
 	origin := "http://" + authority
 	prefix := "/" + api.NewUUID() + "/"
+	var sites *visitSites
+	if readDependency != nil && app == nil {
+		sites = &visitSites{allowed: []string{}, blocked: []string{}}
+	}
 	entry := name
 	var cached sync.Map
 	var reads singleflight.Group
@@ -99,6 +104,7 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-DNS-Prefetch-Control", "off")
 		permissions := "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()"
 		if app != nil {
 			permissions += appClipboardPolicy(path)
@@ -109,9 +115,27 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 			serveAppRPC(r.Context(), w, r, origin, app)
 			return
 		}
+		if sites != nil && path == "site" {
+			sites.serve(w, r, origin)
+			return
+		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			http.NotFound(w, r)
 			return
+		}
+		if sites != nil {
+			switch path {
+			case "connection-check":
+				h.Set("Content-Type", "text/html; charset=utf-8")
+				h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'")
+				// Only the local ReportingObserver consumes this group; no reporting URL is registered.
+				h.Set("Connection-Allowlist", "("+strconv.Quote(origin+prefix+"connection-check/ok")+"); report-to=skid-preview-check")
+				_, _ = w.Write(connectionCheck)
+				return
+			case "connection-check/ok", "connection-check/blocked":
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		if path == "" {
 			h.Set("Content-Type", "text/html; charset=utf-8")
@@ -119,6 +143,9 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 			if app != nil {
 				h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; base-uri 'none'")
 				_, _ = w.Write(appShell())
+			} else if sites != nil {
+				h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; base-uri 'none'")
+				_, _ = w.Write(bytes.Replace(viewer, []byte("<!-- site-access -->"), siteHost, 1))
 			} else {
 				_, _ = w.Write(viewer)
 			}
@@ -126,6 +153,21 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 		}
 		item := localHTMLResource{file, "text/plain; charset=utf-8"}
 		name := entry
+		if path == "source" && sites != nil {
+			selected := r.URL.Query().Get("file")
+			if selected != "" && selected != entry {
+				if workdir.HTMLAssetType(selected) != "text/html" {
+					http.NotFound(w, r)
+					return
+				}
+				original, err := resource(selected)
+				if err != nil || original.mediaType != "text/html" {
+					http.NotFound(w, r)
+					return
+				}
+				item.path = original.path
+			}
+		}
 		if path != "source" {
 			name, ok = strings.CutPrefix(path, "files/")
 			if !ok || name != entry && (readDependency == nil || workdir.HTMLAssetType(name) == "") {
@@ -143,7 +185,21 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 				h.Set("Access-Control-Allow-Origin", "null")
 			}
 			if item.mediaType == "text/html" {
-				h.Set("Content-Security-Policy", strings.ReplaceAll(strings.TrimSpace(documentPolicy), "{origin}", origin))
+				allowed := ""
+				if sites != nil {
+					// Direct browser navigation also goes through the trusted viewer first.
+					if r.Header.Get("Sec-Fetch-Dest") == "document" {
+						http.Redirect(w, r, prefix+"?file="+url.QueryEscape(name)+"&siteAccess", http.StatusSeeOther)
+						return
+					}
+					allowed = sites.sources()
+					connections := []string{"response-origin"}
+					for site := range strings.FieldsSeq(allowed) {
+						connections = append(connections, strconv.Quote(site))
+					}
+					h.Set("Connection-Allowlist", "("+strings.Join(connections, " ")+")")
+				}
+				h.Set("Content-Security-Policy", strings.NewReplacer("{origin}", origin, "{sites}", allowed).Replace(strings.TrimSpace(documentPolicy)))
 			} else if item.mediaType == "image/svg+xml" {
 				h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 			}
@@ -173,8 +229,25 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 				http.NotFound(w, r)
 				return
 			}
-			h.Set("Content-Length", strconv.FormatInt(info.Size()+int64(len(linkActions)), 10))
+			size := info.Size() + int64(len(linkActions))
+			if sites != nil {
+				size += int64(len(siteReporter))
+			}
+			h.Set("Content-Length", strconv.FormatInt(size, 10))
 			if r.Method == http.MethodGet {
+				if sites != nil {
+					raw, err := io.ReadAll(output)
+					if err != nil {
+						http.Error(w, "Working file unavailable", 500)
+						return
+					}
+					prefix := workingPreamble.FindIndex(raw)[1]
+					_, _ = w.Write(raw[:prefix])
+					_, _ = w.Write(siteReporter)
+					_, _ = w.Write(linkActions)
+					_, _ = w.Write(raw[prefix:])
+					return
+				}
 				if _, err := io.Copy(w, output); err == nil {
 					_, _ = w.Write(linkActions)
 				}
@@ -184,7 +257,11 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 		http.ServeContent(w, r, name, time.Time{}, output)
 	})
 	go func() { _ = server.Serve(listener) }()
-	return origin + prefix + "?file=" + url.QueryEscape(entry), func() {
+	query := "?file=" + url.QueryEscape(entry)
+	if sites != nil {
+		query += "&siteAccess"
+	}
+	return origin + prefix + query, func() {
 		cancel()
 		grace, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()

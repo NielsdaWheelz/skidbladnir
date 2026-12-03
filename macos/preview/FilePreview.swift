@@ -17,6 +17,8 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     var loading: NSProgressIndicator?
     private var markdownToggle: NSButton?
     private weak var markdownWeb: WKWebView?
+    private var siteRuleStore: WKContentRuleListStore?
+    private var siteRules: WKContentRuleList?
 
     init(file: URL, title: String, mode: String, renderedMarkdown: URL?, documentURL: URL?) {
         self.file = file
@@ -47,6 +49,15 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             configuration.websiteDataStore = .nonPersistent()
             if mode == "mcp-app" {
                 configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "skidLocal")
+            } else if mode == "html", documentURL != nil {
+                let directory = file.deletingLastPathComponent().appendingPathComponent("site-rules", isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    siteRuleStore = WKContentRuleListStore(url: directory)
+                    configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "skidSites")
+                } catch {
+                    // The broker's ordinary browser policy remains available.
+                }
             }
             configuration.defaultWebpagePreferences.allowsContentJavaScript = documentURL != nil || mode == "office"
             let web = WKWebView(frame: rect, configuration: configuration)
@@ -65,7 +76,17 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             if renderedMarkdown != nil { markdownWeb = web }
             present(web)
             if let documentURL {
-                web.load(URLRequest(url: documentURL.appending(queryItems: [URLQueryItem(name: "nativeLinks", value: "1")])))
+                let request = URLRequest(url: documentURL.appending(queryItems: [URLQueryItem(name: "nativeLinks", value: "1")]))
+                if siteRuleStore != nil {
+                    filterSites([], for: web) { applied in
+                        if !applied {
+                            web.configuration.userContentController.removeScriptMessageHandler(forName: "skidSites", contentWorld: .page)
+                        }
+                        web.load(request)
+                    }
+                } else {
+                    web.load(request)
+                }
             } else if mode == "rendered" || mode == "office" {
                 web.loadFileURL(file, allowingReadAccessTo: file)
             } else {
@@ -241,14 +262,57 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
+    // Browser source expressions grant scheme upgrades. WebKit's request filter
+    // can admit a single literal origin, including the exact scheme and port.
+    private func filterSites(_ sites: [String], for web: WKWebView, done: @escaping (Bool) -> Void) {
+        guard let store = siteRuleStore, let documentURL, let local = URLComponents(url: documentURL, resolvingAgainstBaseURL: false),
+              let host = local.host, let port = local.port else { done(false); return }
+        var allowed = ["http://" + host + ":" + String(port) + local.path]
+        for site in sites {
+            guard let url = URLComponents(string: site), ["http", "https"].contains(url.scheme),
+                  url.host != nil, url.user == nil, url.password == nil, url.path.isEmpty,
+                  url.query == nil, url.fragment == nil else { done(false); return }
+            allowed.append(site + "/")
+        }
+        var rules: [[String: Any]] = [
+            ["trigger": ["url-filter": "^https?://"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^wss?://"], "action": ["type": "block"]]
+        ]
+        for prefix in allowed {
+            // Prefixes contain only a URL origin and the local broker's fixed UUID path.
+            let pattern = "^" + prefix.replacingOccurrences(of: ".", with: "\\.")
+                .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+            rules.append(["trigger": ["url-filter": pattern, "url-filter-is-case-sensitive": true],
+                          "action": ["type": "ignore-previous-rules"]])
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: rules), let source = String(data: bytes, encoding: .utf8)
+        else { done(false); return }
+        store.compileContentRuleList(forIdentifier: UUID().uuidString, encodedContentRuleList: source) { [weak self] list, _ in
+            guard let self, let list else { done(false); return }
+            let controller = web.configuration.userContentController
+            controller.add(list)
+            if let old = self.siteRules { controller.remove(old) }
+            self.siteRules = list
+            done(true)
+        }
+    }
+
     // Only the trusted shell may hand the user a reviewed local value. App documents
     // are opaque subframes; neither a proposed path nor an app-supplied URL is accepted.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        guard mode == "mcp-app", message.name == "skidLocal", message.frameInfo.isMainFrame,
+        guard message.frameInfo.isMainFrame,
               let source = message.frameInfo.request.url, let documentURL,
               source.scheme == documentURL.scheme, source.host == documentURL.host,
-              source.port == documentURL.port, source.path == documentURL.path,
+              source.port == documentURL.port, source.path == documentURL.path else {
+            replyHandler(nil, "Local action unavailable")
+            return
+        }
+        if mode == "html", message.name == "skidSites", let sites = message.body as? [String], let web = message.webView {
+            filterSites(sites, for: web) { replyHandler($0, nil) }
+            return
+        }
+        guard mode == "mcp-app", message.name == "skidLocal",
               let window, window.attachedSheet == nil, let body = message.body as? [String: Any],
               let method = body["method"] as? String, let params = body["params"] as? [String: Any] else {
             replyHandler(nil, "Local action unavailable")

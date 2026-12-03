@@ -41,6 +41,7 @@
   <p id="destination"></p>
   <footer><button id="cancel-link" autofocus>Cancel</button><a id="open-link" rel="noopener noreferrer">Open link</a></footer>
 </dialog>
+<!-- site-access -->
 <!-- app-host -->
 <script>
   const options = new URL(location.href).searchParams;
@@ -48,11 +49,11 @@
   document.getElementById("limited").hidden = !options.has("partialSource");
   document.getElementById("source").addEventListener("change", () => {
     const source = document.querySelector(".source");
-    if (!source.hasAttribute("src")) source.src = "source";
+    if (!source.hasAttribute("src")) source.src = name ? "source?file="+encodeURIComponent(name) : "source";
   });
   document.title = name;
   const page = document.querySelector(".page");
-  page.src = "files/" + encodeURIComponent(name);
+  if (!page.hasAttribute("data-site-check")) page.src = "files/" + encodeURIComponent(name);
   const dialog = document.getElementById("outside");
   const open = document.getElementById("open-link");
   open.target = options.has("nativeLinks") ? "_self" : "_blank";
