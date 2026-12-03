@@ -85,9 +85,9 @@ async def capture(worker: Worker, action: str) -> None:
         )
 
 
-def _source(history: AppHistory, turn: str, item: str) -> tuple[str, int, dict[str, Any]] | None:
+def _source(history: AppHistory, turn: str, item: str) -> tuple[str, dict[str, Any]] | None:
     row = history.db.execute(
-        """SELECT p.action,m.sequence,p.draft FROM messages m JOIN authored a
+        """SELECT p.action,p.draft FROM messages m JOIN authored a
            ON a.session=m.session AND a.turn=m.turn AND a.item=m.item
            JOIN prompt_sources p ON p.action=a.action AND p.session=m.session
            WHERE m.session=? AND m.turn=? AND m.item=? AND m.role='user'
@@ -97,7 +97,7 @@ def _source(history: AppHistory, turn: str, item: str) -> tuple[str, int, dict[s
               AND (later.session<>m.session OR later.kind='sessionBoundary'))""",
         (history.session, turn, item),
     ).fetchone()
-    return (row[0], row[1], json.loads(row[2])) if row else None
+    return (row[0], json.loads(row[1])) if row else None
 
 
 def ready(worker: Worker) -> bool:
@@ -142,7 +142,7 @@ async def offer(
     selected = _source(history, turn, item)
     if not selected:
         return None
-    data = selected[2]
+    data = selected[1]
     checkout = ""
     if (snapshot := data.get("checkpoint")) and any(
         member["tree"] for member in snapshot["members"]
@@ -302,7 +302,7 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
     ):
         worker.inputs.settle(action, "refused", reason="the selected prompt or draft changed")
         return
-    source, sequence, draft = selected
+    source, draft = selected
     snapshot = draft.get("checkpoint") if args["restoreFiles"] else None
     if args["restoreFiles"] and (
         not snapshot or request.get("verified_checkout") != snapshot["root"]
@@ -378,12 +378,12 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
                 )
                 worker.inputs.settle(action, "refused", reason=reason)
                 return
-        native = await worker.provider.rewind_prompt(args["turnId"], item)
+        native, removed = await worker.provider.rewind_prompt(args["turnId"], item)
         entry = worker.inputs.entries[action]
         entry["native_id"] = native
         # The chat result and returned draft survive a crash during the separate git effect.
         with history.db:
-            history.discard_from(sequence)
+            history.discard_turns(removed)
             history.db.execute(
                 "INSERT INTO prompt_rewinds VALUES (?,?,?,?,?,?,?,?)",
                 (
