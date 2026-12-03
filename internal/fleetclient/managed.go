@@ -96,12 +96,68 @@ func reviewFailure(err error) Result {
 	return Failed("protocol_error", "unknown")
 }
 
+// AgentLaunch describes the exact wire selection for an identified managed birth.
+func (request Request) AgentLaunch() api.AgentLaunchRequest {
+	cwd := request.CWD
+	if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
+		cwd = "~"
+	}
+	body := api.AgentLaunchRequest{
+		SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
+		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes,
+		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
+		SelectedRetained: request.SelectedRetained,
+		ExpectedAccount:  request.ExpectedAccount,
+		ResumeFrom:       request.ResumeFrom,
+
+		WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
+		AdditionalDirectories: request.AdditionalDirectories,
+		TrustAdditionalDirs:   request.TrustAdditionalDirs,
+	}
+	if request.Name != "" {
+		body.OptionalTmuxName = &request.Name
+	}
+	if request.Objective != "" {
+		body.Objective = &request.Objective
+	}
+	if !request.Group.IsUnassigned() {
+		body.Group = new(request.Group.String())
+	}
+	if request.Parent != nil {
+		body.Admission = strings.ReplaceAll(request.ID, "-", "")
+	}
+	return body
+}
+
 func (client *Client) managedStart(ctx context.Context, request Request) Result {
 	host, found := client.managedPeer(request)
 	if !found {
 		return Failed("machine_unknown", "not_sent")
 	}
-	path := "/v1/agent-sessions/" + request.ID
+	if !request.Observe && request.ParentHandle != "" {
+		resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
+		if failure != nil {
+			return Result{Error: failure}
+		}
+		exact := resolved.ref.SessionRef()
+		request.Parent = &exact
+	}
+	return client.launchSelected(ctx, host, request.ID, request.AgentLaunch(), request.Observe)
+}
+
+// LaunchSelected replays a saved draft's original launch id and full selection.
+func (client *Client) LaunchSelected(ctx context.Context, machine, id string, body api.AgentLaunchRequest) Result {
+	host, found := client.peerByMachine(machine)
+	if !found || !api.ValidUUID(id) {
+		return Failed("invalid_request", "not_sent")
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	return client.launchSelected(ctx, host, id, body, false)
+}
+
+func (client *Client) launchSelected(ctx context.Context, host peer, id string, body api.AgentLaunchRequest, observe bool) Result {
+	path := "/v1/agent-sessions/" + id
 	read := func(ctx context.Context) (api.AgentLaunchReceipt, error) {
 		var receipt api.AgentLaunchReceipt
 		err := client.Review(ctx, host.Machine, http.MethodGet, path, nil, &receipt)
@@ -109,50 +165,16 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	}
 	var receipt api.AgentLaunchReceipt
 	var err error
-	observedBirth := request.Observe
-	parent := request.Parent
-	admission := strings.ReplaceAll(request.ID, "-", "")
-	if request.Observe {
+	observedBirth := observe
+	parent := body.Parent
+	admission := strings.ReplaceAll(id, "-", "")
+	if observe {
 		receipt, err = read(ctx)
 	} else {
 		if err := client.checkManagedSession(ctx, host.Machine); err != nil {
 			return reviewFailure(err)
 		}
-		cwd := request.CWD
-		if cwd == "" && request.ResumeFrom == "" && !request.Scratch {
-			cwd = "~"
-		}
-		if request.ParentHandle != "" {
-			resolved, failure := client.resolve(ctx, Request{Operation: "parent", Handle: request.ParentHandle})
-			if failure != nil {
-				return Result{Error: failure}
-			}
-			exact := resolved.ref.SessionRef()
-			parent = &exact
-		}
-		body := api.AgentLaunchRequest{
-			SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
-			Model: request.Model, Effort: request.Effort, Parent: parent, DelegationModes: request.DelegationModes,
-			Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
-			SelectedRetained: request.SelectedRetained,
-			ExpectedAccount:  request.ExpectedAccount,
-			ResumeFrom:       request.ResumeFrom,
-
-			WorktreeRepositories: request.WorktreeRepositories, WorktreeBranch: request.WorktreeBranch, WorktreeBaseRef: request.WorktreeBaseRef,
-			AdditionalDirectories: request.AdditionalDirectories,
-			TrustAdditionalDirs:   request.TrustAdditionalDirs,
-		}
-		if request.Name != "" {
-			body.OptionalTmuxName = &request.Name
-		}
-		if request.Objective != "" {
-			body.Objective = &request.Objective
-		}
-		if !request.Group.IsUnassigned() {
-			body.Group = new(request.Group.String())
-		}
 		if parent != nil {
-			body.Admission = admission
 			encoded, err := api.EncodeJSON(body)
 			if err != nil || len(encoded) > MaximumInputBytes {
 				return Failed("input_limit", "not_sent")
@@ -193,7 +215,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 			}
 			cancel()
 		}
-		for err == nil && receipt.LaunchID == request.ID &&
+		for err == nil && receipt.LaunchID == id &&
 			(receipt.State == "claimed" || receipt.State == "unknown") {
 			timer := time.NewTimer(300 * time.Millisecond)
 			select {
@@ -213,7 +235,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 	if err != nil {
 		return reviewFailure(err)
 	}
-	if receipt.LaunchID != request.ID {
+	if receipt.LaunchID != id {
 		return Failed("protocol_error", "unknown")
 	}
 	out := ManagedLaunch{AgentLaunchReceipt: receipt, Machine: host.Machine}
