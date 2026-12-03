@@ -2244,6 +2244,18 @@ class CodexWorker:
                     )
                     return
                 message = _show_operation(params)
+                if (
+                    family == "mcp-permission"
+                    and params.get("serverName") == WORKFLOW_SERVER
+                    and isinstance(meta := params.get("_meta"), dict)
+                    and meta.get("tool_name") == HANDOFF
+                    and isinstance(args := meta.get("tool_params"), dict)
+                    and isinstance(prompt := args.get("continuationPrompt"), str)
+                    and len(prompt.encode()) > 32 * 1024
+                ):
+                    # Native permission metadata also repeats the tool arguments in display text.
+                    # Show the exact selection and full prompt once in the ordinary approval.
+                    message = _show_operation({"serverName": WORKFLOW_SERVER, "_meta": {"tool_name": HANDOFF, "tool_params": args}})
                 if family == "mcp-form":
                     from jsonschema import Draft202012Validator
 

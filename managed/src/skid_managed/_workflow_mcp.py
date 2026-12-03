@@ -7,10 +7,9 @@ from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import BeforeValidator, Field
+from pydantic import Field
 
 from ._workflow_output import HANDOFF, MAX_CHARS, NAME, SERVER, STATUS
-from ._worktree_request import trim_continuation
 
 
 def run_tool() -> None:
@@ -76,7 +75,7 @@ def run_tool() -> None:
         baseRef: str | None = None,
         startFromOrigin: bool | None = None,
         runSetupScript: bool | None = None,
-        continuationPrompt: Annotated[str, Field(max_length=120_000), BeforeValidator(trim_continuation)] | None = None,
+        continuationPrompt: Annotated[str | None, Field(json_schema_extra={"maxLength": 120_000})] = None,
     ) -> dict[str, Any]:
         args = {
             "branch": branch,
