@@ -168,6 +168,9 @@ def status(
         == (owner.get("provider"), owner.get("account"), owner.get("native"))
     ):
         result["usageLimit"] = dict(failure)
+        if "requestId" in failure and state.get("limitRecoveryOrigin") != [owner.get("profile"), owner.get("cwd")]:
+            for key in ("requestId", "retryId", "recoveryState"):
+                result["usageLimit"].pop(key, None)
         if state.get("limitSnooze") == failure["runId"] and result["state"] == "snoozed":
             result["usageLimit"]["snoozed"] = True
     if revision := _completed_revision(state):
@@ -754,8 +757,8 @@ def change(
         if selection := request.get("selection"):
             if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
                 blocked = "the selected provider visit changed"
+        field = "pinOrderKey" if operation == "reorder-pinned" else "activeOrderKey"
         if operation in ("reorder-pinned", "reorder-active"):
-            field = "pinOrderKey" if operation == "reorder-pinned" else "activeOrderKey"
             if (_public(state, now)["state"] != "active" or bool(state.get("pinnedAt")) != (field == "pinOrderKey")
                 or state.get(field, "") != request.get("previousOrderKey", "")):
                 blocked = "the conversation order changed"
@@ -828,8 +831,18 @@ def change(
             if len(deletion[0]) != len(deletion[1]):
                 kept = [r["thread"] for r in deletion[1] if r.get("reason")]
                 blocked = "could not close attached side chats: " + ", ".join(kept)
+        from . import _usage_recovery
+
+        if operation in ("usage.schedule", "usage.cancel"):
+            offers = _usage_recovery.controls(worker, status(db, owner))[1] if worker else []
+            if not any(o["operation"] == operation and o["target"] == request.get("limitTarget") for o in offers):
+                blocked = "usage_limit_changed"
         if blocked:
             result.update(state="refused", reason=blocked)
+        elif operation in ("usage.schedule", "usage.cancel"):
+            if operation == "usage.schedule":
+                state["limitRecoveryOrigin"] = [owner["profile"], owner["cwd"]]
+            _usage_recovery.change(state["usageLimit"], operation, ident)
         elif operation in ("reorder-active", "reorder-pinned"):
             state[field] = request["orderKey"]
             if field == "pinOrderKey":
@@ -972,6 +985,8 @@ def change(
         else:
             raise ValueError("unknown app lifecycle operation")
         if not blocked:
+            if operation in ("settle", "archive", "delete") and state.get("usageLimit", {}).get("recoveryState") == "armed":
+                state["usageLimit"]["recoveryState"] = "cancelled"
             if undo_id and operation in ("unsettle", "pin"):
                 before = prior_action["previous"]
                 fields = ["pinnedAt", "pinOrderKey"] if operation == "pin" or before.get("pinnedAt") else ["activeOrderKey"]

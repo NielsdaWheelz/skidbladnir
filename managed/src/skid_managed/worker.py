@@ -2461,7 +2461,11 @@ class Worker:
                     self._record(action, "refused", reason="session_unavailable")
                 return
             recovery = entry.get("operation") == "usage.resume"
-            if recovery:
+            if entry.get("scheduled_limit"):
+                if not _usage_recovery.still_claimed(self, action, entry):
+                    self._record(action, "refused", reason="usage_limit_changed")
+                    return
+            elif recovery:
                 history = self.conversation.history
                 _, offers = _usage_recovery.controls(
                     self, _app_lifecycle.status(history.db, self.conversation.row) if history else {}, attempt=action
@@ -3311,6 +3315,12 @@ class Worker:
                             }
                 case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
                     response = await self._delegation_parent(worktree=request["op"] == "delegation-parent-worktree")
+                case {"op": "usage-limit-due", "session_protocol": protocol, "thread": thread,
+                      "epoch": epoch, "id": str(ident)} if (
+                    request.keys() == {"op", "session_protocol", "thread", "epoch", "id"} and
+                    protocol == _SESSION_PROTOCOL and thread == native and epoch == self.editor.epoch and _valid_uuid(ident)
+                ):
+                    response = await _usage_recovery.dispatch_due(self, ident)
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()

@@ -8,14 +8,17 @@ import (
 const AppConversationsPath = "/v1/app-conversations/"
 
 type UsageLimitFailure struct {
-	Reason       string `json:"reason"`
-	Snoozed      bool   `json:"snoozed,omitempty"`
-	Provider     string `json:"provider"`
-	Account      string `json:"account"`
-	NativeThread string `json:"nativeThread"`
-	RunID        string `json:"runId"`
-	StoppedAt    string `json:"stoppedAt"`
-	ResetsAt     string `json:"resetsAt,omitempty"`
+	RequestID     string `json:"requestId,omitempty"`
+	RetryID       string `json:"retryId,omitempty"`
+	RecoveryState string `json:"recoveryState,omitempty"`
+	Reason        string `json:"reason"`
+	Snoozed       bool   `json:"snoozed,omitempty"`
+	Provider      string `json:"provider"`
+	Account       string `json:"account"`
+	NativeThread  string `json:"nativeThread"`
+	RunID         string `json:"runId"`
+	StoppedAt     string `json:"stoppedAt"`
+	ResetsAt      string `json:"resetsAt,omitempty"`
 }
 
 type AppLifecycle struct {
