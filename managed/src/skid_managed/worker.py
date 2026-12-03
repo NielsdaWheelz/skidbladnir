@@ -3234,15 +3234,17 @@ class Worker:
                             "threads": self.conversation.catalog(query),
                         }
                 case {"op": "prompt-offer", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:
-                    if thread != native or epoch != self.editor.epoch:
-                        response = {"state": "changed"}
-                    else:
-                        selected = await _prompt_edit.offer(self, turn, item, {})
-                        response = {
-                            "state": "ready", "thread": native, "epoch": epoch, "prompt": {"turn": turn, "item": item},
-                            "prompt_edit": selected[0] if selected else None,
-                            "prompt_checkout": selected[1] if selected else "",
-                        }
+                    history = self.conversation.history
+                    response = {"state": "changed"}
+                    if history and _prompt_edit.same_visit(self, history, thread, epoch):
+                        selected = await _prompt_edit.offer(self, history, turn, item, {})
+                        if _prompt_edit.same_visit(self, history, thread, epoch):
+                            response = {
+                                "state": "ready", "thread": history.native, "epoch": self.editor.epoch,
+                                "prompt": {"turn": turn, "item": item},
+                                "prompt_edit": selected[0] if selected else None,
+                                "prompt_checkout": selected[1] if selected else "",
+                            }
                 case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
                     response = await self._delegation_parent(worktree=request["op"] == "delegation-parent-worktree")
                 case {"op": "review-controls"} if request.keys() == {"op"}:
@@ -3703,12 +3705,12 @@ class Worker:
             if response.get("thread") == native:
                 response["thread"] = app
             if "blocks" in response:
-                await _prompt_edit.describe(self, response["blocks"])
+                rows = await _prompt_edit.describe(self, response["blocks"], native, response.get("epoch"))
                 response["blocks"] = [
                     {**block, "source": {**block["source"], "thread": app}}
                     if block.get("source", {}).get("thread") == native
                     else block
-                    for block in response["blocks"]
+                    for block in rows
                 ]
             for offer in response.get("available_actions", ()):
                 if offer.get("target") == native:

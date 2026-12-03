@@ -120,11 +120,24 @@ def ready(worker: Worker) -> bool:
     )
 
 
+def same_visit(worker: Worker, history: AppHistory, native: str | None, epoch: object) -> bool:
+    # Fresh context changes the native visit inside the same AppHistory object.
+    return (
+        worker.conversation.history is history
+        and worker.provider.thread_id == native
+        and history.native == native
+        and worker.editor.epoch == epoch
+    )
+
+
 async def offer(
-    worker: Worker, turn: str, item: str, checkouts: dict[str, bool]
+    worker: Worker,
+    history: AppHistory,
+    turn: str,
+    item: str,
+    checkouts: dict[tuple[str, str, str], bool],
 ) -> tuple[dict[str, Any], str] | None:
-    history = worker.conversation.history
-    if not history or not ready(worker):
+    if not ready(worker):
         return None
     selected = _source(history, turn, item)
     if not selected:
@@ -135,9 +148,10 @@ async def offer(
         member["tree"] for member in snapshot["members"]
     ):
         root = snapshot["root"]
-        if root not in checkouts:
+        key = (root, snapshot["launch"], snapshot["registration"])
+        if key not in checkouts:
             try:
-                checkouts[root] = await asyncio.to_thread(
+                checkouts[key] = await asyncio.to_thread(
                     _prompt_checkpoint.available,
                     worker.results,
                     history.thread,
@@ -146,29 +160,35 @@ async def offer(
                     snapshot,
                 )
             except (OSError, ValueError, KeyError, TypeError):
-                checkouts[root] = False
-        if checkouts[root]:
+                checkouts[key] = False
+        if checkouts[key]:
             checkout = root
-    if not ready(worker) or worker.conversation.history is not history:
+    if not ready(worker):
         return None
     return {"attachmentCount": len(data["files"]), "restoreFiles": bool(checkout)}, checkout
 
 
-async def describe(worker: Worker, rows: list[dict[str, Any]]) -> None:
+async def describe(
+    worker: Worker, rows: list[dict[str, Any]], native: str | None, epoch: object
+) -> list[dict[str, Any]]:
     history = worker.conversation.history
-    if not history or not ready(worker):
-        return
-    checkouts: dict[str, bool] = {}
-    for row in rows:
+    if not history or not same_visit(worker, history, native, epoch) or not ready(worker):
+        return rows
+    checkouts: dict[tuple[str, str, str], bool] = {}
+    shown = list(rows)
+    for index, row in enumerate(rows):
         source = row["source"]
         if (
-            source.get("thread") == history.native
+            source.get("thread") == native
             and not source.get("originThread")
             and source.get("itemKind") in ("user", "userMessage")
         ):
-            selected = await offer(worker, source["turn"], source["item"], checkouts)
+            selected = await offer(worker, history, source["turn"], source["item"], checkouts)
             if selected:
-                row["editFromHere"] = selected[0]
+                shown[index] = {**row, "editFromHere": selected[0]}
+    # Write caller-specific offers only onto the returned copy, including when
+    # the projection cache reuses its retained native blocks across reads.
+    return shown if same_visit(worker, history, native, epoch) and ready(worker) else rows
 
 
 def _check_files(directory: Path, files: list[dict[str, Any]]) -> None:

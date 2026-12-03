@@ -192,7 +192,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
 		limit = api.PromptResponseLimit
-	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references":
+	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)
