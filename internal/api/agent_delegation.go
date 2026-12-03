@@ -1,5 +1,7 @@
 package api
 
+import "slices"
+
 const AgentDelegationsPath = "/v1/agent-delegations/"
 
 type DelegationModes struct {
@@ -7,35 +9,32 @@ type DelegationModes struct {
 	Interaction string `json:"interaction"`
 }
 
-func (m DelegationModes) Valid() bool {
-	switch m.Permission {
-	case "Supervised", "Auto-accept edits", "Auto", "Full access":
-		return m.Interaction == "plan" || m.Interaction == "default"
+// Runtime permissions use the same stable order for a fresh start and a delegated child.
+var PermissionLabels = [...]string{"Supervised", "Auto-accept edits", "Auto", "Full access"}
+var permissionKeys = [...]string{"approval-required", "auto-accept-edits", "auto", "full-access"}
+
+func PermissionLabel(key string) string {
+	if i := slices.Index(permissionKeys[:], key); i >= 0 {
+		return PermissionLabels[i]
 	}
-	return false
+	return ""
+}
+
+func (m DelegationModes) Valid() bool {
+	return slices.Contains(PermissionLabels[:], m.Permission) && (m.Interaction == "plan" || m.Interaction == "default")
 }
 
 // Stable provider-independent order, enforced before a child contacts its provider.
 func (m DelegationModes) Select(runtime, interaction string) (DelegationModes, bool) {
-	labels := []string{"Supervised", "Auto-accept edits", "Auto", "Full access"}
-	keys := []string{"approval-required", "auto-accept-edits", "auto", "full-access"}
 	if !m.Valid() {
 		return DelegationModes{}, false
 	}
 	if runtime != "" {
-		current, choice := -1, -1
-		for i := range keys {
-			if labels[i] == m.Permission {
-				current = i
-			}
-			if keys[i] == runtime {
-				choice = i
-			}
-		}
-		if choice < 0 || choice > current {
+		choice := slices.Index(permissionKeys[:], runtime)
+		if choice < 0 || choice > slices.Index(PermissionLabels[:], m.Permission) {
 			return DelegationModes{}, false
 		}
-		m.Permission = labels[choice]
+		m.Permission = PermissionLabels[choice]
 	}
 	if interaction != "" {
 		if interaction != "plan" && (interaction != "default" || m.Interaction == "plan") {

@@ -530,20 +530,26 @@ class ClaudeWorker:
                 rules = native_settings.get("permissions", {})
                 if state.permission_limits is None or not isinstance(rules, dict) or not state.mode:
                     raise LaunchRefused("new_thread_permission_unavailable")
-                configured = permission or rules.get("defaultMode")
-                mode = "default"
-                if configured in ("plan", "dontAsk"):
-                    mode = configured
-                elif new_thread_permission == "Full access":
-                    if configured in ("acceptEdits", "auto") and configured in available.values():
+                modes = tuple(_claude_controls._PERMISSION_MODES.values())
+                requested_mode = _claude_controls._PERMISSION_MODES[new_thread_permission]
+                mode = requested_mode
+                for configured in (permission, rules.get("defaultMode")):
+                    if configured in ("plan", "dontAsk"):
                         mode = configured
-                    elif (configured in (None, "bypassPermissions")
-                          and "Full access" in available
-                          and not (rules.get("deny") or rules.get("ask")
-                                   or native_settings.get("sandbox", {}).get("enabled"))):
-                        mode = available["Full access"]
-                    if mode != "bypassPermissions":
-                        state.permission_notice = "settings limit the new-thread choice Full access"
+                        break
+                    if configured is not None:
+                        if configured not in modes:
+                            raise LaunchRefused("new_thread_permission_unavailable")
+                        if modes.index(configured) < modes.index(mode):
+                            mode = configured
+                if mode == "bypassPermissions" and (
+                    rules.get("deny") or rules.get("ask") or native_settings.get("sandbox", {}).get("enabled")
+                ):
+                    mode = "default"
+                if mode not in ("plan", "dontAsk") and mode not in available.values():
+                    mode = "acceptEdits" if mode == "auto" and "acceptEdits" in available.values() else "default"
+                if mode != requested_mode:
+                    state.permission_notice = f"settings limit the new-thread choice {new_thread_permission}"
                 if state.mode != mode:
                     if not qualification or "mode.set" not in qualification(
                         worker.qualification_settings()

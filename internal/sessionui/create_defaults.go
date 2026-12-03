@@ -215,7 +215,12 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 		m.seedDefaultEditor()
 	case 1:
 		options := []string{""}
-		for _, p := range m.draftPeer().Profiles {
+		peer := m.draftPeer()
+		if peer == nil || !peer.OK {
+			v.problem = "machine unavailable"
+			return nil
+		}
+		for _, p := range peer.Profiles {
 			if p.Managed && p.Provider != "" && api.ValidSHA256(p.AccountScope) {
 				options = append(options, p.Key)
 			}
@@ -228,7 +233,7 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			e.effort = ""
 		}
 	case 4:
-		e.permission = cycleChoice([]string{"", "Supervised", "Full access"}, e.permission, dir)
+		e.permission = cycleChoice(append([]string{""}, api.PermissionLabels[:]...), e.permission, dir)
 	}
 	return nil
 }

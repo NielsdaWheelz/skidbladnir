@@ -184,8 +184,8 @@ private fun PreferenceEditor(
             singleLine = true, enabled = editable)
     }
     if (scope != "This launch") {
-        val permissions = listOf("" to "Inherit", "Supervised" to "Supervised", "Full access" to "Full access")
-        SessionChoiceField("Permission preference", permissions.map { SessionFormChoice(it.first, it.second, editable) }, permission) { permission = it }
+        val permissions = listOf("", "Supervised", "Auto-accept edits", "Auto", "Full access")
+        SessionChoiceField("Permission preference", permissions.map { SessionFormChoice(it, it.ifEmpty { "Inherit" }, editable) }, permission) { permission = it }
     }
     problem?.let { Text(it, color = Muted) }
     TextButton(enabled = editable && (choice == null || profile != null), onClick = {

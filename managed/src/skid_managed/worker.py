@@ -77,6 +77,7 @@ _WIRE_BYTES = 6 * max(_BRIEF_BYTES, MAX_CHARS) + 2048  # JSON can escape every i
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
+PERMISSION_LEVELS = ("Supervised", "Auto-accept edits", "Auto", "Full access")
 LAUNCH_ENVIRONMENT = (
     "SKID_MANAGED_SOCKET",
     "SKID_MANAGED_RESULTS",
@@ -3799,7 +3800,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         assert binding.history is not None
         if initial_delegation:
             effective = provider.delegation_modes()
-            ranks = ("Supervised", "Auto-accept edits", "Auto", "Full access")
+            ranks = PERMISSION_LEVELS
             if (not effective or effective["permission"] not in ranks
                     or ranks.index(effective["permission"]) > ranks.index(delegated_modes["permission"])
                     or delegated_modes["interaction"] == "plan" and effective["interaction"] != "plan"):
@@ -3845,7 +3846,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         if initial and not (resume or saved or saved_modes or binding.parent or binding.switch
                             or options.fork_from or retained or binding.row):
             new_thread_permission = os.environ.get("SKID_MANAGED_NEW_THREAD_PERMISSION") or None
-            if new_thread_permission not in (None, "Supervised", "Full access"):
+            if new_thread_permission is not None and new_thread_permission not in PERMISSION_LEVELS:
                 raise LaunchRefused("new_thread_permission_unavailable")
         if options.provider == "codex":
             from ._codex_worker_controls import ArchiveSelectionUnavailable

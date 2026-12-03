@@ -1190,16 +1190,39 @@ async def new_thread_permission(
     if (keys & {"profile", "permissions"}
             or config.get("default_permissions") not in (None, *_BUILTIN_SANDBOXES)):
         return {}
-    if choice == _FULL_ACCESS and (approval or sandbox or keys & {
+    if choice != "Supervised" and (approval or sandbox or keys & {
         "default_permissions", "approval_policy", "approvals_reviewer", "sandbox_mode",
         "sandbox_workspace_write",
     }):
         return {}
-    preset = await launch_permission(client, cwd, choice)
+    # Auto can be validated only after the selected thread reports its guardian feature.
+    preset = await launch_permission(client, cwd, "Auto-accept edits" if choice == "Auto" else choice)
     if choice == "Supervised" and (approval or config.get("approval_policy")) == "never":
         # Read-only retains the account's prohibition on requesting escalation.
         preset["approvalPolicy"] = "never"
     return preset
+
+
+def within_new_thread_limit(worker: CodexWorker, maximum: str) -> bool:
+    if maximum == _FULL_ACCESS:
+        return True
+    current = _current_permission(worker)
+    if current is None:
+        # The native read-only policy can retain more restrictive approvals ("never")
+        # or custom file rules while lacking the app's exact preset label.
+        sandbox = worker.effective.get("sandbox")
+        approval = worker.effective.get("approvalPolicy")
+        reviewer = worker.effective.get("approvalsReviewer")
+        if approval not in ("never", "on-request", "untrusted") or reviewer not in ("user", "auto_review"):
+            return False
+        if sandbox == _BUILTIN_SANDBOXES[":read-only"]:
+            current = "Supervised" if approval == "never" or reviewer == "user" else "Auto"
+        elif sandbox == _BUILTIN_SANDBOXES[":workspace"]:
+            current = "Auto" if reviewer == "auto_review" else "Auto-accept edits"
+        else:
+            return False
+    levels = tuple(_PERMISSION_PRESETS)
+    return levels.index(current) <= levels.index(maximum)
 
 
 async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:

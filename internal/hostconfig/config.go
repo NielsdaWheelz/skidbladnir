@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/nfc"
 	"go.yaml.in/yaml/v3"
@@ -26,7 +27,7 @@ const DefaultYAML = `version: 1
 profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
-# new_thread_max_permission: supervised  # supervised or full-access for ordinary new threads
+# new_thread_max_permission: supervised  # supervised, auto-accept-edits, auto or full-access
 # usage_history_retention_days: 92  # positive number of days, or unlimited
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
@@ -133,8 +134,8 @@ func Parse(data []byte) (Config, error) {
 // validate holds the rules the types cannot express and fills each blank label
 // with its profile name.
 func validateNewThreadPermission(value string) error {
-	if value != "" && value != "supervised" && value != "full-access" {
-		return errors.New("new_thread_max_permission: expected supervised or full-access")
+	if value != "" && value != "supervised" && api.PermissionLabel(value) == "" {
+		return errors.New("new_thread_max_permission: expected supervised, auto-accept-edits, auto or full-access")
 	}
 	return nil
 }

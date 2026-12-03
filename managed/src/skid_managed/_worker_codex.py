@@ -276,6 +276,7 @@ class CodexWorker:
             if not resume:
                 settings.update(approvalPolicy=approval, sandbox=sandbox)
             saved_modes = saved_modes or {}
+            select_auto = False
             if permission := saved_modes.get("permission"):
                 # The API accepts either sandbox or a named permissions profile.
                 settings.pop("sandbox", None)
@@ -287,6 +288,7 @@ class CodexWorker:
                 if preset:
                     settings.pop("sandbox", None)
                     settings.update(preset)
+                    select_auto = new_thread_permission == "Auto"
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
             if additional_dirs or moving:
                 settings["runtimeWorkspaceRoots"] = workspace_roots
@@ -371,16 +373,16 @@ class CodexWorker:
                 worker.daemon_cli = executable, Path(home).resolve()
             try:
                 await controls.initialize(worker)
-                if new_thread_permission == "Supervised" and worker.effective.get("sandbox") != {
-                    "type": "readOnly", "networkAccess": False,
-                }:
-                    raise LaunchRefused("new_thread_permission_unavailable")
-                if saved_modes:
+                if saved_modes or select_auto:
                     worker.permits = lambda operation: bool(
                         qualification
                         and operation in qualification(worker.qualification_settings())
                     )
-                    await controls.restore_modes(worker, saved_modes)
+                    await controls.restore_modes(worker, saved_modes or {"permission": "Auto"})
+                if new_thread_permission and not controls.within_new_thread_limit(
+                    worker, new_thread_permission
+                ):
+                    raise LaunchRefused("new_thread_permission_unavailable")
                 try:
                     await worker.goal("get", {})
                 except CodexAppServerResponseError:

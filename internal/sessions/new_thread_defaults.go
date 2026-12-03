@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -41,8 +42,12 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	} else if err != nil {
 		return page, err
 	}
+	ceiling := api.PermissionLabel(runtime.newThreadMaxPermission)
 	if runtime.newThreadMaxPermission == "supervised" {
-		page.Effective.Permission = "Supervised"
+		ceiling = "Supervised"
+	}
+	if ceiling != "" && slices.Index(api.PermissionLabels[:], page.Effective.Permission) > slices.Index(api.PermissionLabels[:], ceiling) {
+		page.Effective.Permission = ceiling
 	}
 	data, err := json.Marshal(struct {
 		Project      string
@@ -65,8 +70,8 @@ func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs ap
 	if err != nil {
 		return err
 	}
-	if prefs.Permission != "" && prefs.Permission != "Full access" && prefs.Permission != "Supervised" {
-		return errors.New("choose full access, supervised, or inherit")
+	if prefs.Permission != "" && !slices.Contains(api.PermissionLabels[:], prefs.Permission) {
+		return errors.New("choose an available permission or inherit")
 	}
 	if selected := prefs.Selection; selected != nil {
 		profile, ok := m.Profile(agentruntime.ProfileKey(selected.Profile))
