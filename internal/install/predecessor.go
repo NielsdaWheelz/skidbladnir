@@ -119,6 +119,7 @@ func checkPredecessorEditor(path string) error {
 		Entries map[string]struct {
 			Thread string
 			State  string
+			Reason string
 			Root   string `json:"actual_root"`
 		}
 	}
@@ -136,7 +137,11 @@ func checkPredecessorEditor(path string) error {
 		return fmt.Errorf("predecessor editor has unresolved input %s", journal.Editor.UnknownAction)
 	}
 	for id, entry := range journal.Entries {
-		if api.ValidUUID(id) && entry.Thread == journal.Thread {
+		// The original worker reserves the requested thread before checking the
+		// editor revision or its current conversation. Both checks can refuse it.
+		staleRefusal := entry.Thread != "" && entry.State == "refused" &&
+			(entry.Reason == "target_changed" || entry.Reason == "editor_changed")
+		if api.ValidUUID(id) && (entry.Thread == journal.Thread || staleRefusal) {
 			switch entry.State {
 			case "refused", "inserted":
 				continue

@@ -306,6 +306,11 @@ given a new `release-v2.json` archive. the old service remains available to
 finish work. the new installer keeps `current/release.json` at its installed
 path. subsequent compatible releases use ordinary `skid update`.
 
+the inspected predecessor is v0.37.0. if an earlier release's service
+definition or stored work cannot be identified, settle its work on that host
+and use the verified bootstrap from the v0.37.0 release
+(`bash install v0.37.0`) before following this sequence.
+
 1. pause the callers that can start or send work. include jarvis intake and
    retry workers, peer callers, desktop and phone pending sends, ssh users,
    raw tmux clients and local native agents. keep the original gateway and
@@ -323,21 +328,24 @@ path. subsequent compatible releases use ordinary `skid update`.
 3. after old agent writers have exited, let the old gateway save the workspace.
    keep the terminal service and ordinary shells running. stage a host
    configuration the new installer can read, preserving the accepted shell
-   and profiles. inspect outstanding work with the new binary’s
-   `update --check-terminals`.
+   and profiles.
    run the reviewed `bash install VERSION --source-sha SHA` with callers paused.
-   the installer stops the actual gateway, waits for its process to exit, checks
-   the listener and rereads the local stores and panes before replacement.
+   its first inspection reports outstanding work while the original gateway
+   can still settle it. once that passes, the installer stops the gateway,
+   waits for its process to exit, checks the listener and rereads the local
+   stores and panes before replacement. an old agent-start pane keeps its
+   launch command after the agent exits. close that pane once its work is settled.
    leave `--restart-terminals` out to preserve running shell processes.
 4. if the second inspection finds a late admission, the old release link and
    service definitions are still in place. the gateway stays stopped because
    restarting it admits fresh old requests. to recover, keep all independent
    writers paused, confirm the original gateway can read its host configuration,
-   then start the original gateway using its platform command.
+   then run the printed service commands. with the default installation paths:
 
    ```sh
    # macos
    launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.notifications.plist"
    # linux
    systemctl --user start skidbladnir.service
    ```
@@ -346,6 +354,26 @@ path. subsequent compatible releases use ordinary `skid update`.
    reported ids, and rerun the new bootstrap. the successful installer starts
    its gateway and notification service where applicable. reopen callers after
    verifying the new gateway and the original shell.
+
+   if replacement has already started, the error identifies the release
+   selected by `current/release.json` and prints the pinned bootstrap command.
+   keep callers paused, preserve the checkpoint, correct the reported failure
+   and rerun that bootstrap. once `current` selects the new release, starting
+   the gateway runs that release.
+
+if v0.37.0 was already uninstalled, use the same private state and fleet
+configuration. uninstall kept the jobs and passages even though it removed the
+release. the new installer examines that retained state. if it finds an
+unacknowledged record, restore the verified original v0.37.0 installation on
+those paths, keep callers paused, and recover it by its original id.
+a compatible uninstall writes matching private records under
+`$XDG_DATA_HOME/skidbladnir/releases` and `$XDG_STATE_HOME/skidbladnir`.
+restore the complete directories together at their original paths. the installer
+can recognize a compatible backup even when copied files receive new inodes.
+a file-by-file overlay can mix admissions from different releases. reconcile
+those records with their original hosts before using such a restore.
+install and uninstall check the gateway service’s home and xdg paths
+before stopping it. use the paths printed in a mismatch refusal.
 
 the stopped gateway fences requests to that gateway. a local worker can drain a
 queue on its own. a shell, an attached tmux client or a process using the

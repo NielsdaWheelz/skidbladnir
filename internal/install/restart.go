@@ -115,7 +115,10 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	var blockers []error
 	retained := make(map[string]bool)
 	for _, row := range rows {
-		if predecessor && (row.Managed || row.Provider != "" || row.ForegroundUnknown) {
+		if predecessor && (row.Managed || row.Native || row.ForegroundUnknown) {
+			if row.Native {
+				row.Reason = "close the native agent when its work is settled"
+			}
 			where := "detached writer"
 			if row.PaneID != "" {
 				where = "pane " + row.PaneID

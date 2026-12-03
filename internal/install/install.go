@@ -160,7 +160,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		_, err = i.preflightWorkers(ctx, settings, true, installed.predecessor())
+		predecessor, err := i.needsPredecessorCheck(installed)
+		if err != nil {
+			return err
+		}
+		_, err = i.preflightWorkers(ctx, settings, true, predecessor)
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -173,6 +177,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	defer func() { result = cleanupError(result, lock.Close(), "installation lock close failed") }()
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("another skid installation operation is running")
+	}
+	if err := i.checkGatewayBinding(ctx); err != nil {
+		return err
 	}
 	if action == "uninstall" {
 		return i.uninstall(ctx)
@@ -289,7 +296,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	var before tmux.ServerObservation
 	var present bool
 	var restartConfig restartSettings
-	predecessor := installed.predecessor()
+	predecessor, err := i.needsPredecessorCheck(installed)
+	if err != nil {
+		return err
+	}
 	if *restartTerminals {
 		chosen, selectionErr := inspectRestartSelection(ctx)
 		if selectionErr != nil {
@@ -306,7 +316,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 	}
-	if *restartTerminals || installed.Version != "" {
+	if *restartTerminals || installed.Version != "" || predecessor {
 		restartConfig, err = i.restartConfiguration()
 		if err != nil {
 			return err
@@ -322,22 +332,43 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	completed := ""
+	retry := fmt.Sprintf("bash install %s --source-sha %s", manifest.Version, manifest.SourceSHA)
 	defer func() {
 		if result != nil && completed != "" {
 			result = fmt.Errorf("%s; installation incomplete: %w", completed, result)
 		}
 	}()
 	if err = i.stopGateway(ctx); err != nil {
+		if predecessor {
+			return fmt.Errorf("gateway shutdown incomplete: %w; keep callers paused, repair the shutdown error and rerun the verified bootstrap: %s", err, retry)
+		}
 		return fmt.Errorf("gateway shutdown failed: %w", err)
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
-	reopenGateway := installed.Version != "" && !predecessor
+	reopenGateway := installed.Version != ""
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
 		}
-		if result != nil && reopenGateway {
+		if result == nil {
+			return
+		}
+		if predecessor {
+			switch {
+			case reopenGateway:
+				result = fmt.Errorf("%w; previous gateway remains stopped with its release and service definitions in place. keep callers paused. to recover, run %s, verify the original version with skid status --json, settle any reported ids and retry", result, i.reopenCommands())
+			default:
+				selected, readErr := readManifest(filepath.Join(current, "release.json"))
+				if installed.Version == "" && errors.Is(readErr, os.ErrNotExist) {
+					result = fmt.Errorf("%w; preserve the retained state from the previous uninstall. recover any unresolved work with its verified original release; after settlement retry %s", result, retry)
+				} else if readErr != nil {
+					result = fmt.Errorf("%w; cannot identify current/release.json: %v. keep callers paused and restore the installed metadata before retrying %s", result, readErr, retry)
+				} else {
+					result = fmt.Errorf("%w; current selects %s at %s. keep callers paused, preserve the checkpoint, repair the reported error and rerun the verified bootstrap: %s", result, selected.Version, selected.SourceSHA, retry)
+				}
+			}
+		} else if reopenGateway {
 			reopen, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
 			if err := i.startGateway(reopen, installed.Version); err != nil {
@@ -356,14 +387,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, true); err != nil {
-			reopen := "systemctl --user start skidbladnir.service"
-			if runtime.GOOS == "darwin" {
-				reopen = `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"`
-			}
-			return fmt.Errorf("%w; previous gateway remains stopped with its release and service definition in place. keep callers paused; to recover through the original gateway run %s, then settle the reported ids and retry", err, reopen)
+			return err
 		}
 	}
-	if !*restartTerminals && reopenGateway {
+	if !predecessor && !*restartTerminals && reopenGateway {
 		// The old gateway could admit a writer between inspection and shutdown.
 		if retained, err = i.preflightWorkers(ctx, restartConfig, false, false); err != nil {
 			return err
@@ -408,6 +435,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				return err
 			}
 			fmt.Fprintf(stdout, "validated terminal restart: %d sessions, %d panes, %d agent resume targets\n", restartCheckpoint.Sessions, restartCheckpoint.Panes, restartCheckpoint.AgentPanes)
+			if predecessor {
+				reopenGateway = false // Retirement can already change checkpoint and terminal state.
+			}
 			if err = i.stopRestartSelection(ctx, terminal, *selection, restartCheckpoint, restartConfig, &reopenGateway); err != nil {
 				return err
 			}
@@ -492,6 +522,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	if err = i.startGateway(ctx, manifest.Version); err != nil {
 		return fmt.Errorf("release installed; service startup failed: %w", err)
+	}
+	if err := i.clearRetainedHost(); err != nil {
+		return fmt.Errorf("release installed; retained installation metadata cleanup failed: %w", err)
 	}
 	// Only a ready gateway supersedes unoccupied releases. An unidentified live
 	// worker can still need any of them. A later update collects them after exit.
@@ -608,7 +641,17 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 			result = fmt.Errorf("%s; removal incomplete: %w", completed, result)
 		}
 	}()
-	paths := []string{filepath.Join(i.dirs.Data, "current"), filepath.Join(i.dirs.Data, "releases"), filepath.Join(i.dirs.Data, "terminal-runtime"), filepath.Join(i.dirs.Bin, "skid")}
+	paths := []string{filepath.Join(i.dirs.Data, "current"), filepath.Join(i.dirs.Data, "terminal-runtime"), filepath.Join(i.dirs.Bin, "skid")}
+	releases := filepath.Join(i.dirs.Data, "releases")
+	payloads, err := os.ReadDir(releases)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range payloads {
+		if entry.Name() != retainedHost {
+			paths = append(paths, filepath.Join(releases, entry.Name()))
+		}
+	}
 	for _, s := range append(i.gatewayServices(), i.terminalService("")) {
 		paths = append(paths, s.path)
 	}
@@ -667,6 +710,9 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 	if err = removeShellBlocks(i.dirs.Home, zdir); err != nil {
 		return err
 	}
+	if err := i.recordUninstalledHost(); err != nil {
+		return err
+	}
 	paths = []string{filepath.Join(i.dirs.Bin, "skid"), filepath.Join(i.dirs.Data, "current")}
 	services := append(i.gatewayServices(), terminal)
 	for _, s := range services {
@@ -686,8 +732,12 @@ func (i *installer) uninstall(ctx context.Context) (result error) {
 			return err
 		}
 	}
-	if err = os.RemoveAll(filepath.Join(i.dirs.Data, "releases")); err != nil {
-		return err
+	for _, entry := range payloads {
+		if entry.Name() != retainedHost {
+			if err := os.RemoveAll(filepath.Join(releases, entry.Name())); err != nil {
+				return err
+			}
+		}
 	}
 	if err = os.RemoveAll(filepath.Join(i.dirs.Data, "terminal-runtime")); err != nil {
 		return err
