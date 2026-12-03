@@ -61,7 +61,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             if renderedMarkdown != nil { markdownWeb = web }
             present(web)
             if let documentURL {
-                web.load(URLRequest(url: documentURL))
+                web.load(URLRequest(url: documentURL.appending(queryItems: [URLQueryItem(name: "nativeLinks", value: "1")])))
             } else if mode == "rendered" {
                 web.loadFileURL(file, allowingReadAccessTo: file)
             } else {
@@ -165,6 +165,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if loading != nil, documentURL != nil { webView.window?.makeFirstResponder(webView) }
         loading?.removeFromSuperview()
         loading = nil
     }
@@ -195,6 +196,10 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             decisionHandler(.cancel)
             if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme),
                let window, window.attachedSheet == nil {
+                if action.sourceFrame.isMainFrame {
+                    NSWorkspace.shared.open(url)
+                    return
+                }
                 let ask = NSAlert()
                 ask.messageText = "Open link in your browser?"
                 ask.informativeText = url.absoluteString
