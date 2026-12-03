@@ -142,7 +142,7 @@ func workInspectionLines(inspection *api.ReviewWorkInspection, width int) []stri
 func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableAction {
 	var offers []api.ReviewAvailableAction
 	for _, offer := range page.AvailableActions {
-		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" {
+		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
 			continue
 		}
 		if offer.Reason == "" && !actionFormSupported(offer) {
@@ -439,7 +439,9 @@ func (p *passageView) settleWork(result passageWorkResult) {
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
 		}
-		if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
+		if operation == "plan.save" && receipt.State == "applied" {
+			p.workNotice = "saved plan to " + displaytext.SingleLine(receipt.NativeID)
+		} else if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
 			p.workNotice = displaytext.SingleLine(receipt.Reason)
 		} else if receipt.State == "applied" && operation == "feedback.upload" {
 			p.workNotice = "feedback sent to OpenAI · thread id " + displaytext.SingleLine(receipt.NativeID)

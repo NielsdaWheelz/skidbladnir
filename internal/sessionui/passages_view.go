@@ -814,9 +814,20 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageRead:
 		return p, p.accept(event)
+	case passagePlanDownloaded:
+		if p.detail == event.detail {
+			if event.err != nil {
+				p.notice = "could not download plan · " + event.err.Error()
+			} else {
+				p.notice = "downloaded " + event.path
+			}
+		}
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
+			if event.err == nil && p.detail.plan != nil {
+				p.detail.plan.export = event.export
+			}
 			if event.err != nil {
 				p.detail.problem = reviewError(event.err)
 			}
@@ -849,7 +860,11 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageWorkResult:
 		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
+		planSave := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == "plan.save"
 		p.settleWork(event)
+		if planSave && event.view == p {
+			p.notice = p.workNotice
+		}
 		if workspaceEditor && event.view == p {
 			if p.diff != nil {
 				p.diff.notice = p.workNotice
@@ -1001,6 +1016,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.detail != nil {
+			if plan := p.detail.plan; plan != nil && plan.editing {
+				plan.typePath(event.Content)
+			}
 			return p, nil
 		}
 		if p.threadPicker != nil {
@@ -1124,6 +1142,11 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if detail := p.detail; detail != nil {
+		if detail.plan != nil && key.String() != "ctrl+]" {
+			if handled, cmd := p.planKey(key); handled {
+				return cmd
+			}
+		}
 		switch key.String() {
 		case "esc", "ctrl+]":
 			p.detail = nil

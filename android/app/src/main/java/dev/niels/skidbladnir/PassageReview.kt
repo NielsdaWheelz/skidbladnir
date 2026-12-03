@@ -292,7 +292,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             val block = reply.blocks.singleOrNull()
             val chunk = block?.planExport
             if (!current() || reply.session != pane.lifetime || reply.conversation != conversation ||
-                reply.epoch != epoch || block?.detail != selected || chunk == null ||
+                reply.epoch != epoch || block?.detail != selected || !block.isProposedPlan() || chunk == null ||
                 chunk.offset != offset || chunk.length <= offset ||
                 !Regex("[a-z0-9]+(-[a-z0-9]+)*[.]md").matches(chunk.filename)) {
                 throw ReviewCallFailure(409, "Selected plan changed")

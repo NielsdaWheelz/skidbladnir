@@ -16,6 +16,7 @@ type passageDetail struct {
 	conversation api.ReviewConversation
 	epoch        string
 	block        *api.ReviewBlock
+	plan         *passagePlan
 	problem      string
 	top          int
 }
@@ -24,6 +25,7 @@ type passageDetailRead struct {
 	view   *passageView
 	detail *passageDetail
 	block  *api.ReviewBlock
+	export *api.ReviewPlanExport
 	err    error
 }
 
@@ -46,6 +48,14 @@ func (p *passageView) openDetail() tea.Cmd {
 	request := pageRequest(p.ref, "conversation", nil, "")
 	request.Conversation, request.Epoch, request.Detail = &detail.conversation, detail.epoch, selected
 	p.detail = detail
+	if p.book.page.Blocks[p.book.caret.block].IsProposedPlan() {
+		detail.plan = &passagePlan{selected: *selected}
+		p.notice = ""
+		return func() tea.Msg {
+			export, err := p.client.ReviewPlanExport(p.ctx, p.ref, detail.conversation, detail.epoch, *selected)
+			return passageDetailRead{view: p, detail: detail, export: &export, err: err}
+		}
+	}
 	return func() tea.Msg {
 		var page api.ReviewPage
 		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
@@ -66,6 +76,10 @@ func (p *passageView) openDetail() tea.Cmd {
 
 func (p *passageView) paintDetail(stage func(int, string)) {
 	detail := p.detail
+	if detail.plan != nil {
+		p.paintPlan(stage)
+		return
+	}
 	if detail.title != "" {
 		stage(2, detail.title)
 	} else {
@@ -79,15 +93,19 @@ func (p *passageView) paintDetail(stage func(int, string)) {
 	case detail.block == nil:
 		stage(4, "opening item details…")
 	default:
-		var lines []string
-		for line := range strings.SplitSeq(detail.block.VisibleText, "\n") {
-			lines = append(lines, strings.Split(ansi.Hardwrap(displaytext.SingleLine(line), p.textW, true), "\n")...)
-		}
-		height := max(1, p.height-6)
-		detail.top = min(detail.top, max(0, len(lines)-height))
-		for i, line := range lines[detail.top:min(len(lines), detail.top+height)] {
-			stage(4+i, line)
-		}
+		p.paintDetailText(detail.block.VisibleText, stage)
 	}
 	stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+}
+
+func (p *passageView) paintDetailText(text string, stage func(int, string)) {
+	var lines []string
+	for line := range strings.SplitSeq(text, "\n") {
+		lines = append(lines, strings.Split(ansi.Hardwrap(displaytext.SingleLine(line), p.textW, true), "\n")...)
+	}
+	height := max(1, p.height-6)
+	p.detail.top = min(p.detail.top, max(0, len(lines)-height))
+	for i, line := range lines[p.detail.top:min(len(lines), p.detail.top+height)] {
+		stage(4+i, line)
+	}
 }

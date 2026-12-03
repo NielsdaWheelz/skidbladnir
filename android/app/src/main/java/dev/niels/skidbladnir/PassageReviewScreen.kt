@@ -80,6 +80,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     var threadPick by remember(drafts) { mutableStateOf<ThreadReferencePick?>(null) }
     var inputHistory by remember(drafts) { mutableStateOf<InputHistoryPick?>(null) }
     var changes by remember(reader) { mutableStateOf<PassageChanges?>(null) }
+    var plan by remember(reader) { mutableStateOf<SelectedPlan?>(null) }
     val scroll = rememberScrollState(reader.scrollPosition)
     val shelfFocus = remember { FocusRequester() }
     val composerFocus = remember { FocusRequester() }
@@ -143,13 +144,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val page = reader.window
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val itemDetail = reader.itemDetail
-    ReportPassageFocus(controller, reader, covered || workShown || itemDetail != null || changes != null || question != null ||
+    ReportPassageFocus(controller, reader, covered || workShown || itemDetail != null || plan != null || changes != null || question != null ||
         workspacePick != null || threadPick != null || inputHistory != null)
     val painted = layout?.let { reading.text.isNotEmpty() && it.layoutInput.text.text == reading.text } == true
     val revision = page?.readRevision
     var lastViewed by remember(reader, windowFocused) { mutableStateOf<String?>(null) }
-    LaunchedEffect(revision, painted, workShown, itemDetail, windowFocused, reader.follow) {
-        if (!windowFocused || !painted || !reader.follow || workShown || itemDetail != null || page?.workId != null ||
+    LaunchedEffect(revision, painted, workShown, itemDetail, plan, windowFocused, reader.follow) {
+        if (!windowFocused || !painted || !reader.follow || workShown || itemDetail != null || plan != null || page?.workId != null ||
             page?.session != target.lifetime || revision.isNullOrEmpty() || lastViewed == revision) return@LaunchedEffect
         val conversation = page.conversation?.takeIf { it.provider == "Codex" } ?: return@LaunchedEffect
         val profile = target.session.agent?.profile?.encoded ?: return@LaunchedEffect
@@ -280,15 +281,20 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     } }) { Text("Fork through this turn") }
                 }
                 reading.detail(selection.min, selection.max)?.let { detail ->
-                    TextButton(enabled = !busy && reader.workCurrent, onClick = { act { reader.openItemDetail(detail, page) } }) {
-                        Text("Item details")
-                    }
+                    val proposed = page.blocks.any { it.detail == detail && it.isProposedPlan() }
+                    TextButton(enabled = !busy && reader.workCurrent, onClick = { act {
+                        if (proposed) plan = SelectedPlan(detail, page, reader.readPlanExport(detail, page))
+                        else reader.openItemDetail(detail, page)
+                    } }) { Text(if (proposed) "Proposed plan" else "Item details") }
                 }
             }
             val selected = if (selection.collapsed) null else reading.text.substring(selection.min, selection.max)
             TranscriptControls(reader, controller.reviewGateway, selected, onTranscriptPick) { pin, page, part ->
                 reader.revealTranscript(pin, page, part, Caller(scroll.value, composer))
             }
+        }
+        plan?.let { selected ->
+            ProposedPlanDialog(selected, reader, drafts, busy, act, target.session.cwd.orEmpty()) { plan = null }
         }
         itemDetail?.let { detail ->
             AlertDialog(
