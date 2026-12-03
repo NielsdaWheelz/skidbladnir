@@ -125,7 +125,14 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	if err != nil {
 		return task, err
 	}
-	c, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "delegation-parent"})
+	op := "delegation-parent"
+	if in.NewWorktree {
+		if in.Scratch || in.Machine != g.machine.String() {
+			return task, review.ErrInvalid
+		}
+		op = "delegation-parent-worktree"
+	}
+	c, err := managedworker.Call(ctx, socket, managedworker.Request{Op: op})
 	if err != nil {
 		return task, err
 	}
@@ -167,10 +174,16 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 			}
 		}
 	}
+	if in.NewWorktree {
+		if c.DelegatedWorktree == nil || c.DelegatedWorktree.BaseRef == "" || !filepath.IsAbs(c.DelegatedWorktree.CWD) {
+			return task, review.ErrInvalid
+		}
+		cwd = c.DelegatedWorktree.CWD
+	}
 	if cwd == "" && !in.Scratch {
 		cwd = "~"
 	}
-	task = api.AgentDelegation{AgentDelegationRequest: in, LaunchCWD: cwd, ID: id, InputID: workflowID("delegated input", id), WakeID: workflowID("delegated return", id), Modes: selected, State: "starting"}
+	task = api.AgentDelegation{AgentDelegationRequest: in, LaunchCWD: cwd, Worktree: c.DelegatedWorktree, ID: id, InputID: workflowID("delegated input", id), WakeID: workflowID("delegated return", id), Modes: selected, State: "starting"}
 	return task, g.saveDelegation(task)
 }
 
@@ -183,7 +196,9 @@ func (g *Gateway) delegatedBirth(ctx context.Context, id string, in api.AgentLau
 	if err := g.peers.Review(ctx, in.Parent.Machine, http.MethodGet, api.AgentDelegationsPath+id, nil, &task); err != nil {
 		return false
 	}
-	return task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.NewWorktree == in.NewWorktree && task.Scratch == in.Scratch && slices.Equal(task.AdditionalDirectories, in.AdditionalDirectories) && task.TrustAdditionalDirs == in.TrustAdditionalDirs && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) && valueOf(in.OptionalTmuxName) == task.Name && valueOf(in.Group) == task.Group && in.Objective == nil && !in.SelectedRetained && !in.RestoreArchive
+	return task.ID == id && task.Machine == g.machine.String() && task.Parent.Session == *in.Parent && task.Profile == in.Profile && task.LaunchCWD == in.CWD && task.Modes == *in.DelegationModes && task.ExpectedAccount == in.ExpectedAccount && task.NewWorktree == in.NewWorktree &&
+		reflect.DeepEqual(task.Worktree, in.DelegatedWorktree) && in.WorktreeBaseRef == "" && in.WorktreeRepositories == nil && in.WorktreeBranch == "" && !in.RequireGitProject &&
+		task.Scratch == in.Scratch && slices.Equal(task.AdditionalDirectories, in.AdditionalDirectories) && task.TrustAdditionalDirs == in.TrustAdditionalDirs && reflect.DeepEqual(task.Model, in.Model) && reflect.DeepEqual(task.Effort, in.Effort) && valueOf(in.OptionalTmuxName) == task.Name && valueOf(in.Group) == task.Group && in.Objective == nil && !in.SelectedRetained && !in.RestoreArchive
 }
 
 func (g *Gateway) runDelegations(ctx context.Context) {
@@ -301,7 +316,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	}
 	if t.State == "starting" {
 		label, _ := group.ParseDraft(t.Group)
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegationModes: &t.Modes})
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
 		if !result.OK {
 			return result.Error
 		}

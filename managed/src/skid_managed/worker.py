@@ -3093,7 +3093,7 @@ class Worker:
                     checkpoint = selected[2].get("checkpoint") if selected else None
                     response = ({"state": "ready", "thread": native, "epoch": epoch, "prompt_checkout": checkpoint["root"]}
                                 if checkpoint else {"state": "changed"})
-                case {"op": "delegation-parent"} if request.keys() == {"op"} and not self.retiring:
+                case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
                     response = {
                         "epoch": self.editor.epoch,
                         "thread": self.provider.thread_id,
@@ -3103,6 +3103,15 @@ class Worker:
                         "session_protocol": _SESSION_PROTOCOL,
                         "delegation_modes": self.provider.delegation_modes() if self.provider.connected else None,
                     }
+                    if request["op"] == "delegation-parent-worktree":
+                        try:
+                            response["delegated_worktree"] = await asyncio.to_thread(
+                                _worktrees.delegated_worktree, self.results, app, Path(response["workspace"])
+                            )
+                        except (LaunchRefused, OSError, ValueError, subprocess.CalledProcessError):
+                            response["delegated_worktree"] = None
+                        if self.retiring or self.provider.root_id != response["current_root"] or self.editor.epoch != response["epoch"]:
+                            response = {"state": "changed"}
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()

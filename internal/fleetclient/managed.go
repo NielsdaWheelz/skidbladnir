@@ -110,7 +110,7 @@ func (request Request) AgentLaunch() api.AgentLaunchRequest {
 	}
 	body := api.AgentLaunchRequest{
 		SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
-		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes,
+		Model: request.Model, Effort: request.Effort, Parent: request.Parent, DelegationModes: request.DelegationModes, DelegatedWorktree: request.DelegatedWorktree,
 		Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 		SelectedRetained: request.SelectedRetained,
 		ExpectedAccount:  request.ExpectedAccount,

@@ -50,10 +50,11 @@ type AgentLaunchRequest struct {
 	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
 
-	RequireGitProject    bool     `json:"requireGitProject,omitempty"`
-	WorktreeRepositories []string `json:"worktreeRepositories,omitzero"`
-	WorktreeBranch       string   `json:"worktreeBranch,omitempty"`
-	WorktreeBaseRef      string   `json:"worktreeBaseRef,omitempty"`
+	DelegatedWorktree    *DelegatedWorktree `json:"delegatedWorktree,omitempty"`
+	RequireGitProject    bool               `json:"requireGitProject,omitempty"`
+	WorktreeRepositories []string           `json:"worktreeRepositories,omitzero"`
+	WorktreeBranch       string             `json:"worktreeBranch,omitempty"`
+	WorktreeBaseRef      string             `json:"worktreeBaseRef,omitempty"`
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`

@@ -517,9 +517,10 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return api.AgentLaunchReceipt{}, err
 		}
 		data, err := json.Marshal(struct {
-			Modes  *api.DelegationModes `json:"modes"`
-			Parent *api.SessionRef      `json:"parent"`
-		}{request.DelegationModes, request.Parent})
+			Modes    *api.DelegationModes   `json:"modes"`
+			Parent   *api.SessionRef        `json:"parent"`
+			Worktree *api.DelegatedWorktree `json:"worktree,omitempty"`
+		}{request.DelegationModes, request.Parent, request.DelegatedWorktree})
 		if err != nil {
 			return api.AgentLaunchReceipt{}, err
 		}

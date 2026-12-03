@@ -74,6 +74,7 @@ type Request struct {
 type Response struct {
 	PromptCheckout          string                   `json:"prompt_checkout,omitempty"`
 	SideChats               []api.SideChatVisibility `json:"sideChats,omitempty"`
+	DelegatedWorktree       *api.DelegatedWorktree   `json:"delegated_worktree"`
 	DelegationModes         api.DelegationModes      `json:"delegation_modes"`
 	ID                      string                   `json:"id"`
 	ForkPoint               string                   `json:"fork_point"`

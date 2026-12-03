@@ -247,8 +247,12 @@ def plan(
     tracked_roots,
     require_current_branch,
     project_commands=True,
+    *,
+    project_base=None,
 ):
     project, top, tracked = project_for_layout(source, selection, tracked_roots, require_current_branch)
+    if project_base and not top:
+        raise LaunchRefused("parent_checkout_commit_unavailable")
     create = commands.command(results, project, "create", permitted=project_commands)
     active = list(map(Path, tracked_roots))
     for external in active:
@@ -304,7 +308,7 @@ def plan(
             if repo in active:
                 raise LaunchRefused("worktree_repository_has_no_commit")
             continue
-        ref = preferred if repo == project else repository_base(repo, preferred)
+        ref = (project_base or preferred) if repo == project else repository_base(repo, preferred)
         base, remote = base_commit(repo, ref, start_from_origin and create is None)
         started_from_origin |= remote
         members.append(

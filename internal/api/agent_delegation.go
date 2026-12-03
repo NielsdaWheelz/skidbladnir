@@ -67,11 +67,20 @@ type AgentDelegationRequest struct {
 	NewWorktree           bool         `json:"newWorktree,omitempty"`
 }
 
+// DelegatedWorktree records the local parent checkout selection at task admission.
+type DelegatedWorktree struct {
+	CWD          string   `json:"cwd"`
+	BaseRef      string   `json:"baseRef"`
+	BaseOID      string   `json:"baseOid,omitempty"`
+	Repositories []string `json:"repositories,omitzero"`
+}
+
 type AgentDelegation struct {
 	AgentDelegationRequest
 	ID             string                 `json:"id"`
 	InputID        string                 `json:"inputId"`
 	WakeID         string                 `json:"wakeId"`
+	Worktree       *DelegatedWorktree     `json:"worktree,omitempty"`
 	LaunchCWD      string                 `json:"launchCwd"`
 	Modes          DelegationModes        `json:"modes"`
 	State          string                 `json:"state"`

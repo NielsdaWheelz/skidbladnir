@@ -149,7 +149,7 @@ def _run_project_create(results, record, row, permitted, lease):
     receipt["state"] = "started"
     replace_file(record, json.dumps(row).encode())
     try:
-        commands.run(text, row, "create")
+        commands.run(text, {**row, "baseRef": row.get("delegatedBaseOid") or row.get("baseRef")}, "create")
         project_path = Path(row["projectPath"])
         if not project_path.is_dir() or project_path.resolve() != project_path or root.resolve() != root:
             raise LaunchRefused("project_worktree_layout_invalid_checkout")
@@ -158,6 +158,9 @@ def _run_project_create(results, record, row, permitted, lease):
             member = _project_member(source, checkout, planned, row["branch"])
             if member is not None:
                 adopted.append(member)
+        if oid := row.get("delegatedBaseOid"):
+            if not any(m["source"] == str(project) and m["base"] == oid for m in adopted):
+                raise LaunchRefused("project_worktree_layout_invalid_checkout")
         row.update(repositories=adopted, common=adopted[0]["common"] if adopted else "",
                    base=adopted[0]["base"] if adopted else "", startedFromOrigin=False, laidOutByProject=True)
         row["layoutCommand"]["contentsSha256"] = commands.contents(row)
@@ -204,13 +207,7 @@ def _prepare(
         provider=provider,
         account=account,
     )
-    choices = dict(
-        selection=None if repositories is None else list(map(str, repositories)),
-        requestedBranch=branch,
-        baseRef=base_ref,
-        startFromOrigin=True if start_from_origin is None else start_from_origin,
-        trackedRoots=list(map(str, tracked_roots)),
-    )
+    project_base = None
     try:
         delegated = json.loads((results / f"delegation-{launch_id}.json").read_bytes())
     except FileNotFoundError:
@@ -219,6 +216,22 @@ def _prepare(
         project_commands = (project_commands and isinstance(delegated, dict)
                             and isinstance(delegated.get("modes"), dict)
                             and delegated["modes"].get("permission") == "Full access")
+        if isinstance(delegated, dict) and (inherited := delegated.get("worktree")):
+            if inherited["cwd"] != str(source):
+                raise LaunchRefused("worktree_selection_changed")
+            base_ref = inherited["baseRef"]
+            project_base = inherited.get("baseOid")
+            repositories = inherited.get("repositories")
+            start_from_origin = False
+    choices = dict(
+        selection=None if repositories is None else list(map(str, repositories)),
+        requestedBranch=branch,
+        baseRef=base_ref,
+        startFromOrigin=True if start_from_origin is None else start_from_origin,
+        trackedRoots=list(map(str, tracked_roots)),
+    )
+    if project_base:
+        choices["delegatedBaseOid"] = project_base
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record.exists():
@@ -245,6 +258,7 @@ def _prepare(
                 tracked_roots,
                 require_current_branch,
                 project_commands,
+                project_base=project_base,
             )
             if os.path.lexists(plan["root"]):
                 raise LaunchRefused("worktree_selection_changed")
@@ -379,6 +393,31 @@ def _attached_row(results, app_thread, cwd):
         layout.revision(row)
         return row
     return None
+
+
+def delegated_worktree(results, app, cwd):
+    """Capture the parent's local commit before its immutable child task is accepted."""
+    row = _attached_row(results, app, cwd)
+    source = Path(row["source"]) if row else cwd
+    project, is_git, tracked = layout.project_for_layout(source)
+    plan = {"cwd": str(source), "baseRef": "HEAD"}
+    if is_git:
+        head = layout.optional_git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
+        if not head or not layout.optional_git(project, "rev-parse", "--verify", head + "^{commit}"):
+            raise LaunchRefused("parent_checkout_commit_unavailable")
+        branch = layout.optional_git(cwd, "symbolic-ref", "--short", "HEAD")
+        matches = branch and layout.optional_git(project, "rev-parse", "--verify", "refs/heads/" + branch) == head
+        plan.update(baseRef=branch if matches else head, baseOid=head)
+    else:
+        # An existing plain task folder can delegate only the repositories it checked out.
+        selected = ([Path(m["source"]) for m in layout.members(row)] if row
+                    else tracked if len(tracked) <= 8 else [])
+        configured = commands.configured(project).get("create")
+        if not configured and not any(layout.project_head(repo) for repo in selected):
+            raise LaunchRefused("delegated_worktree_needs_repository")
+        plan.update(baseRef=(row.get("branch") if row else None) or "HEAD",
+                    repositories=list(map(str, selected)))
+    return plan
 
 
 def attached_roots(results, app_thread, cwd, *, check_trust=False):

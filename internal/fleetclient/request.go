@@ -87,6 +87,7 @@ type Request struct {
 	ExpectedNaming   *Naming
 	Naming           *Naming
 
+	DelegatedWorktree     *api.DelegatedWorktree
 	WorktreeRepositories  []string
 	WorktreeBranch        string
 	WorktreeBaseRef       string
