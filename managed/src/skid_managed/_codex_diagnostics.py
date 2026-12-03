@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._provider_errors import sanitize_provider_text
-
 from ._review_items import visible_text
 from .errors import ProtocolDefect
 

@@ -33,6 +33,7 @@ from ._claude_history import (
     saved_workspace,
 )
 from ._claude_project_init import ProjectInit
+from ._claude_resume_dialog import ClaudeResumeDialogs
 from ._claude_work import ClaudeWork, control_work, work_stop_grant, workflow_start_offer
 from ._input_attachments import CLAUDE_TYPES, ComposedInput, Input, composed_digest, require_input
 from ._input_history import InputBindings, TimedInput
@@ -207,6 +208,7 @@ class ClaudeWorker:
         resume: str = "",
         *,
         stopping: asyncio.Event,
+        resume_dialogs: ClaudeResumeDialogs | None = None,
         output: WorkflowOutput | None = None,
         additional_dirs: tuple[Path, ...] = (),
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
@@ -463,7 +465,8 @@ class ClaudeWorker:
         sdk_logger.addHandler(logging.NullHandler())
         sdk_logger.propagate = False
         client = session_client(
-            options, cwd if session_home else None, permissions=permissions, guidance=guidance
+            options, cwd if session_home else None, permissions=permissions, guidance=guidance,
+            resume_dialogs=resume_dialogs,
         )
         worker = cls(sdk, client, terminal, thread, cwd)
         worker.claude_controls.full_at_launch = allow_full

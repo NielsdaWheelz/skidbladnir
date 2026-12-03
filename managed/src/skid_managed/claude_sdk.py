@@ -14,6 +14,7 @@ from typing import Any
 
 from ._claude_guidance import ClaudeApprovalGuidance
 from ._claude_history import ClaudeHistory
+from ._claude_resume_dialog import ClaudeResumeDialogs
 from .errors import SdkUnavailable, UnsupportedCapability
 
 
@@ -87,27 +88,53 @@ def session_client(
     *,
     permissions: ClaudePermissionRequests | None = None,
     guidance: ClaudeApprovalGuidance | None = None,
+    resume_dialogs: ClaudeResumeDialogs | None = None,
 ):
-    """Use the SDK's native subprocess, observing only workspace and permission control frames."""
+    """Use the pinned SDK transport with Skid's native control handlers."""
     from claude_agent_sdk import ClaudeSDKClient
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
     class SessionTransport(SubprocessCLITransport):
         attest = directory is not None
+        advertise_dialog = resume_dialogs is not None
+        initialize_id = ""
 
         async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
-            async for packet in super().read_messages():
-                if permissions is not None:
-                    permissions.received(packet)
-                if guidance is not None and guidance.notes:
-                    guidance.received(packet)
-                yield packet
+            try:
+                async for packet in super().read_messages():
+                    if resume_dialogs:
+                        if resume_dialogs.receive(packet, self.write):
+                            continue
+                        response = packet.get("response")
+                        if (
+                            self.initialize_id
+                            and packet.get("type") == "control_response"
+                            and isinstance(response, dict)
+                            and response.get("request_id") == self.initialize_id
+                        ):
+                            self.initialize_id = ""
+                            if response.get("subtype") == "success":
+                                for frame in response.get("pending_user_dialog_requests") or ():
+                                    if (
+                                        isinstance(frame, dict)
+                                        and frame.get("type") == "control_request"
+                                    ):
+                                        resume_dialogs.receive(frame, self.write)
+                    if permissions is not None:
+                        permissions.received(packet)
+                    if guidance is not None and guidance.notes:
+                        guidance.received(packet)
+                    yield packet
+            finally:
+                if resume_dialogs:
+                    await resume_dialogs.close()
 
         async def write(self, data: str) -> None:
             response = None
             hook_request = None
             if (
                 self.attest
+                or self.advertise_dialog
                 or permissions is not None
                 and permissions.tools
                 or guidance is not None
@@ -116,13 +143,18 @@ def session_client(
                 packet = json.loads(data)
                 request = packet.get("request")
                 if (
-                    self.attest
+                    (self.attest or self.advertise_dialog)
                     and packet.get("type") == "control_request"
                     and isinstance(request, dict)
                     and request.get("subtype") == "initialize"
                 ):
-                    self.attest = False
-                    request["workspaceTrust"] = {"accepted": True, "directory": str(directory)}
+                    if self.attest:
+                        self.attest = False
+                        request["workspaceTrust"] = {"accepted": True, "directory": str(directory)}
+                    if self.advertise_dialog:
+                        self.advertise_dialog = False
+                        self.initialize_id = packet["request_id"]
+                        request["supportedDialogKinds"] = ["resume_return"]
                     data = json.dumps(packet, separators=(",", ":")) + "\n"
                 elif packet.get("type") == "control_response":
                     response = packet.get("response")

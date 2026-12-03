@@ -24,11 +24,10 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
-from . import _app_lifecycle
-from . import _idle_compaction
-from . import _usage_recovery
+from . import _app_lifecycle, _idle_compaction, _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
+from ._claude_resume_dialog import ClaudeResumeDialogs
 from ._context_transfer import valid_context_request
 from ._conversations import ConversationBinding, find_conversation
 from ._input_attachments import (
@@ -232,6 +231,7 @@ class Worker:
         self.requested_model = requested_model
         self.additional_directories = additional_directories
         self.socket_name = ""
+        self.claude_dialogs: ClaudeResumeDialogs | None = None
         self.input_history: Path | None = None
         self.input_account = ""
         self.terminal = WorkerTerminal(self.submit_main, self._tty_control, self._tty_answer)
@@ -363,6 +363,8 @@ class Worker:
             and (op != "thread.recap.automatic" or not self.closed.is_set())
         )
         self.terminal.answers_enabled = provider.permits
+        if self.claude_dialogs:
+            self.claude_dialogs.ready.set()
 
     async def serve(self, path: Path, provider: Provider) -> None:
         self.bind_provider(provider)
@@ -413,6 +415,11 @@ class Worker:
                     terminal = asyncio.create_task(self._run_terminal())
                     closed = asyncio.create_task(self.closed.wait())
                     tasks = (terminal, closed)
+                    timer = None
+                    if self.conversation.scope["provider"] == "claude":
+                        from ._before_cache_expiry import compact_before_expiry
+
+                        timer = asyncio.create_task(compact_before_expiry(self))
                     try:
                         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         if terminal in done:
@@ -425,6 +432,8 @@ class Worker:
                             *self.pending_work.values(),
                             *self.binding_reads.values(),
                         ]
+                        if timer is not None:
+                            all_tasks.append(timer)
                         if self.steering is not None:
                             all_tasks.append(self.steering)
                         if self.queue_task is not None:
@@ -3413,6 +3422,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 if not page["conversations"]:
                     raise LaunchRefused("retained_selection_changed")
             await ClaudeWorker.check_account(executable, cwd)
+            worker.claude_dialogs = ClaudeResumeDialogs(worker)
             async with ClaudeWorker.open(
                 executable,
                 cwd,
@@ -3423,6 +3433,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 resume,
                 output=worker.outputs,
                 stopping=worker.closed,
+                resume_dialogs=worker.claude_dialogs,
                 additional_dirs=tuple(options.add_dir),
                 qualification=check_operations,
                 saved_modes=saved_modes,
