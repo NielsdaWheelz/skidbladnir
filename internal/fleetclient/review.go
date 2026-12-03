@@ -34,7 +34,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		switch in.(type) {
 		case api.ReviewInteractionAnswer:
 			limit = api.QuestionAnswerWireLimit
-		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
+		case api.AgentDelegationRequest, api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
 		default:
 			if strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
@@ -65,7 +65,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		operation = "review_held"
 	}
 	limit := api.ReviewResponseLimit
-	if strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
+	if _, task := out.(*api.AgentDelegation); task || strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
 		limit = api.PromptResponseLimit
 	}
 	if strings.HasSuffix(path, "/terminal/grid") {

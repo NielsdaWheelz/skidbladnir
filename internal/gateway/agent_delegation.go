@@ -100,7 +100,7 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireManagedReviewProtocol(w, in.SessionProtocol) {
 		return
 	}
-	if _, err := machine.Parse(in.Machine); err != nil || !api.ValidUUID(in.Epoch) || !api.ValidReviewWorkID(in.Run) || in.Parent.Session.Machine != g.machine.String() || in.Profile == "" || strings.TrimSpace(in.Prompt) == "" || len(in.Prompt) > api.ReviewTextLimit {
+	if _, err := machine.Parse(in.Machine); err != nil || !api.ValidUUID(in.Epoch) || !api.ValidReviewWorkID(in.Run) || in.Parent.Session.Machine != g.machine.String() || in.Profile == "" {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -123,15 +123,28 @@ func (g *Gateway) agentDelegation(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDelegationRequest) (api.AgentDelegation, error) {
 	g.delegationMu.Lock()
 	defer g.delegationMu.Unlock()
+	in.Prompt = api.TrimPromptText(in.Prompt)
 	task, err := g.readDelegation(id)
 	if err == nil {
-		if !reflect.DeepEqual(in, task.AgentDelegationRequest) {
+		previous := task.AgentDelegationRequest
+		previous.Prompt = api.TrimPromptText(previous.Prompt)
+		if !reflect.DeepEqual(in, previous) {
 			return task, review.ErrStale
 		}
 		return task, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return task, err
+	}
+	if in.Prompt == "" || !api.ValidPromptText(in.Prompt) {
+		return task, review.ErrInvalid
+	}
+	// Extra wire capacity is for the prompted turn. Keep the original bound
+	// on launch options before making a durable task record.
+	options := in
+	options.Prompt = ""
+	if data, err := api.EncodeJSON(options); err != nil || len(data) > api.RequestBodyLimit {
+		return task, review.ErrOversize
 	}
 	socket, err := g.managedActor(ctx, in.Parent)
 	if err != nil {

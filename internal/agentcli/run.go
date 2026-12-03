@@ -1185,12 +1185,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumManagedResultBytes
 		case "answer":
 			limit = api.QuestionAnswerWireLimit
-		case "send", "reply":
+		case "send", "reply", "start":
 			limit = api.PromptWireLimit
-		case "start":
-			if !parsed.delegate {
-				limit = api.PromptWireLimit
-			}
 		case "draft-edit", "action":
 			limit = api.PromptWireLimit
 		case "workspace-reference", "worktree-remove", "worktree-layout":
@@ -1212,12 +1208,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			var action api.ReviewAction
 			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid || action.Operation == "queue.edit")
 		case "send", "reply", "start":
-			if !parsed.delegate {
-				if !api.ValidPromptText(parsed.request.Text) {
-					return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
-				}
-				valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0
+			if !api.ValidPromptText(parsed.request.Text) {
+				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}
+			valid = api.TrimPromptText(parsed.request.Text) != "" || len(parsed.attachments) != 0
 		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
 			valid = len(text) > 0
 		case "input-history":

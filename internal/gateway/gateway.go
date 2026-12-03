@@ -262,7 +262,7 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	switch route {
 	case questionAnswerRoute:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
-	case "/v1/reviews/{r}/deliveries/{a}", "/v1/review-input/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
+	case api.AgentDelegationsPath + "{id}", "/v1/reviews/{r}/deliveries/{a}", "/v1/review-input/{a}", "/v1/sessions/{session}/managed/editor/{editId}", "/v1/sessions/{session}/managed/editor/{editId}/receipt":
 		tracked.requestLimit = api.PromptWireLimit
 	case agentSwitchRoute:
 		tracked.requestLimit = api.WorktreeContinuationWireLimit
