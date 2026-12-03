@@ -132,6 +132,11 @@ class ProtocolDefect(AgentRuntimeDefect):
         super().__init__(message, code=code)
 
 
+class NativeWriterExitUnconfirmed(ProtocolDefect):
+    def __init__(self) -> None:
+        super().__init__("Claude did not confirm its writer exited", code="native_writer_exit_unconfirmed")
+
+
 type CodexUnfinishedItemReason = Literal[
     "open_authority", "pending_input", "unproved_order", "summary_mismatch", "incomplete_identity"
 ]

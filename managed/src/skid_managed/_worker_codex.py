@@ -37,9 +37,10 @@ from ._input_history import InputBindings, TimedInput, native_input_text
 from ._limits import _MAX_MESSAGE_BYTES
 from ._review_items import block, codex_file_change, display_json, tool_content, visible_text
 from ._worker_terminal import WorkerTerminal
-from ._workflow_output import SERVER as WORKFLOW_SERVER
 from ._workflow_output import HANDOFF, WorkflowOutput
+from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .codex_app_server import (
+    CODEX_THREAD_SOURCES,
     CodexAppServerClient,
     CodexAppServerConfig,
     CodexAppServerResponseError,
@@ -47,6 +48,7 @@ from .codex_app_server import (
     CodexNotification,
     CodexRequestId,
     CodexServerRequest,
+    CodexStdioEndpoint,
     CodexThread,
     managed_codex_endpoint,
 )
@@ -54,6 +56,7 @@ from .codex_control import codex_message_reset, codex_quota_reset
 from .errors import (
     AgentRuntimeDefect,
     AgentRuntimeError,
+    IncompleteNativeAction,
     InvalidAgentRequest,
     LaunchRefused,
     ProtocolDefect,
@@ -714,6 +717,63 @@ class CodexWorker:
             for operation in operations
         ):
             raise UnsupportedCapability("a Codex session operation is in progress")
+
+    async def prepare_restart(self) -> None:
+        state = self._native_controls
+        turn = self._active.get(self.root_id or "")
+        if state is None or not self.connected or self.input_blocked():
+            raise UnsupportedCapability("Codex is unavailable for restart")
+        async with state.lock:
+            saved = await controls.thread_membership(
+                self.client, self.thread_id, archived=False, sources=CODEX_THREAD_SOURCES
+            )
+            if saved is None and state.paginated and state.fresh_rollout:
+                # Native persists the empty rollout before trying to hydrate it.
+                # The paginated store can reject full hydration after persistence.
+                try:
+                    await self.client.request("thread/read", {"threadId": self.thread_id, "includeTurns": True})
+                except CodexAppServerResponseError as error:
+                    if error.code != -32601 or error.detail != "list_turns is not supported yet":
+                        raise
+                saved = self.thread.settings.get("thread")
+                path = saved.get("path") if isinstance(saved, dict) else None
+                if not isinstance(path, str) or not Path(path).is_file() or not Path(path).stat().st_size:
+                    saved = None
+            if not isinstance(saved, dict) or saved.get("id") != self.thread_id or saved.get("cwd") != self.review_workspace:
+                raise UnsupportedCapability("Codex conversation is not saved here", reason="conversation_not_saved")
+            queue = await self.client.request("thread/queue/list", {"threadId": self.thread_id, "limit": 1})
+            if not isinstance(queue, dict) or not isinstance(queue.get("data"), list):
+                raise ProtocolDefect("Codex did not report its native queue")
+            if queue["data"] or any(not admission.observed for admission in self._waiting.values()):
+                raise UnsupportedCapability("Codex input is still being admitted", reason="unsettled_input")
+            if any(active is not turn for active in self._active.values()):
+                raise UnsupportedCapability("Another Codex turn is still active", reason="work_pending")
+            if turn and self.root_id == turn.id:
+                async with asyncio.timeout(8):
+                    try:
+                        await self.act("work.stop", turn.id, {})
+                    except AgentRuntimeError as error:
+                        if error.code != "turn_ended_before_stop":
+                            raise
+                    outcome = await asyncio.shield(turn.done)
+                if outcome.state == "unknown":
+                    raise ProtocolDefect("Codex did not confirm that the selected turn ended")
+                if self._active:
+                    if outcome.state == "interrupted":
+                        raise IncompleteNativeAction(turn.id, partial=True)
+                    raise UnsupportedCapability("Another Codex turn is still active", reason="work_pending")
+
+    async def refresh_restart_catalog(self, executable: Path) -> None:
+        state = self._native_controls
+        if state is None:
+            raise UnsupportedCapability("Codex extension discovery is unavailable")
+        environment = {k: v for k, v in os.environ.items() if k not in LAUNCH_ENVIRONMENT}
+        async with CodexAppServerClient(CodexAppServerConfig(
+            endpoint=CodexStdioEndpoint(executable, environment),
+            request_policy="observe_only",
+            experimental_api=True,
+        )) as client:
+            state.skills = await controls.read_skills(client, self.review_workspace, reload=True)
 
     async def retire_if_idle(self) -> bool:
         if self.client.draining:

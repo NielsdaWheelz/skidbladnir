@@ -50,6 +50,7 @@ from ._workflow_output import CLAUDE_TOOLS, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
 from .errors import (
+    IncompleteNativeAction,
     InvalidAgentRequest,
     LaunchRefused,
     ProtocolDefect,
@@ -117,6 +118,8 @@ class ClaudeWorker:
         self.cwd = cwd
         self.workspace_confirmed = True
         self.fresh_conversation = False
+        self.session_home = False
+        self.restart_empty = False
         self.on_workspace: Callable[[Path], None] | None = None
         self.on_input: Callable[[str], None] | None = None
         self.model = ""
@@ -208,6 +211,7 @@ class ClaudeWorker:
         resume: str = "",
         *,
         stopping: asyncio.Event,
+        empty_session_id: str = "",
         resume_dialogs: ClaudeResumeDialogs | None = None,
         output: WorkflowOutput | None = None,
         additional_dirs: tuple[Path, ...] = (),
@@ -246,7 +250,15 @@ class ClaudeWorker:
                 _claude_controls.fork_saved, sdk, source_history, terminal.question_files
             )
             cwd = fork_cwd
-        thread = resume or str(uuid4())
+        if empty_session_id:
+            if resume or fork_from:
+                raise SessionMismatch("An unsaved session cannot also be resumed or forked")
+            # Claude allocates empty conversation ids client-side. If the old writer
+            # flushed a journal during close, use the ordinary saved resume path.
+            history = ClaudeSdkAdapter.session_history(empty_session_id, cwd)
+            if await asyncio.to_thread(history.locate, empty_session_id, str(cwd)):
+                resume = empty_session_id
+        thread = resume or empty_session_id or str(uuid4())
         permissions = ClaudePermissionRequests(thread, guidance.decision_submitted, closed)
 
         # SDK permissions fire for asks. A profile's allowed rules or explicit
@@ -474,6 +486,7 @@ class ClaudeWorker:
         worker = cls(sdk, client, terminal, thread, cwd)
         worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
+        worker.session_home = session_home
         worker.on_workspace = on_workspace
         try:
             with warnings.catch_warnings():
@@ -1256,6 +1269,76 @@ class ClaudeWorker:
 
     def input_blocked(self) -> bool:
         return self.claude_controls.lock.locked()
+
+    async def prepare_restart(self) -> None:
+        root = self.root
+        if not self.connected or not self.workspace_confirmed:
+            raise UnsupportedCapability("Claude is unavailable for restart")
+        async with self.claude_controls.lock:
+            saved = await asyncio.to_thread(self.sdk.get_session_info, self.thread_id, str(self.cwd))
+            journal = await asyncio.to_thread(self.history.locate, self.thread_id, str(self.cwd))
+            self.restart_empty = (
+                self.fresh_conversation and not self.pending and not self.completed
+                and saved is None and journal is None
+            )
+            if not self.restart_empty and (
+                saved is None or saved.session_id != self.thread_id or journal is None
+            ):
+                raise UnsupportedCapability("Claude conversation is not saved here", reason="conversation_not_saved")
+            if self.native_queue or self.steering or any(not pending.bound for pending in self.pending.values()):
+                raise UnsupportedCapability("Claude input is still being admitted", reason="unsettled_input")
+            if self.busy() and (not root or self.root_id != root.id):
+                raise UnsupportedCapability("Another Claude turn is still active", reason="work_pending")
+            if root and self.root_id == root.id:
+                await self.interrupt(root.id)
+                async with asyncio.timeout(8):
+                    outcome = await asyncio.shield(root.result)
+                if outcome.state == "unknown":
+                    raise ProtocolDefect("Claude did not confirm that the selected turn ended")
+                if self.busy():
+                    if outcome.state == "interrupted":
+                        raise IncompleteNativeAction(root.id, partial=True)
+                    raise UnsupportedCapability("Another Claude turn is still active", reason="work_pending")
+
+    async def refresh_restart_catalog(self, executable: Path) -> None:
+        from ._claude_trust import workspace_trusted
+
+        if not await asyncio.to_thread(workspace_trusted, self.cwd, session_home=self.session_home):
+            raise UnsupportedCapability("Claude workspace trust changed", reason="workspace_trust_required")
+        # Initialize a nonpersistent discovery client without attaching to any
+        # conversation or running its session hooks.
+        environment = {
+            **self.client.options.env,
+            **_STARTUP_ENV,
+            "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+            "CLAUDE_CODE_AUTO_CONNECT_IDE": "0",
+            "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL": "1",
+        }
+        probe = self.sdk.ClaudeAgentOptions(
+            cli_path=executable,
+            cwd=self.cwd,
+            add_dirs=self.client.options.add_dirs,
+            setting_sources=self.client.options.setting_sources,
+            settings=json.dumps({"disableAllHooks": True, "env": _STARTUP_ENV}),
+            env=environment,
+            tools=[],
+            strict_mcp_config=True,
+            mcp_servers={},
+            extra_args={"no-session-persistence": None},
+        )
+        client = session_client(probe, self.cwd if self.session_home else None)
+        try:
+            await client.connect()
+            info = await client.get_server_info() or {}
+            commands = info.get("commands")
+            if not isinstance(commands, list):
+                raise ProtocolDefect("Claude did not return its workspace commands")
+            self.terminal_commands = set()
+            self.replace_commands(commands)
+        except self.sdk.ClaudeSDKError:
+            raise SdkUnavailable("Claude extension discovery is unavailable") from None
+        finally:
+            await client.disconnect()
 
     async def retire_if_idle(self) -> bool:
         # SDK disconnect terminates its process. Its foreground idle state and

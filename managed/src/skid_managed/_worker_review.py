@@ -347,8 +347,8 @@ class ReviewInputs:
                 entry["output_schema"] = request["output_schema"]
             if self.account:
                 entry["input_account"] = self.account
-        if request.get("operation") == "project.promote":
-            entry["operation"] = "project.promote"
+        if request.get("operation") in ("project.promote", "session.restart"):
+            entry["operation"] = request["operation"]
         if request.get("op") == "interaction-answer":
             if "question_file_count" in request:
                 entry["question_file_count"] = request["question_file_count"]

@@ -17,7 +17,7 @@ import sys
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -64,6 +64,7 @@ from .errors import (
     IncompleteNativeAction,
     InvalidAgentRequest,
     LaunchRefused,
+    NativeWriterExitUnconfirmed,
     ProtocolDefect,
     RecallNotSent,
     SessionMismatch,
@@ -181,6 +182,8 @@ class Provider(Protocol):
     async def enqueue(
         self, text: Input, action: str, admitted: Callable[[str, str], None]
     ) -> Outcome: ...
+    async def prepare_restart(self) -> None: ...
+    async def refresh_restart_catalog(self, executable: Path) -> None: ...
     async def retire_if_idle(self) -> bool: ...
     async def result_for_turn(self, root: str, /) -> Outcome: ...
     async def delivery_position(
@@ -249,7 +252,10 @@ class Worker:
         self.conversation: ConversationBinding
         self.binding_reads: dict[str, asyncio.Task[None]] = {}
         self.queue_task: asyncio.Task[None] | None = None
-        self.fresh_session: asyncio.Queue[tuple[str, asyncio.Future[None]]] = asyncio.Queue(1)
+        self.session_changes: asyncio.Queue[tuple[str, str, asyncio.Future[None]]] = asyncio.Queue(1)
+        self.parked = False
+        self.queue_held_for_restart = False
+        self.restart_target = ""
         self.review_changed: dict[str, asyncio.Event] = {}
         self.closed = asyncio.Event()
         self.retiring: str | None = None
@@ -352,15 +358,36 @@ class Worker:
         }
         return await self._review_action(request, before_compact_write=check)
 
+    @property
+    def can_receive(self) -> bool:
+        return self.provider.connected or self.parked
+
+    async def change_session(self, kind: str, action: str) -> None:
+        ready = asyncio.get_running_loop().create_future()
+        self.retiring = action
+        try:
+            self.session_changes.put_nowait((kind, action, ready))
+            await ready
+        finally:
+            self.retiring = None
+
     def bind_provider(self, provider: Provider) -> None:
         self.provider = provider
+        self.parked = False
+        self.queue_held_for_restart = False
+        self.restart_target = "session/" + str(uuid4())
         self.view.run_changed = self._native_run_changed
         self.last_compaction_run = None
         self._context_sample = None
         self.compaction_changed.set()
         provider.permits = lambda op: (
-            (
+            self.provider is provider
+            and (
                 not self.retiring
+                or (
+                    op == "work.stop"
+                    and self.inputs.entries.get(self.retiring, {}).get("operation") == "session.restart"
+                )
                 or op in ("session.retire", "request.answer")
                 or op.startswith("request.answer.")
             )
@@ -711,7 +738,7 @@ class Worker:
 
     def _attachment_types(self) -> dict[str, list[str]]:
         if (
-            not self.provider.connected
+            not self.can_receive
             or self.closed.is_set()
             or self.retiring
             or self.provider.input_blocked()
@@ -749,7 +776,10 @@ class Worker:
         )
 
     def _queue_waiting(self, entry: dict[str, Any]) -> bool:
-        if self.turn or self.steering or self.provider.busy() or self.provider.input_blocked() or entry.get("stopping_goal_turn"):
+        if (
+            self.retiring or self.turn or self.steering or self.provider.busy()
+            or self.provider.input_blocked() or entry.get("stopping_goal_turn")
+        ):
             return True
         if not entry.get("fresh_context"):
             return False
@@ -771,8 +801,8 @@ class Worker:
 
     async def _dispatch_queue(self) -> None:
         try:
-            while not self.closed.is_set() and self.provider.connected:
-                if self.inputs.data.get("queue_paused"):
+            while not self.closed.is_set() and self.can_receive:
+                if self.queue_held_for_restart or self.inputs.data.get("queue_paused"):
                     return
                 # An unbound native delivery might still take the next turn.
                 if uncertain := self._unbound_queue():
@@ -814,7 +844,8 @@ class Worker:
                     and not self.inputs.data.get("queue_paused")
                     and not self._queue_waiting(entry)
                 ):
-                    await self._turn(text, action, queued=True)
+                    self.turn = asyncio.create_task(self._turn(text, action, queued=True))
+                    await self.turn
         finally:
             self.queue_task = None
 
@@ -1021,6 +1052,7 @@ class Worker:
             if target != self.provider.thread_id:
                 self.inputs.settle(action, "refused", reason="target_changed")
                 return
+            self.queue_held_for_restart = False
             self.inputs.data["queue_paused"] = operation == "queue.pause"
         elif original.get("state") != "queued" or original.get("goal_clear") and operation != "queue.remove":
             self.inputs.settle(action, "refused", reason="queue_changed")
@@ -1179,7 +1211,7 @@ class Worker:
         root = self.provider.root_id or ""
         state = (
             "unavailable"
-            if not self.provider.connected
+            if not self.can_receive
             else "needs-input"
             if self.terminal.interaction
             else "working"
@@ -1188,7 +1220,7 @@ class Worker:
         )
         verified = self.qualified_operations
         reasons: dict[str, str] = {}
-        if not self.provider.connected or self.closed.is_set() or self.retiring:
+        if not self.can_receive or self.closed.is_set() or self.retiring:
             reasons = dict.fromkeys(("direct", "queue"), "session_unavailable")
         elif self.provider.input_blocked():
             reasons = dict.fromkeys(("direct", "queue"), "session_control_in_progress")
@@ -1218,7 +1250,7 @@ class Worker:
                     "kind": "queued goal clear" if entry.get("goal_clear") else "queued input",
                     "state": (
                         "paused"
-                        if entry["state"] == "queued" and self.inputs.data.get("queue_paused")
+                        if entry["state"] == "queued" and (self.queue_held_for_restart or self.inputs.data.get("queue_paused"))
                         else "confirming delivery"
                         if entry["state"] == "unknown"
                         else self.inputs.receipt(entry)["state"]
@@ -1247,8 +1279,10 @@ class Worker:
             )
             for item in _goal_delivery.actions(self)
         ]
-        if self.provider.connected and not self.retiring:
-            if self.provider.attachment_provider == "Claude":
+        if self.can_receive and not self.retiring:
+            if "resume" in verified:
+                offers.append(describe_action({"operation": "session.restart", "target": self.restart_target}))
+            if self.provider.connected and self.provider.attachment_provider == "Claude":
                 offers.append(self.compaction_mode().action(self.provider.thread_id))
             occupied = (
                 "save or clear the current draft first" if self.inputs.draft_occupied() else ""
@@ -1268,7 +1302,7 @@ class Worker:
                     )
                 )
             if "queue" in verified:
-                pause = "queue.resume" if self.inputs.data.get("queue_paused") else "queue.pause"
+                pause = "queue.resume" if self.queue_held_for_restart or self.inputs.data.get("queue_paused") else "queue.pause"
                 offers.append(
                     describe_action({"operation": pause, "target": self.provider.thread_id})
                 )
@@ -1364,6 +1398,26 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation == "session.restart":
+            if request.get("arguments"):
+                self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            elif (target != self.restart_target or self.retiring or not self.can_receive
+                  or self.closed.is_set() or "resume" not in verified):
+                self.inputs.settle(action, "refused", reason="target_changed")
+            else:
+                try:
+                    await self.change_session("park", action)
+                    entry["native_id"] = self.provider.thread_id
+                    self.inputs.settle(action, "applied", reason="Your next message restarts the agent in this conversation.")
+                except IncompleteNativeAction as error:
+                    entry["native_id"] = error.native_id
+                    self.inputs.settle(action, "failed", reason=error.code)
+                except UnsupportedCapability as error:
+                    self.inputs.settle(action, "failed" if self.parked else "refused", reason=error.reason)
+                except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError, TimeoutError):
+                    self.inputs.settle(action, "unknown", reason="restart_unconfirmed")
+                finally:
+                    self.terminal.changed()
         elif operation == _idle_compaction.OPERATION:
             args = request.get("arguments", {})
             if (self.retiring or not self.provider.connected or self.provider.attachment_provider != "Claude"
@@ -1386,7 +1440,7 @@ class Worker:
             operation
             in ("queue.pause", "queue.resume", "queue.edit", "queue.remove", "queue.send_now")
             and not self.retiring
-            and self.provider.connected
+            and self.can_receive
             and "queue" in verified
         ):
             await self._queue_action(request)
@@ -1418,9 +1472,9 @@ class Worker:
                 else:
                     self.inputs.entries[action]["native_id"] = project
                     self.inputs.settle(action, "applied")
-        elif operation == "queue.recall" and not self.retiring and self.provider.connected:
+        elif operation == "queue.recall" and not self.retiring and self.can_receive:
             await self._recall_queue(request)
-        elif operation == "draft.restore" and not self.retiring and self.provider.connected:
+        elif operation == "draft.restore" and not self.retiring and self.can_receive:
             if request.get("arguments"):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
             elif self.inputs.restore_recalled(action, target):
@@ -1774,7 +1828,7 @@ class Worker:
         active_root = self.provider.root_id or ""
         if (
             request["thread"] != self.provider.thread_id
-            or not self.provider.connected
+            or not self.can_receive
             or self.closed.is_set()
             or scope in ("main", "note")
             and request.get("epoch") != self.editor.epoch
@@ -1843,6 +1897,7 @@ class Worker:
             if mode == "queue" and not compact_item:
                 entry["queue_text"] = request.get("brief", "")
                 self.inputs.admit_queue(action, text)
+                self.queue_held_for_restart = False
                 if history := self.conversation.history:
                     _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
                 self._wake_queue()
@@ -1946,6 +2001,8 @@ class Worker:
         outcome_binding = None
         try:
             grants = self.qualified_operations
+            if queued and self.retiring:
+                return
             if (
                 self.retiring is not None
                 or ("queue" if queued else "send") not in grants
@@ -1974,24 +2031,28 @@ class Worker:
                     return
                 previous = history.fresh_destination(action)
                 if previous is None:
-                    self.retiring = action
-                    ready = asyncio.get_running_loop().create_future()
-                    self.fresh_session.put_nowait((action, ready))
-                    try:
-                        await ready
-                    finally:
-                        self.retiring = None
+                    await self.change_session("fresh", action)
                 elif previous != self.provider.thread_id:
                     self._record(action, "refused", reason="target_changed")
                     return
             if not self._prepare_prompt_files(action):
                 return
+            if self.parked:
+                try:
+                    await self.change_session("resume", action)
+                except UnsupportedCapability as error:
+                    self._record(action, "refused", reason=error.reason)
+                    return
             if history := self.conversation.history:
                 history.occupy()
             try:
                 text = await self._portable_input(text, action, queued)
             except ValueError:
                 self._record(action, "refused", reason="portable_context_unavailable")
+                return
+            if self.retiring:
+                if not queued:
+                    self._record(action, "refused", reason="session_unavailable")
                 return
             entry = self.inputs.entries[action]
             recovery = entry.get("operation") == "usage.resume"
@@ -2084,8 +2145,9 @@ class Worker:
         finally:
             if self._compacting_input == action:
                 self._compacting_input = ""
-            if not queued:
-                self.turn = None
+            self.turn = None
+            if not queued and self.inputs.queued() and not self.parked:
+                self._wake_queue()
             self.compaction_changed.set()
 
     async def _archive_page(
@@ -2268,6 +2330,8 @@ class Worker:
         view = self.view
 
         async def read(native: str, direction: str) -> dict[str, Any]:
+            if self.parked and (history := self.conversation.history):
+                return history.timeline(native, direction)
             if self.provider.connected:
                 return await self._archive_page(native, direction, thread)
             if native:
@@ -2332,7 +2396,7 @@ class Worker:
                         page = await view.page(read, "", account)
                         controls = self._review_controls()
                         gaps.add("snapshot_changed_during_read")
-                    if not self.provider.connected:
+                    if not self.can_receive:
                         gaps.add("provider_connection_lost")
                     if self.provider.thread_id != thread:
                         return {"state": "changed"}
@@ -2472,7 +2536,9 @@ class Worker:
                     self.input_account,
                     self.provider.thread_id if scope == "session" else None,
                 )
-                if threads:
+                if threads and self.parked and provider == "Codex":
+                    partial = True
+                elif threads:
                     recent, limited = await self.provider.prior_inputs(
                         path.parent,
                         self.input_account,
@@ -2496,7 +2562,7 @@ class Worker:
         except OSError:
             return {"state": "unavailable"}
         if (
-            not self.provider.connected
+            not self.can_receive
             or self.retiring
             or self.closed.is_set()
             or scope == "project"
@@ -2656,7 +2722,7 @@ class Worker:
                         isinstance(workspace, str)
                         and 0 < len(workspace.encode()) <= 4096
                         and os.path.isabs(workspace)
-                        and self.provider.connected
+                        and self.can_receive
                         and not self.closed.is_set()
                         and not self.retiring
                     ):
@@ -2668,7 +2734,7 @@ class Worker:
                         )
                     if (
                         self.input_history is not None
-                        and self.provider.connected
+                        and self.can_receive
                         and not self.closed.is_set()
                         and not self.retiring
                     ):
@@ -2705,7 +2771,7 @@ class Worker:
                         self.input_history is not None
                         and thread == self.provider.thread_id
                         and epoch == self.editor.epoch
-                        and self.provider.connected
+                        and self.can_receive
                         and not self.retiring
                     ):
                         response = await self._read_input_history(
@@ -3470,11 +3536,13 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id
             )
 
+    empty_claude = ""
+
     @asynccontextmanager
-    async def open_provider(fresh: bool, selection: dict[str, str]) -> AsyncIterator[Provider]:
+    async def open_provider(initial: bool, selection: dict[str, str]) -> AsyncIterator[Provider]:
         model = selection.get("model") or options.model
         effort = selection.get("effort") or options.effort
-        initial_fork = "" if fresh else fork_native
+        initial_fork = fork_native if initial else ""
         saved_modes = AppHistory.saved_modes(
             options.results,
             binding.public,
@@ -3514,11 +3582,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     options.sandbox,
                     resume,
                     additional_dirs=tuple(options.add_dir),
-                    moving=bool(binding.worktree_source and resume and not fresh),
+                    moving=bool(binding.worktree_source and resume and initial),
                     fork_from=initial_fork,
                     fork_cwd=source_cwd,
-                    restore_archive=bool(restore) and not fresh,
-                    retained_account="" if fresh else retained,
+                    restore_archive=bool(restore) and initial,
+                    retained_account=retained if initial else "",
                     saved_modes=saved_modes,
                     qualification=check_operations,
                     owner_fd=owner_fd,
@@ -3535,7 +3603,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             permission = selection.get("permission_mode") or options.permission_mode
             from ._worker_claude import ClaudeWorker
 
-            if retained and not fresh:
+            if retained and initial:
                 from ._retained_conversations import claude_rows
 
                 page = await asyncio.to_thread(
@@ -3543,6 +3611,10 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 )
                 if not page["conversations"]:
                     raise LaunchRefused("retained_selection_changed")
+            from ._claude_trust import workspace_trusted
+
+            if not await asyncio.to_thread(workspace_trusted, cwd, session_home=session_home):
+                raise LaunchRefused("workspace_trust_required")
             await ClaudeWorker.check_account(executable, cwd)
             worker.claude_dialogs = ClaudeResumeDialogs(worker)
             async with ClaudeWorker.open(
@@ -3552,7 +3624,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 model,
                 effort,
                 permission,
-                resume,
+                "" if empty_claude else resume,
+                empty_session_id=empty_claude,
                 output=worker.outputs,
                 stopping=worker.closed,
                 resume_dialogs=worker.claude_dialogs,
@@ -3561,87 +3634,104 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 saved_modes=saved_modes,
                 fork_from=initial_fork,
                 fork_cwd=source_cwd,
-                move_from=binding.worktree_source if resume and not fresh else None,
+                move_from=binding.worktree_source if resume and initial else None,
                 on_workspace=os.chdir,
                 session_home=session_home,
             ) as provider:
                 yield provider
 
-    service: asyncio.Task[None] | None = None
-    request: asyncio.Task[tuple[str, asyncio.Future[None]]] | None = None
-    action = ""
-    ready: asyncio.Future[None] | None = None
-    selection: dict[str, str] = {}
-    try:
-        while True:
-            async with open_provider(bool(action) or replace_empty, selection) as provider:
-                if service is None:
-                    await bind_initial(provider)
-                    service = asyncio.create_task(worker.serve(options.socket, provider))
-                else:
-                    if provider.review_workspace != str(cwd):
-                        raise SessionMismatch("fresh context opened in another working directory")
-                    actual = provider.qualification_settings()
+    async with AsyncExitStack() as native:
+        selection: dict[str, str] = {}
+        provider = await native.enter_async_context(open_provider(not replace_empty, selection))
+        await bind_initial(provider)
+        service = asyncio.create_task(worker.serve(options.socket, provider))
+        try:
+            while True:
+                request = asyncio.create_task(worker.session_changes.get())
+                try:
+                    done, _ = await asyncio.wait((service, request), return_when=asyncio.FIRST_COMPLETED)
+                    if service in done:
+                        await service
+                        return
+                    kind, action, ready = request.result()
+                finally:
+                    request.cancel()
+                    await asyncio.gather(request, return_exceptions=True)
+                try:
+                    if not worker.parked:
+                        if kind == "park" and provider.review_workspace != str(cwd):
+                            raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
+                        await provider.capture_settings()
+                        captured = provider.qualification_settings()
+                        keys = ("model", "model_provider", "effort", "approval_policy", "sandbox",
+                                "permission_mode", "permission_profile", "approvals_reviewer", "service_tier")
+                        selection = {k: v for k in keys if isinstance(v := captured.get(k), str)}
+                        if kind == "park":
+                            await provider.prepare_restart()
+                            # Let the original input seal its result before closing its receiver.
+                            if turn := worker.turn:
+                                async with asyncio.timeout(8):
+                                    await asyncio.shield(turn)
+                            resume = provider.thread_id
+                            empty_claude = resume if getattr(provider, "restart_empty", False) else ""
+                        await native.aclose()
+                    if kind == "park":
+                        worker.parked = True
+                        worker.queue_held_for_restart = bool(worker.inputs.queued())
+                        await provider.refresh_restart_catalog(executable)
+                        ready.set_result(None)
+                        continue
+                    fresh = kind == "fresh"
+                    if fresh:
+                        worker.terminal.review_view = ReviewView()
+                        worker.terminal.review_view.bind_window(options.results, options.socket, resumed=False)
+                        resume = empty_claude = ""
+                    replacement = await native.enter_async_context(open_provider(False, selection))
+                    if replacement.review_workspace != str(cwd):
+                        raise SessionMismatch("Provider reopened in another working directory")
+                    actual = replacement.qualification_settings()
                     if any(actual.get(k) != v for k, v in selection.items()):
-                        raise SessionMismatch(
-                            "fresh context opened with different provider settings"
-                        )
-                    binding.start_fresh(action, provider.thread_id)
-                    if options.worktree or binding.worktree_source is not None:
-                        _worktrees.bind(
-                            options.results,
-                            options.socket.name,
-                            generation,
-                            cwd,
-                            binding.public,
-                            provider.thread_id,
-                        )
-                    worker.inputs.data["nativeThread"] = provider.thread_id
-                    worker.inputs.data["occupied"] = False
-                    worker.inputs.save()
-                    worker.view = worker.terminal.review_view
-                    worker.view.history = binding.history
-                    worker.work_views.clear()
+                        raise SessionMismatch("Provider reopened with different settings")
+                    if fresh:
+                        binding.start_fresh(action, replacement.thread_id)
+                        if options.worktree or binding.worktree_source is not None:
+                            _worktrees.bind(options.results, options.socket.name, generation,
+                                            cwd, binding.public, replacement.thread_id)
+                        worker.inputs.data["nativeThread"] = replacement.thread_id
+                        worker.inputs.data["occupied"] = False
+                        worker.inputs.save()
+                        worker.view = worker.terminal.review_view
+                        worker.view.history = binding.history
+                        worker.work_views.clear()
+                    elif replacement.thread_id != resume:
+                        raise SessionMismatch("Provider reopened another conversation")
+                    provider = replacement
                     worker.bind_provider(provider)
-                    assert ready is not None
                     ready.set_result(None)
-                    ready = None
-                request = asyncio.create_task(worker.fresh_session.get())
-                done, _ = await asyncio.wait(
-                    (service, request), return_when=asyncio.FIRST_COMPLETED
-                )
-                if service in done:
-                    await service
-                    return
-                action, ready = request.result()
-                request = None
-                # Capture the actual capability and permission settings before disconnect.
-                await provider.capture_settings()
-                captured = provider.qualification_settings()
-                keys = (
-                    "model",
-                    "model_provider",
-                    "effort",
-                    "approval_policy",
-                    "sandbox",
-                    "permission_mode",
-                    "permission_profile",
-                    "approvals_reviewer",
-                    "service_tier",
-                )
-                selection = {k: v for k in keys if isinstance(v := captured.get(k), str)}
-            # The old receiver is closed before any callbacks from the fresh native session.
-            worker.terminal.review_view = ReviewView()
-            worker.terminal.review_view.bind_window(options.results, options.socket, resumed=False)
-            resume = ""
-    finally:
-        if ready is not None and not ready.done():
-            worker._record(action, "refused", reason="fresh_context_unavailable")
-            ready.cancel()
-        if request is not None:
-            request.cancel()
-            await asyncio.gather(request, return_exceptions=True)
-        if service is not None:
+                except NativeWriterExitUnconfirmed as error:
+                    ready.set_exception(error)
+                    raise
+                except Exception as error:
+                    if kind == "resume":
+                        try:
+                            await native.aclose()
+                        except NativeWriterExitUnconfirmed as unsafe:
+                            ready.set_exception(unsafe)
+                            raise
+                        ready.set_exception(UnsupportedCapability(
+                            "Could not reopen the selected session", reason="session_resume_failed"))
+                    elif kind == "park" and worker.parked:
+                        ready.set_exception(UnsupportedCapability(
+                            "Agent stopped, but its extensions could not be discovered",
+                            reason="agent_stopped_catalog_unavailable"))
+                    elif kind == "park" and provider.connected:
+                        ready.set_exception(error)
+                    else:
+                        if kind == "fresh":
+                            worker._record(action, "refused", reason="fresh_context_unavailable")
+                        ready.set_exception(ProtocolDefect("Session replacement unconfirmed"))
+                        raise
+        finally:
             worker.closed.set()
             await asyncio.gather(service, return_exceptions=True)
 

@@ -30,6 +30,7 @@ _CONVERSATION_REWIND_FORM = [
 
 _FIXED_FORMS: dict[str, tuple[str, list[dict[str, Any]]]] = {
     "work.stop": ("Stop work", [form()]),
+    "session.restart": ("Restart agent session", [form()]),
     "session.interrupt": ("Interrupt current turn", [form()]),
     "workflow.orchestration": (
         "Change workflow orchestration",

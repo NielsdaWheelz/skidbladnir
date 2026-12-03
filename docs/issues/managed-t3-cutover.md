@@ -55,6 +55,8 @@ the mac terminal, android emulator and jarvis each sent a draft once after confi
 
 both the cli and jarvis cleared an active codex or claude goal through the same control. queue let older work finish. stop-then-clear stopped the active foreground before the older message started. a paused queue kept both items across a gateway restart. a separate active conversation finished normally. signed loopback evidence is in `direct-conversations/active-goal-reviewed` and `direct-conversations/active-goal-postcontact-fault`.
 
+the shared restart action stops the selected codex or claude runtime. the next message resumes the same native conversation. signed mac rehearsals verified new project skills in the next model request, parked text and files, interrupted turns and prior receipts. evidence is in `session-reload`.
+
 the pr stays in draft. an independent comparison traced all 17 [reference families](../managed-session-references.md) from pinned stable t3 to skid at `d6b4ad5f`. the dated report is retained in `independent-reference-audit/coverage.md`, sha256 `dcd1cf259cffc4e4e09fb1851d13a09634ad1f08c721d4496f592559fc4fadf8`. earlier installed-host and handset results apply to the versions tested.
 
 | open work at that revision | what closes it |
@@ -62,7 +64,7 @@ the pr stays in draft. an independent comparison traced all 17 [reference famili
 | new and saved conversations | select several repositories for a worktree, move the same thread into its new worktree, and pin, archive and restore a claude conversation. exercise background and multi-model launches at the stable desktop entry. |
 | composer and workspace | queue a message and file while offline, then deliver it once. send an ordinary generic file to each provider. exercise stash, save a proposed plan to the workspace, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
 | control of running work | stop a codex turn and check the command it started and a separate, unaffected command. verify delegated permissions, stopping children and waking the parent once after reconnect. |
-| settings, usage and extensions | verify what a new thread inherits across projects and accounts, show retained usage over the selected dates, restart a session to load changed extensions and finish a claude mcp sign-in within the selected thread. |
+| settings, usage and extensions | verify what a new thread inherits across projects and accounts, show retained usage over the selected dates and finish a claude mcp sign-in within the selected thread. |
 | assembled release | verify the same package in both install paths. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, the adjacent terminal, a native workflow decision and background attention through the joined clients. record account observations separately from disposable model-service responses. |
 
 ## earlier service-backed evidence

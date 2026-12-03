@@ -15,7 +15,7 @@ from typing import Any
 from ._claude_guidance import ClaudeApprovalGuidance
 from ._claude_history import ClaudeHistory
 from ._claude_resume_dialog import ClaudeResumeDialogs
-from .errors import SdkUnavailable, UnsupportedCapability
+from .errors import NativeWriterExitUnconfirmed, SdkUnavailable, UnsupportedCapability
 
 
 class ClaudePermissionRequests:
@@ -183,7 +183,24 @@ def session_client(
     native = (
         replace(options, permission_prompt_tool_name="stdio") if options.can_use_tool else options
     )
-    return ClaudeSDKClient(options, transport=SessionTransport("", native))
+    transport = SessionTransport("", native)
+
+    class SessionClient(ClaudeSDKClient):
+        async def disconnect(self) -> None:
+            process = transport._process
+            try:
+                # connect() can fail after spawning the CLI but before it has a
+                # Query. In that case SDK disconnect() skips transport cleanup.
+                if process is not None and self._query is None:
+                    await transport.close()
+                await super().disconnect()
+            finally:
+                # The SDK suppresses its final kill/wait timeout before clearing
+                # its process handle. Keep the real process object through close.
+                if process is not None and process.returncode is None:
+                    raise NativeWriterExitUnconfirmed()
+
+    return SessionClient(options, transport=transport)
 
 
 class ClaudeSdkAdapter:

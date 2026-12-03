@@ -298,12 +298,11 @@ async def _pages(client: CodexAppServerClient, method: str, params: _Args) -> li
         cursors.add(cursor)
 
 
-async def _skills(worker: CodexWorker, *, reload: bool = False) -> dict[str, _Args]:
-    cwd = worker.effective.get("cwd")
+async def read_skills(client: CodexAppServerClient, cwd: str | None, *, reload: bool = False) -> dict[str, _Args]:
     if not isinstance(cwd, str) or not cwd:
         return {}
     reply = _object(
-        await worker.client.request("skills/list", {"cwds": [cwd], "forceReload": reload})
+        await client.request("skills/list", {"cwds": [cwd], "forceReload": reload})
     )
     rows = {}
     for group in reply["data"]:
@@ -402,7 +401,7 @@ async def initialize(worker: CodexWorker) -> None:
     if isinstance(default_effort, str):
         state.default_effort = default_effort
     try:
-        state.skills = await _skills(worker)
+        state.skills = await read_skills(worker.client, worker.review_workspace)
     except CodexAppServerResponseError:
         pass
     try:
@@ -2239,7 +2238,7 @@ async def _update_settings(
 
 async def _invoke_skill(worker: CodexWorker, state: _Controls, path: str, args: _Args) -> str:
     _keys(args, "text")
-    state.skills = await _skills(worker, reload=True)
+    state.skills = await read_skills(worker.client, worker.review_workspace, reload=True)
     skill = state.skills.get(path)
     if skill is None or not skill["enabled"]:
         raise UnsupportedCapability("the selected native skill is unavailable")
@@ -3808,7 +3807,7 @@ async def _dispatch(
             enabled = args.get("enabled")
             if type(enabled) is not bool:
                 raise InvalidAgentRequest("skill update needs a boolean enabled value")
-            state.skills = await _skills(worker, reload=True)
+            state.skills = await read_skills(worker.client, worker.review_workspace, reload=True)
             if target not in state.skills:
                 raise UnsupportedCapability("the selected native skill is unavailable")
             if state.skills[target]["enabled"] is enabled:
@@ -3825,7 +3824,7 @@ async def _dispatch(
                     on_write=lambda: worker.require_permits(operation),
                 )
             )
-            state.skills = await _skills(worker, reload=True)
+            state.skills = await read_skills(worker.client, worker.review_workspace, reload=True)
             if (
                 response.get("effectiveEnabled") is not enabled
                 or state.skills.get(target, {}).get("enabled") is not enabled
