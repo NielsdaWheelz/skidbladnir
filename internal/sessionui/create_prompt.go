@@ -420,9 +420,13 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		}
 		at := min(p.row, len(status)-1)
 		add(fmt.Sprintf("submitted sessions · %d/%d", at+1, len(status)), true)
+		available := max(1, capacity-1)
+		if p.notice != "" {
+			available = max(1, available-1)
+		}
 		selected := wrapped("› "+status[at], width)
-		selected = selected[:min(len(selected), max(1, capacity-1))]
-		room := max(1, capacity-len(selected))
+		selected = selected[:min(len(selected), available)]
+		room := available - len(selected) + 1
 		pos := max(0, min(len(status)-room, at-room+1))
 		for i := pos; i < min(len(status), pos+room); i++ {
 			if i == at {
