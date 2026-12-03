@@ -73,11 +73,15 @@ on the mac, signed codex and claude moved the same app conversation to its selec
 
 in the terminal’s new-session form, ctrl-p opens the initial message. enter opens the selected session. f6 submits it and opens the next draft. ctrl-t selects ready models for one worktree per model on the chosen git base. the signed terminal fanout exercised two model selections with the same png, a disconnect during launch, and an occupied branch. retry created only the failed model’s replacement. the detached receipt at `managed-in-project-worktrees/journey/fan-fixed` has sha256 `e32c2df52cc0a7ce70a34722691a93a7666b82f3e194cfb4f9202915cd2e76a2`.
 
+on a clean macos guest the fixture-signed skid package at `30a05f14` passed nine checks on each signed provider. the installed worker launched the native process, sent a prompt, answered a real approval, changed permissions, reopened the same conversation, forked it, ran a workflow and recovered old output. the transcript check wrote 2,204 lines, evicted a known passage from the terminal buffer, reopened its exact native conversation in a new process and found the original text in the reader. the guest, services and detached checkout were removed. the fixture used a supervised new-thread ceiling to exercise approvals. receipt in `joined-mac-install/installed-30a05f14-verified.json`, sha256 `6211c0aa48125c800dca1cad611875dd926e7dd5d732f731be94b15796692db0`.
+
+the terminal and android emulator preserved an excerpt from the selected shell, kept the neighboring pane unchanged, and sent the excerpt to signed codex only on explicit send. both restored the original selection after reopen. six signed contexts at `b08ae5a0` also checked fresh permissions against project, account and host settings. the joined apk built after the layout picker correction. the source checks and earlier provider runs are indexed in `independent-reference-audit/joined-host-and-client-progress.json`, sha256 `29a63c029c679ba2b1bc4b891f12cf746dde29176045a63fd023ed48c8d59f85`.
+
 | remaining work | what closes it |
 | --- | --- |
 | launch and worktrees | qualify project layout commands and adding a repository to an existing thread on the joined release. |
-| composer and workspace | finish plan export, typed commands, the adjacent terminal, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
-| settings and extensions | verify what new threads inherit across projects and accounts, combined-machine usage and custom pricing, and a claude mcp sign-in within the selected thread. |
+| composer and workspace | finish plan export, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
+| settings and extensions | qualify the final settings picker, combined-machine usage and custom pricing, and a claude mcp sign-in within the selected thread. |
 | assembled release | install the same joined build on both hosts. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, a native workflow decision and background attention through the installed clients. record real account observations separately from disposable model responses. |
 
 ## earlier service-backed evidence
