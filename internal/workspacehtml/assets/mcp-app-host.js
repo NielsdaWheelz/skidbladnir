@@ -81,7 +81,13 @@
         if (info.callable !== true || info.readOnly !== true) fail(id, -32000, "This app can only call read-only tools", name);
         else post({id, result:await request(method, {name, arguments:args})});
       } else if (method === "ui/request-display-mode") post({id,result:{mode:"fullscreen"}});
-      else if (await actions.handle(call, method, params)) post({id, result:{}});
+      else if (await actions.handle(call, method, params)) {
+        if (method === "ui/download-file") {
+          const count = params.contents.length;
+          status.textContent = count === 1 ? "File saved" : count + " files saved";
+        }
+        post({id, result:{}});
+      }
       else fail(id, -32601, "Method unavailable", method);
     } catch (e) { fail(id, -32000, e instanceof LocalAppRefusal ? e.message : "App request unavailable", method); }
     finally { pending--; }
@@ -124,7 +130,16 @@
     if (!port || waiting.size >= 256 || event.data?.jsonrpc !== "2.0") return;
     let json;
     try { json = JSON.stringify(event.data); } catch { return; }
-    if (!json || new TextEncoder().encode(json).length > 256 * 1024) return;
+    if (!json) return;
+    if (new TextEncoder().encode(json).length > 256 * 1024) {
+      const {id, method} = event.data;
+      if (method === "ui/download-file" && (typeof id === "string" || Number.isSafeInteger(id))) {
+        void originalDocument().then(current => {
+          if (current) fail(id, -32600, "Message too large.", method);
+        });
+      }
+      return;
+    }
     const message = JSON.parse(json);
     void originalDocument().then(current => { if (current) void receive(message); });
   });
