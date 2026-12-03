@@ -6,8 +6,12 @@
   "dependencies": {
     "@effect/platform-node": "4.1.5",
     "character-entities": "2.0.2",
+    "dompurify": "3.4.17",
     "effect": "4.1.5",
+    "entities": "8.1.0",
+    "fast-xml-parser": "5.7.3",
     "get-east-asian-width": "1.6.0",
+    "jszip": "3.10.1",
     "pele": "1.8.0",
     "saxes": "6.0.0",
     "yauzl": "3.4.0"
@@ -17,5 +21,20 @@
     "@types/yauzl": "3.4.0",
     "esbuild": "0.28.2",
     "typescript": "6.0.3"
+  },
+  "overrides": {
+    "fast-xml-parser": {
+      "@nodable/entities": "2.1.1",
+      "fast-xml-builder": {
+        ".": "1.2.0",
+        "path-expression-matcher": "1.6.2",
+        "xml-naming": "0.1.0"
+      },
+      "path-expression-matcher": "1.6.2",
+      "strnum": {
+        ".": "2.4.2",
+        "anynum": "1.0.1"
+      }
+    }
   }
 }

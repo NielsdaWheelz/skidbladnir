@@ -14,9 +14,10 @@ cp -R "$src/../documents" "$src/htmlPreview" "$src/t3" "$src/main.ts" "$src/agen
 cd "$tmp"
 "$node" "$npm" ci --ignore-scripts --no-audit --no-fund --update-notifier=false
 (cd node_modules/effect && git apply --whitespace=nowarn "$src/effect-sql.patch")
-"$node" node_modules/typescript/bin/tsc --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2024 --types node main.ts documents/extract.ts htmlPreview/main.ts
+"$node" node_modules/esbuild/bin/esbuild documents/office/controls.ts --bundle --platform=browser --target=safari16 --format=iife --loader:.html=text --outfile=documents/office/controls.bundle.txt --metafile=office-controls-inputs.json
+"$node" node_modules/typescript/bin/tsc --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2024 --types node main.ts documents/extract.ts documents/office/assets.d.ts documents/office/controls.ts htmlPreview/main.ts
 "$node" node_modules/esbuild/bin/esbuild main.ts --bundle --platform=node --target=node26 --format=esm --outfile=skid-workflow.mjs --metafile=inputs.json
-"$node" node_modules/esbuild/bin/esbuild documents/extract.ts --bundle --platform=node --target=node26 --format=cjs --outfile=skid-document-text.cjs --metafile=document-inputs.json
+"$node" node_modules/esbuild/bin/esbuild documents/extract.ts --bundle --platform=node --target=node26 --format=cjs --loader:.txt=text --loader:.html=text --outfile=skid-document-text.cjs --metafile=document-inputs.json
 "$node" node_modules/esbuild/bin/esbuild htmlPreview/main.ts --bundle --platform=node --target=node26 --format=esm --outfile=skid-html-preview.mjs --metafile=preview-inputs.json
 "$node" "$src/notices.mjs" "$src" "$out"
 cp skid-workflow.mjs skid-document-text.cjs skid-html-preview.mjs "$out/"

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CONTROL_HASH'; style-src 'unsafe-inline'; img-src data:; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+<title>Document preview</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: Canvas; color: CanvasText; }
+  [hidden] { display: none !important; }
+  header, nav { display: flex; align-items: center; gap: .6rem; padding: .45rem .8rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, Canvas); }
+  header { flex-wrap: wrap; }
+  #details, #position { flex: 1; font-variant-numeric: tabular-nums; }
+  #position { text-align: center; }
+  button, select { min-height: 32px; padding: .2rem .65rem; font: inherit; color: inherit; }
+  button:disabled { color: GrayText; cursor: default; }
+  select { flex: 1; min-width: 0; }
+  #zoom { display: flex; align-items: center; gap: .35rem; }
+  #percent { min-width: 3.4rem; text-align: center; font-variant-numeric: tabular-nums; }
+  #notice, #error { margin: 0; padding: .55rem .85rem; line-height: 1.45; }
+  #notice { font-size: .9rem; }
+  #error { padding: 1.25rem; }
+  main, iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+  main { overflow: auto; }
+  table { border-collapse: separate; border-spacing: 0; font-size: .92rem; }
+  th, td { min-width: 6rem; max-width: 44rem; padding: .4rem .65rem; border: solid color-mix(in srgb, CanvasText 18%, Canvas); border-width: 0 1px 1px 0; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+  th { background: Canvas; font-weight: 600; }
+  thead th { position: sticky; top: 0; z-index: 1; }
+  th:first-child { position: sticky; left: 0; min-width: 3.4rem; text-align: end; }
+  thead th:first-child { z-index: 2; }
+</style>
+<nav id="nav" aria-label="Document navigation" hidden>
+  <button type="button" id="previous">Previous</button>
+  <span id="position" role="status"></span><select id="sections" hidden></select>
+  <button type="button" id="next">Next</button>
+</nav>
+<header id="info" hidden>
+  <span id="details" role="status"></span>
+  <span id="zoom" aria-label="Reading size" hidden>
+    <button type="button" id="smaller" aria-label="Decrease reading size" title="Decrease reading size">−</button>
+    <span id="percent">100%</span>
+    <button type="button" id="larger" aria-label="Increase reading size" title="Increase reading size">+</button>
+    <button type="button" id="reset" aria-label="Reset reading size">Reset</button>
+  </span>
+</header>
+<p id="notice" hidden></p><p id="error" role="status" hidden></p>
+<iframe id="paper" title="Document page" sandbox hidden></iframe>
+<main id="grid" tabindex="0" hidden></main>
+<!--VIEWER-->
+</html>

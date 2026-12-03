@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -54,7 +55,8 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		ext := strings.ToLower(filepath.Ext(name))
 		nativeDoc := runtime.GOOS == "darwin" && pin.Kind == "document" && (ext == ".rtf" || ext == ".docx" || ext == ".xlsx" || ext == ".pptx")
 		inspect := runtime.GOOS == "darwin" && pin.OriginalLimit() > 0 && pin.Kind != "document"
-		original := nativeDoc || inspect
+		office := (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && pin.Kind == "document" && (ext == ".odt" || ext == ".ods" || ext == ".odp" || ext == ".epub")
+		original := nativeDoc || inspect || office
 		rendered := pin.Rendered() && !original
 		if rendered {
 			name = "preview.html"
@@ -86,6 +88,13 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		if ctx.Err() != nil {
 			return filePreviewClosed{m, ctx.Err()}
 		}
+		if office {
+			output := filepath.Join(dir, "preview.html")
+			if err := renderDesktopOffice(ctx, path, ext, output); err != nil {
+				return filePreviewClosed{m, err}
+			}
+			path = output
+		}
 		var documentURL string
 		if pin.Kind == "html" {
 			var closePreview func()
@@ -101,7 +110,9 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 			defer closePreview()
 		}
 		mode := "document"
-		if inspect || pin.Kind == "image" || pin.Kind == "html" {
+		if office {
+			mode = "office"
+		} else if inspect || pin.Kind == "image" || pin.Kind == "html" {
 			mode = pin.Kind
 		} else if pin.Kind == "audio" || pin.Kind == "video" {
 			mode = "media"
@@ -136,4 +147,30 @@ func openLocalVisual(ctx context.Context, mode, title, path, companion string) e
 	// A desktop opener can return before its viewer reads the file.
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+// The receiving machine parses exactly the original selected by this preview.
+func renderDesktopOffice(ctx context.Context, source, extension, output string) error {
+	lib, err := installedManagedLibexec()
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	read, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(read, filepath.Join(lib, "skid-workflow-node"), "--max-old-space-size=256",
+		filepath.Join(lib, "skid-document-text.cjs"), source, extension, "desktop-office")
+	command.Stdout = file
+	run := command.Run()
+	closed := file.Close()
+	if read.Err() == context.DeadlineExceeded {
+		return errors.New("this document took too long to preview")
+	}
+	if run != nil {
+		return errors.New("the local document reader could not open this file")
+	}
+	return closed
 }

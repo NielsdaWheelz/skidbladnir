@@ -33,19 +33,27 @@ func localDesktopHelper(name string) string {
 	if runtime.GOOS != "darwin" || os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
 		return ""
 	}
-	exe, err := os.Executable()
+	lib, err := installedManagedLibexec()
 	if err != nil {
 		return ""
 	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return ""
-	}
-	path := filepath.Join(filepath.Dir(exe), "managed", "libexec", name)
+	path := filepath.Join(lib, name)
 	if file, err := os.Stat(path); err == nil && file.Mode().IsRegular() && file.Mode().Perm()&0o111 != 0 {
 		return path
 	}
 	return ""
+}
+
+func installedManagedLibexec() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(exe), "managed", "libexec"), nil
 }
 
 func (p *passageView) cancelDictation() {
