@@ -99,7 +99,8 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		return nil, err
 	}
 	if predecessor {
-		err := errors.Join(checkPredecessorWorkers(ctx, i.dirs.State),
+		err := errors.Join(fleet.CheckPredecessorAdmissions(i.dirs.State),
+			checkPredecessorWorkers(ctx, i.dirs.State),
 			checkPredecessorStarts(ctx),
 			manager.CheckPredecessorAdmissions(),
 			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())

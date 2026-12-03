@@ -249,6 +249,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err != nil {
 		return err
 	}
+	// Installed metadata keeps its stable path for diagnosis and recovery.
+	if err = os.Rename(filepath.Join(payload, "release-v2.json"), filepath.Join(payload, "release.json")); err != nil {
+		return err
+	}
 	// An empty installed version (nothing installed) is never newer.
 	if versionBefore(manifest.Version, installed.Version) {
 		return errors.New("release downgrade refused; recover matching private state deliberately before reinstalling")
@@ -522,7 +526,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 // validate admits a verified payload for this host. The signature already
 // proves the contents; this proves the host can run them.
 func validate(ctx context.Context, payload, version, sourceSHA string) (releaseManifest, error) {
-	manifest, err := readManifest(filepath.Join(payload, "release.json"))
+	// Released v0.37 installers require release.json before they stop services.
+	// Shipping both names would allow them to bypass the admission checks.
+	if _, err := os.Lstat(filepath.Join(payload, "release.json")); !errors.Is(err, os.ErrNotExist) {
+		return releaseManifest{}, errors.Join(errors.New("unexpected legacy archive manifest"), err)
+	}
+	manifest, err := readManifest(filepath.Join(payload, "release-v2.json"))
 	if err != nil {
 		return manifest, err
 	}

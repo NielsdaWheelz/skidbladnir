@@ -3503,7 +3503,7 @@ still exists, and a rerun of the phone typing, touch and selection journeys.
 
 ### Installation
 
-A host archive holds the `skidbladnir` binary, `release.json` `{platform,
+A host archive holds the `skidbladnir` binary, `release-v2.json` `{platform,
 sourceSha, version}`, `providers/shell-init`, `providers/terminal-context-init`,
 `providers/skid-agent-launch`, `managed/`, `third-party-notices.txt`,
 and, on mac, the signed `Skid.app` and `terminal-runtime/SkidTerminals.app`.
