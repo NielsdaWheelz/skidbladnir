@@ -262,26 +262,44 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 	return observed.Receipt
 }
 
-type checkoutProgress struct {
-	LaunchID     string `json:"launchId"`
-	State        string `json:"state"`
+type checkoutRepository struct {
 	Source       string `json:"source"`
-	Root         string `json:"root,omitempty"`
-	CWD          string `json:"cwd,omitempty"`
-	Thread       string `json:"thread,omitempty"`
-	Socket       string `json:"socket"`
-	NativeThread string `json:"nativeThread,omitempty"`
-	Provider     string `json:"provider"`
-	Account      string `json:"account"`
-	Common       string `json:"common"`
-	ForkFrom     string `json:"forkFrom"`
+	Root         string `json:"root"`
 	Base         string `json:"base"`
+	Common       string `json:"common"`
 	Registration string `json:"registration,omitempty"`
+}
+
+type checkoutProgress struct {
+	Project         string               `json:"project,omitempty"`
+	ProjectPath     string               `json:"projectPath,omitempty"`
+	Branch          string               `json:"branch,omitempty"`
+	RequestedBranch string               `json:"requestedBranch,omitempty"`
+	BaseRef         string               `json:"baseRef,omitempty"`
+	StartFromOrigin bool                 `json:"startFromOrigin,omitempty"`
+	TrackedRoots    []string             `json:"trackedRoots,omitempty"`
+	Tracked         []string             `json:"tracked,omitempty"`
+	Selection       []string             `json:"selection,omitempty"`
+	Repositories    []checkoutRepository `json:"repositories,omitempty"`
+	LaunchID        string               `json:"launchId"`
+	State           string               `json:"state"`
+	Source          string               `json:"source"`
+	Root            string               `json:"root,omitempty"`
+	CWD             string               `json:"cwd,omitempty"`
+	Thread          string               `json:"thread,omitempty"`
+	Socket          string               `json:"socket"`
+	NativeThread    string               `json:"nativeThread,omitempty"`
+	Provider        string               `json:"provider"`
+	Account         string               `json:"account"`
+	Common          string               `json:"common"`
+	ForkFrom        string               `json:"forkFrom"`
+	Base            string               `json:"base"`
+	Registration    string               `json:"registration,omitempty"`
 }
 
 func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	var p checkoutProgress
-	data, err := privatefile.Read(path, 32<<10)
+	data, err := privatefile.Read(path, 4<<20)
 	if err != nil {
 		return p, err
 	}
@@ -292,7 +310,9 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 			if p.Thread == "" && p.Registration == "" {
 				return p, nil
 			}
-		case "allocated", "bound", "removed":
+		case "removed":
+			return p, nil
+		case "allocated", "bound":
 			if api.ValidWorktreeRegistration(p.Registration) && (p.Thread == "" || api.ValidUUID(p.Thread)) &&
 				(p.State != "bound" || p.Thread != "") {
 				return p, nil

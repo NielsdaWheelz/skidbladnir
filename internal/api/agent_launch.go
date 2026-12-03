@@ -48,6 +48,10 @@ type AgentLaunchRequest struct {
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
 
+	WorktreeRepositories []string `json:"worktreeRepositories,omitempty"`
+	WorktreeBranch       string   `json:"worktreeBranch,omitempty"`
+	WorktreeBaseRef      string   `json:"worktreeBaseRef,omitempty"`
+
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	TrustAdditionalDirs   bool     `json:"trustAdditionalDirs,omitempty"`
 }
@@ -59,7 +63,7 @@ func (request AgentLaunchRequest) ValidExactResume(id string) bool {
 		request.OptionalTmuxName == nil && request.Objective == nil && request.Group == nil &&
 		request.Parent == nil && request.Admission == "" && request.ExpectedAccount == "" &&
 		request.ForkFrom == nil && len(request.AdditionalDirectories) == 0 && !request.TrustAdditionalDirs &&
-		!request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
+		len(request.WorktreeRepositories) == 0 && request.WorktreeBranch == "" && request.WorktreeBaseRef == "" && !request.Scratch && !request.NewWorktree && !request.RestoreArchive && !request.SelectedRetained
 }
 
 type AgentLaunchReceipt struct {

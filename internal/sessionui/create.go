@@ -267,6 +267,10 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		request.TrustAdditionalDirs = m.form.trustAdditionalDirs
 	}
 	request.NewWorktree, request.Scratch = m.form.newWorktree, m.form.scratch
+	if request.NewWorktree {
+		request.WorktreeRepositories, request.AdditionalDirectories = request.AdditionalDirectories, nil
+		request.TrustAdditionalDirs = false
+	}
 	if selected := m.form.retained; selected != nil {
 		scope, _ := m.retainedScope()
 		row := selected.row
@@ -529,7 +533,7 @@ func (m *model) draftKeys() []key {
 					m.form.trustAdditionalDirs = false
 					return nil
 				}})
-		if scope, _ := m.retainedScope(); scope.provider == "Claude" &&
+		if scope, _ := m.retainedScope(); !m.form.newWorktree && scope.provider == "Claude" &&
 			(m.form.additionalDirectory != "" || len(m.form.additionalDirectories) != 0) {
 			label := "trust listed dirs for this launch"
 			if m.form.trustAdditionalDirs {

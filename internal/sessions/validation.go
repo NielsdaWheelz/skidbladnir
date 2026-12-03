@@ -150,8 +150,28 @@ func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.
 	if homeTrustLaunch != "" {
 		options = append(options, "--home-trust-launch", homeTrustLaunch)
 	}
+	if !request.NewWorktree && (request.WorktreeRepositories != nil || request.WorktreeBranch != "" || request.WorktreeBaseRef != "") {
+		return "", newSessionError(ErrorLaunchOptionsInvalid, "repository selection requires a new worktree")
+	}
 	if request.NewWorktree {
+		if len(request.WorktreeRepositories) > 128 || !validAdditionalDirectories(request.WorktreeRepositories) {
+			return "", newSessionError(ErrorLaunchOptionsInvalid, "use absolute repository paths on the selected machine")
+		}
 		options = append(options, "--worktree")
+		for _, repo := range request.WorktreeRepositories {
+			options = append(options, "--worktree-repo", repo)
+		}
+		if request.WorktreeRepositories != nil && len(request.WorktreeRepositories) == 0 {
+			options = append(options, "--no-worktree-repos")
+		}
+		for _, option := range []struct{ name, value string }{{"--worktree-branch", request.WorktreeBranch}, {"--worktree-base-ref", request.WorktreeBaseRef}} {
+			if option.value != "" {
+				if !validLaunchOption(option.value, 255) || strings.HasPrefix(option.value, "-") {
+					return "", newSessionError(ErrorLaunchOptionsInvalid, "invalid worktree branch or base")
+				}
+				options = append(options, option.name, option.value)
+			}
+		}
 	}
 	if request.ForkFrom != nil {
 		options = append(options, "--fork-from", request.ForkFrom.Thread)

@@ -132,6 +132,7 @@ internal fun decodeGatewayHttpFailure(status: Int, encoded: String): GatewayFail
     val newWorktree: Boolean = false,
     val scratch: Boolean = false,
     val selectedRetained: Boolean = false,
+    val worktreeRepositories: List<String>? = null,
     val additionalDirectories: List<String> = emptyList(),
     val trustAdditionalDirs: Boolean = false,
 )
@@ -144,8 +145,9 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
         group = draft.group?.text, parent = draft.parent?.lifetime, admission = admission,
         conversation = selected?.conversation?.takeIf { fork == null }, forkFrom = fork?.conversation,
         expectedAccount = draft.expectedAccount ?: selected?.conversation?.account,
-        additionalDirectories = draft.additionalDirectories,
-        trustAdditionalDirs = draft.trustAdditionalDirs,
+        worktreeRepositories = draft.additionalDirectories.takeIf { draft.newWorktree && it.isNotEmpty() },
+        additionalDirectories = if (draft.newWorktree) emptyList() else draft.additionalDirectories,
+        trustAdditionalDirs = !draft.newWorktree && draft.trustAdditionalDirs,
         restoreArchive = selected?.archived == true, selectedRetained = selected != null && fork == null, newWorktree = draft.newWorktree, scratch = draft.scratch,
     ))
 }

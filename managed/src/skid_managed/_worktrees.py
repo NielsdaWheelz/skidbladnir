@@ -17,34 +17,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from . import _worktree_layout as layout
 from ._worker_review import replace_file
+from ._worktree_layout import git as _git
 from .errors import LaunchRefused
-
-
-def _git(cwd: Path, *args: str, lease: int | None = None) -> str:
-    # All paths belong to the selected checkout, even when the host was
-    # started by a git hook with its repository exported in the environment.
-    env = os.environ.copy()
-    for name in (
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-    ):
-        env.pop(name, None)
-    result = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(cwd), *args],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=True,
-        pass_fds=() if lease is None else (lease,),
-    )
-    return result.stdout.removesuffix("\n")
 
 
 def _record(results: Path, socket_name: str, launch_id: str) -> Path:
@@ -53,79 +29,106 @@ def _record(results: Path, socket_name: str, launch_id: str) -> Path:
     return results / "checkouts" / f"{launch_id}.json"
 
 
-def _stamp(root: Path) -> str:
-    tree, link = root.stat(), (root / ".git").lstat()
-    return f"{tree.st_dev:x}:{tree.st_ino:x}:{link.st_dev:x}:{link.st_ino:x}"
-
-
-def _prepare(results, socket_name, launch_id, source_cwd, fork_from, provider, account):
+def _prepare(
+    results,
+    socket_name,
+    launch_id,
+    source_cwd,
+    fork_from,
+    provider,
+    account,
+    repositories,
+    branch,
+    base_ref,
+    start_from_origin,
+    tracked_roots,
+):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
     source = source_cwd.resolve(strict=True)
-    repo = Path(_git(source, "rev-parse", "--show-toplevel")).resolve(strict=True)
-    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    root = (results.parent / "worktrees" / repo.name / launch_id).resolve()
-    cwd = root / source.relative_to(repo)
-    branch = "skid/" + launch_id
-    identity = {
-        "launchId": launch_id,
-        "socket": socket_name,
-        "source": str(source),
-        "common": common,
-        "root": str(root),
-        "cwd": str(cwd),
-        "forkFrom": fork_from,
-        "provider": provider,
-        "account": account,
-    }
+    identity = dict(
+        launchId=launch_id,
+        socket=socket_name,
+        source=str(source),
+        forkFrom=fork_from,
+        provider=provider,
+        account=account,
+    )
+    choices = dict(
+        selection=None if repositories is None else list(map(str, repositories)),
+        requestedBranch=branch,
+        baseRef=base_ref,
+        startFromOrigin=start_from_origin,
+        trackedRoots=list(map(str, tracked_roots)),
+    )
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record.exists():
             row = json.loads(record.read_bytes())
-            if any(row.get(k) != v for k, v in identity.items()):
+            if any(row.get(k) != v for k, v in identity.items()) or any(
+                row.get(k, [] if k == "trackedRoots" else False if k == "startFromOrigin" else None)
+                != v
+                for k, v in choices.items()
+            ):
                 raise LaunchRefused("worktree_selection_changed")
             if row["state"] == "removed":
                 raise LaunchRefused("worktree_removed")
         else:
-            if root.exists():
-                raise LaunchRefused("worktree_selection_changed")
-            base = _git(source, "rev-parse", "--verify", "HEAD^{commit}")
-            row = {**identity, "state": "allocating", "base": base}
-            replace_file(record, json.dumps(row).encode())
-        if not root.exists():
-            if row["state"] != "allocating":
-                raise LaunchRefused("worktree_unavailable")
-            root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _git(
-                repo,
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                "--",
-                str(root),
-                row["base"],
-                lease=lock.fileno(),
+            plan = layout.plan(
+                results,
+                source,
+                repositories,
+                branch or "skid/" + launch_id,
+                base_ref,
+                start_from_origin,
+                launch_id,
+                tracked_roots,
             )
-        if (
-            not cwd.is_dir()
-            or not (root / ".git").is_file()
-            or _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir") != common
-            or Path(_git(root, "rev-parse", "--show-toplevel")).resolve() != root
-        ):
-            raise LaunchRefused("worktree_selection_changed")
-        stamp = _stamp(root)
-        if row["state"] == "allocating":
-            if (
-                _git(root, "symbolic-ref", "--short", "HEAD") != branch
-                or _git(root, "rev-parse", "HEAD") != row["base"]
-            ):
+            if os.path.lexists(plan["root"]):
                 raise LaunchRefused("worktree_selection_changed")
-            row.update(state="allocated", registration=stamp)
+            row = {**identity, **choices, **plan, "state": "allocating"}
             replace_file(record, json.dumps(row).encode())
-        elif row["registration"] != stamp:
-            raise LaunchRefused("worktree_selection_changed")
-    return cwd
+        cwd = Path(row["cwd"])
+        if row["state"] != "allocating":
+            layout.revision(row)
+            if not cwd.is_dir():
+                raise LaunchRefused("worktree_unavailable")
+            return cwd
+        active_branch = row.get("branch", "skid/" + launch_id)
+        try:
+            if "repositories" in row and not (Path(row["project"]) / ".git").exists():
+                layout.link_plain(
+                    Path(row["project"]), Path(row["projectPath"]), set(map(Path, row["tracked"]))
+                )
+            for member in layout.members(row):
+                root = Path(member["root"])
+                if root.resolve() != root:
+                    raise LaunchRefused("worktree_selection_changed")
+                if not root.exists() or (root.is_dir() and not any(root.iterdir())):
+                    root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _git(
+                        Path(member["source"]),
+                        "worktree",
+                        "add",
+                        "-b",
+                        active_branch,
+                        "--",
+                        str(root),
+                        member["base"],
+                        lease=lock.fileno(),
+                    )
+                member["registration"] = layout.verify_member(member, active_branch)
+                replace_file(record, json.dumps(row).encode())
+            if not cwd.is_dir():
+                raise LaunchRefused("worktree_unavailable")
+            row.update(state="allocated", registration=layout.registration(row))
+            replace_file(record, json.dumps(row).encode())
+            return cwd
+        except (LaunchRefused, OSError, subprocess.CalledProcessError):
+            # Only the generated checkouts in our recorded plan can be rolled back.
+            if "repositories" in row:
+                discard_locked(record, row, lock.fileno())
+            raise
 
 
 async def prepare(
@@ -138,13 +141,84 @@ async def prepare(
     fork_from: str = "",
     provider: str,
     account: str,
+    repositories=None,
+    branch=None,
+    base_ref=None,
+    start_from_origin=False,
+    tracked_roots=(),
 ) -> Path:
     try:
         return await asyncio.to_thread(
-            _prepare, results, socket_name, launch_id, source_cwd, fork_from, provider, account
+            _prepare,
+            results,
+            socket_name,
+            launch_id,
+            source_cwd,
+            fork_from,
+            provider,
+            account,
+            repositories,
+            branch,
+            base_ref,
+            start_from_origin,
+            tracked_roots,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
+
+
+def external_roots(results, socket_name, launch_id):
+    row = json.loads(_record(results, socket_name, launch_id).read_bytes())
+    cwd = Path(row["cwd"])
+    return [
+        p
+        for m in layout.members(row)
+        if not (p := Path(m["root"])).is_relative_to(cwd) and not cwd.is_relative_to(p)
+    ]
+
+
+def attachment(results, app_thread, cwd):
+    for path in (results / "checkouts").glob("*.json"):
+        row = json.loads(path.read_bytes())
+        if row.get("thread") == app_thread and row["state"] == "bound" and row["cwd"] == str(cwd):
+            layout.revision(row)
+            first = next((m for m in layout.members(row) if m["root"] == row["cwd"]), None)
+            branch = (
+                _git(cwd, "symbolic-ref", "--short", "HEAD")
+                if first
+                else row.get("branch", "skid/" + row["launchId"])
+            )
+            return dict(
+                projectWorkspaceRoot=row.get("project", row["source"]),
+                branch=branch,
+                worktreePath=row["cwd"],
+            )
+    return None
+
+
+def discard_locked(record, row, lease):
+    if row["state"] not in ("allocating", "allocated"):
+        return row["state"] == "removed"
+    try:
+        if not layout.removable(row, allocating=True):
+            return False
+        layout.remove(row, lease)
+    except (OSError, LaunchRefused, subprocess.CalledProcessError):
+        return False
+    # Retain a tombstone even if allocation failed before it could obtain a stamp.
+    row["state"] = "removed"
+    replace_file(record, json.dumps(row).encode())
+    return True
+
+
+def discard(results, socket_name, launch_id):
+    record = _record(results, socket_name, launch_id)
+    with (results / "worktree-operations.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not record.exists():
+            return True
+        row = json.loads(record.read_bytes())
+        return row["socket"] == socket_name and discard_locked(record, row, lock.fileno())
 
 
 def bind(
@@ -172,7 +246,7 @@ def bind(
         if (
             row["socket"] != socket_name
             or row["cwd"] != str(checkout)
-            or _stamp(Path(row["root"])) != row["registration"]
+            or layout.registration(row) != row["registration"]
             or row["state"] not in ("allocated", "bound")
             or row["state"] == "bound"
             and row["thread"] != app_thread
@@ -184,10 +258,14 @@ def bind(
 
 
 def _records(results: Path, provider: str, account: str, source: Path):
-    common = _git(source, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = layout.optional_git(source, "rev-parse", "--path-format=absolute", "--git-common-dir")
     for path in (results / "checkouts").glob("*.json"):
         record = json.loads(path.read_bytes())
-        if (record["provider"], record["account"], record["common"]) == (provider, account, common):
+        if (record["provider"], record["account"]) != (provider, account):
+            continue
+        if str(source) in (record["source"], record.get("project"), record["cwd"]) or (
+            common and any(m["common"] == common for m in layout.members(record))
+        ):
             yield path, record
 
 
@@ -198,10 +276,10 @@ def browse(results: Path, provider: str, account: str, source: Path, after: str)
         if r["state"] == "removed" or r["root"] <= after:
             continue
         try:
-            if not r.get("registration") or _stamp(root) != r["registration"]:
+            if not r.get("registration"):
                 continue
-            head = _git(root, "rev-parse", "--verify", "HEAD")
-        except (FileNotFoundError, subprocess.CalledProcessError):
+            head = layout.revision(r)
+        except (FileNotFoundError, LaunchRefused, subprocess.CalledProcessError):
             continue
         item: dict[str, Any] = {"root": str(root), "head": head, "state": "unavailable"}
         if r["state"] == "bound":
@@ -214,7 +292,7 @@ def browse(results: Path, provider: str, account: str, source: Path, after: str)
                         "thread": r["thread"],
                     },
                     "cwd": r["cwd"],
-                    "project": root.parent.name,
+                    "project": Path(r.get("project", root.parent)).name,
                     "archived": False,
                     "updatedAt": datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(),
                 },
@@ -240,8 +318,15 @@ def _remove(results, source, options):
     else:
         return {"state": "refused", "reason": "selection_changed"}
     if options.observe:
-        registered = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
-        if root.exists() or root.is_symlink() or "worktree " + str(root) in registered:
+        if (
+            root.exists()
+            or root.is_symlink()
+            or any(
+                "worktree " + member["root"]
+                in _git(Path(member["source"]), "worktree", "list", "--porcelain", "-z").split("\0")
+                for member in layout.members(row)
+            )
+        ):
             return {"state": "unknown"}
         return {"state": "observed"}
     if (
@@ -252,21 +337,17 @@ def _remove(results, source, options):
         or options.worktree_lock != results / "worktree-operations.lock"
         or row["state"] != "bound"
         or row.get("thread", "") != options.thread
-        or _stamp(root) != options.registration
-        or _git(root, "rev-parse", "--verify", "HEAD") != options.revision
-        or _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir") != row["common"]
+        or layout.revision(row) != options.revision
     ):
         return {"state": "refused", "reason": "selection_changed"}
     fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if _git(root, "status", "--porcelain", "--untracked-files=all", "--ignored") or not _git(
-        root, "for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/heads/"
-    ):
+    if not layout.removable(row):
         return {"state": "retained", "reason": "checkout_retained"}
     with socket.socket(fileno=4) as gate:
         gate.sendall(b"?")
         if gate.recv(1) != b"Y":
             return {"state": "refused", "reason": "writer_unconfirmed"}
-    _git(source, "worktree", "remove", "--", str(root), lease=3)
+    layout.remove(row, 3)
     row["state"] = "removed"
     replace_file(path, json.dumps(row).encode())
     return {"state": "applied"}
@@ -308,6 +389,6 @@ def main(args: list[str]) -> None:
                 raise ValueError("invalid removal")
             result = _remove(options.results, options.cwd, options)
         print(json.dumps(result))
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, LaunchRefused, subprocess.SubprocessError) as error:
         print("checkout request could not be verified", file=sys.stderr)
         raise SystemExit(1) from error

@@ -65,6 +65,20 @@ main() {
         options+=(--worktree)
         shift
         ;;
+      --worktree-repo)
+        [[ "${2:-}" == /* ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      --worktree-branch|--worktree-base-ref)
+        [[ -n "${2:-}" && "$2" != -* ]] || return 64
+        options+=("$1" "$2")
+        shift 2
+        ;;
+      --no-worktree-repos)
+        options+=("$1")
+        shift
+        ;;
       --fork-from)
         [[ -n "$worktree" && -z "$fork_from" && -n "${2:-}" ]] || return 64
         fork_from="$2"

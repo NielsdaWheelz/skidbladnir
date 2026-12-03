@@ -405,6 +405,9 @@ func (m *model) draftLines(capacity, width int) []line {
 		nameDraft = sessionNameDraftDisplay(nameDraft)
 	}
 	names := [...]string{"machine", "launch", "name", "directory", "group", "parent", "extra dirs"}
+	if m.form.newWorktree {
+		names[formAdditionalDirectories] = "repos"
+	}
 	values := [...]string{m.form.machine.Label, m.form.launch.label(), nameDraft, cmp.Or(m.form.directory, "~"), groupDraftDisplay(m.form.group), m.form.parentQuery, m.form.additionalDirectory}
 	if selected := m.form.retained; selected != nil {
 		values[formLaunch] += " · " + retainedLabel(selected.row)

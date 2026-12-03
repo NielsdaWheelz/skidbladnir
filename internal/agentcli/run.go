@@ -226,7 +226,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   --resume-from uses the recorded settings of that exact earlier launch.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
-  --worktree creates an isolated checkout. add --fork-from JSON to fork a saved conversation in the selected folder.
+  --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories for one workspace. add --fork-from JSON to fork a saved conversation in the selected folder.
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
@@ -488,7 +488,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -514,6 +514,10 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			continue
 		}
 		if name == "--add-dir" {
+		if name == "--worktree-repo" {
+			request.WorktreeRepositories = append(request.WorktreeRepositories, argument)
+			continue
+		}
 			request.AdditionalDirectories = append(request.AdditionalDirectories, argument)
 			continue
 		}
@@ -602,7 +606,7 @@ func parse(args []string) (command, error) {
 		return result, nil
 	}
 	if len(operands) == 0 {
-		if len(result.request.ThreadReferences) != 0 || len(result.request.AdditionalDirectories) != 0 {
+		if len(result.request.ThreadReferences) != 0 || len(result.request.WorktreeRepositories) != 0 || len(result.request.AdditionalDirectories) != 0 {
 			return result, errors.New("missing command")
 		}
 		for option := range values {
@@ -623,6 +627,9 @@ func parse(args []string) (command, error) {
 	if len(result.request.AdditionalDirectories) != 0 &&
 		(result.request.Operation != "start" || result.request.Observe || values.has("--terminal") || values.has("--resume-from")) {
 		return result, errors.New("--add-dir requires an agent launch")
+	if len(result.request.WorktreeRepositories) != 0 && (result.request.Operation != "start" || !result.request.NewWorktree || result.request.Observe) {
+		return result, errors.New("--worktree-repo requires a new worktree launch")
+	}
 	}
 	if result.request.TrustAdditionalDirs && len(result.request.AdditionalDirectories) == 0 {
 		return result, errors.New("--trust-additional-dirs requires --add-dir")

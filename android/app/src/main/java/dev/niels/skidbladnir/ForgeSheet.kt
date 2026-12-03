@@ -247,12 +247,12 @@ private fun ForgeFormContent(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = fieldsEnabled,
-                    label = { Text("Additional directories (optional)") },
-                    supportingText = { Text("One absolute path per line on the selected machine.") },
+                    label = { Text(if (forge.form.newWorktree) "Repositories (optional)" else "Additional directories (optional)") },
+                    supportingText = { Text(if (forge.form.newWorktree) "One repository path per line. Leave empty to use the project defaults." else "One absolute path per line on the selected machine.") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 )
-                if (profile.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
+                if (!forge.form.newWorktree && profile.provider == AgentProvider.Claude && forge.form.additionalDirectoryText.isNotBlank()) {
                     SessionChoiceField(
                         "Additional folder trust",
                         listOf(SessionFormChoice(false, "Use existing trust", fieldsEnabled),

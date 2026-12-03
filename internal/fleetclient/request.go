@@ -83,6 +83,9 @@ type Request struct {
 	ExpectedNaming   *Naming
 	Naming           *Naming
 
+	WorktreeRepositories  []string
+	WorktreeBranch        string
+	WorktreeBaseRef       string
 	AdditionalDirectories []string
 	TrustAdditionalDirs   bool
 }
