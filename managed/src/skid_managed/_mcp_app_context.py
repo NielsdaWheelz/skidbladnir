@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, overload
 
 from ._input_attachments import ComposedInput, Input
+from ._prompt_text import trim_prompt
 from .errors import UnsupportedCapability
 
 if TYPE_CHECKING:
@@ -37,7 +38,7 @@ def update(history: AppHistory, app_id: str, params: dict) -> dict:
     text = "\n".join(texts)
     if len(text.encode()) > 16 * 1024:
         raise ValueError("app context exceeds 16 KiB")
-    value = text if text.strip() else None
+    value = text if trim_prompt(text) else None
     now = datetime.now(UTC).isoformat(timespec="microseconds")
     with history.db:
         row = history.db.execute(
