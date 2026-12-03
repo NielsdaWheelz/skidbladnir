@@ -115,8 +115,12 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	var blockers []error
 	retained := make(map[string]bool)
 	for _, row := range rows {
-		if predecessor && (row.Managed || row.Provider != "") {
-			blockers = append(blockers, fmt.Errorf("settle and close the predecessor agent in pane %s before updating", row.PaneID))
+		if predecessor && (row.Managed || row.Provider != "" || row.ForegroundUnknown) {
+			where := "detached writer"
+			if row.PaneID != "" {
+				where = "pane " + row.PaneID
+			}
+			blockers = append(blockers, fmt.Errorf("verify predecessor writer exit for %s before updating (%s)", where, row.Reason))
 			continue
 		}
 		if !retire && !row.Managed {
