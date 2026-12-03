@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ._app_history import open_history
@@ -50,8 +50,10 @@ def active_key(row: dict) -> str:
     state = row.get("lifecycle") or {}
     if key := state.get("activeOrderKey"):
         return key
-    anchor = max(row["createdAt"], state.get("unsettledAt", ""))
-    ms = max(0, int(datetime.fromisoformat(anchor).timestamp() * 1000))
+    anchor = datetime.fromisoformat(row["createdAt"])
+    if returned := state.get("unsettledAt"):
+        anchor = max(anchor, datetime.fromisoformat(returned))
+    ms = max(0, (anchor - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1))
     return "0" + _digits(max(0, 26**10 - 1 - ms), 10) + "n"
 
 

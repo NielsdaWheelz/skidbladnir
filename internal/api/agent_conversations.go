@@ -24,6 +24,7 @@ type AgentConversationsRequest struct {
 }
 
 type AgentConversationRow struct {
+	CreatedAt      string            `json:"createdAt,omitempty"`
 	NativeArchived bool              `json:"nativeArchived,omitempty"`
 	AppOnly        bool              `json:"appOnly,omitempty"`
 	Lifecycle      *AppLifecycle     `json:"lifecycle,omitempty"`

@@ -493,8 +493,11 @@ def claude_rows(
             continue
         updated = datetime.fromtimestamp(item.last_modified / 1000, UTC)
         row = _row("Claude", account, item.session_id, current, name, updated)
-        if created := getattr(item, "created_at", None):
-            row["createdAt"] = datetime.fromtimestamp(created / 1000, UTC).isoformat()
+        created = item.created_at
+        if created is None:
+            # Older journals may lack a timestamp in their first record.
+            created = getattr(matching[0].stat(), "st_birthtime", 0) * 1000
+        row["createdAt"] = datetime.fromtimestamp(created / 1000, UTC).isoformat()
         if tag := _display(item.tag):
             row["tag"] = tag
         rows.append(row)
@@ -616,7 +619,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     if not thread and uuid(query):
         query, thread = "", query
     from . import _app_lifecycle, _thread_order
-    from ._app_history import AppHistory
+    from ._app_history import AppHistory, _path
     from ._conversations import _records, find_conversation
 
     retired: set[tuple[str, str, str]] = set()
@@ -718,11 +721,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     known["title"],
                     datetime.fromtimestamp(known["updated"], UTC),
                 )
-                extra.update(appOnly=True, lifecycle=states[known["native"]], createdAt=datetime.fromtimestamp(known.get("created", known["updated"]), UTC).isoformat())
+                created = known.get("created")
+                if created is None:
+                    # An old, empty app record may have no native journal.
+                    created = getattr(_path(options.results, app).stat(), "st_birthtime", 0)
+                extra.update(appOnly=True, lifecycle=states[known["native"]],
+                             createdAt=datetime.fromtimestamp(created, UTC).isoformat())
                 visible.append(extra)
                 present.add(app)
         for row in visible:
-            row.setdefault("createdAt", row["updatedAt"])
             if row["archived"]:
                 row["nativeArchived"] = True
             if lifecycle := row.get("lifecycle"):
