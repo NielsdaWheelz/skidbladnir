@@ -524,7 +524,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (move.id == journal.receivedSwitch || move.from.word("thread") != next.conversation?.thread ||
             move.from.word("account") != next.conversation?.account || move.from.word("profile") != target.word("profile") ||
             move.from.objectAt("foreground")?.word("provider") != next.conversation?.provider) return
-        val lifetime = productJson.decodeFromJsonElement<SessionLifetime>(move.from.getValue("session"))
+        val lifetime = productJson.decodeFromJsonElement<SessionLifetime>(move.from["session"] ?: return)
         val from = PaneRef(lifetime, move.from.word("paneId") ?: return)
         if (from == pane || from.lifetime.machine != pane.lifetime.machine) return
         val source = draftsAt(from)
@@ -573,7 +573,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
         val oldMain = main.saved()
         val oldNote = note.saved()
-        if (dirtyMain) main.restore(source.main.saved(), null)
+        if (dirtyMain || source.main.segments == main.segments) main.restore(source.main.saved(), null)
         note.restore(source.note.saved(), null)
         val refs = previous.noteThreadReferences?.copy(
             target = actor, epoch = requireNotNull(current.epoch), environmentId = current.environmentId, recalledFrom = null,

@@ -205,7 +205,10 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 
 	previous := next.local
 	if p.local.Dirty {
-		next.local.Draft, next.local.Caret, next.local.Dirty = slices.Clone(p.local.Draft), p.local.Caret, true
+		next.local.Draft, next.local.Dirty = slices.Clone(p.local.Draft), true
+	}
+	if slices.EqualFunc(p.local.Draft, next.local.Draft, passageSameSegment) {
+		next.local.Caret = p.local.Caret
 	}
 	next.local.MainThreads = slices.Clone(p.local.MainThreads)
 	next.local.MainAttachments = slices.Clone(p.local.MainAttachments)
@@ -261,7 +264,9 @@ func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
 				p.notice = "could not open the original draft"
 				return
 			}
-			if local.ID != move.EditorID || !(local.Dirty || local.Edit != nil || len(local.Note) > 0 || len(local.MainAttachments)+len(local.NoteAttachments) > 0 || len(local.NoteThreads)+len(local.MainThreads) > 0) {
+			hasSelection := len(local.MainAttachments)+len(local.NoteAttachments)+len(local.NoteThreads)+len(local.MainThreads) > 0
+			hasText := local.Dirty || local.Edit != nil || local.Caret != 0 || len(local.Note) > 0
+			if local.ID != move.EditorID || (!hasSelection && !hasText) {
 				continue
 			}
 			if source != nil {
