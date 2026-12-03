@@ -791,7 +791,11 @@ def change(
             result.update(state="refused", reason=blocked)
         elif operation == "settle":
             state.pop("pinnedAt", None)
-            state.setdefault("settledAt", auto["settledAt"] if auto is not None else now)
+            if not state.get("settledAt"):
+                from ._project_action_runs import settlement_selection
+
+                state["settledAt"] = auto["settledAt"] if auto is not None else now
+                state["projectSettlement"] = {"id": ident, **settlement_selection(directory, owner)}
             for key in (
                 "unsettledAt",
                 "snoozedAt",

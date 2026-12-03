@@ -201,6 +201,7 @@ def _prepare(
     require_git_project,
     project_commands,
     require_delegation,
+    run_setup_script,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -317,6 +318,8 @@ def _prepare(
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
             row.update(state="allocated", registration=layout.registration(row))
+            if not project_commands or not run_setup_script:
+                row["skipProjectSetup"] = True
             replace_file(record, json.dumps(row).encode())
             return cwd
         except (LaunchRefused, OSError, subprocess.CalledProcessError):
@@ -344,6 +347,7 @@ async def prepare(
     require_git_project=False,
     project_commands=True,
     require_delegation=False,
+    run_setup_script=True,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -364,6 +368,7 @@ async def prepare(
             require_git_project,
             project_commands,
             require_delegation,
+            run_setup_script,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error

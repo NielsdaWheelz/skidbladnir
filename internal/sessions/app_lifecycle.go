@@ -56,8 +56,23 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 	return m.appLifecycleAction(ctx, thread, id, request, delegating, nil)
 }
 
-// Mutations run under the host gate, including those selected in the saved picker.
+// Mutations run under the host gate, including automatic settlement and the saved picker.
 func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool, auto *api.SettlementSnapshot) (api.AppLifecycleReceipt, error) {
+	out, err := m.applyAppLifecycle(ctx, thread, id, request, delegating, auto)
+	if err == nil && request != nil && request.Operation == "settle" && out.State == "applied" && out.Lifecycle != nil && out.Lifecycle.SettledAt != "" {
+		owner, e := m.CurrentConversation(ctx, thread)
+		if e == nil {
+			var outcome map[string]any
+			e = m.projectActionCommand(ctx, owner, "settled", map[string]string{"id": id, "settledAt": out.Lifecycle.SettledAt, "environment": m.recovery.machine.String()}, &outcome)
+		}
+		if e != nil {
+			return out, errors.Join(ErrAppLifecycleUnknown, e)
+		}
+	}
+	return out, err
+}
+
+func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool, auto *api.SettlementSnapshot) (api.AppLifecycleReceipt, error) {
 	var out api.AppLifecycleReceipt
 	query := map[string]any{"thread": thread, "id": id}
 	if request != nil {

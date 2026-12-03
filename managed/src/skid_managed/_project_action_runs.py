@@ -10,8 +10,9 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from . import _project_action_definitions as saved
 from . import _worktree_layout as layout
@@ -149,7 +150,133 @@ def start(
         return _public(path, row)
 
 
+def setup(results: Path, record: Path, thread: str) -> None:
+    row = json.loads(record.read_bytes())
+    if row["state"] != "allocated":
+        return
+    if previous := row.get("setupScript"):
+        if previous["status"] == "failed":
+            raise LaunchRefused("project_setup_failed", retained_root=Path(row["root"]))
+        return
+    if row.get("skipProjectSetup"):
+        status = {"status": "skipped"}
+    else:
+        project, cwd = Path(row["project"]), Path(row["cwd"])
+        actions = saved.definitions(results, project)
+        action = next((s for s in actions if s["runOnWorktreeCreate"]), None)
+        if action is None:
+            return
+        ident = str(uuid5(NAMESPACE_URL, "skid-project-setup:" + row["launchId"]))
+        run = start(results, thread, project, cwd, True, ident, action, "setup")
+        status = {"status": "started", "scriptName": action["name"], "terminalId": run["terminal"]}
+        if run["state"] in ("starting", "unconfirmed"):
+            status.update(status="failed", detail="setup terminal launch unconfirmed")
+        elif not action["async"]:
+            path = results / "project-runs" / thread / (ident + ".json")
+            receipt = json.loads(path.read_bytes())
+            while run["state"] == "started" and "exitCode" not in run:
+                if _tmux(
+                    _host(), "has-session", "-t", "=" + run["terminal"], check=False
+                ).returncode:
+                    run = _public(path, receipt)
+                    break
+                time.sleep(0.15)
+                run = _public(path, receipt)
+            if run.get("exitCode") != 0:
+                status["status"] = "failed"
+                status["detail"] = "setup exited " + str(
+                    run.get("exitCode", "without a confirmed status")
+                )
+    row["setupScript"] = status
+    replace_file(record, json.dumps(row).encode())
+    if status["status"] == "failed":
+        raise LaunchRefused("project_setup_failed", retained_root=Path(row["root"]))
+
+
+def settlement_selection(results: Path, owner: dict) -> dict:
+    # Captured under the lifecycle transaction and host gate, even when empty.
+    # A replay may finish this transition but cannot choose new actions or terminals.
+    thread, cwd = owner["thread"], Path(owner["cwd"])
+    stop = []
+    for path in (results / "project-runs" / thread).glob("*.json"):
+        row = json.loads(path.read_bytes())
+        if row["action"]["stopOnSettle"] and row.get("pane") and row["state"] != "closed":
+            stop.append(row["id"])
+    plan = {"stop": stop}
+    if record := _worktrees.attached_record(results, thread, cwd):
+        row = json.loads(record.read_bytes())
+        if not cwd.is_dir() or not Path(row["project"]).is_dir():
+            return plan
+        action = next(
+            (a for a in saved.definitions(results, Path(row["project"])) if a["runOnSettle"]),
+            None,
+        )
+        if action:
+            plan.update(
+                action=action, checkout=row["launchId"], cwd=str(cwd), project=row["project"]
+            )
+    return plan
+
+
+def settle(results: Path, thread: str, cwd: Path, request: dict) -> dict:
+    from ._app_lifecycle import _saved_state
+
+    state = _saved_state(results, request["environment"], thread)
+    plan = state.get("projectSettlement", {})
+    if state.get("settledAt") != request["settledAt"] or plan.get("id") != request["id"]:
+        return {}
+    for ident in plan["stop"]:
+        path = results / "project-runs" / thread / (ident + ".json")
+        row = json.loads(path.read_bytes())
+        if row["state"] == "closed":
+            continue
+        # Atomic target guard. The next pane on a restarted server can reuse its numeric id.
+        guard = (
+            "#{&&:#{==:#{SKID_PROJECT_RUN},"
+            + row["id"]
+            + "},#{&&:#{==:#{pid},"
+            + row["server"]
+            + "},#{==:#{start_time},"
+            + row["serverStart"]
+            + "}}}"
+        )
+        host = _host()
+        exists = _tmux(host, "display-message", "-p", "-t", row["pane"], "#{pane_id}", check=False)
+        if exists.stdout.strip() == row["pane"]:
+            _tmux(
+                host, "if-shell", "-F", "-t", row["pane"], guard, "kill-pane -t " + row["pane"], ""
+            )
+        row["state"] = "closed"
+        replace_file(path, json.dumps(row).encode())
+    action = plan.get("action")
+    if (
+        not action
+        or plan["cwd"] != str(cwd)
+        or not cwd.is_dir()
+        or not Path(plan["project"]).is_dir()
+    ):
+        return {}
+    record = _worktrees.attached_record(results, thread, cwd)
+    if record is None:
+        return {}
+    row = json.loads(record.read_bytes())
+    if row["launchId"] != plan["checkout"] or row["project"] != plan["project"]:
+        return {}
+    try:
+        layout.revision(row)
+    except (FileNotFoundError, LaunchRefused, subprocess.CalledProcessError):
+        # An old settlement does not own a removed or replaced checkout.
+        return {}
+    project = Path(row["project"])
+    if action not in saved.definitions(results, project):
+        return {}
+    ident = str(uuid5(NAMESPACE_URL, "skid-project-settle:" + thread + ":" + request["id"]))
+    return start(results, thread, project, cwd, True, ident, action, "settle")
+
+
 def dispatch(results: Path, thread: str, cwd: Path, op: str, request: dict) -> dict:
+    if op == "settled":
+        return settle(results, thread, cwd, request)
     record = _worktrees.attached_record(results, thread, cwd)
     row = json.loads(record.read_bytes()) if record else None
     if row:

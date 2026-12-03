@@ -153,6 +153,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		if err != nil {
 			return ObservedSession{}, err
 		}
+		command = "SKID_PROJECT_TERMINAL=" + quoteLaunchArgument(manager.projectTerminalHost()) + " " + command
 		launch = base64.RawURLEncoding.EncodeToString([]byte(command))
 	}
 	client := manager.tmux.WithShell(manager.settings.Load().shellPath)

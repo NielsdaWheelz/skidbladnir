@@ -4206,6 +4206,19 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             ) as provider:
                 yield provider
 
+    if options.worktree or binding.worktree_source is not None:
+        from ._project_action_runs import setup
+
+        if options.provider == "claude":
+            from ._claude_trust import workspace_trusted
+
+            if not await asyncio.to_thread(workspace_trusted, cwd, session_home=session_home):
+                raise LaunchRefused("workspace_trust_required")
+        await asyncio.to_thread(
+            setup, options.results, _worktrees._record(options.results, options.socket.name, generation),
+            binding.public,
+        )
+
     async with AsyncExitStack() as native:
         provider = await native.enter_async_context(open_provider(not replace_empty, selection))
         if replace_empty and selection and worker.reopen_settings(provider) != selection:

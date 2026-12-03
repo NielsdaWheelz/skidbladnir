@@ -60,6 +60,7 @@ def main(argv: list[str]) -> None:
                     tracked_roots=args.track,
                     require_current_branch=True,
                     project_commands=move.get("allowProjectCommands") is True,
+                    run_setup_script=move.get("runSetupScript") is not False,
                 )
             )
             if args.provider == "claude":
