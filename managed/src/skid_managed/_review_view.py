@@ -148,6 +148,18 @@ class Retained:
     size: int
     render_end: int
 
+    def recap_tag(self, position: tuple[str, ...]) -> tuple[str, str] | None:
+        if self.row is None or len(position) != 4 or position[0] != "codex" or not position[2]:
+            return None
+        match self.row.get("codex_recap"):
+            case [str() as source, str() as item] if item:
+                try:
+                    if str(UUID(source)) == source:
+                        return source, item
+                except ValueError:
+                    pass
+        return None
+
 
 @dataclass(frozen=True)
 class RecapCheckpoint:
@@ -243,13 +255,12 @@ class PaneWindow:
             self.rendered_lines = data.get("rendered_lines", 0)
             if type(self.rendered_lines) is not int or self.rendered_lines < 0:
                 raise ValueError("retained window has no terminal position")
-            for position, row, *render_tail in data["items"]:
+            for position, row, render_end in data["items"]:
                 if not isinstance(position, list) or not all(
                     isinstance(part, str) for part in position
                 ):
                     raise ValueError("retained item changed identity")
                 key: tuple[str, ...] = tuple(position)
-                render_end = render_tail[0] if render_tail else 0
                 if (
                     len(key) not in (4, 5, 6)
                     or len(key) == 4
@@ -257,7 +268,6 @@ class PaneWindow:
                     or len(key) != 4
                     and not all(key)
                     or key in self.items
-                    or len(render_tail) > 1
                     or type(render_end) is not int
                     or not 0 <= render_end <= self.rendered_lines
                 ):
@@ -278,9 +288,7 @@ class PaneWindow:
                 self.items = OrderedDict(
                     (key, entry)
                     for key, entry in self.items.items()
-                    if key[:2] == ("codex", root)
-                    and entry.row is not None
-                    and "codex_recap" in entry.row
+                    if key[:2] == ("codex", root) and entry.recap_tag(key) is not None
                 )
                 self.child_scopes.clear()
                 self.gaps.add("native_window_unavailable")
@@ -779,27 +787,6 @@ class ReviewView:
             else RecapCheckpoint(thread)
         )
 
-    def recover_legacy_recap(self, thread: str, source: str, heading: str) -> None:
-        window = self.window
-        if (
-            window is None
-            or window.codex_recap is not None
-            or self.recap_checkpoint(thread) is None
-        ):
-            return
-        if any(
-            key[:2] == ("codex", thread)
-            and len(key) == 4
-            and key[2]
-            and entry.row is not None
-            and entry.row["visibleText"].startswith(heading)
-            for key, entry in window.items.items()
-        ):
-            # Older builds kept the print but did not record its source. Keep
-            # the existing result and require two new completions at this tip.
-            window.codex_recap = RecapCheckpoint(thread, source, source)
-            window.save()
-
     def reserve_recap(self, thread: str, source: str) -> bool:
         checkpoint = self.recap_checkpoint(thread)
         window = self.window
@@ -818,8 +805,8 @@ class ReviewView:
         assert self.window is not None
         for key, entry in reversed(self.window.items.items()):
             if key[:2] == ("codex", thread) and entry.row is not None:
-                tag = entry.row.get("codex_recap")
-                if isinstance(tag, list) and len(tag) == 2 and tag[0] == checkpoint.displayed:
+                tag = entry.recap_tag(key)
+                if tag is not None and tag[0] == checkpoint.displayed:
                     return key[2], tag[1], entry.row["visibleText"]
         return None
 
@@ -834,8 +821,7 @@ class ReviewView:
         for key, entry in list(window.items.items()):
             if key[:2] != ("codex", thread) or entry.row is None:
                 continue
-            tag = entry.row.get("codex_recap")
-            if isinstance(tag, list) and len(tag) == 2:
+            if tag := entry.recap_tag(key):
                 if tag[0] in retained_ids:
                     remaining_displays.add(tag[0])
                 else:

@@ -430,7 +430,6 @@ async def initialize(worker: CodexWorker) -> None:
         else:
             if page["data"]:
                 state.latest_turn = _id(page["data"][0].get("id"))
-                worker.view.recover_legacy_recap(thread_id, state.latest_turn, _RECAP_HEADING)
     try:
         features = await _pages(worker.client, "experimentalFeature/list", {"threadId": thread_id})
     except CodexAppServerResponseError:
