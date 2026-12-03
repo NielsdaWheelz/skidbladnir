@@ -65,7 +65,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		return err
 	}
 	var petition struct {
-		ID, Thread, Epoch, Socket, Provider, Profile, Account, CWD string
+		ID, Thread, Epoch, Socket, Provider, Profile, Account, CWD, Root string
 		api.AgentWorktreeMove
 	}
 	settle := func(state, reason string) error {
@@ -105,8 +105,8 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if controls.Thread != c.Thread || controls.Epoch != petition.Epoch || controls.Workspace != petition.CWD {
 			return settle("refused", "the source visit changed")
 		}
-		if controls.State != "idle" {
-			return nil
+		if controls.State != "idle" && (petition.Root == "" || controls.CurrentRoot != petition.Root) {
+			return settle("refused", "the initiating turn changed")
 		}
 		confirmation, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "worktree-request-confirm", SessionProtocol: api.ManagedSessionProtocol, Thread: c.Thread, Epoch: controls.Epoch, ID: id, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))})
 		if err != nil {
@@ -123,7 +123,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		return settle("refused", "the id belongs to another handoff")
 	}
 	if out.ID == "" || out.Phase == "closing" || out.Phase == "released" {
-		out, err = g.sessions.SwitchAgent(ctx, id, out.Request)
+		out, err = g.sessions.SwitchFromTurn(ctx, id, out.Request, petition.Root)
 		if errors.Is(err, sessions.ErrSwitchRefused) || errors.Is(err, sessions.ErrAgentLaunchConflict) {
 			return settle("refused", err.Error())
 		}

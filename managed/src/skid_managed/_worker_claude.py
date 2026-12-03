@@ -217,6 +217,7 @@ class ClaudeWorker:
         session_home: bool = False,
         fork_from: str = "",
         fork_cwd: Path | None = None,
+        move_from: Path | None = None,
     ) -> AsyncIterator[ClaudeWorker]:
         if resume and terminal.review_view.cut_pending:
             # The journal bookmark has no control request ID. A resumed process
@@ -232,7 +233,9 @@ class ClaudeWorker:
             guidance.decision_closed(ident)
             terminal.answer_closed(ident)
 
-        checkout = cwd if fork_from else None
+        checkout = cwd if fork_from or move_from is not None else None
+        if move_from is not None:
+            cwd = move_from
         if fork_from:
             if resume or fork_cwd is None:
                 raise LaunchRefused("retained_selection_changed")

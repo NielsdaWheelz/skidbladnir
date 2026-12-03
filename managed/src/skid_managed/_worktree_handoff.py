@@ -38,7 +38,7 @@ def main(argv: list[str]) -> None:
             cwd = asyncio.run(_worktrees.prepare(
                 args.results, args.socket, args.id, args.cwd, provider=args.provider,
                 account=account, branch=move["branch"], base_ref=move.get("baseRef"),
-                start_from_origin=move.get("startFromOrigin", True), tracked_roots=args.track,
+                start_from_origin=move.get("startFromOrigin", True), tracked_roots=args.track, require_current_branch=True,
             ))
             roots = _worktrees.external_roots(args.results, args.socket, args.id)
             reply = {"state": "allocated", "cwd": str(cwd), "directories": list(map(str, roots))}

@@ -56,7 +56,7 @@ func (m *Manager) prepareWorktreeHandoff(ctx context.Context, h *conversationHan
 	if !ok {
 		return ErrRetainedUnavailable
 	}
-	selection := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: checkout.CWD, AdditionalDirectories: checkout.Directories, Model: h.Request.Model, Effort: h.Request.Effort}
+	selection := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: checkout.CWD, AdditionalDirectories: checkout.Directories, Model: h.Model, Effort: h.Effort}
 	if _, err = m.launchCommand(ctx, dest, checkout.CWD, selection, ""); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

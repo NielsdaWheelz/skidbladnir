@@ -215,6 +215,7 @@ class CodexWorker:
         resume: str = "",
         *,
         additional_dirs: tuple[Path, ...] = (),
+        moving: bool = False,
         fork_from: str = "",
         fork_cwd: Path | None = None,
         restore_archive: bool = False,
@@ -269,7 +270,7 @@ class CodexWorker:
                 settings.pop("sandbox", None)
                 settings.update(await controls.launch_permission(client, str(cwd), permission))
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
-            if additional_dirs:
+            if additional_dirs or moving:
                 settings["runtimeWorkspaceRoots"] = workspace_roots
             from ._retained_conversations import scope
             from .archive import ArchiveError
@@ -344,7 +345,7 @@ class CodexWorker:
                 ):
                     raise LaunchRefused("credential_rejected") from None
                 raise
-            if additional_dirs and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
+            if (additional_dirs or moving) and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
             worker = cls(client, thread, terminal, effort)
             worker.feedback_account = account

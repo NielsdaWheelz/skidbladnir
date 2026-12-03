@@ -35,6 +35,9 @@ type conversationHandoff struct {
 	Request           api.AgentSwitchRequest `json:"request"`
 	Owner             agentWriter            `json:"owner"`
 	Directories       []string               `json:"directories,omitempty"`
+	InitiatingRoot    string                 `json:"initiatingRoot,omitempty"`
+	Model             *string                `json:"model,omitempty"`
+	Effort            *string                `json:"effort,omitempty"`
 	SourceDirectories []string               `json:"sourceDirectories,omitempty"`
 	Target            *api.Target            `json:"target,omitempty"`
 }
@@ -128,7 +131,7 @@ func (m *Manager) previousProviderVisit(ctx context.Context, destination Convers
 	return out.Native, nil
 }
 
-func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.AgentSwitchRequest) (conversationHandoff, error) {
+func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.AgentSwitchRequest, initiatingRoot string) (conversationHandoff, error) {
 	from := request.From
 	h := conversationHandoff{ID: id, Environment: m.recovery.machine.String(), Request: request, Phase: "closing"}
 	if request.SessionProtocol != api.ManagedSessionProtocol || from.Session.Machine != h.Environment || !ValidSessionRef(from.Session) ||
@@ -224,10 +227,16 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 	}
 	if request.Worktree != nil {
 		controls, err := managedworker.Call(ctx, h.Owner.Socket, managedworker.Request{Op: "review-controls"})
-		if err != nil || controls.Thread != from.Thread || controls.Epoch != request.Epoch || controls.Workspace != h.Source.CWD || controls.State != "idle" {
+		if err != nil || controls.Thread != from.Thread || controls.Epoch != request.Epoch || controls.Workspace != h.Source.CWD || (controls.State != "idle" && (initiatingRoot == "" || controls.CurrentRoot != initiatingRoot)) {
 			return h, errors.New("finish the current turn before moving this conversation")
 		}
-		h.SourceDirectories = controls.AdditionalDirectories
+		h.InitiatingRoot, h.SourceDirectories = initiatingRoot, controls.AdditionalDirectories
+		if controls.Model != "" {
+			h.Model = &controls.Model
+		}
+		if controls.Effort != "" {
+			h.Effort = &controls.Effort
+		}
 	}
 	if !dest.MatchesAccount(h.Source.Provider, h.Source.Account) {
 		if holder, e := m.liveConversation(ctx, dest, nil, ""); e != nil || holder != nil {
@@ -251,7 +260,10 @@ func (m *Manager) releaseHandoff(ctx context.Context, h *conversationHandoff) er
 	if err != nil || active.ID != h.ID {
 		return ErrConversationTransition
 	}
-	var receipt struct{ ID, Thread, Epoch, State string }
+	var receipt struct {
+		ID, Thread, Epoch, State string
+		ResumeNative             *bool
+	}
 	marker := filepath.Join(m.handoffDirectory(), "handoff-stop-"+h.ID+".json")
 	buf, err := privatefile.Read(marker, 4096)
 	if errors.Is(err, os.ErrNotExist) {
@@ -280,6 +292,14 @@ func (m *Manager) releaseHandoff(ctx context.Context, h *conversationHandoff) er
 			h.Reason = "waiting for the original writer to exit"
 			return m.saveHandoff(*h)
 		case <-tick.C:
+		}
+	}
+	if h.Request.Worktree != nil {
+		if receipt.ResumeNative == nil {
+			return errors.New("the source native resume binding is unconfirmed")
+		}
+		if *receipt.ResumeNative {
+			h.Destination.Native = h.Source.Native
 		}
 	}
 	h.Phase, h.Reason = "released", ""
@@ -324,10 +344,15 @@ func (m *Manager) TransferredDraft(ctx context.Context, source api.ReviewTarget,
 // before the normal launch can start the successor. Repeating the same id may advance a
 // proved release; the ordinary birth record owns all ambiguous dispatches.
 func (m *Manager) SwitchAgent(ctx context.Context, id string, request api.AgentSwitchRequest) (api.AgentSwitchReceipt, error) {
+	return m.SwitchFromTurn(ctx, id, request, "")
+}
+
+// initiatingRoot comes only from a live worker's confirmed native tool call.
+func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.AgentSwitchRequest, initiatingRoot string) (api.AgentSwitchReceipt, error) {
 	if err := m.acquire(ctx); err != nil {
 		return api.AgentSwitchReceipt{}, err
 	}
-	h, err := m.reserveHandoff(ctx, id, request)
+	h, err := m.reserveHandoff(ctx, id, request, initiatingRoot)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrAgentLaunchConflict) {
 		// No native stop or launch can precede the durable intent.
 		if _, observed := m.handoffByID(id); errors.Is(observed, os.ErrNotExist) {
@@ -358,6 +383,9 @@ func (m *Manager) SwitchAgent(ctx context.Context, id string, request api.AgentS
 	}
 	if h.Phase == "released" {
 		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account, AdditionalDirectories: h.Directories}
+		if request.Worktree != nil {
+			launch.Model, launch.Effort = h.Model, h.Effort
+		}
 		birth, err := m.launchAgent(ctx, id, launch, group.Label{}, "", "", nil, "", "", &h)
 		if err != nil {
 			return h.receipt(), err

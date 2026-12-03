@@ -2161,7 +2161,9 @@ class Worker:
         self.conversation.history.freeze(ident, self.inputs.editor)
         receipt = {"id": ident, "thread": app, "epoch": epoch, "state": "stopping"}
         if move:
-            receipt["resumeNative"] = not AppHistory.empty_visit(self.results, self.conversation.row)
+            receipt["resumeNative"] = not self.conversation.history.empty_visit(
+                self.results, self.conversation.row
+            )
         replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
         self.retiring = ident
         return receipt

@@ -175,7 +175,7 @@ class ConversationBinding:
         self.history: AppHistory | None = None
         self.expected: str | None = None
         self.recovery_id = ""
-        self.worktree_move = False
+        self.worktree_source: Path | None = None
         self.public = launch_id
         self.switch = os.environ.get("SKID_SWITCH_APP", "")
         self.inherited: dict[str, Any] = {}
@@ -219,7 +219,8 @@ class ConversationBinding:
             )
             if not prior or prior["native"] != start["native"]:
                 raise ValueError("previous native conversation changed")
-            self.worktree_move = bool(transition.get("request", {}).get("worktree"))
+            if transition.get("request", {}).get("worktree"):
+                self.worktree_source = Path(start["cwd"])
             self.inherited = {
                 k: prior[k] for k in ("title", "updated", "userAt", "parent", "through", "side")
             }
