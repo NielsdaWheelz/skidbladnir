@@ -32,6 +32,10 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 			}
 			change = &in
 		}
+		if change != nil && change.Operation == "delete" {
+			g.delegationMu.Lock()
+			defer g.delegationMu.Unlock()
+		}
 		active, release, e := g.archiveTasks(change != nil && change.Operation == "archive")
 
 		if e != nil {
@@ -39,14 +43,26 @@ func (g *Gateway) appLifecycle(w http.ResponseWriter, r *http.Request) {
 			writeError(w, errorInternal)
 			return
 		}
-		out, err = g.sessions.AppLifecycleAction(r.Context(), thread, id, change, active)
+		receipt, actionErr := g.sessions.AppLifecycleAction(r.Context(), thread, id, change, active)
 		release()
+		out, err = receipt, actionErr
+		if err == nil && receipt.State == "applied" && receipt.Lifecycle.State == "deleted" {
+			threads := []string{thread}
+			for _, side := range receipt.SideChats {
+				threads = append(threads, side.Thread)
+			}
+			if err = g.schedules.RemoveThreads(threads); err != nil {
+				err = errors.Join(sessions.ErrAppLifecycleUnknown, err)
+			}
+		}
 	}
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, out, nil)
 	case errors.Is(err, os.ErrNotExist):
 		writeError(w, apiError{api.Error{Code: "LifecycleNotFound", Message: "no lifecycle action with that id is recorded here."}, http.StatusNotFound})
+	case errors.Is(err, sessions.ErrConversationDeleted):
+		writeError(w, apiError{api.Error{Code: "ConversationDeleted", Message: err.Error()}, http.StatusGone})
 	case errors.Is(err, sessions.ErrAppLifecycleUnknown):
 		w.(*trackedResponseWriter).dispatch = "unknown"
 		writeError(w, apiError{api.Error{Code: "LifecycleUnknown", Message: "the writer has not confirmed the change. check its saved action."}, http.StatusBadGateway})

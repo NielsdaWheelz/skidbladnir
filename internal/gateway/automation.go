@@ -40,13 +40,16 @@ func (g *Gateway) applySchedule(ctx context.Context, socket string, input api.Re
 	}
 	scope := scheduleScope(input.Target)
 	scope.CWD, scope.Model, scope.Effort = controls.Workspace, controls.Model, controls.Effort
-	ownsCurrent := false
-	if input.Action.Operation != "schedule.create" {
-		if current, e := g.sessions.CurrentConversation(ctx, scope.Thread); e == nil {
-			ownsCurrent = current.Provider == scope.Provider && current.Profile == scope.Profile && current.Account == scope.Account && current.CWD == scope.CWD
-		}
+	g.delegationMu.Lock() // Admission and app deletion agree on the owning thread.
+	current, e := g.sessions.CurrentConversation(ctx, scope.Thread)
+	if errors.Is(e, sessions.ErrConversationDeleted) {
+		g.delegationMu.Unlock()
+		receipt.State, receipt.Reason = "conflict", "the schedule owner is unavailable"
+		return g.reviews.FinishInput(receipt)
 	}
+	ownsCurrent := input.Action.Operation != "schedule.create" && e == nil && current.Provider == scope.Provider && current.Profile == scope.Profile && current.Account == scope.Account && current.CWD == scope.CWD
 	effect, run, err := g.schedules.Apply(scope, ownsCurrent, receipt.ActionID, receipt.Digest, *input.Action, time.Now())
+	g.delegationMu.Unlock()
 	switch {
 	case errors.Is(err, automation.ErrInvalid):
 		receipt.State, receipt.Reason = "invalid", "invalid schedule settings"
@@ -142,6 +145,12 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if task.ThreadMode == "new_thread" {
+		// A claimed task can outlive a host that committed deletion before cleaning the schedule store.
+		if _, err := g.sessions.CurrentConversation(ctx, task.Scope.Thread); errors.Is(err, sessions.ErrConversationDeleted) {
+			return g.schedules.Finish(task, "failed", "the schedule owner is unavailable", "", false, time.Now())
+		}
+	}
 	target, controls, err := g.scheduleDestination(ctx, task)
 	if errors.Is(err, sessions.ErrConversationTransition) && task.ThreadMode == "continue" {
 		return g.schedules.Hold(task, time.Now())

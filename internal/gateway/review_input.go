@@ -350,8 +350,11 @@ func (g *Gateway) currentReviewInput(ctx context.Context, id string, requireResu
 	}
 	if err != nil || !workerReceiptMatches(receipt, out) || out.State == "queued" && departed || out.State == "unknown" || out.Reason == "parent_archive_pending" {
 		disposition, e := g.sessions.ArchivedOrSettledInput(ctx, t.Thread, claim.Socket, id)
-		if e == nil && disposition.Reason == "conversation_archived" && disposition.Digest == receipt.Digest && disposition.Epoch == receipt.Epoch && disposition.Root == "" {
+		if e == nil && (disposition.Reason == "conversation_archived" || disposition.Reason == "conversation_deleted") && disposition.Digest == receipt.Digest && disposition.Epoch == receipt.Epoch && disposition.Root == "" {
 			receipt.State, receipt.Reason = "interrupted", "cancelled_before_dispatch_by_archive"
+			if disposition.Reason == "conversation_deleted" {
+				receipt.Reason = "cancelled_before_dispatch_by_delete"
+			}
 			return g.reviews.FinishInput(receipt)
 		}
 		if e == nil && disposition.Reason == "conversation_settled" && workerReceiptMatches(receipt, out) && out.State == "queued" {

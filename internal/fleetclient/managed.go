@@ -666,7 +666,7 @@ type ManagedResult struct {
 
 // Verify the seal against the same bytes Jarvis will retain before ack.
 func (result ManagedResult) valid(id string) bool {
-	return result.ActionID == id && result.State.Terminal() && (result.ActualRoot != "" || result.State == api.ReviewResultInterrupted && result.Reason == "cancelled_before_dispatch_by_archive" && result.Length == 0) &&
+	return result.ActionID == id && result.State.Terminal() && (result.ActualRoot != "" || result.State == api.ReviewResultInterrupted && api.CancelledBeforeDispatch(result.Reason) && result.Length == 0) &&
 		result.Length == len(result.Answer) && result.Length <= api.ReviewResultLimit &&
 		(result.State != api.ReviewResultAnswered || result.Length != 0) && utf8.ValidString(result.Answer) &&
 		!strings.ContainsRune(result.Answer, 0) && result.digestMatches()

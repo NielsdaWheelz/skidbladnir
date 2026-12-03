@@ -122,6 +122,28 @@ func (s *Store) Tasks(thread string) ([]Task, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
+
+// Remove schedules owned by deleted app threads. Their earlier action receipts remain readable.
+func (s *Store) RemoveThreads(threads []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.read()
+	if err != nil {
+		return err
+	}
+	removed := false
+	for id, task := range d.Tasks {
+		if slices.Contains(threads, task.Scope.Thread) {
+			delete(d.Tasks, id)
+			removed = true
+		}
+	}
+	if !removed {
+		return nil
+	}
+	return s.write(d)
+}
+
 func (s *Store) Receipt(action string) (Receipt, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

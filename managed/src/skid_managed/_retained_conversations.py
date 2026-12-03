@@ -634,6 +634,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             states[native] = _app_lifecycle.read(options.results, record)
 
     def accepts(native: str, archived: bool) -> bool:
+        if states.get(native, {}).get("state") == "deleted":
+            return False
         state = "archived" if archived else states.get(native, {}).get("state", "active")
         return not options.shelf or options.shelf == state
 
@@ -658,7 +660,9 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
 
     selected = (binding(thread) or binding(thread, native=True)) if thread else None
     if selected:
-        if selected.get("closedUnused"):
+        if selected.get("closedReason"):
+            if not options.operation and not options.reference_page:
+                return {"conversations": [], "truncated": False}
             raise ArchiveError("unavailable")
         thread = selected["native"]
 
@@ -669,7 +673,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         for row in page["conversations"]:
             identity = row["conversation"]
             if known := binding(identity["thread"], native=True):
-                if known.get("closedUnused"):
+                if known.get("closedReason"):
                     continue
                 if known["cwd"] != row["cwd"]:
                     raise ArchiveError("source_conflict")
@@ -689,7 +693,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 app = known["thread"]
                 if (
                     app in present
-                    or known.get("closedUnused")
+                    or known.get("closedReason")
                     or known["provider"] != provider.lower()
                     or known["account"] != account
                     or options.cwd

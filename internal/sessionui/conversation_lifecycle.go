@@ -13,16 +13,16 @@ import (
 )
 
 type lifecycleMenu struct {
-	ctx                   context.Context
-	client                *fleetclient.Client
-	machine, thread       string
-	current               *api.AppLifecycle
-	selection             *api.SavedConversationScope
-	id                    string
-	change                *api.AppLifecycleChange
-	busy, custom, missing bool
-	clock, sampled        time.Time
-	text, notice          string
+	ctx                                  context.Context
+	client                               *fleetclient.Client
+	machine, thread                      string
+	current                              *api.AppLifecycle
+	selection                            *api.SavedConversationScope
+	id                                   string
+	change                               *api.AppLifecycleChange
+	busy, custom, missing, confirmDelete bool
+	clock, sampled                       time.Time
+	text, notice                         string
 }
 type lifecycleReply struct {
 	menu   *lifecycleMenu
@@ -86,6 +86,7 @@ func (l *lifecycleMenu) lines() []string {
 	if l.current != nil {
 		lines = append(lines, lifecycleLabel(l.current))
 		switch l.current.State {
+		case "deleted":
 		case "archived":
 			lines = append(lines, "restore before reopening or sending.")
 		case "snoozed":
@@ -108,11 +109,17 @@ func (l *lifecycleMenu) lines() []string {
 	if l.id != "" || l.current == nil {
 		return append(lines, "r   check", "esc back")
 	}
+	if l.current.State == "deleted" {
+		return append(lines, "esc back")
+	}
+	if l.confirmDelete {
+		return append(lines, "permanently delete this app conversation and its attached side chats?", "native provider history is kept.", "enter delete · esc cancel")
+	}
 	if l.custom {
 		return append(lines, "wake at · local date and time", l.text, "yyyy-mm-dd hh:mm · enter to snooze · esc back")
 	}
 	if l.current.State == "archived" {
-		return append(lines, "a   restore conversation", "esc back")
+		return append(lines, "a   restore conversation", "d   delete app conversation", "esc back")
 	}
 	if l.current.Read != nil && l.selection != nil {
 		label := "mark read"
@@ -130,7 +137,7 @@ func (l *lifecycleMenu) lines() []string {
 	if l.current.PinnedAt != "" {
 		pin = "unpin"
 	}
-	lines = append(lines, "p   "+pin, "a   archive conversation")
+	lines = append(lines, "p   "+pin, "a   archive conversation", "d   delete app conversation")
 	if l.current.State == "settled" {
 		lines = append(lines, "s   return to active")
 	} else {
@@ -145,6 +152,10 @@ func (l *lifecycleMenu) lines() []string {
 func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	key := k.String()
 	if key == "esc" {
+		if l.confirmDelete {
+			l.confirmDelete = false
+			return nil, false
+		}
 		if l.custom {
 			l.custom = false
 			l.text = ""
@@ -181,6 +192,20 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return l.send(nil, !l.missing), false
 	}
 	if l.current == nil || l.id != "" {
+		return nil, false
+	}
+	if l.current.State == "deleted" {
+		return nil, false
+	}
+	if l.confirmDelete {
+		if key != "enter" {
+			return nil, false
+		}
+		l.confirmDelete = false
+		return l.send(&api.AppLifecycleChange{Operation: "delete", Confirm: true}, false), false
+	}
+	if key == "d" {
+		l.confirmDelete = true
 		return nil, false
 	}
 	q := api.AppLifecycleChange{}

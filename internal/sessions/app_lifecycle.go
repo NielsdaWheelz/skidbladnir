@@ -59,8 +59,27 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 // Mutations run under the host gate, including those selected in the saved picker.
 func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool, auto *api.SettlementSnapshot) (api.AppLifecycleReceipt, error) {
 	var out api.AppLifecycleReceipt
-	owner, err := m.describeConversation(ctx, thread, true)
-	if err != nil && request != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
+	query := map[string]any{"thread": thread, "id": id}
+	if request != nil {
+		query["match"] = request
+	}
+	if err := m.lifecycleCatalog(ctx, query, &out); err != nil {
+		return out, err
+	}
+	if out.State == "conflict" {
+		return api.AppLifecycleReceipt{}, ErrConversationActionConflict
+	}
+	if out.State != "missing" {
+		if out.ID != id || out.Thread != thread || out.Lifecycle == nil {
+			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
+		}
+		return out, nil
+	}
+	if request == nil {
+		return api.AppLifecycleReceipt{}, os.ErrNotExist
+	}
+	owner, err := m.CurrentConversation(ctx, thread)
+	if err != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
 		// A native-only picker selection first acquires an app record. Nothing opens the journal for writing.
 		s := request.Selection
 		p, ok := m.Profile(agentruntime.ProfileKey(s.Profile))
@@ -77,33 +96,11 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		}
 		input, _ := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "adopt": row, "profile": s.Profile})
 		err = m.readConversationCatalog(ctx, input, &owner)
-		if err == nil {
-			owner, err = m.CurrentConversation(ctx, thread)
+		if err != nil {
+			return out, err
 		}
+		owner, err = m.CurrentConversation(ctx, thread)
 	}
-	if err != nil {
-		return out, err
-	}
-	query := map[string]any{"thread": thread, "id": id}
-	if request != nil {
-		query["match"] = request
-	}
-	if err = m.lifecycleCatalog(ctx, query, &out); err != nil {
-		return out, err
-	}
-	if out.State == "conflict" {
-		return api.AppLifecycleReceipt{}, ErrConversationActionConflict
-	}
-	if out.State != "missing" {
-		if out.ID != id || out.Thread != thread || out.Lifecycle == nil {
-			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
-		}
-		return out, nil
-	}
-	if request == nil {
-		return api.AppLifecycleReceipt{}, os.ErrNotExist
-	}
-	owner, err = m.CurrentConversation(ctx, thread)
 	if err != nil {
 		return out, err
 	}
@@ -125,8 +122,8 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		}
 	}
 	var sides []managedworker.ArchiveSide
-	if request.Operation == "archive" {
-		if delegating[thread] {
+	if request.Operation == "archive" || request.Operation == "delete" {
+		if request.Operation == "archive" && delegating[thread] {
 			query["blocked"] = "this conversation has running delegated tasks"
 		}
 		var children []string
@@ -219,7 +216,7 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		return out, ErrRetainedUnavailable
 	} else if auto != nil && row.Pinned != nil && *row.Pinned {
 		return out, errRetainedChanged
-	} else if row.NativeArchived {
+	} else if row.NativeArchived && request.Operation != "delete" {
 		query["blocked"] = "reopen this native archive with restore"
 	}
 	if err = m.lifecycleCatalog(ctx, query, &out); err != nil {

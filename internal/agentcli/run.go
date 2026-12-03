@@ -297,7 +297,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation pin|unpin|archive|restore|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never [--until RFC3339] [--turn ID] | --id UUID --observe] --json
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never [--until RFC3339] [--turn ID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]
@@ -501,7 +501,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
+		case "--confirm", "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -687,13 +687,16 @@ func parse(args []string) (command, error) {
 		}
 		return result, nil
 	}
+	if values.has("--confirm") && result.request.Operation != "lifecycle" {
+		return result, errors.New("confirm is a lifecycle delete option")
+	}
 	if result.request.Operation == "lifecycle" {
 		if len(operands) != 0 || !result.json || !api.ValidUUID(values["--thread-id"]) || result.request.MachineID.String() == "" {
 			return result, errors.New("lifecycle needs --machine-id, --thread-id and --json")
 		}
 		for key := range values {
 			switch key {
-			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe":
+			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe", "--confirm":
 			default:
 				return result, errors.New("invalid lifecycle option")
 			}
@@ -703,12 +706,12 @@ func parse(args []string) (command, error) {
 			return result, errors.New("invalid lifecycle action id")
 		}
 		if values.has("--operation") {
-			q := api.AppLifecycleChange{Operation: values["--operation"], Until: values["--until"], ExpectedLatestRunID: values["--turn"]}
+			q := api.AppLifecycleChange{Confirm: values.has("--confirm"), Operation: values["--operation"], Until: values["--until"], ExpectedLatestRunID: values["--turn"]}
 			if !q.Valid() || result.request.ID == "" || values.has("--observe") {
 				return result, errors.New("invalid lifecycle change")
 			}
 			result.request.Lifecycle = &q
-		} else if values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
+		} else if values.has("--confirm") || values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
 			return result, errors.New("observe requires the original action id")
 		}
 		return result, nil

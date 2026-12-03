@@ -36,6 +36,7 @@ def _records(
 ) -> list[dict[str, Any]]:
     records = []
     contexts = {}
+    deleted: set[str] = set()
     sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for path in sorted(
         (*results.glob("managed-*.identity.json"), *results.glob("saved-*.identity.json"))
@@ -55,11 +56,14 @@ def _records(
             include_sides and row["side"] and row["parent"] in threads
         ):
             continue
+        # A parent's one commit hides its exact attached side chats at the same instant.
+        if row["side"] and row["parent"] not in contexts:
+            contexts[row["parent"]] = AppHistory.context_visits(results, row["parent"], deleted=deleted)
         if thread not in contexts:
-            contexts[thread] = AppHistory.context_visits(results, thread)
-            if retired_visits is not None:
-                retired_visits.update(contexts[thread][1])
+            contexts[thread] = AppHistory.context_visits(results, thread, deleted=deleted)
         replacements, retired = contexts[thread]
+        if retired_visits is not None:
+            retired_visits.update(retired)
         native = row["native"]
         row["native"] = replacements.get(native, native)
         if (row["provider"], row["account"], row["native"]) in retired:
@@ -92,10 +96,13 @@ def _records(
             else:
                 if not AppHistory.has_local_work(results, thread):
                     for _, row in generations:
-                        row["closedUnused"] = True
+                        row["closedReason"] = "unused"
         except (OSError, ValueError, KeyError, sqlite3.Error):
             # Missing evidence keeps this one side chat available.
             continue
+    for row in records:
+        if row["thread"] in deleted:
+            row["closedReason"] = "deleted"
     return records
 
 
@@ -157,8 +164,8 @@ def find_conversation(
         if by_native and (provider.lower(), account, thread) in retired:
             raise ValueError("this native conversation predates a clear")
         return None
-    if not include_closed and any(row.get("closedUnused") for row in matches):
-        raise ValueError("this unused side chat was closed")
+    if not include_closed and (reason := matches[0].get("closedReason")):
+        raise ValueError("this app conversation was deleted" if reason == "deleted" else "this unused side chat was closed")
     keys = {(row["native"], row["thread"], row["cwd"]) for row in matches}
     if len(keys) != 1 or cwd and matches[0]["cwd"] != cwd:
         raise ValueError("saved conversation scope changed")
@@ -329,7 +336,8 @@ class ConversationBinding:
         owner = self.row or owner
         if (
             owner
-            and (_app_lifecycle.read(self.results, owner)["state"] == "archived") != restore_app
+            and ((state := _app_lifecycle.read(self.results, owner)["state"]) == "deleted"
+                 or (state == "archived") != restore_app)
         ):
             raise ValueError("saved archive selection changed")
         if restore_app and not owner:
@@ -486,7 +494,7 @@ _VISIT_KEYS = ("provider", "profile", "account", "cwd", "thread", "native")
 def _current_row(
     results: Path, environment: str, thread: str, rows: list[dict], read_only: bool
 ) -> dict:
-    if not rows or any(row.get("closedUnused") for row in rows):
+    if not rows or any(row.get("closedReason") for row in rows):
         raise ValueError("unknown app conversation")
     transition = handoff(results, environment, thread)
     if transition:
@@ -607,7 +615,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
     if "linkIssue" in query:
         target = query["linkIssue"]
         rows = _records(results, environment, threads={target["thread"]})
-        if not rows or any(r.get("closedUnused") for r in rows):
+        if not rows or any(r.get("closedReason") for r in rows):
             raise ValueError("unknown app conversation")
         history = AppHistory(results, max(rows, key=lambda r: r["updated"]))
         try:
@@ -623,10 +631,14 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                 {
                     r["thread"]
                     for r in rows
-                    if r["side"] and r["parent"] == target["thread"] and not r.get("closedUnused")
+                    if r["side"] and r["parent"] == target["thread"] and not r.get("closedReason")
                 }
             )
-        if not rows or any(r.get("closedUnused") for r in rows):
+        if not rows and target.get("id") and "command" not in target:
+            return {"state": "missing"}
+        if not rows or any(r.get("closedReason") for r in rows) and not (
+            "cancelled" in target or target.get("id") and "command" not in target
+        ):
             raise ValueError("unknown app conversation")
         if owner := target.get("owner"):
             selected = next(
@@ -677,7 +689,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
 
         request = query["history"]
         rows = _records(results, environment, threads={request["thread"]})
-        if not rows or any(row.get("closedUnused") for row in rows):
+        if not rows or any(row.get("closedReason") for row in rows):
             raise ValueError("unknown app conversation")
         row = max(rows, key=lambda r: r["updated"])
         return {
@@ -695,6 +707,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not _uuid(thread):
             raise ValueError("invalid conversation")
         rows = _records(results, environment, threads={thread})
+        if any(row.get("closedReason") == "deleted" for row in rows):
+            return {"deleted": thread}
         row = _current_row(results, environment, thread, rows, query.get("readOnly", False))
         return row if "transition" in row else {k: row[k] for k in _VISIT_KEYS}
     if "visit" in query:
@@ -764,7 +778,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         row
         for row in latest.values()
         if not row.get("archived")
-        and not row.get("closedUnused")
+        and not row.get("closedReason")
         and (not row["side"] or source and row["parent"] == source and row["userAt"] is not None)
         and _app_lifecycle.read(results, row)["state"] != "archived"
     ]

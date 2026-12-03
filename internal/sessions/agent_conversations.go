@@ -247,6 +247,8 @@ type ConversationDescriptor struct {
 	CWD      string `json:"cwd"`
 }
 
+var ErrConversationDeleted = errors.New("this app conversation was deleted")
+
 func (manager *Manager) CurrentConversation(ctx context.Context, thread string) (ConversationDescriptor, error) {
 	return manager.describeConversation(ctx, thread, false)
 }
@@ -259,10 +261,14 @@ func (manager *Manager) describeConversation(ctx context.Context, thread string,
 	var response struct {
 		ConversationDescriptor
 		Transition string `json:"transition"`
+		Deleted    string `json:"deleted"`
 	}
 	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "current": thread, "readOnly": readOnly})
 	if err != nil || manager.readConversationCatalog(ctx, data, &response) != nil {
 		return result, ErrRetainedUnavailable
+	}
+	if response.Deleted == thread {
+		return result, ErrConversationDeleted
 	}
 	if api.ValidUUID(response.Transition) {
 		return result, ErrConversationTransition

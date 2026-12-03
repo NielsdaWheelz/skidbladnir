@@ -744,7 +744,7 @@ class Worker:
     ) -> None:
         entry = self.inputs.entries[action]
         if action in self.parked_archive_inputs or (
-            entry["state"] == "interrupted" and entry.get("reason") == "cancelled_before_dispatch_by_archive"
+            entry["state"] == "interrupted" and entry.get("reason") in ("cancelled_before_dispatch_by_archive", "cancelled_before_dispatch_by_delete")
         ):
             return
 
@@ -3124,7 +3124,7 @@ class Worker:
                         )
                         end_writer = bool(
                             self.retiring == ident
-                            and command.get("operation") in ("archive", "settle")
+                            and command.get("operation") in ("archive", "delete", "settle")
                         )
                 case {
                     "op": "session-handoff-stop",
@@ -4318,6 +4318,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         finally:
             worker.closed.set()
             await asyncio.gather(service, return_exceptions=True)
+            if worker.retiring:
+                await native.aclose()
+                _app_lifecycle.writer_closed(worker)
 
 
 def main() -> None:

@@ -75,6 +75,7 @@ internal fun ConversationVisibilityButton(
     var entry by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var selected by remember(machine.encoded, thread) { mutableStateOf(initial) }
     var busy by remember(machine.encoded, thread) { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable(machine.encoded, thread) { mutableStateOf(false) }
     var custom by remember(machine.encoded, thread) { mutableStateOf(false) }
     var missing by remember(machine.encoded, thread) { mutableStateOf(false) }
     var notice by remember(machine.encoded, thread) { mutableStateOf("") }
@@ -110,6 +111,7 @@ internal fun ConversationVisibilityButton(
                 } else {
                     val body = if (observe) null else buildJsonObject {
                         put("operation", pending)
+                        if (pending == "delete") put("confirm", true)
                         if (selection != null) put("selection", buildJsonObject {
                             put("profile", selection.profile)
                             put("account", selection.account)
@@ -145,6 +147,7 @@ internal fun ConversationVisibilityButton(
     }
     fun close() {
         opened = false
+        confirmDelete = false
         custom = false
         onChanged()
     }
@@ -156,6 +159,16 @@ internal fun ConversationVisibilityButton(
         Text("Visibility")
     }
     if (!opened) return
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete app conversation?") },
+            text = { Text("This permanently deletes this app conversation and its attached side chats. Native provider history is kept.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; check("delete") }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = ::close,
         title = { Text("Conversation visibility") },
@@ -165,12 +178,16 @@ internal fun ConversationVisibilityButton(
                 Text(selected.label)
                 Text(when (selected.state) {
                     "snoozed" -> "Work keeps running. Find this chat in Saved conversations → Snoozed. Wake now returns it to Active."
+                    "deleted" -> "The app conversation was deleted."
                     "archived" -> "Restore before reopening or sending."
                     "settled" -> "The session is closed. Find this chat in Saved conversations → Settled. Return it to Active, then reopen it to continue."
                     else -> "Snooze keeps work running. Settle closes the idle session. Find both lists in Saved conversations."
                 })
                 if (notice.isNotBlank()) Text(notice)
-                if (!busy && id.isEmpty() && selected.state != "archived") {
+                if (!busy && id.isEmpty() && selected.state != "deleted") {
+                    TextButton(onClick = { confirmDelete = true }) { Text("Delete app conversation") }
+                }
+                if (!busy && id.isEmpty() && selected.state !in setOf("archived", "deleted")) {
                     if (selection != null && selected.read != null) {
                         val read = selected.read == true
                         TextButton(onClick = { check(if (read) "mark-unread" else "mark-read") }) {
@@ -189,6 +206,7 @@ internal fun ConversationVisibilityButton(
                     busy -> Text("Checking…")
                     missing -> TextButton(onClick = { check() }) { Text("Retry the same change") }
                     id.isNotEmpty() -> TextButton(onClick = { check(observe = true) }) { Text("Check saved action") }
+                    selected.state == "deleted" -> Unit
                     selected.state == "archived" -> TextButton(onClick = { check("restore") }) { Text("Restore conversation") }
                     selected.state == "settled" -> TextButton(onClick = { check("unsettle") }) { Text("Return to active") }
                     else -> {

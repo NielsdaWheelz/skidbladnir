@@ -53,6 +53,7 @@ type AppLifecycleChange struct {
 	ExpectedTriage      string                  `json:"expectedTriage,omitempty"`
 	UndoOf              string                  `json:"undoOf,omitempty"`
 	CompletedRevision   string                  `json:"completedRevision,omitempty"`
+	Confirm             bool                    `json:"confirm,omitempty"`
 	Selection           *SavedConversationScope `json:"selection,omitempty"`
 	Operation           string                  `json:"operation"`
 	Until               string                  `json:"until,omitempty"`
@@ -60,6 +61,9 @@ type AppLifecycleChange struct {
 }
 
 func (q AppLifecycleChange) Valid() bool {
+	if q.Confirm != (q.Operation == "delete") {
+		return false
+	}
 	if s := q.Selection; s != nil && (s.Profile == "" || !ValidSHA256(s.Account) || s.CWD == "") {
 		return false
 	}
@@ -78,7 +82,7 @@ func (q AppLifecycleChange) Valid() bool {
 	switch q.Operation {
 	case "auto-settle-follow", "auto-settle-never":
 		return q.Until == ""
-	case "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
+	case "delete", "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":
 		_, err := time.Parse(time.RFC3339Nano, q.Until)

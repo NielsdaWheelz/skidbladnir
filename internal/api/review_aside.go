@@ -136,7 +136,7 @@ type ReviewResultBinding struct {
 
 // A saved archive can cancel an input before a native turn or item exists.
 func (r ReviewReceipt) CancelledByArchive() bool {
-	return r.State == "interrupted" && r.Reason == "cancelled_before_dispatch_by_archive" && r.ActualRoot == "" && r.AcceptedItem == ""
+	return r.State == "interrupted" && CancelledBeforeDispatch(r.Reason) && r.ActualRoot == "" && r.AcceptedItem == ""
 }
 
 func (r ReviewReceipt) ResultBinding() ReviewResultBinding {
@@ -158,4 +158,8 @@ type ReviewAsidePage struct {
 
 func (p ReviewAsidePage) Result() ReviewAsideResult {
 	return ReviewAsideResult{ActualRoot: p.ActualRoot, State: p.State, Reason: p.Reason, Length: p.Length, SHA256: p.SHA256}
+}
+
+func CancelledBeforeDispatch(reason string) bool {
+	return reason == "cancelled_before_dispatch_by_archive" || reason == "cancelled_before_dispatch_by_delete"
 }

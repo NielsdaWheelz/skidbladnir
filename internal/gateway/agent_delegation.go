@@ -22,6 +22,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 func (g *Gateway) taskPath(id string) string {
@@ -271,7 +272,7 @@ func (g *Gateway) runDelegations(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if task.State == "delivered" || task.State == "failed" || task.State == "stopped" {
+			if task.State == "delivered" || task.State == "failed" || task.State == "stopped" || task.State == "disposed" {
 				claims, err := g.pendingTaskStops(task)
 				if err != nil || len(claims) == 0 {
 					continue
@@ -363,7 +364,7 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	if uncertain {
 		return errors.New("parent stop unconfirmed")
 	}
-	if t.State == "delivered" || t.State == "failed" || t.State == "stopped" {
+	if t.State == "delivered" || t.State == "failed" || t.State == "stopped" || t.State == "disposed" {
 		return nil
 	}
 	m, err := machine.Parse(t.Machine)
@@ -454,11 +455,17 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		}
 		t.State, t.Notice = "returning", message
 	}
-	if t.State == "returning" {
+	if t.State == "returning" || t.State == "waking" {
 		owner, err := g.sessions.CurrentConversation(ctx, t.Parent.Thread)
-		if err != nil || owner.Provider != t.Parent.Foreground.Provider || owner.Account != t.Parent.Account || owner.Profile != t.Parent.Profile {
+		if errors.Is(err, sessions.ErrConversationDeleted) {
+			t.State, t.Reason = "disposed", "completion delivery ended because the parent conversation was deleted"
+			return nil
+		}
+		if t.State == "returning" && (err != nil || owner.Provider != t.Parent.Foreground.Provider || owner.Account != t.Parent.Account || owner.Profile != t.Parent.Profile) {
 			return review.ErrStale
 		}
+	}
+	if t.State == "returning" {
 		target, c, err := g.scheduleDestination(ctx, automation.Task{Scope: scheduleScope(t.Parent), ThreadMode: "continue", LaunchID: workflowID("delegated parent visit", t.ID)})
 		if err != nil {
 			return err
