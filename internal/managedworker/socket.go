@@ -269,7 +269,7 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
 	}
-	if err := call(ctx, path, input, &result, api.PromptResponseLimit); err != nil {
+	if err := call(ctx, path, input, &result, api.PromptResponseLimit+1); err != nil {
 		if errors.Is(err, io.EOF) && errors.Is(CheckPassageProtocol(ctx, path), ErrPassageProtocol) {
 			return View{}, ErrPassageProtocol
 		}

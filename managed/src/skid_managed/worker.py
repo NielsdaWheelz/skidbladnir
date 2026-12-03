@@ -1104,7 +1104,10 @@ class Worker:
             if (
                 set(args) != {"text", "base_sha256"}
                 or not isinstance(args["text"], str)
-                or not _valid_brief(args["text"])
+                or not (
+                    _valid_brief(args["text"], original.get("automatic"))
+                    or original.get("attachment_input") and not trim_prompt(args["text"])
+                )
             ):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
                 return
@@ -1124,7 +1127,7 @@ class Worker:
             if args["base_sha256"] != original["payload_sha256"]:
                 self.inputs.settle(action, "refused", reason="queue_changed")
                 return
-            text = trim_prompt(args["text"])
+            text = args["text"] if original.get("automatic") else trim_prompt(args["text"])
             refs = original.get("thread_references", [])
             if (
                 not refs
@@ -2676,7 +2679,7 @@ class Worker:
                         page["read_revision"] = read_revision
                     if gaps:
                         page.update(gaps=sorted(gaps), omitted_before=True)
-                    if len(json.dumps(page, ensure_ascii=False).encode()) > (1 << 20) - 256:
+                    if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT - 256:
                         return {"state": "oversize"}
                     return view.snapshot(page, since, delta)
             if seek is not None:

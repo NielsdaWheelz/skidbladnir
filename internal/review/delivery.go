@@ -69,6 +69,10 @@ func validateInput(input api.ReviewInput) error {
 		}
 		limit := api.RequestBodyLimit
 		if action.Operation == "queue.edit" {
+			var text string
+			if err := json.Unmarshal(action.Arguments["text"], &text); err == nil && !api.ValidPromptText(text) {
+				return ErrOversize
+			}
 			limit = api.PromptWireLimit
 		}
 		if len(encoded) > limit {

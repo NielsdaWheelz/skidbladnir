@@ -1434,21 +1434,28 @@ class ClaudeWorker:
     async def prior_inputs(
         self, home: Path, account: str, threads: dict[str, InputBindings], project: str | None
     ) -> tuple[list[TimedInput], bool]:
-        from ._retained_conversations import claude_rows
-
         def read() -> tuple[list[TimedInput], bool]:
-            catalog = claude_rows(home, account, "", "", "", included_threads=set(threads))
+            # The SDK title catalog can omit a session with a long first message.
+            # The account-bound admission and its uniquely located native journal own recall.
+            journals: dict[str, list[Path]] = {}
+            for path in (home / "projects").glob("*/*.jsonl"):
+                if path.stem in threads:
+                    journals.setdefault(path.stem, []).append(path)
             matches: list[TimedInput] = []
-            partial = catalog["truncated"]
-            for row in catalog["conversations"]:
-                thread = row["conversation"]["thread"]
+            partial = False
+            for thread, paths in journals.items():
+                if len(paths) != 1:
+                    partial = True
+                    continue
+                if (home / ".provider-runtime" / "archive-internal" / thread).is_file():
+                    continue
                 history = (
                     self.history
                     if thread == self.thread_id
-                    else ClaudeSdkAdapter.session_history(thread, Path(row["cwd"]))
+                    else ClaudeSdkAdapter.session_history(thread, self.cwd)
                 )
                 try:
-                    found, limited = history.prior_inputs(threads[thread], project)
+                    found, limited = history.prior_inputs(paths[0], threads[thread], project)
                 except FileNotFoundError:
                     # Deletion or relocation crossed the native catalog read.
                     partial = True

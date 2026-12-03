@@ -1548,11 +1548,8 @@ class ClaudeHistory:
                 }
 
     def prior_inputs(
-        self, actions: InputBindings, project: str | None
+        self, path: Path, actions: InputBindings, project: str | None
     ) -> tuple[list[TimedInput], bool]:
-        path = self.locate(self.thread, str(self.cwd))
-        if path is None:
-            return [], False
         with self.lock, path.open("rb") as stream:
             self._refresh(stream)
             matches: list[TimedInput] = []
