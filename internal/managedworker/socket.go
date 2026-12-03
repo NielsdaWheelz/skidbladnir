@@ -437,8 +437,13 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 		return err
 	}
 	maximum := 6*api.ReviewPageSize + 1024
-	if cmd, ok := request.(Request); ok && (cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe") {
-		maximum = api.QuestionAnswerWireLimit
+	if cmd, ok := request.(Request); ok {
+		switch {
+		case cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe":
+			maximum = api.QuestionAnswerWireLimit
+		case cmd.Op == "review-input" && cmd.Automatic == api.WorktreeContinuation:
+			maximum = api.WorktreeContinuationWireLimit
+		}
 	}
 	if len(encoded)+1 > maximum {
 		return io.ErrShortBuffer
