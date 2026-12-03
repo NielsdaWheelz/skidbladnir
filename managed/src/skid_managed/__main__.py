@@ -5,6 +5,11 @@ from ._protocol import EXECUTION_BACKEND, PASSAGE_PROTOCOL, SESSION_PROTOCOL
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--workflow-output-tool"]:
+        from ._workflow_mcp import run_tool
+
+        run_tool()
+        return
     if len(sys.argv) == 2:
         protocol = {
             "--managed-execution": EXECUTION_BACKEND,

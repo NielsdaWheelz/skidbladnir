@@ -43,6 +43,8 @@ from ._worker_qualification import (
     enrolled_claude_inference_route,
 )
 from ._worker_terminal import WorkerTerminal
+from ._workflow_output import CLAUDE_TOOL, WorkflowOutput
+from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
 from .errors import (
     InvalidAgentRequest,
@@ -199,6 +201,7 @@ class ClaudeWorker:
         resume: str = "",
         *,
         stopping: asyncio.Event,
+        output: WorkflowOutput | None = None,
         additional_dirs: tuple[Path, ...] = (),
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
         on_workspace: Callable[[Path], None] | None = None,
@@ -380,6 +383,23 @@ class ClaudeWorker:
                 raise LaunchRefused("workspace_trust_required")
             if Path(saved_cwd).resolve(strict=True) != cwd:
                 await cls.check_account(executable, Path(saved_cwd))
+        async def observe_output(data: Any, _id: Any, _ctx: Any) -> dict[str, Any]:
+            if output is not None:
+                if data.get("hook_event_name") == "PreToolUse":
+                    output.observe_claude(data, worker.thread_id, worker.workflow_tool_root)
+                else:
+                    output.finish_claude(data)
+            return {}
+
+        hooks = {
+            event: [sdk.HookMatcher(matcher="Bash", hooks=[guidance.hook])]
+            for event in ("PostToolUse", "PostToolUseFailure")
+        }
+        if output is not None:
+            matcher = sdk.HookMatcher(matcher=CLAUDE_TOOL, hooks=[observe_output])
+            hooks["PreToolUse"] = [matcher]
+            for event in ("PostToolUse", "PostToolUseFailure"):
+                hooks[event].append(matcher)
         options = sdk.ClaudeAgentOptions(
             session_id=None if resume else thread,
             resume=resume or None,
@@ -395,10 +415,9 @@ class ClaudeWorker:
             # The SDK overlays (rather than replaces) its child environment.
             env={**dict.fromkeys(LAUNCH_ENVIRONMENT, ""), _SDK_CHECKPOINTS: "false"},
             can_use_tool=_permission,
-            hooks={
-                event: [sdk.HookMatcher(matcher="Bash", hooks=[guidance.hook])]
-                for event in ("PostToolUse", "PostToolUseFailure")
-            },
+            mcp_servers={WORKFLOW_SERVER: output.server()} if output else {},
+            allowed_tools=[CLAUDE_TOOL] if output else [],
+            hooks=hooks,
             extra_args={
                 "replay-user-messages": None,
                 "forward-subagent-text": None,
@@ -560,6 +579,36 @@ class ClaudeWorker:
         return (
             self.root.id if self.root and self.root.bound and not self.root.result.done() else None
         )
+
+    async def workflow_tool_root(self, call: str) -> str | None:
+        # The native tool request and journal append travel independently.
+        # Prove both the calling tool and the admitted user item in one root.
+        try:
+            async with asyncio.timeout(5):
+                while self.connected:
+                    source = await asyncio.to_thread(self.history.active_tool_turn, call)
+                    if source is not None:
+                        root, origin = source
+                        if pending := self.pending.get(root):
+                            if pending.result.done():
+                                return None
+                            if not pending.bound:
+                                position = await asyncio.to_thread(
+                                    self.history.delivery_position, root, pending.input_digest
+                                )
+                                if not position or position[0] != root:
+                                    return None
+                                pending.admitted(*position)
+                                pending.bound = True
+                            self.root = pending
+                        elif origin and origin.get("kind") not in (None, "human") and self.root_id != root:
+                            self._observe_root(root, origin)
+                        if self.root_id == root:
+                            return root
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            pass
+        return None
 
     async def fork_point(self) -> dict[str, object]:
         if not self.connected or not self.permits("fork_conversation"):

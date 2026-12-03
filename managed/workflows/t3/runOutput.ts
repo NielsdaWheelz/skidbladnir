@@ -16,6 +16,17 @@ const compile = (schema: OutputSchema) =>
       ) as Schema.Codec<unknown>,
   );
 
+// The schema travels with the run to every client, and into the prompt of every turn that owes it.
+const MAX_SCHEMA_CHARS = 32_000;
+
+/** Why a declared output schema cannot be used, or null when it can. */
+export const outputSchemaProblem = (schema: OutputSchema): string | null =>
+  JSON.stringify(schema).length > MAX_SCHEMA_CHARS
+    ? `The output schema is larger than ${MAX_SCHEMA_CHARS} characters.`
+    : Result.isFailure(compile(schema))
+      ? "The output schema is not a usable JSON Schema."
+      : null;
+
 /** Why a submission was turned down. What did not fit is in `cause`, never in the problem. */
 export interface OutputRejection {
   readonly problem: string;

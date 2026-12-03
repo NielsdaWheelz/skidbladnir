@@ -3,6 +3,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
+import { outputSchemaProblem } from "./t3/runOutput.ts";
+import { DatabaseSync } from "node:sqlite";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
@@ -61,8 +64,16 @@ function host<A>(op: string, input: unknown, decode: (value: unknown) => A) {
 }
 
 const agents = Layer.succeed(WorkflowAgents, WorkflowAgents.of({
-  start: (input) => host("start", input, Schema.decodeUnknownSync(AgentTurn)),
-  result: (turn, options) => host("result", { turn, quiet:options?.quiet !== undefined }, Schema.decodeUnknownSync(AgentResult)),
+  start: (input) => {
+    if (input.outputSchema === undefined) return host("start", input, Schema.decodeUnknownSync(AgentTurn));
+    const text = input.prompt.trim();
+    const problem = ["/compact", "/logout"].includes(text.toLowerCase()) || /^\/goal(?:\s|$)/u.test(text)
+      ? "A command cannot be asked for a result. Ask for it in a message."
+      : outputSchemaProblem(input.outputSchema);
+    if (problem) return Effect.fail(new WorkflowAgentError({ reason: problem }));
+    return host("start", input, Schema.decodeUnknownSync(AgentTurn));
+  },
+  result: (turn, options) => host("result", { turn, quietMs:options?.quiet === undefined ? undefined : Duration.toMillis(options.quiet) }, Schema.decodeUnknownSync(AgentResult)),
   interrupt: (turn) => host("interrupt", turn, Schema.decodeUnknownSync(Schema.Literals(["stopped","ended"]))),
 }));
 
@@ -123,6 +134,18 @@ const program = Effect.gen(function*() {
           ...(args.version === undefined ? {} : {version: Schema.decodeUnknownSync(Schema.Int)(args.version)}),
         });
         case "get": return yield* service.get(string(args.run));
+        case "agent-output": {
+          const app = new DatabaseSync(string(args.archive), { readOnly: true });
+          try {
+            const row = app.prepare(
+              "SELECT w.value_json FROM workflow_outputs w JOIN authored a USING(action) WHERE a.action=? AND a.turn=? AND a.item=? AND w.digest=?",
+            ).get(string(args.action), string(args.root), string(args.item), string(args.digest));
+            if (!row) throw new Error("workflow input binding changed");
+            if (typeof row.value_json === "string") return { output: JSON.parse(row.value_json) };
+            const latest = app.prepare("SELECT turn FROM messages WHERE role IN ('assistant','user') ORDER BY sequence DESC LIMIT 1").get();
+            return { latest: latest?.turn };
+          } finally { app.close(); }
+        }
         case "answer": {
           const run = string(args.run);
           const token = string(args.token);

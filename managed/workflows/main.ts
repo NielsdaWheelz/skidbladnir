@@ -30,4 +30,20 @@ if (process.argv[2] === "--receipt" && process.argv.length === 7) {
   }
   process.exit(0);
 }
+if (process.argv.length === 3 && process.argv[2] === "--check-output") {
+  const { readFileSync } = await import("node:fs");
+  const { checkOutput, rejectionText } = await import("./t3/runOutput.ts");
+  const { runPromise } = await import("effect/Effect");
+  const { isFailure } = await import("effect/Result");
+  const { schema, json } = JSON.parse(readFileSync(0, "utf8"));
+  if (typeof json !== "string" || json.length > 200_000) {
+    console.log(JSON.stringify({ error: "The submitted JSON text exceeds 200000 characters." }));
+    process.exit(0);
+  }
+  const result = await runPromise(checkOutput(schema, json));
+  console.log(JSON.stringify(isFailure(result)
+    ? { error: rejectionText(result.failure) }
+    : { json: JSON.stringify(result.success) }));
+  process.exit(0);
+}
 await import("./engine.ts");

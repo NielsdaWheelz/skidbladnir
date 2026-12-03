@@ -119,6 +119,7 @@ func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
 const ReviewFreshContextCapability = "review-fresh-context/1"
 
 type ReviewDeliveryRequest struct {
+	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
@@ -136,6 +137,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`

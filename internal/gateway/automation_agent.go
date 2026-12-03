@@ -37,11 +37,14 @@ func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMes
 	case "start":
 		return g.startWorkflowAgent(ctx, data)
 	case "result":
-		var v struct{ Turn stepTurn }
+		var v struct {
+			Turn    stepTurn
+			QuietMs float64
+		}
 		if json.Unmarshal(data, &v) != nil {
 			return nil, review.ErrInvalid
 		}
-		return g.workflowAgentResult(ctx, v.Turn)
+		return g.workflowAgentResult(ctx, v.Turn, time.Duration(v.QuietMs*float64(time.Millisecond)))
 	case "interrupt":
 		var v stepTurn
 		if json.Unmarshal(data, &v) != nil || !api.ValidUUID(v.TurnID) || v.Environment != "" && v.Environment != g.machine.String() {
@@ -136,21 +139,30 @@ func workflowStart(r api.ReviewReceipt, err error) (stepTurn, error) {
 func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) (any, error) {
 	var in struct {
 		Key, Title, Prompt, Thread, Project, Environment string
-		OutputSchema                                     json.RawMessage
+		OutputSchema, Issue                              json.RawMessage
 		Model                                            *struct {
 			InstanceID, Model string
 			Options           []struct{ ID, Value string }
 		}
 		Launch *struct {
-			Workspace                    *struct{ Type string }
+			Workspace                    *struct{ Type, Branch string }
 			RuntimeMode, InteractionMode string
 		}
 	}
 	if json.Unmarshal(data, &in) != nil || in.Key == "" || in.Prompt == "" || len(in.Prompt) > api.ReviewTextLimit || in.Environment != "" && in.Environment != g.machine.String() {
 		return nil, errors.New("invalid workflow agent destination or prompt")
 	}
-	if len(in.OutputSchema) != 0 && !bytes.Equal(in.OutputSchema, []byte("null")) {
-		return nil, errors.New("this machine has no provider-confirmed structured workflow output tool")
+	if len(in.Issue) != 0 && !bytes.Equal(in.Issue, []byte("null")) {
+		return nil, errors.New("this machine has no configured workflow issue tracker")
+	}
+	if in.Launch != nil && in.Launch.Workspace != nil && in.Launch.Workspace.Branch != "" {
+		return nil, errors.New("the requested workflow checkout branch is unavailable")
+	}
+	if len(in.OutputSchema) != 0 {
+		in.OutputSchema, _ = json.Marshal(in.OutputSchema)
+	}
+	if bytes.Equal(in.OutputSchema, []byte("null")) {
+		in.OutputSchema = nil
 	}
 	cfg, err := g.workflows.Settings()
 	if err != nil {
@@ -166,7 +178,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	}
 	if r, e := g.currentReviewInput(ctx, id, false); e == nil {
 		d, e := g.reviews.Delivery(r.Target.Session.Handle(), id)
-		if e != nil || d.Input.Payload != in.Prompt || r.Target.Thread != expected {
+		if e != nil || d.Input.Payload != in.Prompt || !bytes.Equal(d.Input.OutputSchema, in.OutputSchema) || r.Target.Thread != expected {
 			return nil, review.ErrStale
 		}
 		return workflowStart(r, nil)
@@ -242,10 +254,10 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
+	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{OutputSchema: in.OutputSchema, Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
 	return workflowStart(r, err)
 }
-func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, error) {
+func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn, quiet time.Duration) (any, error) {
 	if !api.ValidUUID(t.ThreadID) || !api.ValidUUID(t.TurnID) || t.Environment != "" && t.Environment != g.machine.String() {
 		return nil, review.ErrInvalid
 	}
@@ -293,7 +305,22 @@ func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, err
 						return nil, err
 					}
 				}
-				return map[string]string{"ending": ending, "detail": p.Reason, "reply": b.String()}, nil
+				reply := map[string]any{"ending": ending, "detail": p.Reason, "reply": b.String()}
+				d, err := g.reviews.Delivery(r.Target.Session.Handle(), t.TurnID)
+				if err != nil {
+					return nil, err
+				}
+				if len(d.Input.OutputSchema) != 0 && (ending == "completed" || p.Reason == "no_final_answer") {
+					reply["ending"] = "completed"
+					output, err := g.workflowOutput(ctx, r, quiet)
+					if err != nil {
+						return nil, err
+					}
+					if output != nil {
+						reply["output"] = output
+					}
+				}
+				return reply, nil
 			}
 			if !errors.Is(err, review.ErrResultPending) {
 				return nil, err
@@ -305,6 +332,58 @@ func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-ticks.C:
+		}
+	}
+}
+
+// A completed agent can return its missing output from a later turn. Check its
+// small typed result separately from the sealed transcript and its paged bytes.
+func (g *Gateway) workflowOutput(ctx context.Context, r api.ReviewReceipt, quiet time.Duration) (json.RawMessage, error) {
+	claim, _, err := g.reviews.Input(r.ActionID, true)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]string{
+		"archive": filepath.Join(managedworker.ResultDirectory(g.stateDir), "conversation-"+r.Target.Thread+".sqlite3"),
+		"action":  r.ActionID, "digest": r.Digest, "root": r.ActualRoot, "item": r.AcceptedItem,
+	}
+	deadline := time.Now().Add(quiet)
+	last := r.ActualRoot
+	tick := time.NewTicker(350 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		raw, err := g.workflows.Call(ctx, "agent-output", args)
+		if err != nil {
+			return nil, err
+		}
+		var value struct {
+			Output json.RawMessage
+			Latest string
+		}
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, err
+		}
+		if value.Output != nil || quiet <= 0 {
+			return value.Output, nil
+		}
+		if value.Latest != "" && value.Latest != last {
+			last = value.Latest
+			deadline = time.Now().Add(quiet)
+		}
+		if time.Now().After(deadline) {
+			status, err := managedworker.Call(ctx, claim.Socket, managedworker.Request{Op: "review-controls"})
+			if err == nil && status.Thread != r.Target.Thread {
+				return nil, review.ErrStale
+			}
+			if err != nil || status.CurrentRoot == "" {
+				return nil, nil
+			}
+			deadline = time.Now().Add(quiet)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
 		}
 	}
 }

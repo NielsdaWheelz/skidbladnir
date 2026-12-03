@@ -157,7 +157,7 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Automatic != "" {
+	if req.Automatic != "" || len(req.OutputSchema) != 0 {
 		writeError(w, errorInvalidRequest)
 		return
 	}

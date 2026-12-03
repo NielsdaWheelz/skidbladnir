@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS details(
 CREATE TABLE IF NOT EXISTS authored(
   action TEXT PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
   body TEXT NOT NULL, UNIQUE(session,turn,item));
+CREATE TABLE IF NOT EXISTS workflow_outputs(
+  action TEXT PRIMARY KEY REFERENCES authored(action), schema_json TEXT NOT NULL,
+  digest TEXT NOT NULL, ending TEXT, value_json TEXT);
+CREATE TABLE IF NOT EXISTS workflow_output_calls(
+  session INTEGER NOT NULL, turn TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL,
+  PRIMARY KEY(session,turn,call_id));
 CREATE TABLE IF NOT EXISTS fork_items(
   sequence INTEGER PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, action TEXT);
 CREATE TABLE IF NOT EXISTS context_breaks(
@@ -128,11 +134,25 @@ class AppHistory:
             row["source"].update(thread=self.native, originThread=native, account=account)
         return row
 
-    def admit(self, action: str, turn: str, item: str, body: str) -> bool:
+    def admit(
+        self,
+        action: str,
+        turn: str,
+        item: str,
+        body: str,
+        *,
+        output_schema: dict[str, Any] | None = None,
+        digest: str = "",
+    ) -> bool:
         """A native admission binds the app-authored words to the actual user item."""
         args = action, self.session, turn, item, body
         with self.db:
             inserted = self.db.execute("INSERT OR IGNORE INTO authored VALUES (?,?,?,?,?)", args)
+            if output_schema is not None:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO workflow_outputs(action,schema_json,digest) VALUES(?,?,?)",
+                    (action, _json(output_schema), digest),
+                )
             if inserted.rowcount:
                 if body:
                     kind = "userMessage" if self.provider == "codex" else "user"

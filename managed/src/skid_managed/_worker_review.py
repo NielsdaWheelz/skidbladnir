@@ -329,6 +329,8 @@ class ReviewInputs:
             entry["input_mode"] = request["mode"]
             if request.get("automatic"):
                 entry["automatic"] = request["automatic"]
+            if "output_schema" in request:
+                entry["output_schema"] = request["output_schema"]
             if self.account:
                 entry["input_account"] = self.account
         if request.get("operation") == "project.promote":

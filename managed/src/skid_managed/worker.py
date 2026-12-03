@@ -50,6 +50,7 @@ from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
+from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
 from .codex_app_server import CodexAppServerResponseError
 from .errors import (
     AgentRuntimeDefect,
@@ -64,7 +65,7 @@ from .errors import (
 )
 
 _BRIEF_BYTES = 32 * 1024
-_WIRE_BYTES = 6 * _BRIEF_BYTES + 1024  # The private JSON hop can escape every input byte.
+_WIRE_BYTES = 6 * max(_BRIEF_BYTES, MAX_CHARS) + 2048  # JSON can escape every input byte.
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
@@ -217,6 +218,7 @@ class Worker:
     ) -> None:
         from ._worker_terminal import WorkerTerminal
 
+        self.outputs: WorkflowOutput | None = None
         self.results = results
         self.check_operations: Callable[[dict[str, object] | None], frozenset[str]] = (
             lambda _settings: qualified_operations
@@ -512,7 +514,11 @@ class Worker:
             if (
                 isinstance(body, str)
                 and history is not None
-                and history.admit(action, root, item, body)
+                and history.admit(
+                    action, root, item, body,
+                    output_schema=entry.get("output_schema"),
+                    digest=entry["request_digest"],
+                )
             ):
                 self.conversation.note_user(body)
                 if not entry.get("queued"):
@@ -770,6 +776,14 @@ class Worker:
             _app_lifecycle.completed(history.db, root, outcome.state == "failed")
         self.inputs.finish_attachments(action, root)
         entry = self.inputs.entries[action]
+        if "output_schema" in entry and history:
+            ending = (
+                "completed"
+                if outcome.state == "answered" or outcome.reason == "no_final_answer"
+                else outcome.state
+            )
+            with history.db:
+                history.db.execute("UPDATE workflow_outputs SET ending=? WHERE action=?", (ending, action))
         if entry.get("want_result"):
             path = self.results / f"review-{action}.result"
             if not path.exists():
@@ -870,6 +884,8 @@ class Worker:
                     ),
                 )
             else:
+                if "output_schema" in original:
+                    payload = workflow_prompt(payload, original["output_schema"])
                 original.update(payload=payload, payload_sha256=composed_digest(payload))
             original["queue_text"] = text
             if "queued_editor" in original:
@@ -1526,7 +1542,9 @@ class Worker:
                     self._record(action, "refused", reason="sealed_input_invalid")
                     return self.inputs.receipt(entry)
             else:
-                text = brief
+                text = (
+                    workflow_prompt(brief, entry["output_schema"]) if "output_schema" in entry else brief
+                )
             if mode == "queue":
                 entry["queue_text"] = request.get("brief", "")
                 self.inputs.admit_queue(action, text)
@@ -2200,6 +2218,8 @@ class Worker:
                 ):
                     source["thread"] = native
             match request:
+                case {"op": "workflow-output"} if self.outputs is not None:
+                    response = await self.outputs.submit(request)
                 case {
                     "op": "app-lifecycle",
                     "session_protocol": protocol,
@@ -2572,6 +2592,7 @@ class Worker:
                         "attachments",
                         "thread_references",
                         "verified_thread_references",
+                        "output_schema",
                         "automatic",
                         "home",
                     }
@@ -2606,6 +2627,14 @@ class Worker:
                         and isinstance(request.get("thread_references"), list)
                         and 0 < len(request["thread_references"]) <= 64
                         and isinstance(request.get("verified_thread_references", []), list)
+                    )
+                    and (
+                        "output_schema" not in request
+                        or isinstance(request["output_schema"], dict)
+                        and request.get("automatic") == "workflow"
+                        and mode == "queue"
+                        and request.get("scope") == "note"
+                        and request.get("want_result") is True
                     )
                     and request.get("automatic", "") in ("", "schedule", "workflow")
                     and isinstance(request.get("want_result", False), bool)
@@ -2949,6 +2978,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             if "session.start" not in qualified:
                 raise LaunchRefused("launch_unverified")
             resume = ""
+    worker.outputs = WorkflowOutput(options.socket, worker)
     worker.check_operations = check_operations
     worker.view.bind_window(
         options.results,
@@ -3035,6 +3065,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     restore_archive=bool(restore) and not fresh,
                     retained_account="" if fresh else retained,
                     owner_fd=owner_fd,
+                    output=worker.outputs,
                     on_native_start=record_native_owner,
                 ) as provider:
                     provider.has_thread_references = lambda action: bool(
@@ -3064,6 +3095,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 effort,
                 permission,
                 resume,
+                output=worker.outputs,
                 stopping=worker.closed,
                 additional_dirs=tuple(options.add_dir),
                 qualification=check_operations,

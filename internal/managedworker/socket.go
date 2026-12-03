@@ -14,6 +14,7 @@ import (
 )
 
 type Request struct {
+	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
 	Lifecycle                *api.AppLifecycleChange     `json:"lifecycle,omitempty"`
 	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`

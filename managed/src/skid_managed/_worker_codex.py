@@ -36,6 +36,8 @@ from ._input_history import InputBindings, TimedInput, native_input_text
 from ._limits import _MAX_MESSAGE_BYTES
 from ._review_items import block, codex_file_change, display_json, tool_content, visible_text
 from ._worker_terminal import WorkerTerminal
+from ._workflow_output import SERVER as WORKFLOW_SERVER
+from ._workflow_output import WorkflowOutput
 from .codex_app_server import (
     CodexAppServerClient,
     CodexAppServerConfig,
@@ -214,6 +216,7 @@ class CodexWorker:
         restore_archive: bool = False,
         retained_account: str = "",
         owner_fd: int | None = None,
+        output: WorkflowOutput | None = None,
         on_native_start: Callable[[int, str, Path], None] | None = None,
     ) -> AsyncIterator[CodexWorker]:
         environment = {
@@ -245,6 +248,8 @@ class CodexWorker:
                 on_native_start(endpoint.native_pid, start, endpoint.path)
             await cls.check_account(client)
             config: dict[str, object] = {}
+            if output is not None:
+                config[f"mcp_servers.{WORKFLOW_SERVER}"] = output.server()
             if effort:
                 config["model_reasoning_effort"] = effort
             if reply := os.getenv("SKID_REPLY_TO"):

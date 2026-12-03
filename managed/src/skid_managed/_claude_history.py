@@ -1544,6 +1544,23 @@ class ClaudeHistory:
                     return candidates[0]["turn"], item["source"]["item"]
             return None
 
+    def active_tool_turn(self, call: str) -> tuple[str, dict[str, Any] | None] | None:
+        """Locate the native tool in the unfinished main-chain turn."""
+        path = self.locate(self.thread, str(self.cwd))
+        if path is None:
+            return None
+        with self.lock, path.open("rb") as stream:
+            self._refresh(stream)
+            if not self.visible or (root := self.visible[-1]["turn"]) in self.finished:
+                return None
+            for row in reversed(self.visible):
+                if row["turn"] != root:
+                    break
+                if (tool := row.get("parallel_call")) and call in tool[1]:
+                    start = self.positions.get(root)
+                    return root, self.visible[start].get("origin") if start is not None else None
+            return None
+
     def active_automatic(self, item: str) -> tuple[str, dict[str, Any]] | None:
         """The unfinished main-chain root that owns this exact live SDK message."""
         path = self.locate(self.thread, str(self.cwd))

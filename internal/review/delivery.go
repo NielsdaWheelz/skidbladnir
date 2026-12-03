@@ -1,6 +1,7 @@
 package review
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -18,6 +19,9 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if len(input.OutputSchema) != 0 && (input.Automatic != "workflow" || input.Mode != "queue" || input.Scope != "note" || !input.WantResult || !json.Valid(input.OutputSchema) || input.OutputSchema[0] != '{') {
+		return ErrInvalid
+	}
 	if input.FreshContext && (input.Action != nil || input.SealedInput != nil || input.Scope != "main" && input.Scope != "note") {
 		return ErrInvalid
 	}
@@ -140,6 +144,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		return out, err
 	}
 	input := api.ReviewInput{
+		OutputSchema:     req.OutputSchema,
 		Automatic:        req.Automatic,
 		ThreadReferences: req.ThreadReferences,
 		SessionProtocol:  req.SessionProtocol, WantResult: req.WantResult, FreshContext: req.FreshContext, Attachments: req.Attachments,
