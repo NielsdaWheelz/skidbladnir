@@ -507,6 +507,17 @@ class CodexWorker:
                 raise
             return {"blocks": [], "next_cursor": ""}
 
+    async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
+        try:
+            record = await self._turn_info(native, turn, full=True)
+        except CodexAppServerResponseError:
+            return None
+        if record and record.get("status") == "completed":
+            for entry, cutoff in _legacy_passage_items(record):
+                if entry.get("id") == item and entry.get("type") == "agentMessage":
+                    return _row(native, native, turn, entry, cutoff)
+        return None
+
     def _history_mode(self, thread: str) -> str | None:
         metadata = (
             self.effective.get("thread") if thread == self.thread_id else self._threads.get(thread)
@@ -2717,6 +2728,12 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if item["type"] == "agentMessage" and not streaming:
+        from ._shell_blocks import commands
+
+        if lines := commands(item["text"]):
+            row["shellLines"] = lines
+
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
     row["workId"] = turn if thread == conversation else thread

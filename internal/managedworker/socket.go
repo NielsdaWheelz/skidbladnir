@@ -73,6 +73,7 @@ type Request struct {
 }
 
 type Response struct {
+	ShellBlock              *api.ReviewShellCommand  `json:"shell_block,omitempty"`
 	Prompt                  *api.ReviewBindingItem   `json:"prompt,omitempty"`
 	PromptEdit              *api.ReviewPromptEdit    `json:"prompt_edit,omitempty"`
 	PromptCheckout          string                   `json:"prompt_checkout,omitempty"`
@@ -192,7 +193,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
 		limit = api.PromptResponseLimit
-	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer":
+	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)

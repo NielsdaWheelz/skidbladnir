@@ -118,6 +118,10 @@ def _role(kind: str) -> str:
     return "activity"
 
 
+def _message_source(row: dict[str, Any]) -> str:
+    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines") if row.get(key)}})
+
+
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -646,6 +650,7 @@ class AppHistory:
         for _, session, account, native, source_json, body, detail in found[:16]:
             source = json.loads(source_json)
             selected = source.pop("detail", None)
+            shell_lines = source.pop("shellLines", [])
             if source.get("kind") == "pane-output":
                 blocks.append(
                     {
@@ -671,6 +676,8 @@ class AppHistory:
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
             }
+            if shell_lines:
+                row["shellLines"] = shell_lines
             if selected:
                 row["detail"] = selected
             elif detail:
@@ -740,7 +747,7 @@ class AppHistory:
                     kind,
                     _role(kind),
                     row["visibleText"],
-                    _json({**source, "detail": row["detail"]} if row.get("detail") else source),
+                    _message_source(row),
                     origin,
                 ),
             )
@@ -803,7 +810,7 @@ class AppHistory:
                         source["itemKind"],
                         _role(source["itemKind"]),
                         row["visibleText"],
-                        _json({**source, "detail": row["detail"]} if row.get("detail") else source),
+                        _message_source(row),
                     ),
                 )
             self.db.execute(

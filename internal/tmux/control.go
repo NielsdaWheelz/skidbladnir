@@ -25,6 +25,7 @@ const (
 )
 
 type PaneTarget struct {
+	Directory  string // when set, the command must still enter this checkout
 	Generation string // set for a single-shell raw session
 	SessionID  string
 	PaneID     string
@@ -39,6 +40,9 @@ type Capture struct {
 
 func (target PaneTarget) condition() string {
 	conditions := append(sessionLifetimeConditions(target.SessionID, target.Server), "#{==:#{pane_id},"+formatLiteral(target.PaneID)+"}")
+	if target.Directory != "" {
+		conditions = append(conditions, "#{==:#{pane_current_path},"+formatLiteral(target.Directory)+"}")
+	}
 	if target.Generation != "" {
 		conditions = append(conditions, "#{==:#{session_name},"+formatLiteral(target.Generation)+"}", "#{==:#{session_windows},1}", "#{==:#{window_panes},1}")
 	}

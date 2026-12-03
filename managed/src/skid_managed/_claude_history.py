@@ -311,7 +311,13 @@ def content_blocks(
         else:
             continue
         if isinstance(text, str) and text:
-            result.append(block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text))
+            row = block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text)
+            if kind == "assistant":
+                from ._shell_blocks import commands
+
+                if lines := commands(text):
+                    row["shellLines"] = lines
+            result.append(row)
         if kind == "tool_use" and part.get("name") == "ExitPlanMode":
             if plan := proposed_plan(part.get("input")):
                 result.append(

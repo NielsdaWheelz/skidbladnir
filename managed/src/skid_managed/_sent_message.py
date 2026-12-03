@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from ._review_items import block, visible_text
+from ._shell_blocks import commands
 
 NAME = "send_to_user"
 LIMIT = 4000
@@ -41,6 +42,8 @@ def published_block(
     if not isinstance(text, str) or not text.strip() or not _within_limit(text):
         return None
     row = block(provider, thread, turn, item, "assistant_message", cutoff, text)
+    if lines := commands(text):
+        row["shellLines"] = lines
     if "\r\n" in text:
         # Keep Markdown line endings citable while escaping other terminal controls.
         row["visibleText"] = "\r\n".join(visible_text(line) for line in text.split("\r\n"))

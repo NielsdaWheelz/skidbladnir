@@ -964,6 +964,16 @@ class ClaudeWorker:
             cancelled.set()
             raise
 
+    async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
+        history = self.history if native == self.thread_id else ClaudeSdkAdapter.session_history(native, self.cwd)
+        message, sep, _ = item.partition("/")
+        if sep:
+            page = await asyncio.to_thread(history.page, "row:" + message, "asc")
+            for row in page["blocks"]:
+                if row["id"] == item and row["source"]["turn"] == turn and row["source"]["itemKind"] == "assistant":
+                    return row
+        return None
+
     async def _page_child(self, child: str, message: str, direction: str) -> dict[str, Any]:
         rows = await self._child_items(child)
         if not rows:
