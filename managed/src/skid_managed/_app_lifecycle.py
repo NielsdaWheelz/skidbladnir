@@ -514,6 +514,8 @@ def _cancel_recorded(state: dict[str, Any], ledgers: list[ReviewInputs]) -> None
 
 def restore(db: sqlite3.Connection, worker: Worker) -> None:
     """Copy a parked editor once per settled visit. Preserve its unsent content."""
+    from ._archived_draft import visit
+
     with db:
         db.execute("BEGIN IMMEDIATE")
         state = _state(db)
@@ -522,11 +524,8 @@ def restore(db: sqlite3.Connection, worker: Worker) -> None:
         parked = state.get("editor")
         if parked is None:
             return
-        if parked.get("editRevision"):
-            from ._archived_draft import visit
-
-            if parked["owner"] != visit(worker.conversation.row):
-                return
+        if parked.get("owner") != visit(worker.conversation.row):
+            return
         restore_id = parked.get("editRevision", parked["id"])
         if worker.inputs.data.get("restored_settlement") != restore_id:
             worker.editor.editor.update(
