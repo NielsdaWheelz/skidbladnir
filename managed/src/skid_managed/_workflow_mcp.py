@@ -93,10 +93,12 @@ def run_tool() -> None:
         reply = await invoke("html_preview", {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx)
         png = reply.pop("png")
         reply["screenshot"] = {"width": reply["width"], "height": reply["capturedHeight"], "mimeType": "image/png"}
-        return CallToolResult(
-            content=[TextContent(type="text", text=codec.dumps(reply)), ImageContent(type="image", data=png, mimeType="image/png")],
-            structuredContent=reply,
-        )
+        # Codex sends structuredContent alone when present. Keep both parts in content
+        # so either provider receives the measured page and the same screenshot.
+        return CallToolResult(content=[
+            TextContent(type="text", text=codec.dumps(reply)),
+            ImageContent(type="image", data=png, mimeType="image/png"),
+        ])
 
     @server.tool(
         "html_render",
