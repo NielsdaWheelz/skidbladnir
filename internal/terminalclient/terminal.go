@@ -46,15 +46,15 @@ type Result struct {
 // Run owns one exact terminal visit. Notification failures remain secondary.
 // The caller holds input and output as ttys.
 func Run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File) Result {
-	return run(ctx, client, target, input, output, false, 0)
+	return run(ctx, client, target, input, output, false, 0, nil)
 }
 
 // RunStage forwards input unchanged and sends later resizes only after the size settles and changes.
-func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration) Result {
-	return run(ctx, client, target, input, output, true, settle)
+func RunStage(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, settle time.Duration, ready func() error) Result {
+	return run(ctx, client, target, input, output, true, settle, ready)
 }
 
-func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration) (result Result) {
+func run(ctx context.Context, client *fleetclient.Client, target fleetclient.RawTerminalTarget, input, output *os.File, stage bool, settle time.Duration, ready func() error) (result Result) {
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
 	defer signal.Stop(resized)
@@ -107,7 +107,7 @@ func run(ctx context.Context, client *fleetclient.Client, target fleetclient.Raw
 			result.RestoreErr = errors.New("terminal restoration failed")
 		}
 	}()
-	result.Err = stream(ctx, connection, input, output, columns, rows, resized, presented, stage, settle)
+	result.Err = stream(ctx, connection, input, output, columns, rows, resized, presented, stage, settle, ready)
 	return result
 }
 
@@ -141,7 +141,7 @@ func acknowledgeVisit(ctx context.Context, client *fleetclient.Client, encodedRe
 
 // stream cancels and joins both readers before returning ownership of stdin.
 // It closes presented after the first nonempty output is written.
-func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, presented chan<- struct{}, stage bool, settle time.Duration) error {
+func stream(ctx context.Context, connection *websocket.Conn, input, output *os.File, columns, rows int, resized <-chan os.Signal, presented chan<- struct{}, stage bool, settle time.Duration, ready func() error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	connection.SetReadLimit(terminal.MaximumFrameBytes)
@@ -159,6 +159,11 @@ func stream(ctx context.Context, connection *websocket.Conn, input, output *os.F
 	}
 	switch frame := terminal.ParseServerText(body); frame.Kind {
 	case "Hello":
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
 	case "Error":
 		return errors.New(frame.Error.Message)
 	default:

@@ -22,6 +22,7 @@ var (
 )
 
 type terminalRequest struct {
+	Generation    string              `json:"generation,omitempty"`
 	Review        *bool               `json:"review"`
 	IdentityToken string              `json:"identityToken"`
 	CloseID       string              `json:"closeId,omitempty"`
@@ -38,12 +39,14 @@ type terminalRequest struct {
 // admits, each within its bounds. It is the only check of those bounds:
 // agentcontrol, sessions and tmux take the values as given. Key names are admitted by tmux.
 func (input terminalRequest) shaped(operation string) bool {
-	if input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
+	if (operation == "grid") != (input.Generation != "") || input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
 		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
 		input.Foreground != nil && (operation != "address" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	switch operation {
+	case "grid":
+		return api.ValidUUID(input.Generation) && input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "inspect":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil
 	case "close", "address":
@@ -88,6 +91,8 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	var result any
 	var err error
 	switch operation {
+	case "grid":
+		result, err = gateway.sessions.ReadShellGrid(ctx, target, input.Generation)
 	case "inspect":
 		// TerminalInspect resolves the target itself, so a failure's duration includes resolution.
 		startedAt := time.Now()

@@ -47,6 +47,14 @@ type Profile struct {
 }
 
 // RawPane binds an outer workspace pane to a shell that Skid has owned since birth.
+// TerminalGrid is the selected raw pane's visible tmux screen. Wrapped rows
+// continue on the following row without a newline.
+type TerminalGrid struct {
+	Generation string   `json:"generation"`
+	Rows       []string `json:"rows"`
+	Wrapped    []bool   `json:"wrapped"`
+}
+
 type RawPane struct {
 	PaneID      string `json:"paneId"`
 	Generation  string `json:"generation"`

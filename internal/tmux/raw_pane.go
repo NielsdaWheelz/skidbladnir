@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -200,4 +201,25 @@ func (client Client) AttachRawPane(lifetime, startup context.Context, workspace 
 // CaptureRawPane reads the real shell history or the real alternate screen.
 func (client Client) CaptureRawPane(ctx context.Context, owner RawOwner, maxBytes int) (Capture, error) {
 	return client.rawServer().CapturePane(ctx, owner.shellTarget(), maxBytes)
+}
+
+// A redraw on an attached client can erase real trailing spaces. Read the
+// owning PTY's grid under its lifetime/generation guard, never the redraw.
+func (client Client) CaptureShellGrid(ctx context.Context, owner RawOwner) (api.TerminalGrid, error) {
+	target := owner.shellTarget()
+	var out bytes.Buffer
+	cmd := client.rawServer().command(ctx, &out, "if-shell", "-F", "-t", target.SessionID, target.condition(), commandText("capture-pane", "-pFTN", "-t", target.PaneID), commandText("display-message", "-p", "-l", identityMismatchMarker))
+	if err := cmd.Run(); err != nil {
+		return api.TerminalGrid{}, ErrUnavailable
+	}
+	grid := api.TerminalGrid{Generation: owner.Generation}
+	for row := range strings.SplitSeq(strings.TrimSuffix(out.String(), "\n"), "\n") {
+		flags, words, ok := strings.Cut(row, " ")
+		if !ok {
+			return api.TerminalGrid{}, ErrTargetChanged
+		}
+		grid.Rows = append(grid.Rows, words)
+		grid.Wrapped = append(grid.Wrapped, strings.Contains(flags, "W"))
+	}
+	return grid, nil
 }

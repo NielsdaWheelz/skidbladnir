@@ -12,6 +12,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -72,6 +73,8 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	shellHit          shellViewport
+	terminalDrawer    *passageTerminal
 	lifecycle         *lifecycleMenu
 	shortcutsOpen     bool
 	stashPicker       *passageStashPicker
@@ -546,6 +549,10 @@ func (p *passageView) jump(citation api.ReviewCitation) tea.Cmd {
 	cancel := p.cancelSeek()
 	p.windowGeneration++
 	source := citation.Parts[0].Source
+	if source.Kind == "terminal" && p.latest.Conversation != nil {
+		p.detail = &passageDetail{title: "terminal excerpt · " + citation.Route.Handle() + " pane " + displaytext.SingleLine(source.PaneID), conversation: *p.latest.Conversation, epoch: p.latest.Epoch, block: &api.ReviewBlock{VisibleText: citation.Text}}
+		return cancel
+	}
 	scope := p.latest.Conversation
 	if scope == nil || !scope.MatchesAccount(source.Provider, source.Account) || source.Thread != scope.Thread {
 		return tea.Batch(cancel, p.resolveCitation(citation))
@@ -774,6 +781,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		wasWide := p.width >= compositor.WideColumns
 		p.width, p.height = event.Width, event.Height
+		if d := p.terminalDrawer; d != nil && d.stage != nil {
+			w, h := p.shellDimensions()
+			d.stage.Resize(w, h)
+		}
 		if p.width < compositor.WideColumns {
 			p.familyShelf.tree = nil
 			p.familyShelf.selected = pointerTarget{}
@@ -949,6 +960,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		if p.terminalDrawer != nil {
+			p.shellPointer(event, p.shellHit)
+			return p, nil
+		}
 		if p.stashPicker != nil {
 			return p, nil
 		}
@@ -971,6 +986,14 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		if d := p.terminalDrawer; d != nil {
+			if d.mode == "live" {
+				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
+					p.notice = "shell paste unavailable"
+				}
+			}
+			return p, nil
+		}
 		if p.stashPicker != nil {
 			return p, nil
 		}
@@ -1028,6 +1051,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.terminalDrawer != nil {
+		return p.terminalKey(key)
+	}
 	if p.lifecycle != nil && key.String() != "ctrl+]" {
 		cmd, back := p.lifecycle.key(key)
 		if back {
@@ -1086,6 +1112,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		p.shortcutsOpen = false
 		for _, choice := range p.shortcuts() {
 			if key.String() == string(choice.key) {
+				if choice.key == 'h' {
+					return p.openHostTerminal()
+				}
 				if choice.key == 'b' {
 					return p.promptStash(true)
 				}

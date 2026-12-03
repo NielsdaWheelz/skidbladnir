@@ -8,6 +8,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
 // ValidateSegments checks wire shape and the exact bounded bytes kept with each chip.
@@ -43,7 +44,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 					return ErrInvalid
 				}
 			case "terminal":
-				if source.PaneID == "" || citation.WorkID != "" {
+				if !tmux.ValidID(source.PaneID, '%') || citation.WorkID != "" {
 					return ErrInvalid
 				}
 			default:
@@ -107,7 +108,7 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 				out.WriteByte('\n')
 			}
 			markers = append(markers, out.Len())
-			out.WriteString(renderCitation(number, citation.Text))
+			out.WriteString(renderCitation(number, *citation))
 		}
 		if out.Len() > api.ReviewTextLimit {
 			return "", nil, ErrOversize
@@ -116,8 +117,15 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, error) {
 	return out.String(), markers, nil
 }
 
-func renderCitation(number int, text string) string {
-	return fmt.Sprintf("[%d]\n> %s\n", number, strings.ReplaceAll(text, "\n", "\n> "))
+func renderCitation(number int, citation api.ReviewCitation) string {
+	heading := fmt.Sprintf("[%d]", number)
+	if len(citation.Parts) > 0 {
+		s := citation.Parts[0].Source
+		if s.Kind == "terminal" {
+			heading += " terminal " + citation.Route.Handle() + " pane " + s.PaneID
+		}
+	}
+	return heading + "\n> " + strings.ReplaceAll(citation.Text, "\n", "\n> ") + "\n"
 }
 
 // QueueNoteRecovery projects the editable note from its original home reservation.
@@ -164,7 +172,11 @@ func deliveryNote(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 			segments = append(segments, api.ReviewSegment{Text: new(payload[at:end])})
 		}
 		citation := delivery.Citations[i]
-		rendered := renderCitation(i+1, citation.Text)
+		rendered := renderCitation(i+1, citation)
+		if !strings.HasPrefix(payload[marker:], rendered) && len(citation.Parts) > 0 && citation.Parts[0].Source.Kind == "terminal" {
+			// Deliveries created by earlier clients stored an unlabelled quote.
+			rendered = fmt.Sprintf("[%d]\n> %s\n", i+1, strings.ReplaceAll(citation.Text, "\n", "\n> "))
+		}
 		if !strings.HasPrefix(payload[marker:], rendered) {
 			return nil
 		}

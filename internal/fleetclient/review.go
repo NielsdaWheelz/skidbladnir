@@ -38,7 +38,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 			return Failed("input_limit", "not_sent").Error
 		}
 	}
-	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") ||
+	read := method == http.MethodGet || method == http.MethodPost && (path == "/v1/app-history" || path == api.AgentConversationsPath || path == threadReferencesPath || path == api.AgentWorktreesPath || path == api.ReviewWorkspacePath || path == api.ReviewInputHistoryPath || strings.HasPrefix(path, "/v1/review-pages") || strings.HasSuffix(path, "/terminal/inspect") || strings.HasSuffix(path, "/terminal/grid") ||
 		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
 	if out == nil {
@@ -56,7 +56,11 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		method == http.MethodPut && (strings.HasPrefix(path, "/v1/review-context/") || strings.HasPrefix(path, "/v1/agent-sessions/") && strings.HasSuffix(path, "/switch"))) {
 		operation = "review_held"
 	}
-	encoded, failure := client.exchange(ctx, target, operation, route, body, api.ReviewResponseLimit)
+	limit := api.ReviewResponseLimit
+	if strings.HasSuffix(path, "/terminal/grid") {
+		limit = 8 << 20
+	} // The whole visible PTY grid may exceed one review page.
+	encoded, failure := client.exchange(ctx, target, operation, route, body, limit)
 	if failure != nil {
 		return failure
 	}

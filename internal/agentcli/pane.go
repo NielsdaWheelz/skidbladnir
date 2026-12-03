@@ -91,6 +91,10 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		name, value := args[i], args[i+1]
 		switch name {
 		case "--config", first, second:
+		case "--ready":
+			if pane != "stage" {
+				return 2
+			}
 		default:
 			return 2
 		}
@@ -103,7 +107,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 		return 2
 	}
 	if pane == "stage" {
-		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], input, output)
+		return runStage(ctx, flags["--config"], flags["--outcome"], flags["--ref"], flags["--ready"], input, output)
 	}
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -130,7 +134,7 @@ func RunPane(ctx context.Context, pane string, args []string, input *os.File, st
 	return 0
 }
 
-func runStage(ctx context.Context, config, outcome, encodedRef string, input, output *os.File) int {
+func runStage(ctx context.Context, config, outcome, encodedRef, readyPath string, input, output *os.File) int {
 	var result terminalclient.Result
 	target, err := fleetclient.DecodeRawTerminalTarget(encodedRef)
 	if err != nil {
@@ -141,7 +145,11 @@ func runStage(ctx context.Context, config, outcome, encodedRef string, input, ou
 		// Tmux 3.8's server_client_check_pane_resize defers a follow-up pane
 		// resize ioctl for 250 ms. Wait past that interval for the final size.
 		const settle = 275 * time.Millisecond
-		result = terminalclient.RunStage(ctx, client, target, input, output, settle)
+		var ready func() error
+		if readyPath != "" {
+			ready = func() error { return compositor.WriteHandoff(readyPath, []byte("ready\n")) }
+		}
+		result = terminalclient.RunStage(ctx, client, target, input, output, settle, ready)
 	}
 	data, err := json.Marshal(stageOutcome(result))
 	if err != nil || compositor.WriteHandoff(outcome, append(data, '\n')) != nil {

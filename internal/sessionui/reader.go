@@ -55,6 +55,7 @@ func (p *passageView) visible() bool {
 
 func (m *model) closeReaders() {
 	for _, p := range m.managedViews {
+		p.closeHostTerminal()
 		p.cancel()
 	}
 }
@@ -166,6 +167,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	p := m.managed
 	var owner *passageView
 	switch event := message.(type) {
+	case passageTerminalEvent:
+		return event.view.receiveTerminal(event), true
 	case passageFamilyVisit:
 		if p == event.from && !m.terminalLent && !m.rail.moving {
 			return m.visitReaderFamily(event), true

@@ -13,6 +13,9 @@ type passageShortcut struct {
 func (p *passageView) shortcuts() []passageShortcut {
 	var choices []passageShortcut
 	if p.candidatePage() && !p.note && p.child == nil {
+		choices = append(choices, passageShortcut{'h', "host terminal"})
+	}
+	if p.candidatePage() && !p.note && p.child == nil {
 		choices = append(choices, passageShortcut{'b', "prompt stash · ctrl+s to save or restore"})
 	}
 	if thread, offer := p.returnCompaction(); offer != nil {

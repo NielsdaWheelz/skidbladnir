@@ -12,6 +12,7 @@ import (
 )
 
 type passageDetail struct {
+	title        string
 	conversation api.ReviewConversation
 	epoch        string
 	block        *api.ReviewBlock
@@ -65,7 +66,11 @@ func (p *passageView) openDetail() tea.Cmd {
 
 func (p *passageView) paintDetail(stage func(int, string)) {
 	detail := p.detail
-	stage(2, "item details")
+	if detail.title != "" {
+		stage(2, detail.title)
+	} else {
+		stage(2, "item details")
+	}
 	switch {
 	case p.latest.Conversation == nil || *p.latest.Conversation != detail.conversation || p.latest.Epoch != detail.epoch:
 		stage(4, "conversation changed")

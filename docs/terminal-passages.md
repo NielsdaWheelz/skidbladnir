@@ -28,6 +28,8 @@ and choose the file, then **view file** or **open in editor on host**. the file
 reader shows up to one mib of utf-8 text. a service restart or missing file can
 leave an old edit readable after its working copy is unavailable.
 
+**host terminal.** in the desktop reader, press `ctrl+g`, then `h`. choose a shell pane on this host or open a new shell in the conversation’s folder. type into the shell while the transcript stays visible. drag across the exact characters to quote, or press `ctrl+g`, then `s`, to choose whole lines with the arrows and space. enter attaches the selection to the draft. sending requires a separate enter in the composer. a terminal citation retains the selected bytes and its original shell session and pane. on android, open the conversation’s terminal, select output, and choose **attach** to return to the draft.
+
 in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
 
 ## files in a question answer

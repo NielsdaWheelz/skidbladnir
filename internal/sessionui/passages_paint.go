@@ -40,7 +40,12 @@ func (p *passageView) View() tea.View {
 	if p.checkout != nil {
 		folder = p.checkout.Folder
 	}
+	var shell shellViewport
+	if p.terminalDrawer != nil {
+		shell = p.terminalDrawer.painted
+	}
 	view.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+		p.shellHit = shell
 		mouse := msg.Mouse()
 		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
 		p.gitHit = nil
@@ -73,6 +78,11 @@ func (p *passageView) paint() string {
 	case len(p.shelf) > 0 && p.focus == passageShelf:
 		p.shelfX = max(4, p.width-compositor.SideColumns)
 	}
+	if p.terminalDrawer != nil {
+		rail = max(20, p.width/2)
+		p.startX = 1
+		p.shelfX = -1
+	}
 	p.textW = max(1, p.width-rail-2)
 	if p.height < 8 || p.width < 12 {
 		return ""
@@ -90,6 +100,9 @@ func (p *passageView) paint() string {
 		if after != "" {
 			lines[y] += strings.Repeat(" ", max(0, width-ansi.StringWidth(fragment))) + after
 		}
+	}
+	if p.terminalDrawer != nil {
+		p.paintTerminal(place, p.width-rail, rail-1)
 	}
 	stage := func(y int, s string) { place(p.startX, y, p.textW, s) }
 	bold := ansi.Style{}.Bold()

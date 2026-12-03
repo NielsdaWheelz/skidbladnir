@@ -1,9 +1,11 @@
 package fleetclient
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -37,4 +39,14 @@ func DecodeRawTerminalTarget(encoded string) (RawTerminalTarget, error) {
 		return RawTerminalTarget{}, errors.New("invalid raw terminal target")
 	}
 	return target, nil
+}
+
+func (client *Client) ShellGrid(ctx context.Context, target RawTerminalTarget) (api.TerminalGrid, error) {
+	var grid api.TerminalGrid
+	request := map[string]string{"identityToken": target.IdentityToken, "paneId": target.PaneID, "generation": target.Generation}
+	err := client.Review(ctx, target.Machine, http.MethodPost, "/v1/sessions/"+target.TmuxID+"/terminal/grid", request, &grid)
+	if err == nil && (grid.Generation != target.Generation || len(grid.Rows) == 0 || len(grid.Rows) != len(grid.Wrapped)) {
+		err = Failed("TerminalTargetChanged", "not_sent").Error
+	}
+	return grid, err
 }
