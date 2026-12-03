@@ -15,6 +15,8 @@ const (
 	QuestionImageLimit          = 10 << 20
 	QuestionImagesTotalLimit    = 80 << 20
 	QuestionFileLimit           = 50 << 20
+	// Worst-case JSON escaping for the answer, 100 names and MIME types, and their descriptors.
+	QuestionAnswerWireLimit = 6*(ReviewTextLimit+QuestionAttachmentCount*(255+255+128)) + RequestBodyLimit
 )
 
 // ReviewAttachment identifies exact bytes owned by the execution host. Name is

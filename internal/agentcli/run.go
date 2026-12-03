@@ -1132,7 +1132,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch parsed.request.Operation {
 		case "ack":
 			limit = fleetclient.MaximumManagedResultBytes
-		case "answer", "draft-edit", "workspace-reference", "worktree-remove":
+		case "answer":
+			limit = api.QuestionAnswerWireLimit
+		case "draft-edit", "workspace-reference", "worktree-remove":
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
@@ -1160,7 +1162,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	for _, source := range parsed.attachments {
-		attachment, err := fleetclient.OpenReviewAttachment(source.path, source.kind)
+		var attachment *fleetclient.ReviewAttachmentFile
+		var err error
+		if parsed.request.Operation == "answer" {
+			attachment, err = fleetclient.OpenQuestionAttachment(source.path)
+		} else {
+			attachment, err = fleetclient.OpenReviewAttachment(source.path, source.kind)
+		}
 		if err != nil {
 			return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
 		}

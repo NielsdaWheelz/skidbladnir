@@ -188,7 +188,7 @@ func validInteractionAnswer(id string, in api.ReviewInteractionAnswer) error {
 	}
 	if !api.ValidUUID(id) || !api.ValidUUID(in.ActionID) || !api.ValidUUID(in.Epoch) || strings.ContainsRune(in.Answer, 0) ||
 		strings.ContainsRune(in.Note, 0) || len(in.Answer)+len(in.Note) > api.ReviewTextLimit ||
-		in.Note != "" && in.Answer == "" {
+		in.Note != "" && (in.Answer == "" || len(in.Attachments) != 0) {
 		return review.ErrInvalid
 	}
 	return nil

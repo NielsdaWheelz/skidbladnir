@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from pathlib import Path
 from time import time_ns
 from typing import Any, Literal
@@ -339,6 +339,9 @@ class ReviewInputs:
         if request.get("operation") == "project.promote":
             entry["operation"] = "project.promote"
         if request.get("op") == "interaction-answer":
+            if "question_file_count" in request:
+                entry["question_file_count"] = request["question_file_count"]
+                entry["question_image_bytes"] = request["question_image_bytes"]
             entry.update(
                 interaction_id=request["interaction_id"],
                 native_id=request["native_id"],
@@ -370,11 +373,11 @@ class ReviewInputs:
         self.save()
         return entry, True
 
-    async def answer(
+    def answer(
         self,
         request: dict[str, Any],
         prompt: dict[str, Any] | None,
-        deliver: Callable[[], Awaitable[str]],
+        deliver: Callable[[], str],
     ) -> dict[str, Any]:
         action = request["action_id"]
         fingerprint = _digest({**request, "op": "interaction-answer"})
@@ -424,12 +427,10 @@ class ReviewInputs:
                 "digest": fingerprint,
                 "native_id": prompt.get("request_id", ""),
                 "work_id": prompt.get("work_id", ""),
+                **({"question_file_count": len(parts), "question_image_bytes": image_bytes} if parts else {}),
             }
         )
-        if parts:
-            entry.update(question_file_count=len(parts), question_image_bytes=image_bytes)
-            self.save()
-        state = await deliver()
+        state = deliver()
         if state != "recorded":
             self.settle(action, "refused", reason=state)
             return {"state": state}

@@ -1,11 +1,13 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,7 +68,28 @@ func saveAttachment(path string, record stagedAttachment) error {
 	return privatefile.WriteFile(path, encoded)
 }
 
-func (s *Store) StageAttachment(socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
+// Text is an optional companion to a verified upload. Produce it while staging one
+// file so answering a question never waits on the parsers for a whole batch.
+func (s *Store) extractDocument(ctx context.Context, path, extension string) error {
+	select {
+	case s.documentReaders <- struct{}{}:
+		defer func() { <-s.documentReaders }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	parse, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(parse, filepath.Join(s.managedLibexec, "skid-workflow-node"),
+		"--max-old-space-size=192", filepath.Join(s.managedLibexec, "skid-document-text.cjs"), path+".input", extension)
+	if text, err := cmd.Output(); err == nil {
+		if err := privatefile.WriteFile(path+".text", text); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Store) StageAttachment(ctx context.Context, socket, action string, index, offset int, stage api.ReviewAttachmentStage) (api.ReviewContextProgress, error) {
 	m := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment, InteractionID: stage.InteractionID}
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
@@ -130,6 +153,24 @@ func (s *Store) StageAttachment(socket, action string, index, offset int, stage 
 		generic := stage.InteractionID != "" && a.Kind == "file" && a.MediaType == "application/octet-stream" && !strings.HasPrefix(detected, "image/")
 		if !generic && detected != a.MediaType {
 			return api.ReviewContextProgress{}, ErrInvalid
+		}
+		if stage.InteractionID != "" && a.Length <= 16<<20 {
+			extension := strings.ToLower(filepath.Ext(a.Name))
+			switch extension {
+			case ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub", ".ipynb":
+				// The complete, verified bytes are immutable. Keep the action fresh
+				// while the parser runs without holding the review store lock.
+				now := time.Now()
+				if err := os.Chtimes(filepath.Dir(path), now, now); err != nil {
+					return api.ReviewContextProgress{}, err
+				}
+				s.mu.Unlock()
+				err := s.extractDocument(ctx, path, extension)
+				s.mu.Lock()
+				if err != nil {
+					return api.ReviewContextProgress{}, err
+				}
+			}
 		}
 		record.Sealed = true
 		if err := saveAttachment(path+".json", record); err != nil {

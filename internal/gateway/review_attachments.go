@@ -62,7 +62,7 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	var out api.ReviewContextProgress
 	if req.Source == nil {
-		out, err = g.reviews.StageAttachment(socket, id, index, offset, req)
+		out, err = g.reviews.StageAttachment(r.Context(), socket, id, index, offset, req)
 	} else if offset != 0 || req.Page != "" {
 		err = review.ErrInvalid
 	} else {

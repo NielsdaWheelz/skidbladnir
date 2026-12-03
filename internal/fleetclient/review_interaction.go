@@ -16,7 +16,9 @@ func (client *Client) answerInteraction(ctx context.Context, ref Reference, requ
 		Attachments []api.ReviewAttachment `json:"attachments,omitempty"`
 	}
 	receiptOnly := request.Observe && request.Text == ""
-	if !receiptOnly && strictjson.Decode([]byte(request.Text), &answer) != nil || len(request.Attachments) != 0 && len(answer.Attachments) != 0 {
+	if !receiptOnly && strictjson.Decode([]byte(request.Text), &answer) != nil ||
+		len(answer.Attachments) != 0 && (!request.Observe || len(request.Attachments) != 0) ||
+		answer.Note != "" && (len(answer.Attachments) != 0 || len(request.Attachments) != 0) {
 		return Failed("invalid_input", "not_sent")
 	}
 	epoch := request.Epoch

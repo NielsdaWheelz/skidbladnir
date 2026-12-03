@@ -61,6 +61,8 @@ func requireManagedReviewProtocol(w http.ResponseWriter, protocol string) bool {
 
 // The review collection and input routes share canonical path identities. All
 // their non-GET handlers admit mutations with a default not_sent dispatch.
+const questionAnswerRoute = "/v1/sessions/{session}/managed/interactions/{id}/answer"
+
 func (g *Gateway) registerReviewRoutes() {
 	register := func(pattern string, next http.HandlerFunc, acceptsQuery bool) {
 		admitted := func(w http.ResponseWriter, r *http.Request) {
@@ -100,8 +102,8 @@ func (g *Gateway) registerReviewRoutes() {
 	handle("POST "+api.ReviewFeedbackPath, g.reviewFeedback)
 	handle("PUT /v1/sessions/{session}/managed/editor/{editId}", g.reviewEditor)
 	handle("DELETE /v1/sessions/{session}/managed/pending/{id}", g.cancelManagedPending)
-	handle("PUT /v1/sessions/{session}/managed/interactions/{id}/answer", g.reviewInteraction)
-	handle("POST /v1/sessions/{session}/managed/interactions/{id}/answer", g.reviewInteraction)
+	handle("PUT "+questionAnswerRoute, g.reviewInteraction)
+	handle("POST "+questionAnswerRoute, g.reviewInteraction)
 	handle("POST /v1/review-bindings", g.reviewBindings)
 	handle("PUT /v1/review-context/{a}", g.reviewContext)
 	query("GET /v1/review-context/{a}", g.reviewContext)

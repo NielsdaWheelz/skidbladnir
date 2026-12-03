@@ -2506,7 +2506,7 @@ class Worker:
                         )
                         bound = self._journal_request(request)
 
-                        async def deliver_answer() -> str:
+                        def deliver_answer() -> str:
                             text = answer
                             if "attachments" in bound:
                                 if (
@@ -2517,9 +2517,7 @@ class Worker:
                                 ):
                                     return "invalid"
                                 try:
-                                    text = await asyncio.to_thread(
-                                        attached_answer, self.results, self.socket_name, bound
-                                    )
+                                    text = attached_answer(self.results, self.socket_name, bound)
                                 except (KeyError, OSError, TypeError, ValueError):
                                     return "invalid"
                             state = self.terminal.answer(interaction, text, note)
@@ -2530,7 +2528,7 @@ class Worker:
                                 )
                             return state
 
-                        response = await self.inputs.answer(
+                        response = self.inputs.answer(
                             bound,
                             prompt,
                             deliver_answer,

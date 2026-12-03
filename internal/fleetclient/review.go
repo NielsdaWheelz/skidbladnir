@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -29,7 +30,11 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		if err != nil {
 			return Failed("invalid_input", "not_sent").Error
 		}
-		if len(body) > MaximumInputBytes {
+		limit := MaximumInputBytes
+		if _, ok := in.(api.ReviewInteractionAnswer); ok {
+			limit = api.QuestionAnswerWireLimit
+		}
+		if len(body) > limit {
 			return Failed("input_limit", "not_sent").Error
 		}
 	}
@@ -40,6 +45,13 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		route.status = http.StatusNoContent
 	}
 	operation := "review"
+	if stage, ok := in.(api.ReviewAttachmentStage); ok && stage.InteractionID != "" {
+		// The last page can run a document reader for up to 15 seconds.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		operation = "review_held"
+	}
 	if _, bounded := ctx.Deadline(); bounded && (method == http.MethodGet ||
 		method == http.MethodPut && (strings.HasPrefix(path, "/v1/review-context/") || strings.HasPrefix(path, "/v1/agent-sessions/") && strings.HasSuffix(path, "/switch"))) {
 		operation = "review_held"

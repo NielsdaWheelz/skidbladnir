@@ -421,7 +421,11 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 	if err != nil {
 		return err
 	}
-	if len(encoded)+1 > 6*api.ReviewPageSize+1024 {
+	maximum := 6*api.ReviewPageSize + 1024
+	if cmd, ok := request.(Request); ok && (cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe") {
+		maximum = api.QuestionAnswerWireLimit
+	}
+	if len(encoded)+1 > maximum {
 		return io.ErrShortBuffer
 	}
 	encoded = append(encoded, '\n')

@@ -82,12 +82,14 @@ type endpoint struct {
 }
 
 func New(config Config) *Gateway {
+	dirs, _ := appdir.All()
+	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
 	gateway := &Gateway{
 		agents:        config.Agents,
 		sessions:      config.Sessions,
 		workdir:       config.Workdir,
 		checkout:      config.Checkout,
-		reviews:       review.New(config.StateDir, config.Machine.String()),
+		reviews:       review.New(config.StateDir, config.Machine.String(), managedLibexec),
 		schedules:     automation.New(config.StateDir),
 		pressure:      config.Pressure,
 		fleet:         config.Fleet,
@@ -98,8 +100,7 @@ func New(config Config) *Gateway {
 		live:          make(map[*liveConnection]struct{}),
 		closedDevices: make(map[string]bool),
 	}
-	dirs, _ := appdir.All()
-	gateway.workflows = automation.NewWorkflows(config.StateDir, filepath.Join(dirs.Data, "current", "managed", "libexec"), gateway.workflowAgent)
+	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
 		local, _ := config.Fleet.Watch()
 		gateway.peers = fleetclient.New(config.StateDir, local)
@@ -164,7 +165,7 @@ func New(config Config) *Gateway {
 // ServeHTTP admits a request and routes it; the first failure answers.
 func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	path := request.URL.Path
-	tracked := &trackedResponseWriter{ResponseWriter: writer}
+	tracked := &trackedResponseWriter{ResponseWriter: writer, requestLimit: MaximumBodyBytes}
 	route := "unmatched"
 	startedAt := time.Now()
 	defer func() {
@@ -247,7 +248,10 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
-	if request.ContentLength > MaximumBodyBytes {
+	if route == questionAnswerRoute {
+		tracked.requestLimit = api.QuestionAnswerWireLimit
+	}
+	if request.ContentLength > tracked.requestLimit {
 		writeError(tracked, errorRequestTooLarge)
 		return
 	}
@@ -323,7 +327,7 @@ func (gateway *Gateway) readPressure(writer http.ResponseWriter, _ *http.Request
 	writeJSON(writer, http.StatusOK, snapshot, nil)
 }
 
-// decodeJSON strictly decodes one application/json body of at most MaximumBodyBytes into T, answering
+// decodeJSON strictly decodes one application/json body within its route limit into T, answering
 // 400 or 413 itself when it cannot.
 func decodeJSON[T any](writer http.ResponseWriter, request *http.Request) (T, bool) {
 	var zero T
@@ -347,7 +351,8 @@ func readJSONBody(writer http.ResponseWriter, request *http.Request) ([]byte, bo
 	}
 	// MaxBytesReader marks the connection for closure through an unexported
 	// method of net/http's own writer, which the tracking wrapper would hide.
-	request.Body = http.MaxBytesReader(writer.(*trackedResponseWriter).ResponseWriter, request.Body, MaximumBodyBytes)
+	tracked := writer.(*trackedResponseWriter)
+	request.Body = http.MaxBytesReader(tracked.ResponseWriter, request.Body, tracked.requestLimit)
 	encoded, err := io.ReadAll(request.Body)
 	var maximum *http.MaxBytesError
 	if errors.As(err, &maximum) {
@@ -450,6 +455,7 @@ func writeError(writer http.ResponseWriter, failure apiError) {
 
 // trackedResponseWriter records what the request log and the error envelope need.
 type trackedResponseWriter struct {
+	requestLimit int64
 	http.ResponseWriter
 	status    int
 	errorCode string // set with every status >= 400: the gateway's envelope code, else FleetError or NotificationsUnavailable

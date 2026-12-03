@@ -86,8 +86,13 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	if request.Operation == "workspace-trust" && request.TrustVerb == "grant" {
 		timeout = workspaceTrustGrantTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	// A question upload may contain 100 files. Each page and the final answer
+	// have their own deadline; cancelling the caller still stops the transfer.
+	if request.Operation != "answer" || len(request.Attachments) == 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	if request.Operation == "switch" && request.Observe && request.Ref.valid() {
 		return client.switchProvider(ctx, request.Ref, request)
 	}

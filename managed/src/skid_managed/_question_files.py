@@ -2,53 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import subprocess
-import sys
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any
-
-
-# The upstream extractor peaks near 270 MiB per document. Multiple answers may arrive together.
-_parsers = threading.Semaphore(2)
-_extensions = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub", ".ipynb"}
-
-
-def _extract(path: Path) -> bool:
-    extension = path.suffix.lower()
-    if extension not in _extensions or path.stat().st_size > 16 << 20:
-        return False
-    libexec = Path(sys.executable).parent.parent / "libexec"
-    with _parsers:
-        try:
-            result = subprocess.run(
-                [
-                    libexec / "skid-workflow-node", "--max-old-space-size=192",
-                    libexec / "skid-document-text.cjs", path, extension,
-                ],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=15, check=False,
-            )
-        except subprocess.TimeoutExpired:
-            return False
-    if result.returncode:
-        return False
-    sidecar = path.with_name(path.name + ".txt")
-    # A valid maximum-length original name can make its optional sidecar too long.
-    try:
-        with sidecar.open("xb") as stream:
-            try:
-                stream.write(result.stdout)
-            except OSError:
-                sidecar.unlink()
-                raise
-    except OSError:
-        return False
-    return True
 
 
 def attached_answer(results: Path, socket_name: str, request: dict[str, Any]) -> str:
@@ -84,17 +42,20 @@ def attached_answer(results: Path, socket_name: str, request: dict[str, Any]) ->
             path = files / relative
             path.parent.mkdir(mode=0o700)
             os.link(staged / f"{index}.input", path)
-            with path.open("rb") as stream:
-                if (
-                    path.stat().st_size != attachment["length"]
-                    or hashlib.file_digest(stream, "sha256").hexdigest() != attachment["sha256"]
-                ):
-                    raise ValueError("question attachment bytes changed")
+            if path.stat().st_size != attachment["length"]:
+                raise ValueError("question attachment length changed")
             quoted = json.dumps(str(destination / relative), ensure_ascii=False)
             label = json.dumps(name, ensure_ascii=False)
             line = f"Attached {attachment['kind']} {label}: {quoted}"
-            if _extract(path):
-                sidecar = json.dumps(str(destination / relative) + ".txt", ensure_ascii=False)
+            # The gateway verified the original bytes and prepared any readable text
+            # before sealing the upload. Each ordinal owns its own file names.
+            text_name = name + ".txt" if len(os.fsencode(name)) <= 251 else "extracted.txt"
+            try:
+                os.link(staged / f"{index}.text", path.with_name(text_name))
+            except FileNotFoundError:
+                pass
+            else:
+                sidecar = json.dumps(str((destination / relative).with_name(text_name)), ensure_ascii=False)
                 line += f" (text extracted to: {sidecar})"
             lines.append(line)
         index_line = ""

@@ -23,9 +23,11 @@ var (
 )
 
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	machine string
+	managedLibexec  string
+	documentReaders chan struct{}
+	mu              sync.Mutex
+	path            string
+	machine         string
 	// A claim without a live dispatcher is reconciled only by observation.
 	dispatching map[string]bool
 	launching   map[string]bool
@@ -33,8 +35,8 @@ type Store struct {
 	resultRetirements map[string]string
 }
 
-func New(dir, machine string) *Store {
-	return &Store{path: filepath.Join(dir, "passage-actions.json"), machine: machine, dispatching: map[string]bool{}, launching: map[string]bool{}}
+func New(dir, machine, managedLibexec string) *Store {
+	return &Store{managedLibexec: managedLibexec, documentReaders: make(chan struct{}, 2), path: filepath.Join(dir, "passage-actions.json"), machine: machine, dispatching: map[string]bool{}, launching: map[string]bool{}}
 }
 
 type reservation struct {
