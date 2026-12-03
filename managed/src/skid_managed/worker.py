@@ -1144,12 +1144,16 @@ class Worker:
         operation, args = request["operation"], request.get("arguments", {})
         original = self.inputs.entries.get(target, {})
         if operation == "queue.edit":
+            text = args.get("text")
+            automatic = original.get("automatic")
+            if isinstance(text, str) and (not automatic or automatic == "worktree-continuation"):
+                text = trim_prompt(text)
             if (
                 set(args) != {"text", "base_sha256"}
-                or not isinstance(args["text"], str)
+                or not isinstance(text, str)
                 or not (
-                    _valid_brief(args["text"], original.get("automatic"))
-                    or original.get("attachment_input") and not trim_prompt(args["text"])
+                    _valid_brief(text, automatic)
+                    or original.get("attachment_input") and not trim_prompt(text)
                 )
             ):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
@@ -1170,7 +1174,6 @@ class Worker:
             if args["base_sha256"] != original["payload_sha256"]:
                 self.inputs.settle(action, "refused", reason="queue_changed")
                 return
-            text = args["text"] if original.get("automatic") else trim_prompt(args["text"])
             refs = original.get("thread_references", [])
             if (
                 not refs
