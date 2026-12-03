@@ -1206,7 +1206,8 @@ class ClaudeWorker:
         async with self.claude_controls.lock:
             base = await asyncio.to_thread(self.history.rewind_base, turn)
             if base is None or item != f"{turn}/0":
-                raise UnsupportedCapability("The selected prompt is no longer on this Claude branch")
+                reason = "the selected prompt is no longer on this Claude branch"
+                raise UnsupportedCapability(reason, reason=reason)
             return await _claude_controls._rewind(self, "message.edit", {
                 "target_message_uuid": turn, "last_seen_user_message_uuid": base[0],
             })
