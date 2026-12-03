@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -97,6 +98,14 @@ def _latest(db: sqlite3.Connection) -> str:
     return row[0] if row else ""
 
 
+def _completed_revision(state: dict[str, Any]) -> str:
+    if state.get("phase") not in ("answered", "failed", "interrupted"):
+        return ""
+    # A provider switch or a newer explicit mark must fence an older displayed page.
+    identity = [state["lastNative"], state["lastRun"], state.get("unreadMark")]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def status(
     db: sqlite3.Connection, owner: dict[str, Any] | None = None, *, saved: bool = False
 ) -> dict[str, Any]:
@@ -118,6 +127,9 @@ def status(
         result["usageLimit"] = dict(failure)
         if state.get("limitSnooze") == failure["runId"] and result["state"] == "snoozed":
             result["usageLimit"]["snoozed"] = True
+    if revision := _completed_revision(state):
+        result["completedRevision"] = revision
+        result["read"] = state.get("visitedRevision") == revision
     result["observedAt"] = now
     if latest := state.get("lastRun") or _latest(db):
         result["latestRunId"] = latest
@@ -206,6 +218,10 @@ def native_run(
         ):
             return  # A late completion cannot replace the newer foreground root.
         state.update(lastNative=native, lastRun=root, phase=phase)
+        if phase in ("answered", "failed", "interrupted"):
+            state["latestRunCompletedAt"] = _now()
+        else:
+            state.pop("latestRunCompletedAt", None)
         state["limited"] = phase == "failed" and limit in ("rate_limited", "quota_exhausted")
         if state["limited"]:
             stopped = datetime.now(UTC)
@@ -574,6 +590,12 @@ def change(
             state.get("lastRun") or _latest(db)
         ):
             blocked = "the latest turn changed"
+        revision = _completed_revision(state)
+        if operation in ("mark-read", "mark-unread"):
+            if not revision:
+                blocked = "the latest turn has not completed"
+            elif request.get("completedRevision", revision) != revision:
+                blocked = "the displayed completion changed"
         if selection := request.get("selection"):
             if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
                 blocked = "the selected provider visit changed"
@@ -685,6 +707,20 @@ def change(
                 state["lastSnoozeWakeAt"] = now
             for key in ("snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
                 state.pop(key, None)
+        elif operation == "mark-read":
+            state.update(visitedRevision=revision, lastVisitedAt=now)
+        elif operation == "mark-unread":
+            state["unreadMark"] = ident
+            if completed := state.get("latestRunCompletedAt"):
+                state["lastVisitedAt"] = (
+                    datetime.fromisoformat(completed) - timedelta(milliseconds=1)
+                ).isoformat(timespec="microseconds")
+            else:
+                state.pop("lastVisitedAt", None)
+            if (wake := state.get("snoozedUntil")) and wake <= now:
+                state["lastSnoozeWakeAt"] = wake
+                for key in ("snoozedUntil", "snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
+                    state.pop(key, None)
         elif operation == "unpin":
             state.pop("pinnedAt", None)
         elif operation == "unsettle":

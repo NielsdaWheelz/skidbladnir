@@ -156,9 +156,23 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val page = reader.window
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val itemDetail = reader.itemDetail
-    ReportPassageFocus(controller, reader, covered || workShown || itemDetail != null || plan != null || changes != null || question != null ||
-        workspacePick != null || threadPick != null || inputHistory != null)
+    val obscured = covered || workShown || itemDetail != null || plan != null || changes != null || question != null ||
+        workspacePick != null || threadPick != null || inputHistory != null
+    ReportPassageFocus(controller, reader, obscured)
     val painted = layout?.let { reading.text.isNotEmpty() && it.layoutInput.text.text == reading.text } == true
+    val completion = page?.lifecycle?.takeIf { it.read == false }?.completedRevision
+    LaunchedEffect(reader, completion, windowFocused, painted, obscured, reader.follow) {
+        if (completion == null || !windowFocused || !painted || obscured || !reader.follow ||
+            page?.session != target.lifetime || page.workId != null) return@LaunchedEffect
+        val thread = page.conversation?.thread ?: return@LaunchedEffect
+        withFrameNanos { }
+        if (reader.window?.lifecycle?.completedRevision != completion) return@LaunchedEffect
+        guarded(report) {
+            controller.reviewGateway.request(target.machineHandle, "PUT",
+                listOf("app-conversations", thread, "lifecycle", java.util.UUID.randomUUID().toString()),
+                buildJsonObject { put("operation", "mark-read"); put("completedRevision", completion) })
+        }
+    }
     val revision = page?.readRevision
     var lastViewed by remember(reader, windowFocused) { mutableStateOf<String?>(null) }
     LaunchedEffect(revision, painted, workShown, itemDetail, plan, windowFocused, reader.follow) {

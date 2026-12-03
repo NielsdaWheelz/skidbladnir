@@ -15,7 +15,7 @@ import (
 )
 
 func (p *passageView) View() tea.View {
-	p.readPainted = ""
+	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
 	if p.diff != nil {
 		p.diff.markdownWriter = p.canWriteMarkdown()
@@ -469,6 +469,9 @@ func (p *passageView) paint() string {
 			}
 			if len(p.rows) > 0 && !p.blurred && p.window.WorkID == "" && p.follow {
 				p.readPainted = p.window.ReadRevision
+				if lifecycle := p.window.Lifecycle; lifecycle != nil && lifecycle.Read != nil && !*lifecycle.Read {
+					p.appPainted = lifecycle.CompletedRevision
+				}
 			}
 			for row, span := range p.rows {
 				y := p.startY + row

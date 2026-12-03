@@ -74,121 +74,122 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
-	pasteTarget       string
-	pasteSequence     int
-	selection         *composerSelection
-	plainPaste        bool
-	promptEdit        *selectedPrompt
-	shellHit          shellViewport
-	terminalDrawer    *passageTerminal
-	lifecycle         *lifecycleMenu
-	shortcutsOpen     bool
-	stashPicker       *passageStashPicker
-	speechHelper      string
-	speechConfirm     bool
-	speech            *speechCapture
-	speechText        string
-	speechTop         int
-	rootPainted       bool
-	readPainted       string
-	readAttempted     string
-	blurred           bool
-	transcript        *passageTranscript
-	work              *passageWorkPanel
-	detail            *passageDetail
-	workCurrent       bool
-	workBusy          bool
-	sideChatBusy      bool
-	switchBusy        bool
-	switchChoices     []api.Profile
-	switchRow         int
-	workNotice        string
-	windowGeneration  uint64
-	checkout          *checkout.Report
-	diff              *checkoutDiff
-	ground            *ground
-	gitHit            *passageCheckoutHit
-	gitHeadingY       int
-	gitShelfWidth     int
-	gitError          string
-	gitReadAt         time.Time
-	gitLane           lane
-	gitReview         uint64
-	gitTargetMissing  bool
-	gitFiles          map[int]api.ReviewFile
-	gitCopyReview     pointerTarget
-	seekGeneration    uint64
-	journal           string
-	answer            *api.ReviewInteraction
-	answerTarget      api.ReviewTarget
-	answerEpoch       string
-	answerManaged     bool
-	answerText        string
-	answerChoice      int
-	answerTop         int
-	answerBusy        string
-	answerFeedback    string
-	bindings          map[api.ReviewBindingItem]api.ReviewBinding
-	searching         bool
-	jumpBack          bool
-	chips             []passageChip
-	shelfFirst        int
-	shelfRows         int
-	composerY         int
-	browser           *model
-	familyShelf       passageFamilyShelf
-	ctx               context.Context
-	cancel            context.CancelFunc
-	client            *fleetclient.Client
-	ref               fleetclient.Reference
-	name              string
-	profile           string
-	cwd               string
-	inventoryCWD      string
-	previous          *passageHistory
-	leave             func() tea.Msg
-	stateDir          string
-	local             passageEditorState
-	localUnavailable  bool
-	note              bool
-	editGeneration    uint64
-	editing           bool
-	sending           bool
-	queueReadInFlight bool
-	sendAfterEdit     *passageSendIntent
-	deliveryArm       freshContextArm
-	attachmentPicker  *passageAttachmentPicker
-	workspacePicker   *passageWorkspacePicker
-	threadPicker      *passageThreadPicker
-	inputHistory      *passageInputHistory
-	child             *passageChild
-	width             int
-	height            int
-	focus             passageFocus
-	follow            bool
-	book              reading
-	window            api.ReviewPage
-	latest            api.ReviewPage
-	shelf             []api.ReviewCitation
-	row               int
-	notice            string
-	rows              bookRows
-	startX            int
-	startY            int
-	textW             int
-	shelfX            int
-	shelfY            int
-	copyY             int
-	drag              bool
-	save              bool
-	copy              string
-	reading           bool
-	latestReading     bool
-	latestFailure     string
-	reveal            *passageReturn
-	seekCancel        context.CancelFunc
-	seekRequest       *api.ReviewPageRequest
-	inspectionTop     int
+	pasteTarget              string
+	pasteSequence            int
+	selection                *composerSelection
+	plainPaste               bool
+	promptEdit               *selectedPrompt
+	shellHit                 shellViewport
+	terminalDrawer           *passageTerminal
+	lifecycle                *lifecycleMenu
+	shortcutsOpen            bool
+	stashPicker              *passageStashPicker
+	speechHelper             string
+	speechConfirm            bool
+	speech                   *speechCapture
+	speechText               string
+	speechTop                int
+	rootPainted              bool
+	appPainted, appAttempted string
+	readPainted              string
+	readAttempted            string
+	blurred                  bool
+	transcript               *passageTranscript
+	work                     *passageWorkPanel
+	detail                   *passageDetail
+	workCurrent              bool
+	workBusy                 bool
+	sideChatBusy             bool
+	switchBusy               bool
+	switchChoices            []api.Profile
+	switchRow                int
+	workNotice               string
+	windowGeneration         uint64
+	checkout                 *checkout.Report
+	diff                     *checkoutDiff
+	ground                   *ground
+	gitHit                   *passageCheckoutHit
+	gitHeadingY              int
+	gitShelfWidth            int
+	gitError                 string
+	gitReadAt                time.Time
+	gitLane                  lane
+	gitReview                uint64
+	gitTargetMissing         bool
+	gitFiles                 map[int]api.ReviewFile
+	gitCopyReview            pointerTarget
+	seekGeneration           uint64
+	journal                  string
+	answer                   *api.ReviewInteraction
+	answerTarget             api.ReviewTarget
+	answerEpoch              string
+	answerManaged            bool
+	answerText               string
+	answerChoice             int
+	answerTop                int
+	answerBusy               string
+	answerFeedback           string
+	bindings                 map[api.ReviewBindingItem]api.ReviewBinding
+	searching                bool
+	jumpBack                 bool
+	chips                    []passageChip
+	shelfFirst               int
+	shelfRows                int
+	composerY                int
+	browser                  *model
+	familyShelf              passageFamilyShelf
+	ctx                      context.Context
+	cancel                   context.CancelFunc
+	client                   *fleetclient.Client
+	ref                      fleetclient.Reference
+	name                     string
+	profile                  string
+	cwd                      string
+	inventoryCWD             string
+	previous                 *passageHistory
+	leave                    func() tea.Msg
+	stateDir                 string
+	local                    passageEditorState
+	localUnavailable         bool
+	note                     bool
+	editGeneration           uint64
+	editing                  bool
+	sending                  bool
+	queueReadInFlight        bool
+	sendAfterEdit            *passageSendIntent
+	deliveryArm              freshContextArm
+	attachmentPicker         *passageAttachmentPicker
+	workspacePicker          *passageWorkspacePicker
+	threadPicker             *passageThreadPicker
+	inputHistory             *passageInputHistory
+	child                    *passageChild
+	width                    int
+	height                   int
+	focus                    passageFocus
+	follow                   bool
+	book                     reading
+	window                   api.ReviewPage
+	latest                   api.ReviewPage
+	shelf                    []api.ReviewCitation
+	row                      int
+	notice                   string
+	rows                     bookRows
+	startX                   int
+	startY                   int
+	textW                    int
+	shelfX                   int
+	shelfY                   int
+	copyY                    int
+	drag                     bool
+	save                     bool
+	copy                     string
+	reading                  bool
+	latestReading            bool
+	latestFailure            string
+	reveal                   *passageReturn
+	seekCancel               context.CancelFunc
+	seekRequest              *api.ReviewPageRequest
+	inspectionTop            int
 }
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
@@ -199,21 +200,33 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 	return p
 }
 
-// Only a rendered full conversation can acknowledge the native revision it saw.
+// Only a rendered full conversation can acknowledge the completion it saw.
 // List polling, search, background windows and child work never touch read state.
 func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 	revision := p.readPainted
 	page := p.window
-	if !p.visible() || revision == "" || p.blurred || revision == p.readAttempted || revision != page.ReadRevision || page.Conversation == nil ||
-		p.profile == "" || p.cwd == "" || page.Conversation.Provider != "Codex" {
+	if !p.visible() || p.blurred || page.Conversation == nil {
 		return nil
+	}
+	var appRead tea.Cmd
+	if painted := p.appPainted; painted != "" && painted != p.appAttempted && page.Lifecycle != nil && painted == page.Lifecycle.CompletedRevision {
+		p.appAttempted = painted
+		thread := page.Conversation.Thread
+		appRead = func() tea.Msg {
+			_, _ = p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, newUUID(), &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: painted})
+			return nil
+		}
+	}
+	if revision == "" || revision == p.readAttempted || revision != page.ReadRevision ||
+		p.profile == "" || p.cwd == "" || page.Conversation.Provider != "Codex" {
+		return appRead
 	}
 	p.readAttempted = revision
 	request := api.AgentConversationAction{Profile: p.profile, CWD: p.cwd, Conversation: *page.Conversation, Operation: "thread.read", Revision: revision}
-	return func() tea.Msg {
+	return tea.Batch(appRead, func() tea.Msg {
 		_, _ = p.client.ChangeConversation(p.ctx, p.ref.Machine, newUUID(), request)
 		return nil
-	}
+	})
 }
 
 func (p *passageView) Init() tea.Cmd {
@@ -388,8 +401,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
+				p.latest.Lifecycle = next.Lifecycle
 				if p.visible() && p.follow && !p.drag {
 					p.window.ReadRevision = next.ReadRevision
+					p.window.Lifecycle = next.Lifecycle
 				}
 				p.recheckDiff()
 				checkout := p.refreshWorkspace(next.WorkspaceCWD)
@@ -891,7 +906,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if p.speech != nil && p.speech.recording && !p.speech.finishing {
 			p.cancelDictation()
 		}
-		p.readPainted, p.readAttempted = "", ""
+		p.readPainted, p.readAttempted, p.appPainted, p.appAttempted = "", "", "", ""
 	case tea.FocusMsg:
 		p.blurred = false
 	case passageTick:

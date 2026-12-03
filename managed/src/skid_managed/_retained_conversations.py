@@ -715,6 +715,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             if row["archived"]:
                 row["nativeArchived"] = True
             if lifecycle := row.get("lifecycle"):
+                if "read" in lifecycle:
+                    row["read"] = lifecycle["read"]
                 # Keep a pre-existing native pin and its native unpin action.
                 if lifecycle.get("pinnedAt") or not row.get("pinned"):
                     row.pop("pinOperation", None)

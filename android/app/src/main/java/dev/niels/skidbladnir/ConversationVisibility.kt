@@ -31,6 +31,8 @@ internal data class ConversationVisibility(
     val snoozedUntil: String? = null,
     val observedAt: String? = null,
     val latestRunId: String? = null,
+    val read: Boolean? = null,
+    val completedRevision: String? = null,
 ) {
     val label: String
         get() {
@@ -89,7 +91,11 @@ internal fun ConversationVisibilityButton(
             id = UUID.randomUUID().toString()
             pending = op
             wake = at
-            expected = if (op == "settle") selected.latestRunId.orEmpty() else ""
+            expected = when (op) {
+                "settle" -> selected.latestRunId.orEmpty()
+                "mark-read", "mark-unread" -> selected.completedRevision.orEmpty()
+                else -> ""
+            }
         }
         busy = true
         missing = false
@@ -109,7 +115,7 @@ internal fun ConversationVisibilityButton(
                             put("cwd", selection.cwd)
                         })
                         if (wake.isNotEmpty()) put("until", wake)
-                        if (expected.isNotEmpty()) put("expectedLatestRunId", expected)
+                        if (expected.isNotEmpty()) put(if (pending == "settle") "expectedLatestRunId" else "completedRevision", expected)
                     }
                     val method = if (observe) "GET" else "PUT"
                     val reply = gateway.read<VisibilityReceipt>(machine, method, path + id, body)
@@ -164,6 +170,12 @@ internal fun ConversationVisibilityButton(
                 })
                 if (notice.isNotBlank()) Text(notice)
                 if (!busy && id.isEmpty() && selected.state != "archived") {
+                    if (selection != null && selected.read != null) {
+                        val read = selected.read == true
+                        TextButton(onClick = { check(if (read) "mark-unread" else "mark-read") }) {
+                            Text(if (read) "Mark unread" else "Mark read")
+                        }
+                    }
                     TextButton(onClick = { check(if (selected.pinnedAt == null) "pin" else "unpin") }) {
                         Text(if (selected.pinnedAt == null) "Pin" else "Unpin")
                     }

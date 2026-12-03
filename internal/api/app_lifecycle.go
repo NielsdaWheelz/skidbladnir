@@ -16,17 +16,19 @@ type UsageLimitFailure struct {
 }
 
 type AppLifecycle struct {
-	PinnedAt         string             `json:"pinnedAt,omitempty"`
-	UsageLimit       *UsageLimitFailure `json:"usageLimit,omitempty"`
-	ObservedAt       string             `json:"observedAt,omitempty"`
-	LatestRunID      string             `json:"latestRunId,omitempty"`
-	State            string             `json:"state"`
-	SettledAt        string             `json:"settledAt,omitempty"`
-	UnsettledAt      string             `json:"unsettledAt,omitempty"`
-	SnoozedAt        string             `json:"snoozedAt,omitempty"`
-	SnoozedUntil     string             `json:"snoozedUntil,omitempty"`
-	LastSnoozeWakeAt string             `json:"lastSnoozeWakeAt,omitempty"`
-	WokeAt           string             `json:"wokeAt,omitempty"`
+	Read              *bool              `json:"read,omitempty"`
+	CompletedRevision string             `json:"completedRevision,omitempty"`
+	PinnedAt          string             `json:"pinnedAt,omitempty"`
+	UsageLimit        *UsageLimitFailure `json:"usageLimit,omitempty"`
+	ObservedAt        string             `json:"observedAt,omitempty"`
+	LatestRunID       string             `json:"latestRunId,omitempty"`
+	State             string             `json:"state"`
+	SettledAt         string             `json:"settledAt,omitempty"`
+	UnsettledAt       string             `json:"unsettledAt,omitempty"`
+	SnoozedAt         string             `json:"snoozedAt,omitempty"`
+	SnoozedUntil      string             `json:"snoozedUntil,omitempty"`
+	LastSnoozeWakeAt  string             `json:"lastSnoozeWakeAt,omitempty"`
+	WokeAt            string             `json:"wokeAt,omitempty"`
 }
 
 type SavedConversationScope struct {
@@ -36,6 +38,7 @@ type SavedConversationScope struct {
 }
 
 type AppLifecycleChange struct {
+	CompletedRevision   string                  `json:"completedRevision,omitempty"`
 	Selection           *SavedConversationScope `json:"selection,omitempty"`
 	Operation           string                  `json:"operation"`
 	Until               string                  `json:"until,omitempty"`
@@ -49,8 +52,11 @@ func (q AppLifecycleChange) Valid() bool {
 	if q.ExpectedLatestRunID != "" && (q.Operation != "settle" || !ValidReviewWorkID(q.ExpectedLatestRunID)) {
 		return false
 	}
+	if q.CompletedRevision != "" && ((q.Operation != "mark-read" && q.Operation != "mark-unread") || !ValidSHA256(q.CompletedRevision)) {
+		return false
+	}
 	switch q.Operation {
-	case "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
+	case "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":
 		_, err := time.Parse(time.RFC3339Nano, q.Until)

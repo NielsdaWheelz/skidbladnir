@@ -114,6 +114,13 @@ func (l *lifecycleMenu) lines() []string {
 	if l.current.State == "archived" {
 		return append(lines, "a   restore conversation", "esc back")
 	}
+	if l.current.Read != nil && l.selection != nil {
+		label := "mark read"
+		if *l.current.Read {
+			label = "mark unread"
+		}
+		lines = append(lines, "m   "+label)
+	}
 	pin := "pin"
 	if l.current.PinnedAt != "" {
 		pin = "unpin"
@@ -181,6 +188,15 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		if l.current.State == "archived" {
 			q.Operation = "restore"
 		}
+	case "m":
+		if l.current.Read == nil || l.selection == nil {
+			return nil, false
+		}
+		q.Operation = "mark-read"
+		if *l.current.Read {
+			q.Operation = "mark-unread"
+		}
+		q.CompletedRevision = l.current.CompletedRevision
 	case "p":
 		q.Operation = "pin"
 		if l.current.PinnedAt != "" {
