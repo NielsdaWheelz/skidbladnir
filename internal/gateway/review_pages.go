@@ -44,6 +44,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.FileAssets != "" && (in.FileRevision == "" || !api.ValidSHA256(in.FileAssets)) {
 		return false
 	}
+	if in.CompleteSource && (in.Kind != "workspace-file" || in.FileRevision != "") {
+		return false
+	}
 	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" || in.Kind == "edits" {
 		return validDiffRequest(in)
 	}
@@ -167,7 +170,11 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		actor.Thread = in.Conversation.Thread
 		selected, e := readPromptOffer(ctx, session.Agent.WorkerSocket, actor.Thread, in.Epoch, *in.Prompt)
 		if e != nil {
-			reviewError(w, e)
+			if errors.Is(e, review.ErrStale) {
+				reviewError(w, e)
+			} else {
+				writeError(w, errorReviewSourceOffline)
+			}
 			return
 		}
 		if current, e := g.managedActor(ctx, actor); e != nil || current != session.Agent.WorkerSocket {
