@@ -342,6 +342,9 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 	if err != nil || p.Socket != filepath.Base(socket) {
 		return ""
 	}
+	if p.State == "removed" {
+		return "the checkout was removed before the session launch settled"
+	}
 	if p.State == "allocating" {
 		return fmt.Sprintf("checkout creation is unconfirmed. inspect the worktrees for %q before starting another session", p.Source)
 	}

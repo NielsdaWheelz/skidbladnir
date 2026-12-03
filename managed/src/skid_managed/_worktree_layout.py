@@ -85,9 +85,11 @@ def discover(project):
 
 
 def base_commit(repo, ref, from_origin):
-    local = git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+    def local():
+        return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+
     if not from_origin:
-        return local
+        return local()
     remotes = git(repo, "remote").splitlines()
     remote, branch = "origin", ref
     local_ref = "refs/heads/" + ref
@@ -112,11 +114,11 @@ def base_commit(repo, ref, from_origin):
         or branch == "HEAD"
         or optional_git(repo, "check-ref-format", "refs/heads/" + branch) is None
     ):
-        return local
+        return local()
     # An unpublished branch has no remote base. A transport error is a refusal.
     remote_ref = "refs/heads/" + branch
     if not git(repo, "ls-remote", "--refs", "--", remote, remote_ref):
-        return local
+        return local()
     tracking = "refs/remotes/" + remote + "/" + branch
     git(repo, "fetch", "--no-tags", "--", remote, "+" + remote_ref + ":" + tracking)
     return git(repo, "rev-parse", "--verify", tracking + "^{commit}")
@@ -316,14 +318,14 @@ def initialize_submodules(root, lease):
         settings = json.loads(config) if config else {}
     except ValueError:
         settings = {}
-    mode = settings.get("worktreeSubmodules") if isinstance(settings,dict) else None
+    mode = settings.get("worktreeSubmodules") if isinstance(settings, dict) else None
     if mode == "none":
         return
-    args = ["submodule","update","--init"]
+    args = ["submodule", "update", "--init"]
     if mode != "top-level":
         args.append("--recursive")
     try:
-        git(root,*args,lease=lease)
+        git(root, *args, lease=lease)
     except subprocess.CalledProcessError as error:
         raise LaunchRefused("worktree_submodule_setup_failed") from error
 
@@ -333,7 +335,9 @@ def revision(row):
         raise LaunchRefused("worktree_selection_changed")
     heads = []
     for m in members(row):
-        verify_member(m, row.get("branch", "skid/"+row["launchId"]) if row["state"]=="allocated" else None)
+        verify_member(
+            m, row.get("branch", "skid/" + row["launchId"]) if row["state"] == "allocated" else None
+        )
         heads.append(git(Path(m["root"]), "rev-parse", "--verify", "HEAD"))
     if len(heads) == 1 and members(row)[0]["root"] == row["root"]:
         return heads[0]
@@ -347,10 +351,10 @@ def removable(row, *, allocating=False):
         root = Path(m["root"])
         if allocating and not root.exists() and not m.get("registration"):
             continue
-        verify_member(m, row.get("branch","skid/"+row["launchId"]) if allocating else None)
+        verify_member(m, row.get("branch", "skid/" + row["launchId"]) if allocating else None)
         # Git refuses even a clean worktree containing initialized submodules.
         # Their private gitdirs can hold branches, reflogs or stashes. Preserve them.
-        if (Path(git(root,"rev-parse","--absolute-git-dir")) / "modules").exists():
+        if (Path(git(root, "rev-parse", "--absolute-git-dir")) / "modules").exists():
             return False
         # A nested checkout is removed before its parent. Exclude just those
         # paths when checking the parent's untracked and ignored files.
