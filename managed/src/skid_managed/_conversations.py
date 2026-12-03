@@ -420,6 +420,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not rows or any(r.get("closedUnused") for r in rows):
             raise ValueError("unknown app conversation")
         row = max(rows, key=lambda x: x["updated"])
+        if "cancelled" in target:
+            return _app_lifecycle.read(results, row, cancelled=(target["ledger"], target["cancelled"]))
         if "command" not in target:
             return _app_lifecycle.read(results, row, target.get("id", ""), target.get("match"))
         owner = target["owner"]

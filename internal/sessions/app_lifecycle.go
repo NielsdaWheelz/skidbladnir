@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -19,6 +20,14 @@ func (m *Manager) lifecycleCatalog(ctx context.Context, target map[string]any, o
 		return err
 	}
 	return m.readConversationCatalog(ctx, data, out)
+}
+
+// An app settlement can commit immediately before the retired worker's JSON
+// ledger is updated. Its durable cancellation names the exact ledger and input.
+func (m *Manager) SettledQueueInput(ctx context.Context, thread, socket, id string) (bool, error) {
+	var out struct{ Cancelled bool }
+	err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "ledger": "managed-" + filepath.Base(socket) + ".json", "cancelled": id}, &out)
+	return out.Cancelled, err
 }
 
 func (m *Manager) ReadAppLifecycle(ctx context.Context, thread string) (api.AppLifecycle, error) {

@@ -80,6 +80,7 @@ def read(
     row: dict[str, Any],
     ident: str = "",
     match: dict[str, Any] | None = None,
+    cancelled: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     path = _path(results, row["thread"])
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -90,7 +91,12 @@ def read(
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'"
         ).fetchone():
+            if cancelled:
+                return {"cancelled": False}
             return {"state": "missing"} if ident else {"state": "active", "observedAt": _now()}
+        if cancelled:
+            ledger, action = cancelled
+            return {"cancelled": action in _state(db).get("cancelledInputs", {}).get(ledger, ())}
         if ident:
             r = db.execute(
                 "SELECT request,result FROM lifecycle_receipts WHERE id=?", (ident,)
