@@ -316,8 +316,9 @@ func (m *model) initialPromptKeys() []key {
 	switch p.field {
 	case "status":
 		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "scroll", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
-			{keys: []string{"down"}, act: func(m *model) tea.Cmd { p.row = min(len(m.draftLaunchStatus())-1, p.row+1); return nil }},
-			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches}}
+			{keys: []string{"down"}, act: func(m *model) tea.Cmd { p.row = max(0, min(len(m.draftLaunchStatus())-1, p.row+1)); return nil }},
+			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches},
+			{keys: []string{"r"}, show: "r", label: "retry refused model", rank: 3, act: func(m *model) tea.Cmd { return m.retryDraftLaunchAt(p.row) }}}
 	case "models":
 		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "model", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
 			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.row = max(0, min(len(p.choices)-1, p.row+1)); return nil }},
@@ -380,10 +381,10 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	case "status":
 		status := m.draftLaunchStatus()
 		room := max(1, capacity-1)
-		pos := max(0, min(p.row, len(status)-room))
+		pos := max(0, min(len(status)-room, p.row-room+1))
 		add("submitted sessions", true)
-		for _, s := range status[pos:min(len(status), pos+room)] {
-			add(s, false)
+		for i := pos; i < min(len(status), pos+room); i++ {
+			add(status[i], i == p.row)
 		}
 	case "file":
 		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
