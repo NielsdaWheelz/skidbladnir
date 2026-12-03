@@ -107,6 +107,10 @@ both signed providers received 100 path-backed attachments and an intact 50 mib 
 
 both providers recovered a confirmed embedded-app message under its original id after a lost reply. the mac, linux and android clients exercised local copy and save. the linux gtk and kde choosers both preserved an existing file on cancel and replaced it after confirmation. the system clipboard check used x11. see `reference-live-mcp/local-actions/joined-status.md` and `reference-live-mcp/linux-local-actions/kdialog/status.md`.
 
+the first packaged candidate, `f20e34ff`, passed all four caller orders on the signed archives. the stock mac recovered both providers after process loss. the stock linux upgrade from `5fd17523` preserved its shell and both workers. after a cold boot, each conversation reopened by either saved id and answered once. the earlier private `95b4a908` store was incompatible. the separately tested public v0.37.0 transition drains its outstanding work before upgrade. see `final-two-callers/frozen-verified.json`, `joined-mac-install/journey-f20e34ff/guest/process-loss.json` and `joined-linux-install/common-source/frozen-format-disposition.md`.
+
+the matched emulator found one child-stop defect on that candidate. after a child reported its first tool call, skid removed its stop action while claude still accepted the exact native id. at `1f2cab23`, the signed cli journey stopped the selected child after progress. when claude retried it, the old stop refused, the new stop reached its own native id, and both transcripts stayed readable. the same-name sibling finished and the draft survived. see `final-signed-progress/public.json` and `final-signed-retry/public.json` in `claude-workflow-progress-stop/`. the final matched client check must stop the child **after it reports progress**.
+
 | remaining work | what closes it |
 | --- | --- |
 | callers on the release packages | repeat the four person/jarvis caller orders with the frozen mac and linux packages and registered jarvis revision. verify each input's native turn, answer and acknowledgement after a lost reply. |
