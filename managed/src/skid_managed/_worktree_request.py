@@ -1,4 +1,4 @@
-"""App-scoped worktree requests. The host consumes them after this turn ends."""
+"""App-scoped worktree requests. The host verifies each native call before transferring its writer."""
 
 from __future__ import annotations
 
@@ -36,8 +36,9 @@ def submit(
     if not cwd or row["cwd"] != cwd or history.native != native:
         return {"error": "The conversation's working directory or native writer changed."}
     attached = _worktrees.attachment(worker.results, row["thread"], Path(cwd))
+    directory = worker.results / "worktree-requests"
     if op == STATUS:
-        return {
+        result = {
             "attached": attached is not None,
             "defaultStartFromOrigin": True,
             "worktreePath": None,
@@ -45,6 +46,14 @@ def submit(
             "projectWorkspaceRoot": cwd,
             **(attached or {}),
         }
+        if petitions:
+            ident = next(reversed(petitions))
+            try:
+                outcome = json.loads((directory / "settled" / f"{ident}.receipt").read_bytes())
+            except FileNotFoundError:
+                outcome = {"state": "submitted"}
+            result["lastRequest"] = {"id": ident, **outcome}
+        return result
     if attached:
         return {"error": "This conversation already has a worktree."}
     if _app_lifecycle.status(history.db)["state"] == "settled":
@@ -98,7 +107,6 @@ def submit(
     }
     data = json.dumps(petition, sort_keys=True, ensure_ascii=False).encode()
     digest = sha256(data).hexdigest()
-    directory = worker.results / "worktree-requests"
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / f"{ident}.json"
     # The host moves the same immutable file into settled/ after deciding.

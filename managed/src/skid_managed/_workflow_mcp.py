@@ -57,7 +57,7 @@ def run_tool() -> None:
 
     @server.tool(
         STATUS,
-        description="Show this thread's project, attached worktree and branch.",
+        description="Show this thread's project, attached worktree, branch and latest move request.",
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
     )
     async def status(ctx: Context) -> dict[str, Any]:
