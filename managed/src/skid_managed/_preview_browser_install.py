@@ -8,18 +8,17 @@ import hashlib
 import os
 import platform
 import re
+import resource
 import shutil
-import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
 from typing import BinaryIO
-from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
 
 # Google chrome-for-testing, as pinned by t3 bc0f04da's PreviewBrowser.ts.
 _VERSION = "158.0.8127.88"
@@ -82,37 +81,57 @@ def _installed(binary: Path) -> bool:
 
 def _download(archive: Path, target: str, size: int, digest: str) -> None:
     url = f"https://storage.googleapis.com/chrome-for-testing-public/{_VERSION}/{target}/{_SHELL}-{target}.zip"
-    hashed = hashlib.sha256()
-    total = 0
 
-    def timed_out(_signal: int, _frame: object) -> None:
-        raise TimeoutError("browser download deadline exceeded")
+    def limit_archive() -> None:
+        # Older host curl versions enforce --max-filesize only for a known Content-Length.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
 
-    # This runs on the dedicated install process's main thread. A peer that
-    # trickles bytes must not extend the deadline for DNS, TLS or body reads.
-    previous = signal.signal(signal.SIGALRM, timed_out)
-    prior_timer = signal.setitimer(signal.ITIMER_REAL, _DOWNLOAD_SECONDS)
     try:
-        with urlopen(url, timeout=30) as response, archive.open("xb") as output:
-            length = response.headers.get("Content-Length")
-            if length is not None and length != str(size):
-                raise ValueError("the download size differs from the pinned release")
-            while chunk := response.read(1 << 20):
-                total += len(chunk)
-                if total > size:
-                    raise ValueError("the download exceeds the pinned size")
-                hashed.update(chunk)
-                output.write(chunk)
-    except (URLError, TimeoutError, ConnectionError) as error:
+        transfer = subprocess.run(
+            [
+                "/usr/bin/curl",
+                "--disable",
+                "--fail",
+                "--silent",
+                "--proto",
+                "=https",
+                "--location",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "3",
+                "--max-filesize",
+                str(size),
+                "--max-time",
+                str(_DOWNLOAD_SECONDS),
+                "--output",
+                str(archive),
+                url,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_DOWNLOAD_SECONDS,
+            preexec_fn=limit_archive,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "the preview browser download requires /usr/bin/curl on this host"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("the browser download exceeded its time limit") from None
+    if transfer.returncode == 28:
+        raise RuntimeError("the browser download exceeded its time limit")
+    if transfer.returncode != 0:
         raise RuntimeError(
             "could not download from storage.googleapis.com. Check network access and TLS trust"
-        ) from error
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-        signal.setitimer(signal.ITIMER_REAL, *prior_timer)
-    if total != size or hashed.hexdigest() != digest:
-        raise ValueError("the browser download failed its pinned size or SHA-256 check")
+        )
+    with archive.open("rb") as source:
+        if (
+            os.fstat(source.fileno()).st_size != size
+            or hashlib.file_digest(source, "sha256").hexdigest() != digest
+        ):
+            raise ValueError("the browser download failed its pinned size or SHA-256 check")
 
 
 def _install(target: str, size: int, digest: str) -> None:
@@ -210,12 +229,8 @@ async def _attempt(root: Path, binary: Path) -> BinaryIO | None:
         with state.open("x+b") as new:
             fcntl.flock(new, fcntl.LOCK_EX)
             # The child inherits the locked description and outlives a disconnected caller.
-            await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-B",
-                __file__,
-                str(new.fileno()),
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-B", __file__, str(new.fileno())],
                 pass_fds=(new.fileno(),),
                 start_new_session=True,
                 cwd=root,
@@ -224,6 +239,9 @@ async def _attempt(root: Path, binary: Path) -> BinaryIO | None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            # An asyncio subprocess transport can kill its child during loop teardown.
+            # Reap it if this worker stays alive; an exited caller leaves it independent.
+            threading.Thread(target=child.wait, daemon=True).start()
             return state.open("r+b")
 
 
