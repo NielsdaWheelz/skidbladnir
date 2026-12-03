@@ -14,11 +14,15 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
+from . import _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import ProposedPlan, block, item_position
 from ._worker_review import replace_file
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS figure_bytes(
+  session INTEGER NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, ordinal INTEGER NOT NULL,
+  content BLOB NOT NULL, PRIMARY KEY(session,item,revision,ordinal));
 CREATE TABLE IF NOT EXISTS app(environment TEXT NOT NULL, thread TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(
   id INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, native TEXT NOT NULL,
@@ -122,7 +126,7 @@ def _role(kind: str) -> str:
 
 
 def _message_source(row: dict[str, Any]) -> str:
-    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines") if row.get(key)}})
+    return _json({**row["source"], **{key: row[key] for key in ("detail", "shellLines", "figures") if row.get(key)}})
 
 
 def _json(value: object) -> str:
@@ -284,13 +288,13 @@ class AppHistory:
         with self.db:
             self._insert_detail(row, text)
 
-    def _insert_detail(self, row: dict[str, Any], text: str) -> None:
-        revision = hashlib.sha256(text.encode()).hexdigest()
+    def _insert_detail(self, row: dict[str, Any], text: str, *, revision: str = "", private: dict | None = None) -> None:
+        revision = revision or hashlib.sha256(text.encode()).hexdigest()
         item = row["source"]["item"]
         row["detail"] = {"sourceThreadId": self.native, "sourceItemId": item, "revision": revision}
         self.db.execute(
             "INSERT OR IGNORE INTO details VALUES (?,?,?,?)",
-            (self.session, item, revision, _json({**row, "visibleText": text})),
+            (self.session, item, revision, _json({**row, **(private or {}), "visibleText": text})),
         )
 
     def item_detail(self, selection: dict[str, Any]) -> dict[str, Any] | None:
@@ -303,6 +307,14 @@ class AppHistory:
             return None
         raw, session, account, native = found[0]
         row = json.loads(raw)
+        if row.get("figures"):
+            current = self.db.execute(
+                """SELECT json_extract(source,'$.detail.revision') FROM messages
+                   WHERE session=? AND item=? AND turn=? AND kind=?""",
+                (session, selection["sourceItemId"], row["source"]["turn"], row["source"]["itemKind"]),
+            ).fetchone()
+            if current and current[0] and current[0] != selection["revision"]:
+                row["superseded"] = True
         if session != self.session:
             source = row["source"]
             if not self.db.execute(
@@ -472,10 +484,19 @@ class AppHistory:
                                        FROM details d JOIN sessions s ON s.id=d.session""")
             for provider, account, native, item, revision, raw in details:
                 if visit := visits.get((provider, account, native)):
-                    self.db.execute(
-                        """INSERT INTO details SELECT ?,?,?,? WHERE EXISTS(
-                           SELECT 1 FROM messages WHERE session=? AND item=?)""",
-                        (visit, item, revision, raw, visit, item),
+                    if not self.db.execute(
+                        "SELECT 1 FROM messages WHERE session=? AND item=?", (visit, item)
+                    ).fetchone():
+                        continue
+                    self.db.execute("INSERT INTO details VALUES (?,?,?,?)", (visit, item, revision, raw))
+                    images = source.execute(
+                        """SELECT b.ordinal,b.content FROM figure_bytes b JOIN sessions s ON s.id=b.session
+                           WHERE s.provider=? AND s.account=? AND s.native=? AND b.item=? AND b.revision=?""",
+                        (provider, account, native, item, revision),
+                    )
+                    self.db.executemany(
+                        "INSERT INTO figure_bytes VALUES(?,?,?,?,?)",
+                        ((visit, item, revision, ordinal, data) for ordinal, data in images),
                     )
             self.db.execute("UPDATE sessions SET imported=0,omitted=0 WHERE id=?", (self.session,))
 
@@ -646,8 +667,9 @@ class AppHistory:
         compare, order = (">", "ASC") if ascending else ("<", "DESC")
         found = self.db.execute(
             f"""SELECT m.sequence,m.session,s.account,s.native,m.source,coalesce(a.body,m.body),
-                   (SELECT d.block FROM details d WHERE d.session=m.session AND d.item=m.item
-                    ORDER BY d.rowid DESC LIMIT 1)
+                   CASE WHEN json_extract(m.source,'$.detail') IS NULL THEN
+                      (SELECT json_extract(d.block,'$.detail') FROM details d WHERE d.session=m.session AND d.item=m.item
+                       ORDER BY d.rowid DESC LIMIT 1) END
                 FROM messages m JOIN sessions s ON s.id=m.session
                 LEFT JOIN authored a ON m.role='user' AND a.session=m.session
                     AND a.turn=m.turn AND a.item=m.item
@@ -659,6 +681,7 @@ class AppHistory:
             source = json.loads(source_json)
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
+            figures = source.pop("figures", [])
             if source.get("kind") == "pane-output":
                 blocks.append(
                     {
@@ -684,12 +707,14 @@ class AppHistory:
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
             }
+            if figures:
+                row["figures"] = figures
             if shell_lines:
                 row["shellLines"] = shell_lines
             if selected:
                 row["detail"] = selected
             elif detail:
-                row["detail"] = json.loads(detail)["detail"]
+                row["detail"] = json.loads(detail)
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
         return {"blocks": blocks, "next_cursor": next_cursor}
@@ -722,7 +747,7 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(row, ProposedPlan):
+        if (isinstance(row, (ProposedPlan, _reply_figures.ReplyMarkdown)) or getattr(row, "images", None)) and "detail" not in row:
             # Claude may first supply a full ExitPlanMode item in its canonical journal.
             # Retain that occurrence along with its revision so an inclusive fork can inherit it.
             self.observe(row, origin="native")
@@ -741,6 +766,7 @@ class AppHistory:
         source = row["source"]
         kind = source["itemKind"]
         with self.db:
+            _reply_figures.retained(self, row)
             if isinstance(row, ProposedPlan) and "detail" not in row:
                 self._insert_detail(row, row.markdown)
             self.db.execute(
@@ -805,6 +831,7 @@ class AppHistory:
         # One transaction prevents a partially imported prefix from becoming visible.
         with self.db:
             for row in recent:
+                _reply_figures.retained(self, row)
                 if isinstance(row, ProposedPlan):
                     self._insert_detail(row, row.markdown)
                 source = row["source"]

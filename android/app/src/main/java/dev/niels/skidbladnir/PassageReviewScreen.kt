@@ -349,7 +349,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     TextButton(enabled = !busy && reader.workCurrent, onClick = { act {
                         if (proposed) plan = SelectedPlan(detail, page, reader.readPlanExport(detail, page))
                         else reader.openItemDetail(detail, page)
-                    } }) { Text(if (proposed) "Proposed plan" else "Item details") }
+                    } }) { Text(if (proposed) "Proposed plan" else selectedBlock?.figureDetailLabel() ?: "Item details") }
                 }
             }
             val selected = if (selection.collapsed) null else reading.text.substring(selection.min, selection.max)
@@ -389,18 +389,23 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             ProposedPlanDialog(selected, reader, drafts, busy, act, controller.machineLabel(target.machineHandle)) { plan = null }
         }
         itemDetail?.let { detail ->
-            AlertDialog(
-                onDismissRequest = reader::closeItemDetail,
-                title = { Text("Item details") },
-                text = {
-                    SelectionContainer {
-                        Box(Modifier.verticalScroll(rememberScrollState())) {
-                            Text(detail.block.visibleText, color = Bone, fontFamily = NidavellirType.Data)
+            if (detail.block.figures.isNotEmpty()) {
+                FigureDetails(detail.block, { figure, source, output -> reader.readFigure(detail, figure, source, output) },
+                    reader::closeItemDetail)
+            } else {
+                AlertDialog(
+                    onDismissRequest = reader::closeItemDetail,
+                    title = { Text("Item details") },
+                    text = {
+                        SelectionContainer {
+                            Box(Modifier.verticalScroll(rememberScrollState())) {
+                                Text(detail.block.visibleText, color = Bone, fontFamily = NidavellirType.Data)
+                            }
                         }
-                    }
-                },
-                confirmButton = { TextButton(onClick = reader::closeItemDetail) { Text("Close") } },
-            )
+                    },
+                    confirmButton = { TextButton(onClick = reader::closeItemDetail) { Text("Close") } },
+                )
+            }
         }
         page?.workId?.let { workId ->
             TextButton(onClick = ::back) { Text("Back to conversation") }
