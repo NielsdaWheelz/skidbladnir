@@ -8,12 +8,14 @@ import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Size
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ImageView
 import android.widget.VideoView
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.Image
@@ -24,6 +26,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.asImageBitmap
@@ -52,6 +55,7 @@ import okhttp3.Callback
 import okhttp3.Response
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 
 @Serializable
 internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String) {
@@ -163,38 +167,46 @@ internal fun WorkspaceVisualDialog(gateway: ReviewGateway, machine: MachineHandl
 
 @Composable
 private fun LocalImagePreview(file: File, name: String, failed: (String) -> Unit) {
-    var picture by remember(file) { mutableStateOf<Drawable?>(null) }
+    var picture by remember(file) { mutableStateOf<Pair<Drawable, Size>?>(null) }
     LaunchedEffect(file) {
         try {
             picture = withContext(Dispatchers.IO) {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                var original: Size? = null
+                val bitmap = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    original = info.size
                     val longest = maxOf(info.size.width, info.size.height)
                     if (longest > 3072) {
                         decoder.setTargetSize(maxOf(1, (info.size.width * 3072L / longest).toInt()),
                             maxOf(1, (info.size.height * 3072L / longest).toInt()))
                     }
                 }
+                bitmap to requireNotNull(original)
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed("This device could not display the image") }
     }
-    val drawable = picture
-    if (drawable == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val decoded = picture
+    if (decoded == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     else BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        val (drawable, source) = decoded
         var zoom by remember(file) { mutableFloatStateOf(1f) }
         var pan by remember(file) { mutableStateOf(Offset.Zero) }
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
-        val imageWidth = drawable.intrinsicWidth.coerceAtLeast(1)
-        val imageHeight = drawable.intrinsicHeight.coerceAtLeast(1)
-        val fit = minOf(width / imageWidth, height / imageHeight)
-        val transform = rememberTransformableState { delta, move, _ ->
-            zoom = (zoom * delta).coerceIn(1f, 8f)
-            val x = ((imageWidth * fit * zoom - width) / 2).coerceAtLeast(0f)
-            val y = ((imageHeight * fit * zoom - height) / 2).coerceAtLeast(0f)
-            pan = Offset((pan.x + move.x).coerceIn(-x, x), (pan.y + move.y).coerceIn(-y, y))
+        val fit = minOf(width / source.width, height / source.height)
+        fun position(nextZoom: Float, nextPan: Offset) {
+            zoom = nextZoom.coerceIn(1f, 8f)
+            val x = ((source.width * fit * zoom - width) / 2).coerceAtLeast(0f)
+            val y = ((source.height * fit * zoom - height) / 2).coerceAtLeast(0f)
+            pan = Offset(nextPan.x.coerceIn(-x, x), nextPan.y.coerceIn(-y, y))
         }
-        Box(Modifier.fillMaxSize().transformable(transform)) {
+        val transform = rememberTransformableState { delta, move, _ -> position(zoom * delta, pan + move) }
+        Box(Modifier.fillMaxSize().transformable(transform).pointerInput(file, width, height) {
+            detectTapGestures(onDoubleTap = { at ->
+                if (zoom > 1f) position(1f, Offset.Zero)
+                else position(2f, Offset(width / 2 - at.x, height / 2 - at.y))
+            })
+        }) {
             AndroidView(modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
             }, factory = { ctx -> ImageView(ctx).apply {
@@ -203,6 +215,11 @@ private fun LocalImagePreview(file: File, name: String, failed: (String) -> Unit
                 setImageDrawable(drawable)
                 (drawable as? Animatable)?.start()
             } }, onRelease = { (drawable as? Animatable)?.stop(); it.setImageDrawable(null) })
+        }
+        Surface(Modifier.padding(start = 16.dp, top = 4.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .9f)) {
+            Text("${source.width} × ${source.height}  ·  ${(fit * zoom * 100).roundToInt()}%",
+                Modifier.padding(horizontal = 4.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

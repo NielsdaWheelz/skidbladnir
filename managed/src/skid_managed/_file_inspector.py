@@ -33,23 +33,25 @@ def link(label: str, **selection: str | int) -> str:
     return f'<a href="{url}">{escape(label)}</a>'
 
 
-def page_navigation(page: int, more: bool, **selection: str) -> str:
+def page_navigation(page: int, more: bool, *, total: int | None = None, **selection: str) -> str:
+    if page == 1 and not more:
+        return ""
     items = []
     if page > 1:
         items.append(link("Previous", page=page - 1, **selection))
-    items.append(f"Page {page:,}")
+    items.append(f"Page {page:,}" if total is None else f"Page {page:,} of {total:,}")
     if more:
         items.append(link("Next", page=page + 1, **selection))
-    if more or page > 1:
-        hidden = "".join(
-            f'<input type="hidden" name="{escape(k)}" value="{escape(v, quote=True)}">'
-            for k, v in selection.items()
-        )
-        items.append(
-            f'<form method="get" action="{LOCAL}">{hidden}<label>Go to page '
-            f'<input type="number" name="page" min="1" value="{page}" required></label> '
-            '<button type="submit">Go</button></form>'
-        )
+    hidden = "".join(
+        f'<input type="hidden" name="{escape(k)}" value="{escape(v, quote=True)}">'
+        for k, v in selection.items()
+    )
+    maximum = f' max="{total}"' if total is not None else ""
+    items.append(
+        f'<form method="get" action="{LOCAL}">{hidden}<label>Go to page '
+        f'<input type="number" name="page" min="1"{maximum} value="{page}" required></label> '
+        '<button type="submit">Go</button></form>'
+    )
     return "<nav>" + "".join(f"<span>{item}</span>" for item in items) + "</nav>"
 
 
@@ -225,7 +227,13 @@ def database_view(data: bytes, selection: dict[str, str] | None) -> str:
 
         parts = []
         if selection is not None and len(names) > 1:
-            parts.append("<nav>Tables " + " · ".join(link(n, table=n) for n in names) + "</nav>")
+            tabs = [
+                f'<strong aria-current="page">{escape(n)}</strong>'
+                if n == chosen[0]
+                else link(n, table=n)
+                for n in names
+            ]
+            parts.append("<nav>Tables " + " · ".join(tabs) + "</nav>")
         for name in chosen:
             target = quote(name)
             count = db.execute(f"SELECT count(*) FROM {target}").fetchone()[0]
@@ -242,7 +250,9 @@ def database_view(data: bytes, selection: dict[str, str] | None) -> str:
             rows = db.execute(f"SELECT {fields} FROM {target} LIMIT 50 OFFSET ?", (offset,))
             parts.append(f"<h2>{escape(name)}</h2><p>{count:,} rows · {len(columns):,} columns</p>")
             if selection is not None:
-                parts.append(page_navigation(page, offset + 50 < count, table=name))
+                parts.append(
+                    page_navigation(page, offset + 50 < count, total=(count + 49) // 50, table=name)
+                )
             parts.append(
                 table(
                     [columns, *([v if v is not None else "NULL" for v in r] for r in rows)],

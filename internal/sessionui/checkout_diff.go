@@ -292,6 +292,9 @@ func (m *checkoutDiff) View() tea.View {
 	} else if m.request.Kind == "workspace-file" {
 		lines[0] = " file · " + displaytext.SingleLine(m.request.File.Path) + " · esc back"
 		lines[1] = " " + ansi.Style{}.Bold().Styled("current working copy")
+		if m.book.page.FilePreview != nil && visualDesktopAvailable() {
+			lines[1] += "  ·  " + ansi.Style{}.Bold().Styled("v") + " preview on this device"
+		}
 	} else if m.request.Kind == "edits" {
 		lines[0] = " native edits · [ older · ] newer · esc back"
 		scope := "all turns"
@@ -352,14 +355,6 @@ func (m *checkoutDiff) View() tea.View {
 		}
 		lines[y+2] = " " + drawn
 	}
-	previewHint := ""
-	if m.request.Kind == "workspace-file" && m.book.page.FilePreview != nil && visualDesktopAvailable() {
-		previewHint = ansi.Style{}.Bold().Styled("v") + " preview on this device"
-		if after := len(m.rows) + 3; after < m.height-1 {
-			lines[after] = " " + previewHint
-			previewHint = ""
-		}
-	}
 	switch {
 	case m.notice != "":
 		lines[m.height-1] = " " + m.notice
@@ -376,9 +371,6 @@ func (m *checkoutDiff) View() tea.View {
 	}
 	if lines[m.height-1] == "" && m.workspace != "" {
 		var hints []string
-		if previewHint != "" {
-			hints = append(hints, previewHint)
-		}
 		if len(m.book.page.Blocks) > 1 && m.request.Kind == "workspace-diff" {
 			hints = append(hints, "[ prev · ] next file")
 		}

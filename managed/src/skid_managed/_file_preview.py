@@ -31,6 +31,7 @@ pre.code{border-inline-start:3px solid var(--line);padding:.7em 1em;background:v
 tbody tr:nth-child(even){background:var(--wash)}th,td{text-align:start;vertical-align:top;padding:.35em .65em;border-bottom:1px solid var(--line)}
 table{border-collapse:collapse;white-space:pre-wrap}.scroll{max-width:100%;overflow:auto}
 nav{display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:0 0 1em}a{color:var(--ink);text-underline-offset:.18em}a:focus-visible{outline:2px solid currentColor;outline-offset:3px}small,figcaption{color:var(--muted)}img,svg{max-width:100%;height:auto}figure{margin:1em 0}
+nav input[type=number]{width:5em}nav input,nav button{font:inherit;padding:.15em .35em}
 """
 TAGS = set(
     "p div span h1 h2 h3 h4 h5 h6 br hr pre code em strong b i u sub sup blockquote ul ol li table thead tbody tr th td details summary figure figcaption dl dt dd".split()
