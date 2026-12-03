@@ -347,6 +347,17 @@ path. subsequent compatible releases use ordinary `skid update`.
    its gateway and notification service where applicable. reopen callers after
    verifying the new gateway and the original shell.
 
+if v0.37.0 was already uninstalled, use the same private state and fleet
+configuration. uninstall kept the jobs and passages even though it removed the
+release. the new installer examines that retained state. if it finds an
+unacknowledged record, restore the verified original v0.37.0 installation on
+those paths, keep callers paused, and recover it by its original id.
+a compatible uninstall keeps a small record under
+`$XDG_DATA_HOME/skidbladnir/releases/.uninstalled-managed-host` identifying
+the retained fleet file. a later install can recognize that same compatible
+state. install and uninstall check the gateway service’s home and xdg paths
+before stopping it. use the paths printed in a mismatch refusal.
+
 the stopped gateway fences requests to that gateway. a local worker can drain a
 queue on its own. a shell, an attached tmux client or a process using the
 worker's unix socket can also write independently. hold these writers and
