@@ -65,14 +65,20 @@ func OpenWorkspaceFile(workspace, path string) (*os.File, error) {
 const TextPreviewLimit = 1 << 20
 const completeSourceLimit = 8 << 20
 
+// FileText is the read-only text and its truncation state for the receiving client.
+type FileText struct {
+	Text    string
+	Clipped bool
+}
+
 // InspectFile preserves the source reader, and pins the bytes for an explicit visual read.
-func InspectFile(f *os.File, name string, completeSource bool) (string, bool, *api.WorkspaceFilePreview, error) {
+func InspectFile(f *os.File, name string, decodeText func([]byte, bool) (*FileText, error)) (string, bool, *api.WorkspaceFilePreview, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return "", false, nil, err
 	}
 	limit := TextPreviewLimit
-	if completeSource && info.Size() <= completeSourceLimit {
+	if decodeText != nil && info.Size() <= completeSourceLimit {
 		limit = completeSourceLimit
 	}
 	data, err := io.ReadAll(io.NewSectionReader(f, 0, int64(limit)+1))
@@ -82,6 +88,7 @@ func InspectFile(f *os.File, name string, completeSource bool) (string, bool, *a
 	if int64(len(data)) != min(info.Size(), int64(limit)+1) {
 		return "", false, nil, Unavailable
 	}
+	raw := data
 	clipped := len(data) > limit
 	if clipped {
 		data = data[:limit]
@@ -95,15 +102,29 @@ func InspectFile(f *os.File, name string, completeSource bool) (string, bool, *a
 	}
 	binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
 	kind, mime := visualFormat(name)
-	if kind == "" && !binary && info.Size() > TextPreviewLimit {
+	var decoded *FileText
+	if binary && decodeText != nil && (kind == "" || kind == "markdown" || kind == "table" || kind == "mermaid") {
+		if bytes.IndexByte(raw[:min(len(raw), TextPreviewLimit)], 0) < 0 {
+			bounded := raw[:min(len(raw), limit)]
+			decoded, err = decodeText(bounded, int64(len(bounded)) < info.Size())
+			if err != nil {
+				return "", false, nil, err
+			}
+		}
+		if decoded == nil {
+			return "Binary file · text preview unavailable", false, nil, nil
+		}
+		binary = false
+	}
+	if kind == "" && !binary && (decodeText != nil || info.Size() > TextPreviewLimit) {
 		kind, mime = "text", "text/plain"
 	}
 	var preview *api.WorkspaceFilePreview
 	if kind != "" {
 		h := sha256.New()
-		if !clipped {
-			h.Write(data)
-		} else if n, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size())); err != nil || n != info.Size() {
+		h.Write(raw)
+		rest := info.Size() - int64(len(raw))
+		if n, err := io.Copy(h, io.NewSectionReader(f, int64(len(raw)), rest)); err != nil || n != rest {
 			return "", false, nil, Unavailable
 		}
 		preview = &api.WorkspaceFilePreview{Kind: kind, MediaType: mime, Length: info.Size(), Revision: hex.EncodeToString(h.Sum(nil))}
@@ -120,6 +141,12 @@ func InspectFile(f *os.File, name string, completeSource bool) (string, bool, *a
 			return label, false, preview, nil
 		}
 		return "Binary file · text preview unavailable", false, nil, nil
+	}
+	if decoded != nil {
+		return decoded.Text, decoded.Clipped, preview, nil
+	}
+	if decodeText != nil {
+		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	}
 	return string(data), clipped, preview, nil
 }

@@ -15,6 +15,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import java.nio.file.Paths
+import java.text.NumberFormat
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -83,11 +84,12 @@ private fun ReviewBlock.nativeFiles(workspace: String?): List<ChangedPath> {
     }
 }
 
-private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null, val file: ChangedPath? = null) {
+private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null,
+    val file: ChangedPath? = null, val expectedNext: String? = null) {
     fun request(pick: PassageChanges, preview: WorkspaceFilePreview? = null): JsonObject {
         val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
         return buildJsonObject {
-            if (file != null && preview == null) put("completeSource", true)
+            if (file != null && (preview == null || preview.rendersSource)) put("completeSource", true)
             preview?.let {
                 put("fileRevision", it.revision)
                 it.assets?.let { assets -> put("fileAssets", assets) }
@@ -126,6 +128,9 @@ private data class ChangesRead(val checkout: Boolean, val turn: String? = null, 
             "claude" -> "file_change"
             else -> null
         }
+        if (expectedNext != null && page.newerCursor != expectedNext) {
+            throw ReviewCallFailure(409, "File changed · reload to read the current copy")
+        }
         if (page.session != pick.pane.lifetime || page.conversation != pick.conversation || page.epoch != pick.epoch ||
             page.workspaceCwd != cwd || page.workId != pick.workId.takeUnless { checkout } || page.turn != turn || page.blocks.any { block ->
                 val source = block.source
@@ -155,6 +160,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
     var chooseFile by remember(pick) { mutableStateOf(false) }
     var parentPage by remember(pick) { mutableStateOf<ChangesRead?>(null) }
     var read by remember(pick) { mutableStateOf(ChangesRead(checkout = pick.checkoutCwd != null)) }
+    var priorFilePages by remember(pick, read.file) { mutableStateOf(emptyList<ChangesRead>()) }
     var retry by remember(pick) { mutableIntStateOf(0) }
     var page by remember(pick, current, read, retry) { mutableStateOf<ChangesPage?>(null) }
     var failure by remember(pick, current, read, retry) { mutableStateOf<String?>(null) }
@@ -240,7 +246,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                     !current -> Text("Conversation changed or unavailable · reopen Changes", color = Gold)
                     failure != null -> {
                         Text(failure.orEmpty(), color = Gold)
-                        TextButton(onClick = { read = read.copy(cursor = null); retry++ }) { Text("Reload") }
+                        TextButton(onClick = { priorFilePages = emptyList(); read = read.copy(cursor = null, expectedNext = null); retry++ }) { Text("Reload") }
                     }
                     shown == null -> Text("Loading changes…", color = Muted)
                     else -> {
@@ -266,8 +272,11 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         if (shown.gaps.isNotEmpty() || shown.omittedBefore) {
                             Text("Earlier agent edits may be missing", color = Gold)
                         }
-                        if (shown.clippedAfter && (read.file != null || read.checkout && shown.newerCursor == null))
-                            Text(if (read.file != null) "Showing the first MiB" else "Checkout diff truncated", color = Gold)
+                        if (shown.clippedAfter && (read.file != null || read.checkout && shown.newerCursor == null)) {
+                            val size = shown.filePreview?.length?.let { NumberFormat.getIntegerInstance().format(it) }
+                            Text(if (read.file == null) "Checkout diff truncated" else
+                                "Showing the first 1 MiB of " + (size?.let { "$it bytes" } ?: "this file"), color = Gold)
+                        }
                         if (chunks.isEmpty()) {
                             Text(if (read.checkout) "No checkout changes" else "No provider edits in this window", color = Muted)
                         } else key(shown) {
@@ -301,7 +310,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         }
                         FlowRow {
                             if (read.file != null) {
-                                if (shown.filePreview != null) {
+                                if (shown.filePreview != null && shown.filePreview.kind != "text") {
                                     TextButton(onClick = { visual = true }, contentPadding = PaddingValues(end = 12.dp)) { Text("Preview on this device") }
                                 }
                                 if (hasEditor) TextButton(onClick = { openEditor(null) }) { Text("Open folder on host") }
@@ -313,14 +322,26 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                                     Text(if (read.checkout) "Open in editor on host" else "Open working file in host editor")
                                 }
                             }
-                            if (read.checkout && shown.clippedBefore) {
-                                TextButton(onClick = { read = read.copy(cursor = null) }) { Text("First page") }
+                            if (read.file != null && priorFilePages.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    read = priorFilePages.last()
+                                    priorFilePages = priorFilePages.dropLast(1)
+                                }) { Text("Previous page") }
                             }
-                            shown.olderCursor?.let { cursor ->
-                                TextButton(onClick = { read = read.copy(cursor = cursor) }) { Text("Earlier") }
+                            if (read.checkout && shown.clippedBefore && (read.file == null || priorFilePages.size > 1)) {
+                                TextButton(onClick = {
+                                    read = priorFilePages.firstOrNull() ?: read.copy(cursor = null)
+                                    priorFilePages = emptyList()
+                                }) { Text("First page") }
+                            }
+                            shown.olderCursor?.takeIf { read.file == null || priorFilePages.isEmpty() }?.let { cursor ->
+                                TextButton(onClick = { read = read.copy(cursor = cursor) }) { Text(if (read.file == null) "Earlier" else "Previous page") }
                             }
                             shown.newerCursor?.let { cursor ->
-                                TextButton(onClick = { read = read.copy(cursor = cursor) }) { Text("Later") }
+                                TextButton(onClick = {
+                                    if (read.file != null) priorFilePages = priorFilePages + read.copy(expectedNext = cursor)
+                                    read = read.copy(cursor = cursor, expectedNext = null)
+                                }) { Text(if (read.file == null) "Later" else "Next page") }
                             }
                         }
                     }

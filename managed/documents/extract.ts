@@ -4,6 +4,25 @@ import { extractDocumentText } from "./documentTextWorker.ts";
 
 async function main() {
   const [, , path, extension, purpose] = process.argv;
+  if (purpose === "source-preview") {
+    const bytes = readFileSync(0);
+    const prefix = bytes.subarray(0, 1024 * 1024);
+    const clipped = extension === "partial" || prefix.length < bytes.length;
+    if (!prefix.includes(0)) {
+      for (const encoding of ["utf-8", "gb18030"]) {
+        try {
+          // T3 tries the strict, bounded UTF-8 RPC first, then its one-MiB GB18030 preview.
+          const text = new TextDecoder(encoding, { fatal: true }).decode(prefix, { stream: clipped });
+          if (encoding === "utf-8" && prefix.length < bytes.length && extension === "complete") {
+            // Mobile's subsequent response.text() decodes the full eligible UTF-8 asset.
+            return JSON.stringify({ text: new TextDecoder().decode(bytes), clipped: false });
+          }
+          return JSON.stringify({ text, clipped });
+        } catch {}
+      }
+    }
+    return "null";
+  }
   if (purpose === "diagram-preview") {
     const source = readFileSync(0, "utf8");
     // T3's MermaidViewer disallows resource URLs, markup and custom config before diagram layout.

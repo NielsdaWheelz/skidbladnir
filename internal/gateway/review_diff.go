@@ -78,6 +78,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	var selected *os.File
 	var preview *api.WorkspaceFilePreview
 	var markdown []byte
+	var displayText *workdir.FileText
 	if in.Kind == "workspace-file" {
 		var path, content string
 		path, err = g.selectedWorkspaceFile(ctx, socket, actor, in.Epoch, binding.Workspace, in.Worktree, in.File.Path)
@@ -85,14 +86,28 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 			selected, err = workdir.OpenWorkspaceFile(binding.Workspace, path)
 			if err == nil {
 				defer selected.Close()
-				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path, in.CompleteSource)
+				var decodeText func([]byte, bool) (*workdir.FileText, error)
+				if in.CompleteSource {
+					decodeText = func(data []byte, partial bool) (*workdir.FileText, error) {
+						return g.reviews.DecodeFileText(ctx, data, partial)
+					}
+				}
+				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path, decodeText)
+				if in.CompleteSource && preview != nil && (preview.Kind == "markdown" || preview.Kind == "table") {
+					displayText = &workdir.FileText{Text: content, Clipped: clipped}
+				}
+				if err == nil && in.CompleteSource && in.FileRevision != "" && displayText == nil {
+					writeError(w, errorInvalidRequest)
+					return
+				}
 				rawText := in.FileRevision != "" && in.FileAssets == "" && r.Header.Get("Accept") == "application/octet-stream"
-				if err == nil && !rawText && preview != nil && preview.Kind == "markdown" && preview.Length <= api.WorkspaceRenderedLimit && (clipped || strings.Contains(content, "!")) {
+				if err == nil && !rawText && preview != nil && preview.Kind == "markdown" &&
+					(displayText != nil || preview.Length <= api.WorkspaceRenderedLimit) && (strings.Contains(content, "!") || clipped && displayText == nil) {
 					base := binding.Workspace
 					if in.Worktree != "" {
 						base = in.Worktree
 					}
-					markdown, err = g.reviews.MarkdownSnapshot(ctx, selected, *preview, binding.Workspace, filepath.Join(base, in.File.Path))
+					markdown, err = g.reviews.MarkdownSnapshot(ctx, selected, *preview, binding.Workspace, filepath.Join(base, in.File.Path), displayText)
 					if len(markdown) > 0 {
 						h := sha256.Sum256(markdown)
 						preview.Assets = hex.EncodeToString(h[:])
@@ -139,7 +154,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		if preview.Rendered() && !original {
 			rendered := markdown
 			if rendered == nil {
-				rendered, err = g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path)
+				rendered, err = g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path, displayText)
 				if err != nil {
 					reviewError(w, err)
 					return

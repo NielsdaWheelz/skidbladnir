@@ -20,8 +20,8 @@ import (
 
 // MarkdownSnapshot embeds only image bytes opened below the same verified workspace.
 // The caller pins the completed document, including missing images, before offering it.
-func (s *Store) MarkdownSnapshot(ctx context.Context, file *os.File, preview api.WorkspaceFilePreview, workspace, document string) ([]byte, error) {
-	parsed, err := s.parseWorkingFile(ctx, file, preview, document, "markdown-images")
+func (s *Store) MarkdownSnapshot(ctx context.Context, file *os.File, preview api.WorkspaceFilePreview, workspace, document string, text *workdir.FileText) ([]byte, error) {
+	parsed, err := s.parseWorkingFile(ctx, file, preview, document, "markdown-images", text)
 	if err != nil {
 		return nil, err
 	}

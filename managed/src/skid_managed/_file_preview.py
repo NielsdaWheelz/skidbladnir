@@ -198,54 +198,67 @@ def document(data: bytes, suffix: str) -> str:
     return "".join(parts)
 
 
+def source_notice(size: int | None) -> str:
+    original = f"{size:,} bytes" if size is not None else "this file"
+    return f"<small>Showing the first 1 MiB of {original}.</small>"
+
+
+def render_text(kind: str, name: str, text: str, clipped: bool, size: int | None = None) -> str:
+    suffix = Path(name).suffix.lower()
+    notice = source_notice(size) if clipped else ""
+    if kind == "text":
+        return notice + "<pre>" + escape(text) + "</pre>"
+    if kind == "mermaid":
+        lib = Path(sys.executable).resolve().parent.parent / "libexec"
+        if clipped:
+            return notice + "<p>Open the source to inspect this diagram.</p>"
+        diagram = subprocess.run(
+            [
+                lib / "skid-workflow-node",
+                "--max-old-space-size=192",
+                lib / "skid-document-text.cjs",
+                "-",
+                suffix,
+                "diagram-preview",
+            ],
+            input=text.encode(),
+            capture_output=True,
+            timeout=15,
+        )
+        if diagram.returncode:
+            return "<p>Could not render this diagram. Open the source to inspect it.</p>"
+        svg = base64.b64encode(diagram.stdout).decode("ascii")
+        return f'<img alt="{escape(name)}" src="data:image/svg+xml;base64,{svg}">'
+    if kind == "html":
+        return notice + passive(text)
+    if kind == "markdown":
+        return notice + passive(
+            MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
+        )
+    csv.field_size_limit(max(TEXT_LIMIT, len(text)))
+    delimiter = "\t" if suffix == ".tsv" else ","
+    if delimiter == ",":
+        try:
+            delimiter = csv.Sniffer().sniff(text[:8192], delimiters=",;").delimiter
+        except csv.Error:
+            pass
+    return notice + table(
+        csv.reader(io.StringIO(text, newline=""), delimiter=delimiter),
+        header=True,
+        limit=100,
+        columns=30,
+        cell_length=2000,
+    )
+
+
 def render(kind: str, name: str, data: bytes) -> str:
     suffix = Path(name).suffix.lower()
     if kind in {"table", "html", "markdown", "mermaid", "text"}:
-        clipped = len(data) > TEXT_LIMIT
-        text = data[:TEXT_LIMIT].decode("utf-8-sig", errors="replace")
-        notice = "<small>Showing the first MiB.</small>" if clipped else ""
-        if kind == "text":
-            return notice + "<pre>" + escape(text) + "</pre>"
-        if kind == "mermaid":
-            lib = Path(sys.executable).resolve().parent.parent / "libexec"
-            if clipped:
-                return notice + "<p>Open the source to inspect this diagram.</p>"
-            diagram = subprocess.run(
-                [
-                    lib / "skid-workflow-node",
-                    "--max-old-space-size=192",
-                    lib / "skid-document-text.cjs",
-                    "-",
-                    suffix,
-                    "diagram-preview",
-                ],
-                input=text.encode(),
-                capture_output=True,
-                timeout=15,
-            )
-            if diagram.returncode:
-                return "<p>Could not render this diagram. Open the source to inspect it.</p>"
-            svg = base64.b64encode(diagram.stdout).decode("ascii")
-            return f'<img alt="{escape(name)}" src="data:image/svg+xml;base64,{svg}">'
-        if kind == "html":
-            return notice + passive(text)
-        if kind == "markdown":
-            return notice + passive(
-                MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
-            )
-        csv.field_size_limit(TEXT_LIMIT)
-        delimiter = "\t" if suffix == ".tsv" else ","
-        if delimiter == ",":
-            try:
-                delimiter = csv.Sniffer().sniff(text[:8192], delimiters=",;").delimiter
-            except csv.Error:
-                pass
-        return notice + table(
-            csv.reader(io.StringIO(text, newline=""), delimiter=delimiter),
-            header=True,
-            limit=100,
-            columns=30,
-            cell_length=2000,
+        return render_text(
+            kind,
+            name,
+            data[:TEXT_LIMIT].decode("utf-8-sig", errors="replace"),
+            len(data) > TEXT_LIMIT,
         )
     if kind == "notebook":
         return notebook(data)
@@ -292,6 +305,8 @@ def main() -> None:
         resources: list[dict[str, str]] = []
         page = PassiveHTML(resources)
         page.parts.append(header(sys.argv[2]))
+        if sys.argv[3:4] == ["partial"]:
+            page.parts.append(source_notice(int(sys.argv[4])))
         page.feed(
             MarkdownIt("commonmark", {"html": False})
             .enable("table")
@@ -317,6 +332,17 @@ def main() -> None:
                 + link("Back to start")
                 + "</nav><p>This part of the file could not be previewed.</p>"
             )
+    elif len(sys.argv) >= 4 and sys.argv[1] in {"table", "markdown"}:
+        kind, name, size = sys.argv[1:4]
+        if size not in {"complete", "partial"}:
+            raise ValueError("Invalid source preview size.")
+        body = render_text(
+            kind,
+            name,
+            sys.stdin.buffer.read().decode("utf-8-sig"),
+            size == "partial",
+            int(sys.argv[4]) if size == "partial" else None,
+        )
     else:
         kind, name = sys.argv[1:]
         data = sys.stdin.buffer.read(ARCHIVE_LIMIT + 1)

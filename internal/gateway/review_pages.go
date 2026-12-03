@@ -44,7 +44,7 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.FileAssets != "" && (in.FileRevision == "" || !api.ValidSHA256(in.FileAssets)) {
 		return false
 	}
-	if in.CompleteSource && (in.Kind != "workspace-file" || in.FileRevision != "") {
+	if in.CompleteSource && in.Kind != "workspace-file" {
 		return false
 	}
 	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" || in.Kind == "edits" {
@@ -98,7 +98,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !validPageRequest(in) {
+	if !validPageRequest(in) || in.CompleteSource && in.FileRevision != "" && r.Header.Get("Accept") != "text/html" {
 		writeError(w, errorInvalidRequest)
 		return
 	}

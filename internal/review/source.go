@@ -25,7 +25,8 @@ func DiffPage(page api.ReviewPage, request api.ReviewPageRequest) (api.ReviewPag
 		Request api.ReviewPageRequest
 		Blocks  []api.ReviewBlock
 		Clipped bool
-	}{request, page.Blocks, page.ClippedAfter})
+		File    *api.WorkspaceFilePreview `json:",omitempty"`
+	}{request, page.Blocks, page.ClippedAfter, page.FilePreview})
 	if err != nil {
 		return api.ReviewPage{}, err
 	}

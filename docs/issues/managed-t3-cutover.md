@@ -43,7 +43,7 @@ skid now builds and packages its own codex and claude adapters. the installer se
 
 codex completed two native forks after their callers timed out. skid retained the files each branch could still read without assigning either fork to a guessed conversation. evidence in `question-retention/late-fork.json`, sha256 `d1ad5028dc99a2479a7fdbad737aed894ef292656cdb26feb7a4988a271b1756`.
 
-the mac terminal and android opened the file at its current contents from an older edit. the host editor opened the selected file or folder once after a lost reply. the file checks are in `skid-native/worker/workspace-{mac,android}-filename`. [rich file previews](managed-rich-file-preview.md) remain open.
+the mac terminal and android opened the file at its current contents from an older edit. the host editor opened the selected file or folder once after a lost reply. the file checks are in `skid-native/worker/workspace-{mac,android}-filename`. the mac reader opened archive members and sqlite rows. android read all 8 mib at the limit and identified the partial file one byte beyond it. both rendered a relative markdown image and refused its old revision after the image changed. the receipts are indexed in `skid-native/worker/rich-workspace-verification.json`.
 
 signed codex completed a feedback upload after the gateway stopped waiting. observing the original action returned its thread id. the terminal and android both showed the sharing choice before send. cancel produced zero uploads. the loopback observations are in `skid-owned/feedback-upload-after-disconnect` and `skid-native/worker/feedback-android-selected-text`.
 
@@ -97,7 +97,7 @@ on stock linux at `95b4a908`, the installer held two real predecessor jobs for a
 
 | remaining work | what closes it |
 | --- | --- |
-| composer and workspace | finish [rich file previews](managed-rich-file-preview.md) against the stable mobile and desktop readers. verify the fresh codex conversation retains the permitted working mode, including full access and a stricter project policy. |
+| composer and workspace | verify the fresh codex conversation retains the permitted working mode, including full access and a stricter project policy. |
 | upgrades and recovery | install the same frozen candidate on mac and linux. verify both mixed-version directions, old-host settlement, occupied-shell updates and exact reattachment after process loss. on linux, reopen claude by both ids and send through the same writer. |
 | installed clients | repeat the affected journeys on the assembled release. on the final matched host and handset, open the native workflow phase and selected child output, stop that child and match the receipt to its native id. verify the sibling continues and the draft survives. then use the same enrollment for the [two-pane raw switch](managed-open-raw-pane-switch.md). the signed workflow emulator rehearsal passed at `fcc5f074` (`android-native-workflow/joined.json`). the owner leaves google push delivery unverified for this release. retain the device-side notification results and record real account events separately from disposable inference. |
 

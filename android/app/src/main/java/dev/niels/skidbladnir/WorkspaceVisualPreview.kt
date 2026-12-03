@@ -60,12 +60,13 @@ import kotlin.math.roundToInt
 @Serializable
 internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String, val assets: String? = null) {
     val rendered: Boolean get() = kind !in setOf("image", "audio", "video", "pdf")
+    val rendersSource: Boolean get() = kind == "markdown" || kind == "table"
 }
 
 private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHandle, request: JsonObject,
     preview: WorkspaceFilePreview, file: File): Unit = suspendCancellableCoroutine { continuation ->
     val req = GatewayClient.authorizedRequest(gateway.paired(machine), listOf("v1", "review-pages"))
-        .header("Accept", "*/*").post(request.toString().oneShotJsonBody()).build()
+        .header("Accept", if (preview.rendersSource) "text/html" else "*/*").post(request.toString().oneShotJsonBody()).build()
     val call = GatewayClient.reviewHttp.newCall(req)
     continuation.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {

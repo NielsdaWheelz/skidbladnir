@@ -52,7 +52,7 @@ type ReviewPageRequest struct {
 	Checkout     *ReviewCheckout     `json:"checkout,omitempty"`
 	Cursor       string              `json:"cursor,omitempty"`
 
-	// CompleteSource expands only the paged, read-only workspace text preview.
+	// CompleteSource uses the mobile text limits for source pages and rendered markdown or tables.
 	CompleteSource bool `json:"completeSource,omitempty"`
 }
 
