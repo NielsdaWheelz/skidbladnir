@@ -1,5 +1,7 @@
 # native local feedback archives
 
+ordinary codex sessions also offer a separate submission action when the provider allows feedback. the caller explicitly includes the conversation, related agent history and diagnostic logs. a native receipt supplies the thread id. if codex confirms receipt of the report and failure of some diagnostics, skid displays both facts. a lost response can be checked under the original action id. the signed upload rehearsal used an isolated local receiver. [release evidence](managed-t3-cutover.md)
+
 `skid feedback` saves the provider's real native codex archive to a new private local file. `--conversation` and `--epoch` can pin the original live thread. `--json` returns the captured conversation, epoch and log choice after the file publishes. the default archive contains the native report and manifest. `--include-provider-logs` requires separate qualification and consent. visible transcript export remains a separate operation.
 
 pinned codex 0.171.0 saved `report.json` and `manifest.json` when logs were declined. opting in added codex and tui logs, a thread index, a doctor report, connectivity diagnostics, and the rollout containing the selected thread's synthetic prompt. both archives reopened at mode 0600. the isolated test saw zero feedback requests. optional cache, guardian, and child attachments were unrun. see `callers/native-feedback/native-r9/native.json` in the managed-session-parity evidence directory.
