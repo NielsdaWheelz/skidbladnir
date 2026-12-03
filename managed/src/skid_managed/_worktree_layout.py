@@ -397,17 +397,18 @@ class CheckoutMember(TypedDict):
 
 
 def members(row: dict[str, Any]) -> list[CheckoutMember]:
-    if "repositories" in row:
-        return row["repositories"]
-    return [
-        CheckoutMember(
-            source=row["source"],
-            root=row["root"],
-            common=row["common"],
-            base=row["base"],
-            registration=row.get("registration"),
-        )
-    ]
+    repositories = row.get("repositories")
+    if not isinstance(repositories, list):
+        raise LaunchRefused("worktree_selection_changed")
+    fields = ["source", "root", "common", "base"]
+    if row["state"] in ("allocated", "bound"):
+        fields.append("registration")
+    for member in repositories:
+        if not isinstance(member, dict) or not all(
+            isinstance(member.get(key), str) and member[key] for key in fields
+        ):
+            raise LaunchRefused("worktree_selection_changed")
+    return repositories
 
 
 def registration(row):
@@ -465,12 +466,11 @@ def revision(row):
     if registration(row) != row["registration"]:
         raise LaunchRefused("worktree_selection_changed")
     heads = []
-    for m in members(row):
-        verify_member(
-            m, row.get("branch", "skid/" + row["launchId"]) if row["state"] == "allocated" else None
-        )
+    checkouts = members(row)
+    for m in checkouts:
+        verify_member(m, row["branch"] if row["state"] == "allocated" else None)
         heads.append(git(Path(m["root"]), "rev-parse", "--verify", "HEAD"))
-    if len(heads) == 1 and members(row)[0]["root"] == row["root"]:
+    if len(heads) == 1 and checkouts[0]["root"] == row["root"]:
         return heads[0]
     return sha256(json.dumps(heads).encode()).hexdigest()
 
@@ -478,7 +478,7 @@ def revision(row):
 def _member_removal(row, m, checkouts, allocating, checkpoint_refs):
     """Return the exact git removal flags or None when user state must stay."""
     root = Path(m["root"])
-    verify_member(m, row.get("branch", "skid/" + row["launchId"]) if allocating else None)
+    verify_member(m, row["branch"] if allocating else None)
     admin = Path(git(root, "rev-parse", "--absolute-git-dir"))
     if (admin / "locked").exists():
         return None

@@ -415,13 +415,13 @@ func (manager *Manager) checkoutLaunchUnsettled(root string) bool {
 		}
 		socket := manager.AgentLaunchSocket(id)
 		p, err := readCheckoutProgress(manager.checkoutProgressPath(id), id)
-		if err != nil || p.Socket != filepath.Base(socket) {
+		if p.Socket != filepath.Base(socket) {
 			return true
 		}
-		if p.State == "removed" || p.Root != root {
+		if p.Root != root || p.State == "removed" {
 			continue
 		}
-		if p.State != "bound" {
+		if err != nil || p.State != "bound" {
 			// The provider might have opened a conversation before it reported its id.
 			return true
 		}

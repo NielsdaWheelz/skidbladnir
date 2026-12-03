@@ -12,21 +12,6 @@ from ._worker_review import replace_file
 from .errors import LaunchRefused
 
 
-def with_geometry(row):
-    # Single-repository records predate the explicit project/task-folder map.
-    # The source repository and the registered worktree determine that map.
-    if "repositories" in row:
-        return row
-    root = Path(row["root"])
-    project = Path(layout.git(Path(row["source"]), "rev-parse", "--show-toplevel"))
-    member, = layout.members(row)
-    layout.verify_member(member)
-    if layout.git(project, "rev-parse", "--path-format=absolute", "--git-common-dir") != member["common"]:
-        raise LaunchRefused("worktree_selection_changed")
-    return {**row, "project": str(project), "projectPath": str(root),
-            "repositories": [{**member, "source": str(project)}]}
-
-
 def candidates(row):
     project = Path(row["project"])
     extra = [Path(s) for s in row.get("trackedRoots", ())]
@@ -58,7 +43,7 @@ def offer(record):
     if not record:
         return None
     try:
-        choices = eligible(with_geometry(json.loads(record.read_bytes())))
+        choices = eligible(json.loads(record.read_bytes()))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, LaunchRefused):
         return None
     if choices:
@@ -171,7 +156,6 @@ def attach(results, record, app, cwd, source, *, check_trust=False):
         if row.get("state") != "bound" or row.get("thread") != app or row["cwd"] != str(cwd):
             raise LaunchRefused("worktree_selection_changed")
         layout.revision(row)
-        row = with_geometry(row)
         path = Path(source)
         if path.resolve(strict=True) != path or path not in candidates(row) or not (path / ".git").exists():
             raise LaunchRefused("invalid_worktree_repository")

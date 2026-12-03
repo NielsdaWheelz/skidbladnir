@@ -320,7 +320,7 @@ type checkoutProgress struct {
 	TrackedRoots    []string             `json:"trackedRoots,omitempty"`
 	Tracked         []string             `json:"tracked,omitempty"`
 	Selection       []string             `json:"selection,omitempty"`
-	Repositories    []checkoutRepository `json:"repositories,omitempty"`
+	Repositories    []checkoutRepository `json:"repositories"`
 	LaunchID        string               `json:"launchId"`
 	State           string               `json:"state"`
 	Source          string               `json:"source"`
@@ -345,6 +345,10 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	}
 	if strictjson.Decode(data, &p) == nil && p.LaunchID == id && validWorkspacePath(p.Source) &&
 		validWorkspacePath(p.Root) && validWorkspacePath(p.CWD) && (p.CWD == p.Root || strings.HasPrefix(p.CWD, p.Root+"/")) {
+		if p.Repositories == nil {
+			// The holder scan can exclude a different root. This record proves no ownership.
+			return checkoutProgress{Root: p.Root, Socket: p.Socket}, errors.New("checkout repository list unavailable")
+		}
 		switch p.State {
 		case "allocating":
 			if p.Thread == "" && p.Registration == "" {
@@ -359,7 +363,7 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 			}
 		}
 	}
-	return p, errors.New("invalid checkout launch record")
+	return checkoutProgress{}, errors.New("invalid checkout launch record")
 }
 
 func (manager *Manager) checkoutProgressPath(id string) string {

@@ -247,6 +247,7 @@ def _prepare(
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record.exists():
             row = json.loads(record.read_bytes())
+            layout.members(row)
             if any(row.get(k) != v for k, v in identity.items()) or any(
                 row.get(k, [] if k == "trackedRoots" else False if k == "startFromOrigin" else None)
                 != v
@@ -281,12 +282,12 @@ def _prepare(
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
             return cwd
-        active_branch = row.get("branch", "skid/" + launch_id)
+        active_branch = row["branch"]
         try:
             if "layoutCommand" in row:
                 _run_project_create(results, record, row, project_commands, lock.fileno())
             else:
-                if "repositories" in row and not (Path(row["project"]) / ".git").exists():
+                if not (Path(row["project"]) / ".git").exists():
                     layout.link_plain(
                         Path(row["project"]), Path(row["projectPath"]), set(map(Path, row["tracked"]))
                     )
@@ -320,8 +321,7 @@ def _prepare(
             return cwd
         except (LaunchRefused, OSError, subprocess.CalledProcessError):
             # Only the generated checkouts in our recorded plan can be rolled back.
-            if "repositories" in row:
-                discard_locked(record, row, lock.fileno())
+            discard_locked(record, row, lock.fileno())
             raise
 
 
@@ -396,6 +396,7 @@ def attached_record(results, app_thread, cwd):
     for path in (results / "checkouts").glob("*.json"):
         row = json.loads(path.read_bytes())
         if row.get("thread") == app_thread and row["state"] == "bound" and row["cwd"] == str(cwd):
+            layout.members(row)
             return path
     return None
 
@@ -437,7 +438,7 @@ def delegated_worktree(results: Path, app: str, cwd: Path) -> DelegatedWorktree:
         if not configured and not any(layout.project_head(repo) for repo in selected):
             raise LaunchRefused("delegated_worktree_needs_repository")
         if row:
-            plan.update(baseRef=row.get("branch") or "HEAD", repositories=list(map(str, selected)))
+            plan.update(baseRef=row["branch"], repositories=list(map(str, selected)))
     return plan
 
 
@@ -455,11 +456,11 @@ def attachment(results, app_thread, cwd):
         branch = (
             _git(repo, "symbolic-ref", "--short", "HEAD")
             if repo
-            else row.get("branch", "skid/" + row["launchId"])
+            else row["branch"]
         )
         return dict(
             launchId=row["launchId"],
-            projectWorkspaceRoot=row.get("project", row["source"]),
+            projectWorkspaceRoot=row["project"],
             branch=branch,
             worktreePath=row["cwd"],
         )
@@ -499,17 +500,18 @@ def _clean_for_removal(record, row, *, allocating=False, checkpoint_refs=frozens
 
 
 def discard_locked(record, row, lease):
-    if row["state"] not in ("allocating", "allocated"):
-        return row["state"] == "removed"
     try:
+        members = layout.members(row)
+        if row["state"] not in ("allocating", "allocated"):
+            return row["state"] == "removed"
         if not _clean_for_removal(record, row, allocating=True):
             return False
         layout.remove(row, lease)
         # A failed preflight never handed these newly created branches to a
         # conversation. Remove only a still-unclaimed ref at its original tip.
-        for m in layout.members(row):
+        for m in members:
             if m.get("registration"):
-                _drop_unused_branch(m, row.get("branch", "skid/" + row["launchId"]), lease)
+                _drop_unused_branch(m, row["branch"], lease)
     except (OSError, LaunchRefused, subprocess.CalledProcessError):
         return False
     # Retain a tombstone even if allocation failed before it could obtain a stamp.
@@ -572,8 +574,12 @@ def _records(results: Path, provider: str, account: str, source: Path):
         record = json.loads(path.read_bytes())
         if (record["provider"], record["account"]) != (provider, account):
             continue
-        if str(source) in (record["source"], record.get("project"), record["cwd"]) or (
-            common and any(m["common"] == common for m in layout.members(record))
+        try:
+            members = layout.members(record)
+        except LaunchRefused:
+            continue
+        if str(source) in (record["source"], record["project"], record["cwd"]) or (
+            common and any(m["common"] == common for m in members)
         ):
             yield path, record
 
@@ -601,7 +607,7 @@ def browse(results: Path, provider: str, account: str, source: Path, after: str)
                         "thread": r["thread"],
                     },
                     "cwd": r["cwd"],
-                    "project": Path(r.get("project", root.parent)).name,
+                    "project": Path(r["project"]).name,
                     "archived": False,
                     "updatedAt": datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(),
                 },

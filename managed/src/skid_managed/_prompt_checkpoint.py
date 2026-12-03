@@ -48,6 +48,10 @@ def available(
     results: Path, app: str, account: str, cwd: str | None, snapshot: dict[str, Any]
 ) -> bool:
     row = json.loads((results / "checkouts" / (snapshot["launch"] + ".json")).read_bytes())
+    try:
+        layout.members(row)
+    except LaunchRefused:
+        return False
     return (
         (
             row.get("thread"),
