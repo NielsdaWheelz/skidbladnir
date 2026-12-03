@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS messages(
   sequence INTEGER PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
   kind TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
   origin TEXT NOT NULL, UNIQUE(session,turn,item,kind));
+CREATE TABLE IF NOT EXISTS message_floor(slot INTEGER PRIMARY KEY CHECK(slot=1), sequence INTEGER NOT NULL);
+CREATE VIEW IF NOT EXISTS next_message AS SELECT 1 + max(
+  coalesce((SELECT max(sequence) FROM messages),0), coalesce((SELECT sequence FROM message_floor WHERE slot=1),0)
+) AS sequence;
 CREATE TABLE IF NOT EXISTS issue_links(
   address TEXT PRIMARY KEY, link TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS conversation_modes(
@@ -38,6 +42,11 @@ CREATE TABLE IF NOT EXISTS details(
 CREATE TABLE IF NOT EXISTS authored(
   action TEXT PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
   body TEXT NOT NULL, UNIQUE(session,turn,item));
+CREATE TABLE IF NOT EXISTS prompt_sources(
+  action TEXT PRIMARY KEY, session INTEGER NOT NULL, draft TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS prompt_rewinds(
+  action TEXT PRIMARY KEY, source TEXT NOT NULL, digest TEXT NOT NULL, native TEXT NOT NULL, prior_revision INTEGER NOT NULL,
+  editor TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workflow_outputs(
   action TEXT PRIMARY KEY REFERENCES authored(action), schema_json TEXT NOT NULL,
   digest TEXT NOT NULL, ending TEXT, value_json TEXT);
@@ -287,8 +296,8 @@ class AppHistory:
                         "source"
                     ]
                     self.db.execute(
-                        """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
-                           VALUES (?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
+                        """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                           VALUES ((SELECT sequence FROM next_message),?,?,?,?,'user',?,?,'live') ON CONFLICT(session,turn,item,kind)
                            DO UPDATE SET body=excluded.body""",
                         (self.session, turn, item, kind, body, _json(source)),
                     )
@@ -321,8 +330,8 @@ class AppHistory:
         if answer.request:
             source["request"] = answer.request
         self.db.execute(
-            """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
-               VALUES (?,?,?,?,'activity',?,?,'question')""",
+            """INSERT OR IGNORE INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+               VALUES ((SELECT sequence FROM next_message),?,?,?,?,'activity',?,?,'question')""",
             (self.session, answer.turn, item, kind, answer.body, _json(source)),
         )
 
@@ -405,8 +414,8 @@ class AppHistory:
                     ).lastrowid
                 visit = visits[address]
                 sequence = self.db.execute(
-                    """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
-                       VALUES (?,?,?,?,?,?,?,'fork')""",
+                    """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                       VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,'fork')""",
                     (visit, turn, item, kind, role, body, original),
                 ).lastrowid
                 public_id = inherited_id or message_id(
@@ -506,8 +515,8 @@ class AppHistory:
                 (*address, native),
             ).lastrowid
             self.db.execute(
-                """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
-                   VALUES (?,?,?,'sessionBoundary','activity','New session',?,'fresh')""",
+                """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                   VALUES ((SELECT sequence FROM next_message),?,?,?,'sessionBoundary','activity','New session',?,'fresh')""",
                 (destination, action, action, _json(source)),
             )
             self.db.execute("INSERT INTO visit_contact VALUES (?,0)", (destination,))
@@ -624,7 +633,7 @@ class AppHistory:
 
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:
         contents = _json(
-            {k: editor[k] for k in ("segments", "caret", "threadReferences") if k in editor}
+            {k: editor[k] for k in ("segments", "caret", "threadReferences", "restoredFiles") if k in editor}
         )
         with self.db:
             through = self.db.execute("SELECT coalesce(max(sequence),0) FROM messages").fetchone()[
@@ -672,8 +681,8 @@ class AppHistory:
             if isinstance(row, ProposedPlan) and "detail" not in row:
                 self._insert_detail(row, row.markdown)
             self.db.execute(
-                """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
-                   VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
+                """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                   VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
                    DO UPDATE SET body=excluded.body,source=excluded.source
                    WHERE messages.body<>excluded.body OR messages.source<>excluded.source""",
                 (
@@ -737,8 +746,8 @@ class AppHistory:
                     self._insert_detail(row, row.markdown)
                 source = row["source"]
                 self.db.execute(
-                    """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
-                       VALUES (?,?,?,?,?,?,?,'imported')""",
+                    """INSERT OR IGNORE INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
+                       VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,'imported')""",
                     (
                         self.session,
                         source["turn"],

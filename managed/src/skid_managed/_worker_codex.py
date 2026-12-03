@@ -613,6 +613,7 @@ class CodexWorker:
         native = self.effective
         settings: dict[str, object] = {"goal_readable": self._goals_available}
         pinned = controls.stock_session_protocol(self.client)
+        settings["prompt_rewind"] = pinned
         settings["manual_compaction"] = pinned
         state = self._native_controls
         settings["feedback_upload"] = bool(
@@ -1879,6 +1880,20 @@ class CodexWorker:
 
     def _goal_key(self) -> list[Any]:
         return [self._goal["createdAt"], self._goal["objective"]] if self._goal else ["", ""]
+
+    async def rewind_prompt(self, turn: str, item: str) -> str:
+        state = controls._state(self)
+        if state is None:
+            raise UnsupportedCapability("Codex has not loaded this thread")
+        async with state.lock, self.view.lock:
+            source = await self._turn_info(self.thread.id, turn, full=True)
+            first_user = next(
+                (row.get("id") for row in (source or {}).get("items", ()) if row.get("type") == "userMessage"),
+                None,
+            )
+            if first_user != item:
+                raise UnsupportedCapability("The selected prompt is no longer the start of this turn")
+            return await controls._rewind(self, state, {"beforeTurnId": turn}, grant="message.edit")
 
     async def stop_goal_turn(self, root: str, goal: list[Any]) -> str:
         return await self.act("work.stop", root, {}, expected_goal=goal)

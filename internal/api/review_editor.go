@@ -6,7 +6,14 @@ type ReviewSegment struct {
 	Citation *ReviewCitation `json:"citation,omitempty"`
 }
 
+type ReviewRestoredFiles struct {
+	Edit   string             `json:"edit"`
+	Source string             `json:"source"`
+	Files  []ReviewAttachment `json:"files"`
+}
+
 type ReviewEditor struct {
+	RestoredFiles    []ReviewRestoredFiles   `json:"restoredFiles,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	ID               string                  `json:"id"`
 	Revision         int64                   `json:"revision"`

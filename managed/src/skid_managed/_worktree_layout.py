@@ -18,7 +18,8 @@ from ._project_layout_commands import project_json
 from .errors import LaunchRefused
 
 
-def git(cwd: Path, *args: str, lease: int | None = None) -> str:
+def git(cwd: Path, *args: str, lease: int | None = None,
+        index_file: Path | None = None, timeout: float | None = None, stdin_text: str | None = None) -> str:
     env = os.environ.copy()
     for name in (
         "GIT_DIR",
@@ -30,11 +31,15 @@ def git(cwd: Path, *args: str, lease: int | None = None) -> str:
         "GIT_NAMESPACE",
     ):
         env.pop(name, None)
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file)
     return subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(cwd), *args],
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_text is None else None,
+        input=stdin_text,
         capture_output=True,
+        timeout=timeout,
         text=True,
         check=True,
         pass_fds=() if lease is None else (lease,),

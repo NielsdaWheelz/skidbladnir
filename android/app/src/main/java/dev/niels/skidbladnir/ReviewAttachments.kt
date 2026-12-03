@@ -30,7 +30,7 @@ internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 @Serializable internal data class ReviewAttachment(
     val kind: String, val mediaType: String, val name: String, val length: Int, val sha256: String,
 )
-@Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int)
+@Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null)
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
     val source: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,

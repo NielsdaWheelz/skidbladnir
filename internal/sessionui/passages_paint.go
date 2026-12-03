@@ -287,6 +287,23 @@ func (p *passageView) paint() string {
 		stage(p.height-2, hints)
 		return strings.Join(lines, "\n")
 	}
+	if selected := p.promptEdit; selected != nil {
+		stage(2, bold.Styled("edit from here?"))
+		row := 4
+		choices := []string{"rewind chat to before this message. its prompt and attachments return to your draft.", "enter  rewind chat and keep files"}
+		if selected.restoreFiles {
+			choices = append(choices, "r  restore files too, including your edits. restored changes become unstaged.")
+		}
+		choices = append(choices, "esc  cancel")
+		for _, line := range choices {
+			for _, part := range wrapped(line, max(1, p.textW)) {
+				stage(row, part)
+				row++
+			}
+			row++
+		}
+		return strings.Join(lines, "\n")
+	}
 	if p.speechConfirm || p.speech != nil {
 		stage(2, bold.Styled("dictate on this mac"))
 		if p.speechConfirm {
@@ -490,6 +507,9 @@ func (p *passageView) paint() string {
 		stage(p.height-2, dim.Styled("↑↓/pgup/pgdn read · r refresh inspection · esc back"))
 	} else if p.focus == passageConversation && p.selectedForkTurn() != "" {
 		hint := "f fork through this turn"
+		if p.selectedPrompt() != nil {
+			hint = "e edit from here · " + hint
+		}
 		if p.selectedDetailBlock() != nil {
 			hint += " · d " + p.detailLabel()
 		}

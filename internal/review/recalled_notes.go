@@ -71,7 +71,7 @@ func (s *Store) RecalledNotes(socket string, target api.ReviewTarget, epoch stri
 // under the new action. No original input is replayed or changed.
 func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, index int, stage api.ReviewAttachmentStage) (out api.ReviewContextProgress, err error) {
 	source, attachment := stage.Source, stage.Attachment
-	if source == nil || !api.ValidUUID(source.Action) || source.Action == action || source.Index < 0 ||
+	if source == nil || source.Edit != "" || !api.ValidUUID(source.Action) || source.Action == action || source.Index < 0 ||
 		!api.ValidUUID(action) || !api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine ||
 		index < 0 || index >= api.ReviewAttachmentCount || !attachment.Valid(stage.Target.Foreground.Provider) {
 		return out, ErrInvalid
@@ -114,56 +114,91 @@ func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, i
 		if !original.Sealed || original.Manifest != prior {
 			return ErrStale
 		}
-		to := filepath.Join(dir, action, strconv.Itoa(index))
-		if current, err := readAttachment(to + ".json"); err == nil {
-			if current.Manifest != want {
-				return ErrStale
-			}
-			if current.Sealed {
-				out = api.ReviewContextProgress{NextOffset: attachment.Length, Sealed: true}
-				return nil
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if d.reserved(action) {
-			return ErrStale
-		}
-		in, err := privatefile.Open(from + ".input")
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		err = privatefile.WriteStream(to+".input", func(w io.Writer) error {
-			hash := sha256.New()
-			n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(in, int64(attachment.Length)+1))
-			if err != nil {
-				return err
-			}
-			if n != int64(attachment.Length) || hex.EncodeToString(hash.Sum(nil)) != attachment.SHA256 {
-				return ErrContextChecksum
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		if attachment.Kind == "file" {
-			// The original upload already prepared any readable text.
-			if text, err := privatefile.ReadAll(from + ".text"); err == nil {
-				if err := privatefile.WriteFile(to+".text", text); err != nil {
-					return err
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		original.Manifest = want
-		if err := saveAttachment(to+".json", original); err != nil {
-			return err
-		}
-		out = api.ReviewContextProgress{NextOffset: attachment.Length, Sealed: true}
-		return nil
+		out, err = stageRetainedPart(d, dir, from, action, index, want)
+		return err
 	})
 	return out, err
+}
+
+// StageEditedAttachment reuses only an exact file in the live shared draft.
+// The gateway obtains editor directly from this worker and checks the app and epoch.
+func (s *Store) StageEditedAttachment(socket, action string, index int, stage api.ReviewAttachmentStage, editor *api.ReviewEditor) (out api.ReviewContextProgress, err error) {
+	source := stage.Source
+	if editor == nil || source == nil || !api.ValidUUID(source.Edit) || !api.ValidUUID(source.Action) ||
+		!api.ValidUUID(stage.Target.Thread) || !api.ValidUUID(action) || source.Action == action || source.Index < 0 ||
+		!api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine || index < 0 || index >= api.ReviewAttachmentCount ||
+		(stage.Attachment.Kind == "file" && index >= api.ReviewFileCount) || !stage.Attachment.Valid(stage.Target.Foreground.Provider) {
+		return out, ErrInvalid
+	}
+	dir, err := s.attachmentDir(socket)
+	if err != nil {
+		return out, err
+	}
+	for _, set := range editor.RestoredFiles {
+		if set.Edit != source.Edit || set.Source != source.Action || source.Index >= len(set.Files) || set.Files[source.Index] != stage.Attachment {
+			continue
+		}
+		from := filepath.Join(filepath.Dir(s.attachmentRoot()), "prompt-files", stage.Target.Thread, source.Action, strconv.Itoa(source.Index))
+		want := api.ReviewAttachmentManifest{Target: stage.Target, Epoch: stage.Epoch, Attachment: stage.Attachment}
+		err = s.read(func(d *document) error { out, err = stageRetainedPart(d, dir, from, action, index, want); return err })
+		return out, err
+	}
+	return out, ErrStale
+}
+
+func stageRetainedPart(d *document, dir, from, action string, index int, want api.ReviewAttachmentManifest) (out api.ReviewContextProgress, err error) {
+	attachment := want.Attachment
+	to := filepath.Join(dir, action, strconv.Itoa(index))
+	if current, err := readAttachment(to + ".json"); err == nil {
+		if current.Manifest != want {
+			return out, ErrStale
+		}
+		if current.Sealed {
+			out = api.ReviewContextProgress{NextOffset: attachment.Length, Sealed: true}
+			return out, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return out, err
+	}
+	if _, claimed := d.Inputs[action]; claimed || d.reserved(action) {
+		return out, ErrStale
+	}
+	in, err := privatefile.OpenSealed(from + ".input")
+	if err != nil {
+		return out, err
+	}
+	defer in.Close()
+	err = privatefile.WriteStream(to+".input", func(w io.Writer) error {
+		hash := sha256.New()
+		n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(in, int64(attachment.Length)+1))
+		if err != nil {
+			return err
+		}
+		if n != int64(attachment.Length) || hex.EncodeToString(hash.Sum(nil)) != attachment.SHA256 {
+			return ErrContextChecksum
+		}
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	if attachment.Kind == "file" {
+		if text, err := privatefile.OpenSealed(from + ".text"); err == nil {
+			err = privatefile.WriteStream(to+".text", func(w io.Writer) error {
+				_, err := io.Copy(w, text)
+				return err
+			})
+			if err := errors.Join(err, text.Close()); err != nil {
+				return out, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return out, err
+		}
+	}
+	original := stagedAttachment{Manifest: want, Sealed: true}
+	if err := saveAttachment(to+".json", original); err != nil {
+		return out, err
+	}
+	out = api.ReviewContextProgress{NextOffset: attachment.Length, Sealed: true}
+	return out, nil
 }

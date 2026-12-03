@@ -238,7 +238,7 @@ class WorkerTerminal:
         try:
             self._caret = self._editor.replace(start, end, [{"text": text}], caret)
         except ValueError:
-            self.show("draft exceeds the editor limit")
+            self.show("restoring an earlier prompt" if self._editor.editing_prompt else "draft exceeds the editor limit")
             return
         self._editor.save()
         self.changed()

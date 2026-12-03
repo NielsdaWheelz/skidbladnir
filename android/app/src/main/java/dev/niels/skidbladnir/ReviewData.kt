@@ -54,9 +54,11 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 @Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null)
 @Serializable internal data class ReviewRecalledInput(val actionId: String,
     val threadReferences: List<ReviewThreadReference> = emptyList(), val freshContext: Boolean = false)
+@Serializable internal data class ReviewRestoredFiles(val edit: String, val source: String, val files: List<ReviewAttachment>)
+@Serializable internal data class ReviewPromptEdit(val attachmentCount: Int = 0, val restoreFiles: Boolean = false)
 @Serializable internal data class ReviewEditor(val id: String, val revision: Long, val segments: List<ReviewSegment>,
     val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null,
-    val recalledInput: ReviewRecalledInput? = null, val threadReferences: List<ReviewThreadReference> = emptyList())
+    val restoredFiles: List<ReviewRestoredFiles> = emptyList(), val recalledInput: ReviewRecalledInput? = null, val threadReferences: List<ReviewThreadReference> = emptyList())
 @Serializable internal data class ReviewEditorEdit(val target: JsonObject, val epoch: String, val editor: String,
     val expectedRevision: Long, val start: Int, val end: Int, val caret: Int, val segments: List<ReviewSegment>,
     val requireIdle: Boolean = false, val threadReferences: List<ReviewThreadReference> = emptyList())
@@ -79,7 +81,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
 
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
     val startByte: Int = 0, val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
-    val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
+    val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
 
 /** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor, seek or detail. */

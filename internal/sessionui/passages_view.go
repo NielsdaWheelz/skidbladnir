@@ -73,6 +73,7 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	promptEdit        *selectedPrompt
 	shellHit          shellViewport
 	terminalDrawer    *passageTerminal
 	lifecycle         *lifecycleMenu
@@ -1075,6 +1076,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.promptEdit != nil {
+		return p.confirmPromptEdit(key.String())
+	}
 	if p.terminalDrawer != nil {
 		return p.terminalKey(key)
 	}
@@ -1386,6 +1390,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.editKey(key)
 	case passageConversation:
 		switch key.String() {
+		case "e":
+			return p.openPromptEdit()
 		case "f":
 			return p.forkSelectedTurn()
 		case "d":

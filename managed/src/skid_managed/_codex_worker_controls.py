@@ -2824,7 +2824,9 @@ async def _thread_lifecycle(
     return f"codex-rpc/{ids[0]}"
 
 
-async def _rewind(worker: CodexWorker, state: _Controls, args: _Args) -> str:
+async def _rewind(
+    worker: CodexWorker, state: _Controls, args: _Args, *, grant: str = "thread.rewind"
+) -> str:
     _keys(args, "beforeTurnId")
     before = _string(args, "beforeTurnId", limit=128)
     thread_id = worker.thread.id
@@ -2846,7 +2848,7 @@ async def _rewind(worker: CodexWorker, state: _Controls, args: _Args) -> str:
                 "beforeTurnId": before,
             },
             on_result_id=rpc_ids.append,
-            on_write=lambda: worker.require_permits("thread.rewind"),
+            on_write=lambda: worker.require_permits(grant),
         )
     )
     if _object(response.get("thread")).get("id") != thread_id:

@@ -517,6 +517,12 @@ def _remove(results, source, options):
     layout.remove(row, 3)
     row["state"] = "removed"
     replace_file(path, json.dumps(row).encode())
+    from . import _prompt_checkpoint
+
+    try:
+        _prompt_checkpoint.discard_checkout(row)
+    except (OSError, subprocess.SubprocessError):
+        return {"state": "applied", "reason": "checkpoint_refs_retained"}
     return {"state": "applied"}
 
 

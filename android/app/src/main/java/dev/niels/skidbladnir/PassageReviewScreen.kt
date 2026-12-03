@@ -46,6 +46,7 @@ import kotlinx.serialization.json.put
 internal enum class Composer { Main, Note }
 
 /** What a jump hands back on return: the caller's scroll and open editor. Carets live in their fields. */
+private data class EditPrompt(val control: WorkControl, val turn: String, val restoreFiles: Boolean)
 private data class Caller(val scroll: Int, val composer: Composer)
 
 private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit) {
@@ -76,6 +77,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     var composer by rememberSaveable { mutableStateOf(reader.composer) }
     var question by remember(target.lifetime) { mutableStateOf<ChildQuestion?>(null) }
     var showProviders by remember(drafts) { mutableStateOf(false) }
+    var editPrompt by remember(drafts) { mutableStateOf<EditPrompt?>(null) }
     var workspacePick by remember(drafts) { mutableStateOf<WorkspaceReferencePick?>(null) }
     var threadPick by remember(drafts) { mutableStateOf<ThreadReferencePick?>(null) }
     var inputHistory by remember(drafts) { mutableStateOf<InputHistoryPick?>(null) }
@@ -282,12 +284,22 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
             if (page != null && positioned) {
                 val source = drafts.sideChatSource()
-                val row = reading.windows.singleOrNull { selection.min >= it.start && selection.min < it.end && selection.max <= it.end }?.block?.source
+                val selectedBlock = reading.windows.singleOrNull { selection.min >= it.start && selection.min < it.end && selection.max <= it.end }?.block
+                val row = selectedBlock?.source
                 val turn = row?.word("turn")
                 if (source != null && row != null && page.workId == null && reader.workCurrent &&
                     page.epoch == source.epoch && page.conversation == reader.latest?.conversation &&
                     row.word("kind") == "item" && row.word("thread") == source.target.word("thread") &&
                     row.word("account") == source.target.word("account") && !turn.isNullOrBlank() && turn != reader.latest?.currentRoot) {
+                    selectedBlock.editFromHere?.let { offer ->
+                        val item = row.word("item")
+                        if (item != null && row.word("originThread") == null) {
+                            TextButton(enabled = !busy && drafts.workPending == null, onClick = {
+                                val action = ReviewAvailableAction("message.edit", item)
+                                editPrompt = EditPrompt(WorkControl(reviewId(), source.target, source.epoch, action), turn, offer.restoreFiles)
+                            }) { Text("Edit from here") }
+                        }
+                    }
                     TextButton(enabled = !busy && !drafts.sideChatPending, onClick = { act {
                         controller.openSideChat(target, drafts.sideChat(source.copy(throughTurn = turn), null))
                     } }) { Text("Fork through this turn") }
@@ -521,6 +533,29 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 question = ChildQuestion(controller.reviewGateway, target.pane, drafts.childDraft, null, drafts::saveChild)
             }) { Text("Continue question") }
         }
+    }
+    editPrompt?.let { selected ->
+        fun applyEdit(files: Boolean) {
+            editPrompt = null
+            act {
+                drafts.editSelectedPrompt(selected.control, selected.turn, files, reader.latest?.workspaceCwd.orEmpty())
+                reader.notice = drafts.workNotice
+                if (drafts.workPending == null) { composer = Composer.Main; reader.poll(fullPage = true) }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { editPrompt = null },
+            title = { Text("Edit from here?") },
+            text = { Column {
+                Text("Rewind chat to before this message. Its prompt and attachments return to your draft.")
+                if (selected.restoreFiles) {
+                    Text("Restoring files also undoes your own edits. Restored changes become unstaged.")
+                    TextButton(onClick = { applyEdit(true) }) { Text("Restore files too") }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { applyEdit(false) }) { Text("Rewind chat and keep files") } },
+            dismissButton = { TextButton(onClick = { editPrompt = null }) { Text("Cancel") } },
+        )
     }
     if (workShown) PassageWorkDialog(reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
         host = controller.machineLabel(target.machineHandle), openFork = { controller.openClaimedFork(target, it) },

@@ -191,6 +191,7 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val noteAttachments: List<PickedAttachment> = emptyList(),
     val queuedAttachments: List<QueuedAttachments> = emptyList(),
     val handledRecalledNotes: List<String> = emptyList(),
+    val handledPromptEdits: List<String> = emptyList(),
     val mainThreadReferences: List<ReviewThreadReference> = emptyList(),
     val noteThreadReferences: DraftThreadReferences? = null,
     val answers: Map<String, InteractionAnswerAttempt> = emptyMap(),
@@ -394,6 +395,18 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             if (context != journal.queueContext) persist { copy(queueContext = context) }
         }
         val editor = next.editor ?: return
+        if (journal.mainSend == null && !flushing && (editor.restoredFiles.isNotEmpty() || journal.handledPromptEdits.isNotEmpty())) {
+            val offered = editor.restoredFiles.map { it.edit }
+            val restored = editor.restoredFiles.filter { it.edit !in journal.handledPromptEdits }.flatMap { group ->
+                group.files.mapIndexed { index, file ->
+                    PickedAttachment(reviewId(), file, ReviewAttachmentSource(group.source, index, group.edit))
+                }
+            }
+            val kept = journal.mainAttachments.filter { it.source?.edit == null || it.source.edit in offered }
+            if (offered != journal.handledPromptEdits || restored.isNotEmpty() || kept != journal.mainAttachments) {
+                persist { copy(mainAttachments = kept + restored, handledPromptEdits = offered) }
+            }
+        }
         val recalled = editor.recalledInput
         if (recalled?.freshContext == true && recalled.actionId.isNotEmpty() && FRESH_CONTEXT_CAPABILITY in next.capabilities) {
             freshKey?.let { key ->
@@ -1259,6 +1272,22 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         answerFeedback = InteractionAnswerFeedback(attempt.id, attempt.target, message, resolved)
     }
 
+    suspend fun editSelectedPrompt(source: WorkControl, turn: String, restoreFiles: Boolean, cwd: String) {
+        flush()
+        val editor = journal.base ?: throw IllegalArgumentException("The current draft is unavailable")
+        require(page?.target == source.target && page?.epoch == source.epoch && journal.edit == null && journal.mainSend == null)
+        require(editor.segments == main.segments)
+        val arguments = buildJsonObject {
+            put("turnId", turn)
+            put("restoreFiles", restoreFiles)
+            put("draftRevision", editor.revision)
+            put("attachmentCount", journal.mainAttachments.size)
+            put("containsFile", journal.mainAttachments.any { it.descriptor.kind == "file" })
+            put("inlineBytes", journal.mainAttachments.filter { it.descriptor.kind != "file" }.sumOf { it.descriptor.length.toLong() })
+        }
+        workControl(source.copy(arguments = arguments), true, cwd)
+    }
+
     suspend fun workControl(control: WorkControl, submit: Boolean, cwd: String) {
         if (submit) {
             if (workPending != null) return
@@ -1323,7 +1352,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             "project_init_no_file" -> "no instructions file was found"
             else -> receipt.reason
         }
-        workNotice = if (operation == "plan.save" && receipt.state == "applied") {
+        workNotice = if (operation == "message.edit" && receipt.state == "applied") {
+            "Chat rewound · prompt in draft"
+        } else if (operation == "plan.save" && receipt.state == "applied") {
             "Saved plan to ${receipt.nativeId}"
         } else if (operation == "workspace.open" && !reason.isNullOrBlank()) {
             reason.replaceFirstChar { it.uppercase() }

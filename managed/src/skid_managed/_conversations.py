@@ -173,6 +173,7 @@ class ConversationBinding:
             profile=profile,
             cwd=str(Path(cwd).resolve()),
         )
+        self._checkout_entry = None
         self.launch_id = launch_id
         self.row: dict[str, Any] = {}
         self.history: AppHistory | None = None
@@ -196,7 +197,10 @@ class ConversationBinding:
             raise ValueError("invalid saved fork identity")
 
     def resolve(self, resume: str | None, *, restore_app: bool = False) -> str | None:
+        from . import _prompt_checkpoint
+
         owner = None
+        self._checkout_entry = _prompt_checkpoint.entering(self.results, self.scope["cwd"])
         if self.switch and not self.path.exists():
             transition = handoff(self.results, self.environment, self.switch)
             if (
@@ -355,6 +359,9 @@ class ConversationBinding:
             self.row["recoveredHandoff"] = self.recovery_id
         self._save()
         self.expected = native_thread
+        if self._checkout_entry is not None:
+            self._checkout_entry.close()
+            self._checkout_entry = None
         return self.public
 
     def start_fresh(self, action: str, native: str) -> None:

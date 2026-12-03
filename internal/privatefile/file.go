@@ -15,11 +15,21 @@ import (
 // Open opens a private regular file. Callers own the directory and access it
 // only through private file producers.
 func Open(path string) (*os.File, error) {
+	return open(path, false)
+}
+
+// OpenSealed also accepts an owned attachment sealed read-only for the provider.
+func OpenSealed(path string) (*os.File, error) {
+	return open(path, true)
+}
+
+func open(path string, sealed bool) (*os.File, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+	mode := info.Mode().Perm()
+	if !info.Mode().IsRegular() || (mode != 0600 && !(sealed && mode == 0400)) {
 		return nil, errors.New("private state must be a private regular file")
 	}
 	return os.Open(path)

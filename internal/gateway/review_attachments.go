@@ -65,6 +65,16 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 		out, err = g.reviews.StageAttachment(r.Context(), socket, id, index, offset, req)
 	} else if offset != 0 || req.Page != "" {
 		err = review.ErrInvalid
+	} else if req.Source.Edit != "" {
+		var status managedworker.Response
+		status, err = managedworker.Call(r.Context(), socket, managedworker.Request{Op: "review-controls"})
+		if err == nil {
+			if status.Thread != req.Target.Thread || status.Epoch != req.Epoch {
+				err = review.ErrStale
+			} else {
+				out, err = g.reviews.StageEditedAttachment(socket, id, index, req, status.Editor)
+			}
+		}
 	} else {
 		original, _, readErr := g.reviews.Input(req.Source.Action, false)
 		if readErr != nil {

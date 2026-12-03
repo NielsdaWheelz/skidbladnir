@@ -273,6 +273,25 @@ func (manager *Manager) selectedWorktree(ctx context.Context, in api.AgentWorktr
 	}
 }
 
+// PromptCheckoutLease verifies the selected worker is the only live holder.
+// New managed births publish their identity under the checkout's shared restore lock.
+func (manager *Manager) PromptCheckoutLease(ctx context.Context, target api.ReviewTarget, root string) (func(), error) {
+	if !validWorkspacePath(root) || !api.ValidUUID(target.Thread) {
+		return nil, errors.New("the selected checkout changed")
+	}
+	if err := manager.acquire(ctx); err != nil {
+		return nil, err
+	}
+	in := api.AgentWorktreeRemoval{Root: root, Account: target.Account, OwnerThread: target.Thread}
+	holders, err := manager.worktreeHolders(ctx, agentruntime.Provider(target.Foreground.Provider), in)
+	want := api.Target{TmuxID: target.Session.TmuxID, IdentityToken: target.Session.IdentityToken, PaneID: target.PaneID}
+	if err != nil || len(holders) != 1 || holders[0].Target != want {
+		manager.release()
+		return nil, errors.New("the checkout is shared or a writer could not be verified")
+	}
+	return manager.release, nil
+}
+
 func (manager *Manager) checkoutPaneHolders(ctx context.Context, root string) (map[api.Target]checkoutHolder, error) {
 	unconfirmed := errors.New("checkout holder could not be verified")
 	observed, present, err := manager.tmux.InspectServer(ctx)

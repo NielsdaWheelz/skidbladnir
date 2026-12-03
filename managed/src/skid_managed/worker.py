@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
+from . import _prompt_edit
 from . import _app_lifecycle, _goal_delivery, _idle_compaction, _plan_workspace, _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
@@ -165,6 +166,7 @@ class Provider(Protocol):
     def connected(self) -> bool: ...
     def busy(self) -> bool: ...
     def input_blocked(self) -> bool: ...
+    async def rewind_prompt(self, turn: str, item: str, /) -> str: ...
     async def interrupt(self, expected: str | None = None) -> None: ...
     async def stop_goal_turn(self, root: str, goal: list[Any]) -> str: ...
     async def clear_selected_goal(self, action: str, goal: list[Any]) -> str: ...
@@ -404,6 +406,7 @@ class Worker:
             self.provider is provider
             and (
                 not self.retiring
+                or op == "message.edit" and self.inputs.editing_prompt
                 or (
                     op == "work.stop"
                     and self.inputs.entries.get(self.retiring, {}).get("operation") == "session.restart"
@@ -438,11 +441,14 @@ class Worker:
                     segments=draft.get("segments", []),
                     caret=draft.get("caret", 0),
                     threadReferences=draft.get("threadReferences", []),
+                    restoredFiles=draft.get("restoredFiles", []),
                     revision=self.inputs.editor["revision"] + 1,
                 )
                 self.inputs.data["received_switch"] = switch_id
                 self.inputs.save()
         if history := self.conversation.history:
+            _prompt_edit.recover(self, history)
+            await _prompt_edit.discard_stale(self, history)
             for action, entry in self.inputs.entries.items():
                 if entry["state"] == "unknown" and entry["thread"] == self.conversation.public:
                     native = history.confirmed_mode(action, entry["digest"])
@@ -1135,6 +1141,7 @@ class Worker:
                     payload = workflow_prompt(payload, original["output_schema"])
                 original.update(payload=payload, payload_sha256=composed_digest(payload))
             original["queue_text"] = text
+            original.pop("source_segments", None)
             if "queued_editor" in original:
                 original["queued_editor"]["segments"] = [{"text": text}]
         elif operation == "queue.remove":
@@ -1451,6 +1458,7 @@ class Worker:
         record = dict(request)
         if record.get("thread") == self.provider.thread_id:
             record["thread"] = self.conversation.public
+        record.pop("verified_checkout", None)
         record.pop("verified_thread_references", None)
         return record
 
@@ -1469,6 +1477,8 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation == "message.edit":
+            await _prompt_edit.apply(self, request)
         elif operation == "worktree.repository.add":
             from . import _worktree_repository
             args = request.get("arguments")
@@ -2060,6 +2070,8 @@ class Worker:
             if fresh_context:
                 entry["fresh_context"] = True
             entry["authored_text"] = request.get("brief", "")
+            if segments := request.get("source_segments"):
+                entry["source_segments"] = segments
             if references:
                 entry["thread_references"] = references
             if composed is not None:
@@ -2183,6 +2195,7 @@ class Worker:
     ) -> None:
         prior = bool(self.inputs.data.get("occupied"))
         provider_admitted = False
+        restored_draft = bool(self.inputs.editor.get("restoredFiles"))
         outcome_binding = None
         try:
             grants = self.qualified_operations
@@ -2243,6 +2256,12 @@ class Worker:
             if command is not None and (reason := await self._compaction_history()):
                 self._record(action, "refused", reason=reason)
                 return
+            if command is None:
+                try:
+                    await _prompt_edit.capture(self, action)
+                except (OSError, ValueError, sqlite3.Error):
+                    # A missing original disables its later edit, not this send.
+                    pass
             if history := self.conversation.history:
                 history.occupy()
             try:
@@ -2352,6 +2371,8 @@ class Worker:
             if self._compacting_input == action:
                 self._compacting_input = ""
             self.turn = None
+            if (restored_draft or self.inputs.entries[action]["state"] == "refused") and self.conversation.history:
+                await _prompt_edit.discard_stale(self, self.conversation.history)
             if not queued and self.inputs.queued() and not self.parked:
                 self._wake_queue()
             self.compaction_changed.set()
@@ -3047,6 +3068,15 @@ class Worker:
                             "environment_id": self.conversation.environment,
                             "threads": self.conversation.catalog(query),
                         }
+                case {"op": "prompt-checkout", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:
+                    history = self.conversation.history
+                    selected = (
+                        _prompt_edit._source(history, turn, item)
+                        if history and thread == native and epoch == self.editor.epoch and _prompt_edit.ready(self) else None
+                    )
+                    checkpoint = selected[2].get("checkpoint") if selected else None
+                    response = ({"state": "ready", "thread": native, "epoch": epoch, "prompt_checkout": checkpoint["root"]}
+                                if checkpoint else {"state": "changed"})
                 case {"op": "delegation-parent"} if request.keys() == {"op"}:
                     response = {
                         "epoch": self.editor.epoch,
@@ -3294,6 +3324,7 @@ class Worker:
                     and thread
                     and operation
                     and isinstance(request.get("target_id", ""), str)
+                    and ("verified_checkout" not in request or operation == "message.edit" and isinstance(request["verified_checkout"], str))
                     and isinstance(request.get("arguments", {}), dict)
                     and not request.keys()
                     - {
@@ -3305,6 +3336,7 @@ class Worker:
                         "thread",
                         "operation",
                         "target_id",
+                        "verified_checkout",
                         "arguments",
                     }
                 ):
@@ -3341,6 +3373,7 @@ class Worker:
                         "attachments",
                         "thread_references",
                         "verified_thread_references",
+                        "source_segments",
                         "output_schema",
                         "automatic",
                         "home",
@@ -3526,6 +3559,7 @@ class Worker:
             if response.get("thread") == native:
                 response["thread"] = app
             if "blocks" in response:
+                await _prompt_edit.describe(self, response["blocks"])
                 response["blocks"] = [
                     {**block, "source": {**block["source"], "thread": app}}
                     if block.get("source", {}).get("thread") == native

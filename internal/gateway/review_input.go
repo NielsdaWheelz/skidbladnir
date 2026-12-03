@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -94,7 +95,7 @@ func reviewInputWriteError(receipt api.ReviewReceipt) error {
 	return nil
 }
 
-func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.ReviewInput) (api.ReviewReceipt, error) {
+func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.ReviewInput, source ...api.ReviewSegment) (api.ReviewReceipt, error) {
 	if input.SessionProtocol != api.ManagedSessionProtocol {
 		return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
 	}
@@ -132,11 +133,11 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 		receipt.State, receipt.Reason = "conflict", "destination changed. reopen the terminal."
 		return g.reviews.FinishInput(receipt)
 	}
-	return g.submitWorkerReviewInput(ctx, socket, input, receipt)
+	return g.submitWorkerReviewInput(ctx, socket, input, receipt, source)
 }
 
 // The execution claim and pane identity are established before reaching this socket.
-func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt) (api.ReviewReceipt, error) {
+func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, input api.ReviewInput, receipt api.ReviewReceipt, source []api.ReviewSegment) (api.ReviewReceipt, error) {
 	id, thread := receipt.ActionID, receipt.Target.Thread
 	if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
 		receipt.State, receipt.Reason = "conflict", workerProtocolUnavailable
@@ -174,7 +175,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,
 		Home: input.Home, SealedInput: input.SealedInput,
-		Attachments: input.Attachments,
+		Attachments: input.Attachments, SourceSegments: source,
 	}
 	if action := input.Action; action != nil {
 		request.Op, request.Operation, request.TargetID, request.Arguments = "review-action", action.Operation, action.TargetID, action.Arguments
@@ -191,6 +192,25 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	}
 	if input.Action != nil && scheduleOperation(input.Action.Operation) {
 		return g.applySchedule(ctx, socket, input, receipt)
+	}
+	if action := input.Action; action != nil && action.Operation == "message.edit" && string(action.Arguments["restoreFiles"]) == "true" {
+		var turn string
+		if json.Unmarshal(action.Arguments["turnId"], &turn) != nil || turn == "" {
+			receipt.State, receipt.Reason = "invalid", "invalid_arguments"
+			return g.reviews.FinishInput(receipt)
+		}
+		selected, e := managedworker.Call(ctx, socket, managedworker.Request{Op: "prompt-checkout", Thread: thread, Epoch: input.Epoch, WorkID: turn, TargetID: action.TargetID})
+		if e != nil || selected.State != "ready" || selected.Thread != thread || selected.Epoch != input.Epoch {
+			receipt.State, receipt.Reason = "refused", "this prompt has no verified private worktree"
+			return g.reviews.FinishInput(receipt)
+		}
+		release, e := g.sessions.PromptCheckoutLease(ctx, receipt.Target, selected.PromptCheckout)
+		if e != nil {
+			receipt.State, receipt.Reason = "refused", "the checkout is shared or a writer could not be verified"
+			return g.reviews.FinishInput(receipt)
+		}
+		defer release()
+		request.VerifiedCheckout = selected.PromptCheckout
 	}
 	var childStopErr error
 	if input.Action != nil && input.Action.Operation == "work.stop" {

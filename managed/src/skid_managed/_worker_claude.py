@@ -878,6 +878,7 @@ class ClaudeWorker:
         }
         settings["goal_builtin"] = self.commands.get("goal", {}).get("builtin") is True
         settings["manual_compaction"] = self.commands.get("compact", {}).get("builtin") is True
+        settings["prompt_rewind"] = self.claude_controls.rewind_enabled and self.claude_controls.permission_limits is not None
         settings["session_policy_protocol"] = self.claude_controls.permission_limits is not None
         settings["interrupt_receipts"] = self.interrupt_receipts
         settings["mcp_oauth"] = self.claude_controls.sign_ins.observed
@@ -1200,6 +1201,15 @@ class ClaudeWorker:
             and not (self.native_queue or self.queued_payloads or self.unowned)
             and all(root is self.root or root.result.done() for root in self.pending.values())
         )
+
+    async def rewind_prompt(self, turn: str, item: str) -> str:
+        async with self.claude_controls.lock:
+            base = await asyncio.to_thread(self.history.rewind_base, turn)
+            if base is None or item != f"{turn}/0":
+                raise UnsupportedCapability("The selected prompt is no longer on this Claude branch")
+            return await _claude_controls._rewind(self, "message.edit", {
+                "target_message_uuid": turn, "last_seen_user_message_uuid": base[0],
+            })
 
     async def stop_goal_turn(self, root: str, goal: list[Any]) -> str:
         return await self._interrupt_session(expected_root=root, expected_goal=goal)

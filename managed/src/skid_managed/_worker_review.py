@@ -110,6 +110,7 @@ class ReviewInputs:
         native_thread: str,
         recover: bool = True,
     ) -> None:
+        self.editing_prompt = False
         self.path, self.close = path, close
         self.account = account
         if path.exists():
@@ -187,6 +188,8 @@ class ReviewInputs:
         caret: int,
         references: list[dict[str, str]] | None = None,
     ) -> int:
+        if self.editing_prompt:
+            raise ValueError("an earlier prompt is being restored")
         before = segment_units(self.editor["segments"])
         inserted = segment_units(segments)
         if not 0 <= start <= end <= len(before):
@@ -685,6 +688,7 @@ class ReviewInputs:
             self.editor.update(revision=self.editor["revision"] + 1, segments=[], caret=0)
             self.editor.pop("threadReferences", None)
             self.editor.pop("recalledInput", None)
+            self.editor.pop("restoredFiles", None)
         self.editor.pop("pending")
         if state == "unknown":
             self.editor["unknownAction"] = action

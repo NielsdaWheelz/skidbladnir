@@ -427,6 +427,9 @@ func (p *passageView) settleWork(result passageWorkResult) {
 	if result.view != p || pending == nil || pending.ID != result.id {
 		return
 	}
+	if pending.Action.Operation == "message.edit" {
+		defer func() { p.notice = p.workNotice }()
+	}
 	p.workBusy = false
 	receipt := result.receipt
 	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
@@ -439,7 +442,10 @@ func (p *passageView) settleWork(result passageWorkResult) {
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
 		}
-		if operation == "plan.save" && receipt.State == "applied" {
+		if operation == "message.edit" && receipt.State == "applied" {
+			p.workNotice = "chat rewound · prompt in draft"
+			p.focus, p.note = passageEditor, false
+		} else if operation == "plan.save" && receipt.State == "applied" {
 			p.workNotice = "saved plan to " + displaytext.SingleLine(receipt.NativeID)
 		} else if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
 			p.workNotice = displaytext.SingleLine(receipt.Reason)

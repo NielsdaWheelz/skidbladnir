@@ -140,17 +140,17 @@ func QueueNoteRecovery(delivery api.ReviewDelivery) (recalled, refused *[]api.Re
 	}
 	switch {
 	case receipt.State == "interrupted" && receipt.Reason == "queue_recalled":
-		return deliveryNote(delivery), nil
+		return OriginalSegments(delivery), nil
 	case receipt.State == "refused", receipt.State == "conflict" && receipt.Reason == "target_changed":
 		// The gateway maps a worker's definitive target change refusal to conflict.
-		return nil, deliveryNote(delivery)
+		return nil, OriginalSegments(delivery)
 	default:
 		return nil, nil
 	}
 }
 
-// Only sealed marker offsets identify chips. Typed quote markup stays text.
-func deliveryNote(delivery api.ReviewDelivery) *[]api.ReviewSegment {
+// OriginalSegments uses sealed marker offsets. Typed quote markup stays text.
+func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 	if len(delivery.Markers) != len(delivery.Citations) {
 		return nil
 	}

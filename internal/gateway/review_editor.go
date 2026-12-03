@@ -313,7 +313,15 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	}
 	receipt, err := g.currentReviewInput(ctx, id, false)
 	if errors.Is(err, review.ErrMissing) {
-		receipt, err = g.submitReviewInput(ctx, id, delivery.Input)
+		var source []api.ReviewSegment
+		if delivery.Input.Scope == "note" && delivery.Input.Automatic == "" && len(delivery.Citations) != 0 {
+			segments := review.OriginalSegments(delivery)
+			if segments == nil {
+				return receipt, review.ErrStale
+			}
+			source = *segments
+		}
+		receipt, err = g.submitReviewInput(ctx, id, delivery.Input, source...)
 		if errors.Is(err, errManagedDestinationChanged) {
 			// The reservation survived before its first execution claim. The same
 			// durable fence must win against any concurrent submission of this id.

@@ -21,6 +21,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
 	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
@@ -29,6 +30,7 @@ type Request struct {
 	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
 	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`
 	ThreadReferences         []api.ReviewThreadReference `json:"thread_references,omitempty"`
+	SourceSegments           []api.ReviewSegment         `json:"source_segments,omitempty"`
 	VerifiedThreadReferences []api.ReviewThreadReference `json:"verified_thread_references,omitempty"`
 	WorkID                   string                      `json:"work_id,omitempty"`
 	ID                       string                      `json:"id,omitempty"`
@@ -68,6 +70,7 @@ type Request struct {
 }
 
 type Response struct {
+	PromptCheckout          string                   `json:"prompt_checkout,omitempty"`
 	SideChats               []api.SideChatVisibility `json:"sideChats,omitempty"`
 	DelegationModes         api.DelegationModes      `json:"delegation_modes"`
 	ID                      string                   `json:"id"`

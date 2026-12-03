@@ -59,6 +59,7 @@ type passageEditorState struct {
 	Delivery             *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
 	MainAttachments      []passageAttachment        `json:"mainAttachments,omitempty"`
 	NoteAttachments      []passageAttachment        `json:"noteAttachments,omitempty"`
+	HandledPromptEdits   []string                   `json:"handledPromptEdits,omitempty"`
 	HandledRecalledNotes []string                   `json:"handledRecalledNotes,omitempty"`
 	QueuedAttachments    []passageQueuedAttachments `json:"queuedAttachments,omitempty"`
 }
@@ -347,6 +348,7 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if p.local.StashReceipt != nil && (editor.ID != p.local.ID || editor.Revision != p.local.Revision) {
 		p.local.MainAttachments = nil
 	}
+	p.observeRestoredFiles(editor)
 	if recalled := editor.RecalledInput; recalled != nil && recalled.FreshContext && recalled.ActionID != "" &&
 		slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		p.armFresh(recalled.ActionID)

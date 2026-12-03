@@ -330,6 +330,10 @@ def qualification_checker(
                 operations |= {attachment_grant(mode, kind) for kind in media}
             if settings.get("session_policy_protocol") is True:
                 operations |= {"settings.mode", "settings.permissions" if provider == "codex" else "mode.set"}
+            if settings.get("prompt_rewind") is True and (
+                provider == "claude" or settings.get("history_mode") == "paginated"
+            ):
+                operations |= {"message.edit"}
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":

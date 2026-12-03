@@ -38,8 +38,9 @@ type ReviewAttachmentManifest struct {
 	Attachment    ReviewAttachment `json:"attachment"`
 }
 
-// ReviewAttachmentSource points to a sealed part of a confirmed recalled note.
+// ReviewAttachmentSource identifies a part restored to the draft by a withdrawal or prompt edit.
 type ReviewAttachmentSource struct {
+	Edit   string `json:"edit,omitempty"`
 	Action string `json:"action"`
 	Index  int    `json:"index" required:"true"`
 }
