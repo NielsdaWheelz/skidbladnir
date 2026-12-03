@@ -2289,12 +2289,14 @@ class CodexWorker:
             and scope == "root"
             and params.get("serverName") == WORKFLOW_SERVER
             and isinstance(meta := params.get("_meta"), dict)
-            and meta.get("tool_name") == HANDOFF
             and not self.permits(operation)
         ):
-            # This owned tool accepts one native decision. Persistent grants
+            # These owned actions accept one native decision. Persistent grants
             # still require the native profile's separately qualified controls.
-            operation = "request.answer.worktree-handoff.root"
+            if meta.get("tool_name") == HANDOFF:
+                operation = "request.answer.worktree-handoff.root"
+            elif meta.get("tool_name") in ("unlink_pull_request", "unlink_pull_requests"):
+                operation = "request.answer.pull-request-unlink.root"
         if turn_id := params.get("turnId"):
             turn = self._active.get(str(turn_id))
             source_profile = turn.source_profile if turn and turn.thread == thread_id else None

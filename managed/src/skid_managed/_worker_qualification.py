@@ -348,6 +348,7 @@ def qualification_checker(
                     "settings.update",
                     "thread.fork",
                     "request.answer.worktree-handoff.root",
+                    "request.answer.pull-request-unlink.root",
                     "request.answer.command.root",
                     "request.answer.file.root",
                     "request.answer.question.root",
