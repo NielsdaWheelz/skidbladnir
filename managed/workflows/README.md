@@ -6,6 +6,8 @@ skid runs trusted local typescript definitions with the t3 workflow implementati
 
 `build DEST` uses node 26.13.1, the npm lockfile and esbuild. it emits `skid-workflow.mjs` and the license notices of the packages actually bundled. the release supplies its own node executable. the installed host needs neither npm nor a network connection to run a workflow.
 
+a linked agent step takes a fleet machine handle in `environment`, or in `thread: {threadId, environment}` to continue a conversation. a new thread uses the destination project's selected provider and model. pass `model` when that folder has no default. the origin keeps the run and its checkpoints. the destination owns the agent input, result and cancellation. removing the fleet member withdraws access to all three.
+
 a typed agent step gives the selected provider a scoped `t3_submit_output` tool. the native call identifies its conversation and turn. the bundled t3 validator checks the submitted json against that step’s schema and returns correction details to the agent. the accepted value stays with the original input in the app conversation. the assistant’s ordinary reply stays available separately.
 
 a workflow with a `t3.webhook` trigger has a secret http path. `skid workflow hooks --machine NAME` lists enabled hooks. prepend the gateway address to the path. a retry with the same delivery id returns the same run. each hook admits 60 new runs per minute and requests up to 1 mib. set `webhooksDisabled` to true in the machine’s private `workflows/settings.json` to turn off inbound triggers while local workflows continue.

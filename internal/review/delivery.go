@@ -157,7 +157,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
 		requestDigest := digest(req)
 		if existing := c.reservation(id); existing != nil {
-			if existing.RequestDigest != requestDigest {
+			if existing.RequestDigest != requestDigest || existing.Delivery.WorkflowSource != req.WorkflowSource {
 				return ErrStale
 			}
 			out = existing.Delivery
@@ -172,7 +172,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 				citations = append(citations, *citation)
 			}
 		}
-		out = api.ReviewDelivery{ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
+		out = api.ReviewDelivery{WorkflowSource: req.WorkflowSource, ID: id, Input: input, Digest: digest(input), Citations: citations, Markers: markers}
 		c.Deliveries = append(c.Deliveries, reservation{RequestDigest: requestDigest, Delivery: out})
 		d.changed(c)
 		return nil

@@ -32,26 +32,37 @@ type stepTurn struct {
 	Failed      string `json:"failed,omitempty"`
 }
 
+// The engine journals the receiver with the turn. Reconnect and cancel use that same address.
 func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMessage) (any, error) {
+	environment, err := workflowEnvironment(op, data)
+	if err != nil {
+		return nil, err
+	}
+	if environment != "" && environment != g.machine.String() {
+		return g.linkedWorkflowAgent(ctx, environment, op, data)
+	}
+	return g.localWorkflowAgent(ctx, op, data, "")
+}
+
+func (g *Gateway) localWorkflowAgent(ctx context.Context, op string, data json.RawMessage, origin string) (any, error) {
 	switch op {
 	case "start":
-		return g.startWorkflowAgent(ctx, data)
+		return g.startWorkflowAgent(ctx, data, origin)
 	case "result":
 		var v struct {
 			Turn    stepTurn
 			QuietMs float64
 		}
-		if json.Unmarshal(data, &v) != nil {
+		if json.Unmarshal(data, &v) != nil || v.QuietMs < 0 || v.QuietMs > float64((1<<63-1)/time.Millisecond) {
 			return nil, review.ErrInvalid
 		}
-		return g.workflowAgentResult(ctx, v.Turn, time.Duration(v.QuietMs*float64(time.Millisecond)))
+		return g.workflowAgentResult(ctx, v.Turn, time.Duration(v.QuietMs*float64(time.Millisecond)), origin != "")
 	case "interrupt":
 		var v stepTurn
-		if json.Unmarshal(data, &v) != nil || !api.ValidUUID(v.TurnID) || v.Environment != "" && v.Environment != g.machine.String() {
+		if json.Unmarshal(data, &v) != nil || !api.ValidUUID(v.TurnID) || !api.ValidUUID(v.ThreadID) {
 			return nil, review.ErrInvalid
 		}
 		return g.interruptWorkflowAgent(ctx, v)
-
 	}
 	return nil, review.ErrInvalid
 }
@@ -136,7 +147,7 @@ func workflowStart(r api.ReviewReceipt, err error) (stepTurn, error) {
 	return stepTurn{}, err
 }
 
-func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) (any, error) {
+func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, origin string) (any, error) {
 	var in struct {
 		Key, Title, Prompt, Thread, Project, Environment string
 		OutputSchema, Issue                              json.RawMessage
@@ -168,8 +179,17 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.Enabled {
+	if origin == "" && !cfg.Enabled {
 		return nil, automation.ErrWorkflowsOff
+	}
+	var source api.ReviewWorkflowSource
+	if origin != "" {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		source = api.ReviewWorkflowSource{Machine: origin, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))}
+		in.Key = origin + "\x00" + in.Key
 	}
 	launch, id := workflowID("birth", in.Key), workflowID("input", in.Key)
 	expected := in.Thread
@@ -178,7 +198,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	}
 	if r, e := g.currentReviewInput(ctx, id, false); e == nil {
 		d, e := g.reviews.Delivery(r.Target.Session.Handle(), id)
-		if e != nil || d.Input.Payload != in.Prompt || !bytes.Equal(d.Input.OutputSchema, in.OutputSchema) || r.Target.Thread != expected {
+		if e != nil || d.WorkflowSource != source || d.Input.Payload != in.Prompt || !bytes.Equal(d.Input.OutputSchema, in.OutputSchema) || r.Target.Thread != expected {
 			return nil, review.ErrStale
 		}
 		return workflowStart(r, nil)
@@ -216,7 +236,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 		}
 		scope, chosen := cfg.Projects[folder]
 		if !chosen {
-			if !fromApp {
+			if !fromApp && (origin == "" || in.Model == nil) {
 				return nil, errors.New("no workflow project has been selected at this folder")
 			}
 			if in.Model == nil {
@@ -254,10 +274,19 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{OutputSchema: in.OutputSchema, Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
+	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{WorkflowSource: source, OutputSchema: in.OutputSchema, Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
 	return workflowStart(r, err)
 }
-func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn, quiet time.Duration) (any, error) {
+
+type workflowReply struct {
+	Ending string                 `json:"ending"`
+	Detail string                 `json:"detail"`
+	Reply  string                 `json:"reply"`
+	Output json.RawMessage        `json:"output,omitempty"`
+	Seal   *api.ReviewAsideResult `json:"seal,omitempty"`
+}
+
+func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn, quiet time.Duration, peer bool) (any, error) {
 	if !api.ValidUUID(t.ThreadID) || !api.ValidUUID(t.TurnID) || t.Environment != "" && t.Environment != g.machine.String() {
 		return nil, review.ErrInvalid
 	}
@@ -277,7 +306,7 @@ func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn, quiet tim
 			if r.State == "interrupted" {
 				ending = "stopped"
 			}
-			return map[string]string{"ending": ending, "detail": r.Reason, "reply": ""}, nil
+			return workflowReply{Ending: ending, Detail: r.Reason}, nil
 		case "accepted", "steered":
 			p, err := g.reviews.InputResult(r, 0)
 			if err == nil {
@@ -287,37 +316,43 @@ func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn, quiet tim
 				} else if p.State != api.ReviewResultAnswered {
 					ending = "failed"
 				}
-				var b bytes.Buffer
-				for {
-					data, err := base64.StdEncoding.DecodeString(p.Page)
-					if err != nil {
-						return nil, err
+				reply := workflowReply{Ending: ending, Detail: p.Reason}
+				if peer {
+					seal := p.Result()
+					reply.Seal = &seal
+				} else {
+					var b bytes.Buffer
+					for {
+						data, err := base64.StdEncoding.DecodeString(p.Page)
+						if err != nil {
+							return nil, err
+						}
+						b.Write(data)
+						if b.Len() == p.Length {
+							break
+						}
+						if b.Len() > p.Length || len(data) == 0 {
+							return nil, review.ErrStale
+						}
+						p, err = g.reviews.InputResult(r, b.Len())
+						if err != nil {
+							return nil, err
+						}
 					}
-					b.Write(data)
-					if b.Len() == p.Length {
-						break
-					}
-					if b.Len() > p.Length || len(data) == 0 {
-						return nil, review.ErrStale
-					}
-					p, err = g.reviews.InputResult(r, b.Len())
-					if err != nil {
-						return nil, err
-					}
+					reply.Reply = b.String()
 				}
-				reply := map[string]any{"ending": ending, "detail": p.Reason, "reply": b.String()}
 				d, err := g.reviews.Delivery(r.Target.Session.Handle(), t.TurnID)
 				if err != nil {
 					return nil, err
 				}
 				if len(d.Input.OutputSchema) != 0 && (ending == "completed" || p.Reason == "no_final_answer") {
-					reply["ending"] = "completed"
+					reply.Ending = "completed"
 					output, err := g.workflowOutput(ctx, r, quiet)
 					if err != nil {
 						return nil, err
 					}
 					if output != nil {
-						reply["output"] = output
+						reply.Output = output
 					}
 				}
 				return reply, nil
@@ -343,16 +378,16 @@ func (g *Gateway) workflowOutput(ctx context.Context, r api.ReviewReceipt, quiet
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]string{
-		"archive": filepath.Join(managedworker.ResultDirectory(g.stateDir), "conversation-"+r.Target.Thread+".sqlite3"),
-		"action":  r.ActionID, "digest": r.Digest, "root": r.ActualRoot, "item": r.AcceptedItem,
+	args := automation.WorkflowOutputQuery{
+		Archive: filepath.Join(managedworker.ResultDirectory(g.stateDir), "conversation-"+r.Target.Thread+".sqlite3"),
+		Action:  r.ActionID, Digest: r.Digest, Root: r.ActualRoot, Item: r.AcceptedItem,
 	}
 	deadline := time.Now().Add(quiet)
 	last := r.ActualRoot
 	tick := time.NewTicker(350 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		raw, err := g.workflows.Call(ctx, "agent-output", args)
+		raw, err := g.workflows.AgentOutput(ctx, args)
 		if err != nil {
 			return nil, err
 		}

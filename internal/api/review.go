@@ -118,7 +118,14 @@ func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
 
 const ReviewFreshContextCapability = "review-fresh-context/1"
 
+// A peer workflow owns its frozen step through its enrolled machine and exact request.
+type ReviewWorkflowSource struct {
+	Machine string `json:"machine"`
+	Digest  string `json:"digest"`
+}
+
 type ReviewDeliveryRequest struct {
+	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
@@ -170,12 +177,13 @@ type ReviewReceipt struct {
 }
 
 type ReviewDelivery struct {
-	RecalledNote *[]ReviewSegment `json:"recalledNote,omitempty"`
-	RefusedNote  *[]ReviewSegment `json:"refusedNote,omitempty"`
-	Markers      []int            `json:"markers,omitempty"`
-	Citations    []ReviewCitation `json:"citations,omitempty"`
-	ID           string           `json:"id"`
-	Digest       string           `json:"digest"`
-	Input        ReviewInput      `json:"input"`
-	Receipt      *ReviewReceipt   `json:"receipt,omitempty"`
+	WorkflowSource ReviewWorkflowSource `json:"workflowSource,omitzero"`
+	RecalledNote   *[]ReviewSegment     `json:"recalledNote,omitempty"`
+	RefusedNote    *[]ReviewSegment     `json:"refusedNote,omitempty"`
+	Markers        []int                `json:"markers,omitempty"`
+	Citations      []ReviewCitation     `json:"citations,omitempty"`
+	ID             string               `json:"id"`
+	Digest         string               `json:"digest"`
+	Input          ReviewInput          `json:"input"`
+	Receipt        *ReviewReceipt       `json:"receipt,omitempty"`
 }

@@ -18,6 +18,10 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 	if !ok {
 		return Failed("machine_unknown", "not_sent").Error
 	}
+	return client.reviewAt(ctx, target, method, path, in, out)
+}
+
+func (client *Client) reviewAt(ctx context.Context, target peer, method, path string, in, out any) error {
 	var body []byte
 	if in != nil {
 		var err error

@@ -66,6 +66,16 @@ func (manager *Manager) readWriter(c api.AgentConversation) (agentWriter, error)
 	return held, nil
 }
 
+// RecordedConversationPane is a routing hint. The caller must verify the live
+// foreground, account and app conversation before addressing it.
+func (manager *Manager) RecordedConversationPane(c api.AgentConversation) (api.Target, bool) {
+	held, err := manager.readWriter(c)
+	if err != nil || held.Target == nil || held.NotStarted {
+		return api.Target{}, false
+	}
+	return *held.Target, true
+}
+
 func (manager *Manager) writeWriter(held agentWriter) error {
 	data, err := json.Marshal(held)
 	if err != nil {

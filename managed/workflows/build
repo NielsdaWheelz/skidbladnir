@@ -10,7 +10,7 @@ npm=${NPM:-$(command -v npm)}
 test "$("$node" -p 'process.versions.node')" = 26.13.1
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-cp -R "$src/t3" "$src/main.ts" "$src/receipts.ts" "$src/engine.ts" "$src/package.json" "$src/package-lock.json" "$tmp/"
+cp -R "$src/t3" "$src/main.ts" "$src/agentOutput.ts" "$src/receipts.ts" "$src/engine.ts" "$src/package.json" "$src/package-lock.json" "$tmp/"
 cd "$tmp"
 "$node" "$npm" ci --ignore-scripts --no-audit --no-fund --update-notifier=false
 (cd node_modules/effect && git apply --whitespace=nowarn "$src/effect-sql.patch")

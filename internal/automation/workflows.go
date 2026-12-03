@@ -204,6 +204,28 @@ func (w *Workflows) Call(ctx context.Context, op string, args any) (json.RawMess
 	return e.call(ctx, op, args)
 }
 
+type WorkflowOutputQuery struct {
+	Archive string `json:"archive"`
+	Action  string `json:"action"`
+	Digest  string `json:"digest"`
+	Root    string `json:"root"`
+	Item    string `json:"item"`
+}
+
+// A link can read the accepted native result without enabling authored workflows here.
+func (w *Workflows) AgentOutput(ctx context.Context, args WorkflowOutputQuery) (json.RawMessage, error) {
+	w.mu.Lock()
+	engine := w.engine
+	w.mu.Unlock()
+	if engine != nil {
+		return engine.call(ctx, "agent-output", args)
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(w.bin, "skid-workflow-node"),
+		filepath.Join(w.bin, "skid-workflow.mjs"), "--agent-output",
+		args.Archive, args.Action, args.Root, args.Item, args.Digest)
+	return cmd.Output()
+}
+
 // Transcripts never wait for an authored module to load. A healthy engine
 // supplies its menu; a slow or failed engine can always be disabled independently.
 func (w *Workflows) Snapshot(ctx context.Context) (json.RawMessage, error) {

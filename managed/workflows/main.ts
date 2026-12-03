@@ -3,6 +3,13 @@ if (process.argv.length === 3 && process.argv[2] === "--version") {
   process.exit(0);
 }
 
+if (process.argv.length === 8 && process.argv[2] === "--agent-output") {
+  const [, , , archive, action, root, item, digest] = process.argv;
+  const { agentOutput } = await import("./agentOutput.ts");
+  console.log(JSON.stringify(agentOutput(archive!, action!, root!, item!, digest!)));
+  process.exit(0);
+}
+
 // Observation never loads a definition or enables the workflow runtime.
 if (process.argv[2] === "--receipt" && process.argv.length === 7) {
   const [, , , state, operation, action, target] = process.argv;

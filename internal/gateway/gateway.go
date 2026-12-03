@@ -141,6 +141,7 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST /v1/review-pages", gateway.openReviewPage)
 	gateway.routes.HandleFunc("POST "+api.ReviewTranscriptPath, gateway.exportTranscript)
 	gateway.registerReviewRoutes()
+	gateway.routes.HandleFunc("POST "+workflowAgentPath+"{operation}", gateway.hostWorkflowAgent)
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
 	gateway.routes.HandleFunc("POST "+api.AgentConversationsPath, gateway.agentConversations)

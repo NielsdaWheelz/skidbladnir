@@ -104,6 +104,11 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 			return target, c, nil
 		}
 		request.Conversation = &api.AgentConversation{Provider: scope.Provider, Account: scope.Account, Thread: scope.Thread}
+		if pane, ok := g.sessions.RecordedConversationPane(*request.Conversation); ok && pane != scope.Terminal {
+			if target, c, err := g.scheduledTarget(ctx, pane, scope); err == nil {
+				return target, c, nil
+			}
+		}
 		request.SelectedRetained = true
 	} else {
 		if scope.Model != "" {

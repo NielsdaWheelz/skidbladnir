@@ -16,6 +16,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/auth"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 )
@@ -557,14 +558,15 @@ func (result ManagedResult) digestMatches() bool {
 	return hex.EncodeToString(digest[:]) == result.SHA256
 }
 
-func (client *Client) readManagedResult(ctx context.Context, host, id string) (ManagedResult, error) {
+// ReadManagedResult checks every page and the complete seal for one machine and input.
+func (client *Client) ReadManagedResult(ctx context.Context, host fleet.Target, id string) (ManagedResult, error) {
 	var seal api.ReviewAsideResult
 	path := managedInputPath(id) + "/result?offset="
 	var answer bytes.Buffer
 	for {
 		var page api.ReviewAsidePage
 		read, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := client.Review(read, host, http.MethodGet, path+strconv.Itoa(answer.Len()), nil, &page)
+		err := client.reviewAt(read, peer{Target: host}, http.MethodGet, path+strconv.Itoa(answer.Len()), nil, &page)
 		cancel()
 		if err != nil {
 			return ManagedResult{}, err
@@ -607,7 +609,7 @@ func (client *Client) managedResult(ctx context.Context, request Request) Result
 		}
 	} else {
 		var err error
-		result, err = client.readManagedResult(ctx, host.Machine, request.ID)
+		result, err = client.ReadManagedResult(ctx, host.Target, request.ID)
 		if err != nil {
 			return reviewFailure(err)
 		}

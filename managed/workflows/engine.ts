@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { WebhookRequest } from "./t3/triggers.ts";
 import { outputSchemaProblem } from "./t3/runOutput.ts";
-import { DatabaseSync } from "node:sqlite";
+import { agentOutput } from "./agentOutput.ts";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
@@ -153,18 +153,8 @@ const program = Effect.gen(function*() {
           ...(args.version === undefined ? {} : {version: Schema.decodeUnknownSync(Schema.Int)(args.version)}),
         });
         case "get": return yield* service.get(string(args.run));
-        case "agent-output": {
-          const app = new DatabaseSync(string(args.archive), { readOnly: true });
-          try {
-            const row = app.prepare(
-              "SELECT w.value_json FROM workflow_outputs w JOIN authored a USING(action) WHERE a.action=? AND a.turn=? AND a.item=? AND w.digest=?",
-            ).get(string(args.action), string(args.root), string(args.item), string(args.digest));
-            if (!row) throw new Error("workflow input binding changed");
-            if (typeof row.value_json === "string") return { output: JSON.parse(row.value_json) };
-            const latest = app.prepare("SELECT turn FROM messages WHERE role IN ('assistant','user') ORDER BY sequence DESC LIMIT 1").get();
-            return { latest: latest?.turn };
-          } finally { app.close(); }
-        }
+        case "agent-output":
+          return agentOutput(string(args.archive), string(args.action), string(args.root), string(args.item), string(args.digest));
         case "answer": {
           const run = string(args.run);
           const token = string(args.token);
