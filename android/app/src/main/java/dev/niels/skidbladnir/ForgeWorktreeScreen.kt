@@ -80,6 +80,7 @@ internal fun ForgeWorktreeScreen(picker: ForgeSurface.Conversations, enabled: Bo
         TextButton(onClick = controller::closeForgeConversations) { Text("Back to launch") }
         SheetTitle("Worktrees")
         Text(request.cwd.orEmpty(), color = Muted)
+        ProjectLayoutCommands(request, enabled, controller)
         OutlinedTextField(query, {
             query = it
             selected = null

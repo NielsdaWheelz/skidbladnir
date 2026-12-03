@@ -44,7 +44,7 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
-	case m.fold.kind == foldConversations && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil:
+	case m.fold.kind == foldConversations && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
 		query := m.fold.conversations.query
 		if value := change(query); value != query {
 			return m.searchConversations(value)

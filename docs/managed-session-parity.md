@@ -50,6 +50,8 @@ result       = app run joined to that message + observed output + optional nativ
 
 `skid answer TARGET --id INTERACTION_UUID --action-id UUID --epoch UUID --conversation JSON --stdin` submits one answer. every caller supplies its own action id. bind it to the skid execution host, conversation, provider request and exact response. a matching replay returns its original receipt. use `--observe` to check that claim without responding twice. a local `recorded` acknowledgement means skid holds the choice. report submission when upstream accepts the command. a closed request by itself leaves the responding caller unknown. expose the eventual tool result separately. a conflicting payload or stale target never consumes another question. an invalid choice returns 400. a changed request or unavailable action returns 409.
 
+**project worktree commands.** open the worktree picker in a new session. in the terminal press `ctrl-l`. on android choose “review project layout commands”. review and approve `create` and `remove` separately for that project. the cli entry is `skid worktree-layout inspect --machine-id HANDLE --cwd PATH --json`. its approve and revoke commands take the displayed selection on stdin. changing the command requires a new approval. dirty checkouts stay in place.
+
 ## implementation slices
 
 each row pairs an engineer and a feature designer. for each feature the designer defines good content, example states, ordering and a rejection case within the agreed schema. agree on samples and wire shapes before parallel work. the shared-contract owner alone changes shared declarations and route registration. platform owners consume those shapes.

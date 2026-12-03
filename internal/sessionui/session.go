@@ -375,6 +375,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		command = m.onSearch(message)
 	case createTrustResponse:
 		m.settleCreateWorkspace(message)
+	case layoutCommandMsg:
+		m.settleLayoutCommand(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
 	case lifecycleReply:

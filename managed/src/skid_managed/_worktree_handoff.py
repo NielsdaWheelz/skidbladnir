@@ -59,6 +59,7 @@ def main(argv: list[str]) -> None:
                     start_from_origin=move.get("startFromOrigin", True),
                     tracked_roots=args.track,
                     require_current_branch=True,
+                    project_commands=move.get("allowProjectCommands") is True,
                 )
             )
             if args.provider == "claude":

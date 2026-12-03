@@ -128,6 +128,8 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.appHistory(ctx, request)
 	case "reference-read":
 		return client.readReference(ctx, request)
+	case "worktree-layout":
+		return client.worktreeLayout(ctx, request)
 	case "workspace-trust":
 		return client.workspaceTrust(ctx, request)
 	case "list":

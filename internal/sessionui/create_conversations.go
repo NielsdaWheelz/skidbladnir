@@ -37,6 +37,7 @@ type conversationPicker struct {
 	keepThread     string
 	confirmDelete  *api.AgentConversationRow
 	confirmRemoval *api.AgentWorktreeRemoval
+	layoutCommands *layoutCommandPicker
 	worktreeNotice string
 	worktreeOffer  *worktreeRemoval
 }

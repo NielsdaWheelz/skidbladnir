@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from . import _project_layout_commands as commands
+from ._project_layout_commands import project_json
 from .errors import LaunchRefused
 
 
@@ -52,21 +53,11 @@ def stamp(root: Path, marker: Path) -> str:
     return f"{tree.st_dev:x}:{tree.st_ino:x}:{link.st_dev:x}:{link.st_ino:x}"
 
 
-def project_json(raw):
-    # Strip comments and trailing commas outside quoted JSON strings.
-    quoted = r'("(?:[^"\\]|\\.)*")'
-    raw = re.sub(quoted + r"|//[^\r\n]*|/\*[\s\S]*?\*/", lambda m: m[1] or " ", raw)
-    raw = re.sub(quoted + r"|,(\s*[}\]])", lambda m: m[1] or m[2], raw)
-    return json.loads(raw)
-
-
 def discover(project):
     try:
         config = project_json((project / "t3.json").read_text())
     except (FileNotFoundError, ValueError):
         config = {}
-    if isinstance(config, dict) and config.get("worktreeLayout"):
-        raise LaunchRefused("project_worktree_layout_requires_approval")
     excludes = config.get("ignoreRepositories") if isinstance(config, dict) else None
     ignored = {
         (project / entry).resolve()
@@ -207,6 +198,38 @@ def repository_base(repo, preferred):
     return optional_git(repo, "symbolic-ref", "--short", "HEAD") or "HEAD"
 
 
+def project_for_layout(source, selection=None, tracked_roots=(), require_current_branch=False):
+    top = optional_git(source, "rev-parse", "--show-toplevel")
+    project = Path(top).resolve() if top else source
+    tracked = discover(source)
+    if project != source:
+        try:
+            declared = bool(commands.configured(source))
+        except LaunchRefused:
+            declared = True
+        # Treat an independent nested project like a folder of repositories.
+        # A tracked subdirectory remains isolated with its enclosing checkout.
+        if (declared or tracked or selection) and not git(source, "ls-files", "--", ".") and not optional_git(
+            source, "ls-tree", "-r", "--name-only", "HEAD", "--", "."
+        ):
+            return source, False, tracked
+        if not (tracked or tracked_roots or require_current_branch):
+            tracked = discover(project)
+    return project, bool(top), tracked
+
+
+def inspect_commands(cwd):
+    source = Path(cwd).resolve(strict=True)
+    project, _, _ = project_for_layout(source)
+    view: dict[str, Any] = {"project": str(project), "commands": []}
+    try:
+        for kind, text in commands.configured(project).items():
+            view["commands"].append(dict(kind=kind, command=text, sha256=commands.digest(text), approved=False))
+    except LaunchRefused as error:
+        view["problem"] = error.code
+    return view
+
+
 def plan(
     results,
     source,
@@ -217,21 +240,10 @@ def plan(
     launch_id,
     tracked_roots,
     require_current_branch,
+    project_commands=True,
 ):
-    top = optional_git(source, "rev-parse", "--show-toplevel")
-    # A folder of repositories is a project even inside a larger checkout.
-    # Keep the longstanding single-repository subdirectory launch.
-    tracked = discover(source)
-    if top and Path(top).resolve() != source and (tracked or selection):
-        # A nested repository does not turn its parent's tracked files into
-        # shareable plain-project entries. Isolate the enclosing checkout.
-        if not git(source, "ls-files", "--", ".") and not optional_git(
-            source, "ls-tree", "-r", "--name-only", "HEAD", "--", "."
-        ):
-            top = None
-    project = Path(top).resolve() if top else source
-    if project != source and not (tracked or tracked_roots or require_current_branch):
-        tracked = discover(project)
+    project, top, tracked = project_for_layout(source, selection, tracked_roots, require_current_branch)
+    create = commands.command(results, project, "create", permitted=project_commands)
     active = list(map(Path, tracked_roots))
     for external in active:
         if (
@@ -261,7 +273,7 @@ def plan(
             raise LaunchRefused("invalid_worktree_repository")
         if p.is_relative_to(project) and p not in tracked:
             raise LaunchRefused("invalid_worktree_repository")
-    if not top and not tracked and not selected:
+    if not top and not tracked and not selected and create is None:
         raise LaunchRefused("worktree_setup_required")
     anchor = Path(os.path.commonpath([project, *tracked, *selected]))
     root = (results.parent / "worktrees" / project.name / launch_id).resolve()
@@ -287,7 +299,7 @@ def plan(
                 raise LaunchRefused("worktree_repository_has_no_commit")
             continue
         ref = preferred if repo == project else repository_base(repo, preferred)
-        base, remote = base_commit(repo, ref, start_from_origin)
+        base, remote = base_commit(repo, ref, start_from_origin and create is None)
         started_from_origin |= remote
         members.append(
             dict(
@@ -336,6 +348,7 @@ def plan(
         branch=branch,
         tracked=list(map(str, tracked)),
         repositories=members,
+        **({"layoutCommand": {"create": {"sha256": commands.digest(create), "state": "ready"}}} if create else {}),
         common=members[0]["common"] if members else "",
         base=members[0]["base"] if members else "",
     )
@@ -444,12 +457,12 @@ def revision(row):
     return sha256(json.dumps(heads).encode()).hexdigest()
 
 
-def removable(row, *, allocating=False):
+def removable(row, *, allocating=False, project_teardown=False, missing_ok=False):
     """Check the whole folder before removing any part, including files outside git."""
     checkouts = members(row)
     for m in checkouts:
         root = Path(m["root"])
-        if allocating and not root.exists() and not m.get("registration"):
+        if not root.exists() and (missing_ok or allocating and not m.get("registration")):
             continue
         verify_member(m, row.get("branch", "skid/" + row["launchId"]) if allocating else None)
         # Git refuses even a clean worktree containing initialized submodules.
@@ -477,6 +490,8 @@ def removable(row, *, allocating=False):
             return False
     roots = {Path(m["root"]) for m in checkouts}
     base = Path(row["root"])
+    if project_teardown:
+        return commands.contents(row) == row["layoutCommand"]["contentsSha256"]
     if base in roots:
         return True
     cwd = Path(row["projectPath"])
@@ -509,7 +524,10 @@ def removable(row, *, allocating=False):
 def remove(row, lease):
     for member in reversed(members(row)):
         root = Path(member["root"])
-        if root.exists():
+        if root.exists() or (
+            row.get("layoutCommand")
+            and "worktree " + str(root) in git(Path(member["source"]), "worktree", "list", "--porcelain", "-z").split("\0")
+        ):
             git(Path(member["source"]), "worktree", "remove", "--", str(root), lease=lease)
     root = Path(row["root"])
     if root.exists():

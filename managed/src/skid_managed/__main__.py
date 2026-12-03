@@ -10,6 +10,13 @@ def main() -> None:
 
         run_tool()
         return
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["--inspect-worktree-layout", "--cwd"]:
+        import json
+
+        from ._worktree_layout import inspect_commands
+
+        print(json.dumps(inspect_commands(sys.argv[3])))
+        return
     if len(sys.argv) == 2:
         protocol = {
             "--managed-execution": EXECUTION_BACKEND,

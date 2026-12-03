@@ -1018,6 +1018,17 @@ internal class SkidbladnirController(
     var forgeWorktreeRemoval by mutableStateOf<ForgeWorktreeRemovalAttempt?>(null)
         private set
 
+    suspend fun worktreeLayout(
+        request: ForgeConversationRequest, selection: ProjectLayoutSelection?, revoke: Boolean,
+    ): ProjectLayoutSettings? {
+        val forge = activeForge() ?: return null
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return null
+        if (foreground == null || !request.worktrees || picker.request !== request ||
+            forge.form.conversationScope(machines[request.scope.machine]) != request.scope) return null
+        val credential = machines.credential(request.scope.machine) ?: return null
+        return requestLayoutSettings(credential, request.cwd ?: return null, selection, revoke)
+    }
+
     fun removeForgeWorktree(request: ForgeConversationRequest, input: ForgeWorktreeRemoval) {
         val forge = activeForge() ?: return
         val picker = forge.surface as? ForgeSurface.Conversations ?: return

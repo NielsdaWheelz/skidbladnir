@@ -144,6 +144,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if confirmation.State != "confirmed" {
 			return settle("refused", "the source writer did not confirm this tool call")
 		}
+		move.AllowProjectCommands = controls.DelegationModes.Permission == "Full access"
 		target.Thread = c.Thread
 		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: move}
 	} else if err != nil {

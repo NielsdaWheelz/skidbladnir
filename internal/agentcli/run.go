@@ -52,6 +52,7 @@ sessions
   input-history    find previous inputs in the managed composer
   conversations    find threads to reference in the selected managed session
   worktrees        list this repository's skid worktrees and their saved owners
+  worktree-layout  inspect, approve or revoke exact project commands
   worktree-remove  remove a selected clean skid worktree or read its receipt
   workspace-reference  list or resolve paths in the managed workspace
   draft-edit       edit the shared draft at an exact revision
@@ -179,6 +180,11 @@ skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
   those without a saved owner. a resumable owner has its exact account,
   conversation and working directory for skid start --conversation.
 `},
+	{"worktree-layout", `skid worktree-layout inspect (--machine LABEL | --machine-id HANDLE) --cwd DIRECTORY [--json]
+skid worktree-layout (approve | revoke) (--machine LABEL | --machine-id HANDLE) --stdin [--json]
+  approve the current {project,kind,command} from inspect. revoke using that
+  selection or a {project,kind,sha256} entry from staleGrants. each grant
+  binds its project, kind and exact command text.`},
 	{"worktree-remove", `skid worktree-remove --machine-id HANDLE --id UUID --stdin [--json]
 skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION] [--json]
   from skid worktrees --json, use the original machine, profile, account and cwd.
@@ -703,6 +709,10 @@ func parse(args []string) (command, error) {
 	if values.has("--operation") || values.has("--until") {
 		return result, errors.New("operation and until are lifecycle options")
 	}
+	if result.request.Operation == "worktree-layout" {
+		err := result.worktreeLayoutOptions(operands, values)
+		return result, err
+	}
 	if result.request.Operation == "workspace-trust" {
 		err := result.workspaceTrustOptions(operands, values)
 		return result, err
@@ -1171,7 +1181,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumManagedResultBytes
 		case "answer":
 			limit = api.QuestionAnswerWireLimit
-		case "draft-edit", "workspace-reference", "worktree-remove":
+		case "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
 			limit = fleetclient.MaximumInputBytes
 		case "input-history":
 			limit = api.ReviewInputHistoryQueryLimit
@@ -1189,7 +1199,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		case "action":
 			var action api.ReviewAction
 			valid = valid && strictjson.Decode(text, &action) == nil && action.Operation != ""
-		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove":
+		case "ack", "answer", "workspace-trust", "draft-edit", "workspace-reference", "worktree-remove", "worktree-layout":
 			valid = len(text) > 0
 		case "input-history":
 			valid = true // The fleet read validates even an empty query.
@@ -1347,6 +1357,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			dispatch = "unknown"
 		}
 		if operation == "workspace-trust" && command.request.TrustVerb == "grant" ||
+			operation == "worktree-layout" && command.request.LayoutVerb != "inspect" ||
 			(operation == "worktree-remove" || operation == "side-chat") && !command.request.Observe {
 			dispatch = "unknown"
 		}
@@ -1396,7 +1407,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		return 1
 	}
-	if operation == "workspace-trust" {
+	if operation == "workspace-trust" || operation == "worktree-layout" {
 		if _, err := stdout.Write(encoded); err != nil {
 			return 1
 		}

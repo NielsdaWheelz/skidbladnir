@@ -35,6 +35,9 @@ func (p *conversationPicker) visibleWorktrees() []api.AgentWorktree {
 }
 
 func (m *model) worktreeKeys(p *conversationPicker) []key {
+	if p.layoutCommands != nil {
+		return m.layoutCommandKeys(p)
+	}
 	if choice := p.confirmRemoval; choice != nil {
 		label := "remove permanently"
 		if choice.ConfirmHoldersOf != "" {
@@ -83,6 +86,12 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 			return m.searchConversations(p.query)
 		}},
 	}
+	if p.layoutProject() != "" && m.conversationScopeProblem() == "" {
+		keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "layout commands", rank: 2, act: func(m *model) tea.Cmd {
+			p.layoutCommands = &layoutCommandPicker{}
+			return m.requestLayoutCommand(p, "inspect")
+		}})
+	}
 	if attempt := m.worktreeRemoval; attempt != nil && !attempt.running {
 		keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "check removal", rank: 2,
 			act: func(m *model) tea.Cmd { return m.runWorktreeRemoval(attempt, true) }})
@@ -125,6 +134,9 @@ func (m *model) worktreeKeys(p *conversationPicker) []key {
 }
 
 func (m *model) worktreeLines(p *conversationPicker, capacity, width int) []line {
+	if p.layoutCommands != nil {
+		return p.layoutCommands.lines(capacity, width)
+	}
 	if choice := p.confirmRemoval; choice != nil {
 		confirmation := p.worktreeConfirmationLines(*choice, width)
 		if len(confirmation) > capacity {

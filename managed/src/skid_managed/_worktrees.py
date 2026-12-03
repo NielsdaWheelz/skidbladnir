@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from . import _project_layout_commands as commands
 from . import _worktree_layout as layout
 from ._worker_review import replace_file
 from ._worktree_layout import git as _git
@@ -27,6 +28,57 @@ def _record(results: Path, socket_name: str, launch_id: str) -> Path:
     if str(UUID(launch_id)) != launch_id or not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
         raise ValueError("invalid worktree launch")
     return results / "checkouts" / f"{launch_id}.json"
+
+
+def _run_project_create(results, record, row, permitted):
+    project, root = Path(row["project"]), Path(row["root"])
+    receipt = row["layoutCommand"]["create"]
+    if receipt["state"] != "ready":
+        # A disconnected shell may already have run. Reopening its launch
+        # cannot authorize executing the same project side effects twice.
+        raise LaunchRefused("project_worktree_layout_unconfirmed")
+    text = commands.command(results, project, "create", permitted=permitted)
+    if text is None or commands.digest(text) != receipt["sha256"]:
+        raise LaunchRefused("project_worktree_layout_requires_approval")
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    receipt["state"] = "started"
+    replace_file(record, json.dumps(row).encode())
+    try:
+        commands.run(text, row, "create")
+        project_path = Path(row["projectPath"])
+        if not project_path.is_dir() or project_path.resolve() != project_path or root.resolve() != root:
+            raise LaunchRefused("project_worktree_layout_invalid_checkout")
+        # Adopt the repositories the command actually placed in the layout.
+        # An ordinary clone or a different worktree on this branch is foreign.
+        candidates = {m["source"]:m for m in row["repositories"]}
+        sources = {project, *map(Path, row["tracked"]), *map(Path, candidates)}
+        anchor = Path(os.path.commonpath(list(sources)))
+        adopted = []
+        for source in sorted(sources, key=lambda p: (len(p.parts), p)):
+            if source == project and str(source) not in candidates:
+                continue
+            checkout = root / source.relative_to(anchor)
+            if not (checkout / ".git").exists():
+                continue
+            if checkout.resolve() != checkout or checkout == source:
+                raise LaunchRefused("project_worktree_layout_invalid_checkout")
+            member = candidates.get(str(source), {})
+            member.update(source=str(source), root=str(checkout),
+                          common=_git(source, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                          base=_git(checkout, "rev-parse", "--verify", "HEAD"))
+            records = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
+            if "worktree " + str(checkout) not in records:
+                raise LaunchRefused("project_worktree_layout_invalid_checkout")
+            member["registration"] = layout.verify_member(member, row["branch"])
+            adopted.append(member)
+        row.update(repositories=adopted, common=adopted[0]["common"] if adopted else "",
+                   base=adopted[0]["base"] if adopted else "", startedFromOrigin=False, laidOutByProject=True)
+        row["layoutCommand"]["contentsSha256"] = commands.contents(row)
+        receipt["state"] = "succeeded"
+    except (LaunchRefused, OSError, subprocess.SubprocessError):
+        receipt["state"] = "failed"
+        replace_file(record, json.dumps(row).encode())
+        raise
 
 
 def _prepare(
@@ -44,6 +96,7 @@ def _prepare(
     tracked_roots,
     require_current_branch,
     require_git_project,
+    project_commands,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -65,6 +118,14 @@ def _prepare(
         startFromOrigin=True if start_from_origin is None else start_from_origin,
         trackedRoots=list(map(str, tracked_roots)),
     )
+    try:
+        delegated = json.loads((results / f"delegation-{launch_id}.json").read_bytes())
+    except FileNotFoundError:
+        pass
+    else:
+        project_commands = (project_commands and isinstance(delegated, dict)
+                            and isinstance(delegated.get("modes"), dict)
+                            and delegated["modes"].get("permission") == "Full access")
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record.exists():
@@ -89,6 +150,7 @@ def _prepare(
                 launch_id,
                 tracked_roots,
                 require_current_branch,
+                project_commands,
             )
             if os.path.lexists(plan["root"]):
                 raise LaunchRefused("worktree_selection_changed")
@@ -102,33 +164,36 @@ def _prepare(
             return cwd
         active_branch = row.get("branch", "skid/" + launch_id)
         try:
-            if "repositories" in row and not (Path(row["project"]) / ".git").exists():
-                layout.link_plain(
-                    Path(row["project"]), Path(row["projectPath"]), set(map(Path, row["tracked"]))
-                )
-            for member in layout.members(row):
-                root = Path(member["root"])
-                if root.resolve() != root:
-                    raise LaunchRefused("worktree_selection_changed")
-                create = not root.exists() or (root.is_dir() and not any(root.iterdir()))
-                if create:
-                    root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    _git(
-                        Path(member["source"]),
-                        "worktree",
-                        "add",
-                        "-b",
-                        active_branch,
-                        "--",
-                        str(root),
-                        member["base"],
-                        lease=lock.fileno(),
+            if "layoutCommand" in row:
+                _run_project_create(results, record, row, project_commands)
+            else:
+                if "repositories" in row and not (Path(row["project"]) / ".git").exists():
+                    layout.link_plain(
+                        Path(row["project"]), Path(row["projectPath"]), set(map(Path, row["tracked"]))
                     )
-                member["registration"] = layout.verify_member(
-                    member, active_branch, adopting=not create and not member.get("registration")
-                )
-                layout.initialize_submodules(root, lock.fileno())
-                replace_file(record, json.dumps(row).encode())
+                for member in layout.members(row):
+                    root = Path(member["root"])
+                    if root.resolve() != root:
+                        raise LaunchRefused("worktree_selection_changed")
+                    create = not root.exists() or (root.is_dir() and not any(root.iterdir()))
+                    if create:
+                        root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        _git(
+                            Path(member["source"]),
+                            "worktree",
+                            "add",
+                            "-b",
+                            active_branch,
+                            "--",
+                            str(root),
+                            member["base"],
+                            lease=lock.fileno(),
+                        )
+                    member["registration"] = layout.verify_member(
+                        member, active_branch, adopting=not create and not member.get("registration")
+                    )
+                    layout.initialize_submodules(root, lock.fileno())
+                    replace_file(record, json.dumps(row).encode())
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
             row.update(state="allocated", registration=layout.registration(row))
@@ -158,6 +223,7 @@ async def prepare(
     tracked_roots=(),
     require_current_branch=False,
     require_git_project=False,
+    project_commands=True,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -176,6 +242,7 @@ async def prepare(
             tracked_roots,
             require_current_branch,
             require_git_project,
+            project_commands,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
@@ -238,11 +305,43 @@ def attachment(results, app_thread, cwd):
     return None
 
 
+def _clean_for_removal(record, row, *, allocating=False):
+    """Execute a confirmed project's teardown at most once, then verify ordinary git cleanup."""
+    custom = row.get("layoutCommand")
+    if not custom:
+        return layout.removable(row, allocating=allocating)
+    if custom["create"]["state"] != "succeeded":
+        return False
+    prior = custom.get("remove")
+    if prior:
+        return (prior["state"] == "succeeded" and not Path(row["root"]).is_symlink()
+                and layout.removable(row, missing_ok=True))
+    if not layout.removable(row, allocating=allocating, project_teardown=True):
+        return False
+    try:
+        teardown = commands.command(record.parent.parent, Path(row["project"]), "remove")
+    except LaunchRefused:
+        teardown = None
+    if teardown is None:
+        return layout.removable(row, allocating=allocating)
+    custom["remove"] = {"state": "started", "sha256": commands.digest(teardown)}
+    replace_file(record, json.dumps(row).encode())
+    try:
+        commands.run(teardown, row, "remove")
+    except (LaunchRefused, OSError):
+        custom["remove"]["state"] = "failed"
+        replace_file(record, json.dumps(row).encode())
+        return False
+    custom["remove"]["state"] = "succeeded"
+    replace_file(record, json.dumps(row).encode())
+    return not Path(row["root"]).is_symlink() and layout.removable(row, missing_ok=True)
+
+
 def discard_locked(record, row, lease):
     if row["state"] not in ("allocating", "allocated"):
         return row["state"] == "removed"
     try:
-        if not layout.removable(row, allocating=True):
+        if not _clean_for_removal(record, row, allocating=True):
             return False
         layout.remove(row, lease)
         # A failed preflight never handed these newly created branches to a
@@ -396,12 +495,18 @@ def _remove(results, source, options):
     ):
         return {"state": "refused", "reason": "selection_changed"}
     fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if not layout.removable(row):
+    if not layout.removable(row, project_teardown=bool(row.get("layoutCommand"))):
         return {"state": "retained", "reason": "checkout_retained"}
     with socket.socket(fileno=4) as gate:
         gate.sendall(b"?")
         if gate.recv(1) != b"Y":
             return {"state": "refused", "reason": "writer_unconfirmed"}
+    # The host's writer check can block. Recheck after it, before running any
+    # project command, so an edit made during confirmation is preserved.
+    if layout.revision(row) != options.revision:
+        return {"state": "refused", "reason": "selection_changed"}
+    if not _clean_for_removal(path, row):
+        return {"state": "retained", "reason": "checkout_retained"}
     layout.remove(row, 3)
     row["state"] = "removed"
     replace_file(path, json.dumps(row).encode())

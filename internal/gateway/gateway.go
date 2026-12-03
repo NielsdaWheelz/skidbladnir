@@ -130,6 +130,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
 	mutation("PUT "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
+	gateway.routes.Handle("GET "+api.WorktreeLayoutPath, endpoint{HandlerFunc: gateway.worktreeLayout, query: true})
+	mutation("PUT "+api.WorktreeLayoutPath+"/{verb}", gateway.worktreeLayout)
 	gateway.routes.HandleFunc("POST "+api.AgentWorkspaceTrustPath, gateway.inspectWorkspaceTrust)
 	mutation("PUT "+api.AgentWorkspaceTrustPath+"/{id}", gateway.grantWorkspaceTrust)
 	gateway.routes.HandleFunc("GET "+api.AgentWorkspaceTrustPath+"/{id}", gateway.observeWorkspaceTrust)

@@ -30,11 +30,12 @@ func ValidWorktreeContinuation(text string) bool {
 
 // A worktree move derives its project and provider from the selected live visit.
 type AgentWorktreeMove struct {
-	Branch             string  `json:"branch"`
-	BaseRef            string  `json:"baseRef,omitempty"`
-	StartFromOrigin    *bool   `json:"startFromOrigin,omitempty"`
-	RunSetupScript     *bool   `json:"runSetupScript,omitempty"`
-	ContinuationPrompt *string `json:"continuationPrompt,omitempty"`
+	Branch               string  `json:"branch"`
+	BaseRef              string  `json:"baseRef,omitempty"`
+	StartFromOrigin      *bool   `json:"startFromOrigin,omitempty"`
+	RunSetupScript       *bool   `json:"runSetupScript,omitempty"`
+	ContinuationPrompt   *string `json:"continuationPrompt,omitempty"`
+	AllowProjectCommands bool    `json:"allowProjectCommands,omitempty"`
 }
 
 // AgentSwitchRequest pins the source visit and selects the next provider profile.
