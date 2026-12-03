@@ -29,7 +29,7 @@ func (g *Gateway) taskPath(id string) string {
 }
 
 func (g *Gateway) readDelegation(id string) (task api.AgentDelegation, err error) {
-	data, err := privatefile.Read(g.taskPath(id), 2*api.ReviewResponseLimit)
+	data, err := privatefile.Read(g.taskPath(id), api.PromptResponseLimit)
 	if err != nil {
 		return task, err
 	}
@@ -40,9 +40,12 @@ func (g *Gateway) readDelegation(id string) (task api.AgentDelegation, err error
 	return
 }
 func (g *Gateway) saveDelegation(task api.AgentDelegation) error {
-	data, err := json.Marshal(task)
+	data, err := api.EncodeJSON(task)
 	if err != nil {
 		return err
+	}
+	if len(data) > api.PromptResponseLimit {
+		return review.ErrOversize
 	}
 	return privatefile.WriteFile(g.taskPath(task.ID), data)
 }
@@ -124,6 +127,9 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 	g.delegationMu.Lock()
 	defer g.delegationMu.Unlock()
 	in.Prompt = api.TrimPromptText(in.Prompt)
+	if len(in.AdditionalDirectories) == 0 {
+		in.AdditionalDirectories = nil // the saved optional field omits an empty list
+	}
 	task, err := g.readDelegation(id)
 	if err == nil {
 		previous := task.AgentDelegationRequest
@@ -396,6 +402,17 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 		if result.OK {
 			receipt = result.Value.(api.ReviewReceipt)
 		} else if e := g.peers.Review(ctx, t.Machine, http.MethodGet, "/v1/review-input/"+t.InputID, nil, &receipt); e != nil {
+			var lookup *fleetclient.Failure
+			if result.Error.Dispatch == "not_sent" && errors.As(e, &lookup) && lookup.Code == "ReviewNotFound" {
+				// A legacy task or an older destination can refuse this exact prompt.
+				// Once the input is confirmed absent, retries cannot change that.
+				switch result.Error.Code {
+				case "invalid_input", "input_limit", "RequestTooLarge", "InvalidRequest":
+					t.State, t.Reason = "returning", result.Error.Code
+					t.Notice = fmt.Sprintf("Delegated task %s could not send its prompt (%s).", t.ID, t.Reason)
+					return nil
+				}
+			}
 			return result.Error
 		}
 		if receipt.Target != *page.Target || receipt.ActionID != t.InputID {

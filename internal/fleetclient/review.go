@@ -23,6 +23,8 @@ func (client *Client) Review(ctx context.Context, machine, method, path string, 
 }
 
 func (client *Client) reviewAt(ctx context.Context, target peer, method, path string, in, out any) error {
+	taskID, taskPath := strings.CutPrefix(path, api.AgentDelegationsPath)
+	delegation := taskPath && api.ValidUUID(taskID)
 	var body []byte
 	if in != nil {
 		var err error
@@ -34,12 +36,12 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		switch in.(type) {
 		case api.ReviewInteractionAnswer:
 			limit = api.QuestionAnswerWireLimit
-		case api.AgentDelegationRequest, api.ReviewDeliveryRequest, api.ReviewEditorEdit:
+		case api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
 		default:
 			if method == http.MethodPut && api.ValidUUID(strings.TrimPrefix(path, "/v1/review-input/")) {
 				limit = api.WorkspaceMarkdownWireLimit
-			} else if strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
+			} else if delegation || strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
 				limit = api.PromptWireLimit
 			}
 		}
@@ -67,7 +69,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		operation = "review_held"
 	}
 	limit := api.ReviewResponseLimit
-	if _, task := out.(*api.AgentDelegation); task || strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
+	if delegation || strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
 		limit = api.PromptResponseLimit
 	}
 	if strings.HasSuffix(path, "/terminal/grid") {
