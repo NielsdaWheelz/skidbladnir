@@ -25,7 +25,7 @@ import (
 type RetirementEntry struct {
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
 	Executable                                                       string
-	Managed, Compatible, ForegroundUnknown                           bool
+	Managed, Compatible, Native, ForegroundUnknown                   bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
 }
@@ -56,13 +56,6 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 		seenPanes[pane.PaneID] = true
 		row := RetirementEntry{PaneID: pane.PaneID, State: "blocked"}
 		agent, fg, err := observeAgent(process.PID(pane.PID), settings.profiles, true)
-		// Ordinary session controls deliberately ignore native provider terminals.
-		// Retirement still needs to identify a writer started from a plain shell.
-		if err == nil && fg != nil && agent == nil {
-			if native, found := agentruntime.Classify(*fg); found {
-				agent = &native
-			}
-		}
 		switch {
 		case err != nil || fg == nil:
 			row.ForegroundUnknown = true
@@ -71,8 +64,11 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 			if process.InteractiveRootShell(process.PID(pane.PID), *fg, settings.shellPath) {
 				continue
 			}
+			// A predecessor gateway can leave a native writer in an ordinary shell.
+			_, row.Native = agentruntime.Classify(*fg)
 			row.Reason = "finish foreground work in this terminal"
 		case agent.WorkerSocket == "":
+			row.Native = true
 			row.Profile, row.Provider = string(agent.Profile), agent.Provider.String()
 			row.Reason = "close the native agent when its work is settled"
 		default:
