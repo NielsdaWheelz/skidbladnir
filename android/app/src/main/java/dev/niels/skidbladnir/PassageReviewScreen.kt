@@ -497,6 +497,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                             },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Bone))
                 }
+                if (page != null) FeedPublications(page, reader, preview = reader.workCurrent && !obscured && windowFocused,
+                    enabled = reader.workCurrent && !busy) { detail, figure ->
+                    act { reader.openItemDetail(detail, page, figure) }
+                }
             }
             if (reader.window?.newerCursor != null || !reader.follow) {
                 TextButton(enabled = !busy, onClick = { act { reader.newer() } }) {
