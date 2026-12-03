@@ -277,7 +277,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 		for _, machine := range v.draft.targets {
 			names = append(names, displaytext.SingleLine(machine.Label))
 		}
-		text = append(text, "usd per million tokens · tab field · ctrl-s save · esc back", "machines · "+strings.Join(names, ", "))
+		text = append(text, "usd per million tokens · tab field · ctrl-s save · esc back", "machines · "+strings.Join(names, ", "), "without a cache rate, each machine uses its input rate")
 		if !v.draft.existing && slices.ContainsFunc(v.draft.targets, func(m fleetclient.Machine) bool {
 			_, exists := v.draft.originals[m.Handle][strings.TrimSpace(v.draft.fields[0])]
 			return exists
@@ -301,7 +301,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 				}
 			}
 			if i >= 3 && v.draft.touched[i] && value == "" {
-				value = "clear on selected machines"
+				value = "clear · use each machine’s input rate"
 			}
 			text = append(text, cursor+label+"  "+displaytext.SingleLine(value))
 		}
@@ -310,7 +310,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 		}
 	case "results":
 		title = "saving custom price · " + displaytext.SingleLine(v.save.draft.fields[0])
-		text = append(text, "r retry outstanding machines · esc back")
+		text = append(text, "r retry remaining machines · esc back")
 		for _, m := range v.save.draft.targets {
 			status := "saving…"
 			if err, done := v.save.results[m.Handle]; done {
@@ -340,7 +340,7 @@ func (v *usageHistoryView) priceWindow(capacity, width int) ([]line, textWindow)
 			text = append(text, "e resume draft")
 		}
 		if v.save != nil {
-			text = append(text, "r review and retry outstanding machines")
+			text = append(text, "r view write results")
 		}
 		models := v.priceModels()
 		_, index, _ := v.priceModel.current(models)
@@ -393,7 +393,7 @@ func (m *model) usagePriceKeys() []key {
 	case "results":
 		keys := []key{back}
 		if len(v.save.results) == len(v.save.draft.targets) {
-			keys = append(keys, key{keys: []string{"r"}, show: "r", label: "retry outstanding", act: func(m *model) tea.Cmd { return m.writeUsagePrices(true) }})
+			keys = append(keys, key{keys: []string{"r"}, show: "r", label: "retry remaining machines", act: func(m *model) tea.Cmd { return m.writeUsagePrices(true) }})
 		}
 		return keys
 	case "edit":

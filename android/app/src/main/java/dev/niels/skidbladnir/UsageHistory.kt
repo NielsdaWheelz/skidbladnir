@@ -436,11 +436,11 @@ private fun UsagePriceEditor(
     Text(machines.joinToString { labels[it.handle] ?: it.label.text }, color = Muted)
     if (models.isNotEmpty() && !busy) HistoryMenu("Choose model", "Choose model", models.map { it to it }) { model = it }
     OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true, enabled = !busy)
-    if (loaded.values.distinct().size > 1 && name.isNotEmpty()) Text("Prices differ across these machines.", color = Muted)
+    if (loaded.values.distinct().size > 1 && name.isNotEmpty()) Text("Prices differ across these machines. Untouched fields keep each machine’s rate.", color = Muted)
     for (m in machines) if (m !in catalog) Text(
         "${labels[m.handle] ?: m.label.text} · " + if (m in reading) "reading prices…" else "current prices unavailable", color = Muted,
     )
-    Text("USD per million tokens. Blank cache rates use input. Enter 0 for free tokens.", color = Muted)
+    Text("USD per million tokens. Clear a cache field to use that machine’s input rate. Enter 0 for free tokens.", color = Muted)
     PriceField("Input", inputRates, inputEdit, complete, !busy) { inputEdit = it; last = emptyMap(); outcomes = emptyMap() }
     PriceField("Output", outputRates, outputEdit, complete, !busy) { outputEdit = it; last = emptyMap(); outcomes = emptyMap() }
     PriceField("Cache read", readRates, readEdit, complete, !busy) { readEdit = it; last = emptyMap(); outcomes = emptyMap() }
@@ -454,7 +454,7 @@ private fun UsagePriceEditor(
     }
     if (busy) Text("Updating prices…")
     for ((m, outcome) in outcomes) Text("${labels[m.handle] ?: m.label.text} · ${outcome.label}")
-    if (outcomes.values.any { it.retry }) TextButton(enabled = !busy, onClick = { apply(last, true) }) { Text("Retry failed machines") }
+    if (outcomes.values.any { it.retry }) TextButton(enabled = !busy, onClick = { apply(last, true) }) { Text("Retry remaining machines") }
 }
 
 @Composable
@@ -462,7 +462,7 @@ private fun PriceField(label: String, rates: List<Double?>, edit: String?, compl
     val value = edit ?: if (complete) rates.singleOrNull()?.toString().orEmpty() else ""
     OutlinedTextField(value, onEdit, label = { Text(label) }, enabled = enabled, singleLine = true, placeholder = {
         if (edit == null) {
-            if (!complete) Text("Unavailable") else if (rates.size > 1) Text("Mixed")
+            if (!complete) Text("Unavailable") else if (rates.size > 1) Text("Mixed · keep per machine")
         }
     })
 }
