@@ -30,11 +30,10 @@ type WorkflowSettings struct {
 
 type document struct {
 	WorkflowSettings
-	NewThreads *preferences `json:"newThreads,omitempty"`
+	NewThreads preferences `json:"newThreads"`
 }
 
 type preferences struct {
-	Ambiguous   map[string]bool                     `json:"ambiguousLegacyProjects,omitempty"`
 	Environment api.NewThreadPreferences            `json:"environment"`
 	Projects    map[string]api.NewThreadPreferences `json:"projects,omitempty"`
 	Active      string                              `json:"active,omitempty"`
@@ -51,53 +50,13 @@ type rememberedProfile struct {
 func (s *Store) read() (document, error) {
 	var d document
 	b, err := privatefile.ReadAll(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return d, nil
+	}
 	if err == nil {
 		err = json.Unmarshal(b, &d)
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return d, err
-	}
-	if d.NewThreads == nil {
-		d.NewThreads = &preferences{}
-		// Two old registrations can address the same physical project. A
-		// conflict needs a deliberate selection before the next implicit birth.
-		for cwd, scope := range d.Projects {
-			key := projectKey(cwd)
-			if !d.NewThreads.Ambiguous[key] {
-				old := d.NewThreads.Projects[key].Selection
-				d.selectProject(key, scope)
-				if old != nil && *old != *d.NewThreads.Projects[key].Selection {
-					if d.NewThreads.Ambiguous == nil {
-						d.NewThreads.Ambiguous = make(map[string]bool)
-					}
-					d.NewThreads.Ambiguous[key] = true
-					delete(d.NewThreads.Projects, key)
-				}
-			}
-			scope.Model, scope.Effort = "", ""
-			d.Projects[cwd] = scope
-		}
-	}
-	return d, nil
-}
-
-// Existing workflow registrations may name a symlink. Keep the registration
-// at its original address, while ordinary defaults use the physical project.
-func projectKey(cwd string) string {
-	if key, err := filepath.EvalSymlinks(cwd); err == nil {
-		return key
-	}
-	return cwd
-}
-
-func (d *document) selectProject(cwd string, scope api.AutomationScope) {
-	delete(d.NewThreads.Ambiguous, cwd)
-	if d.NewThreads.Projects == nil {
-		d.NewThreads.Projects = make(map[string]api.NewThreadPreferences)
-	}
-	p := d.NewThreads.Projects[cwd]
-	p.Selection = &api.NewThreadSelection{Profile: scope.Profile, Provider: scope.Provider, Account: scope.Account, Model: scope.Model, Effort: scope.Effort}
-	d.NewThreads.Projects[cwd] = p
+	return d, err
 }
 
 var errUnchanged = errors.New("preferences unchanged")
@@ -128,7 +87,6 @@ func (s *Store) change(f func(*document) error) error {
 // An empty cwd selects the environment. The caller canonicalizes project paths.
 func (s *Store) Set(cwd string, p api.NewThreadPreferences) error {
 	return s.change(func(d *document) error {
-		delete(d.NewThreads.Ambiguous, cwd)
 		switch {
 		case cwd == "":
 			d.NewThreads.Environment = p
@@ -148,7 +106,7 @@ func (s *Store) Set(cwd string, p api.NewThreadPreferences) error {
 // belong to a model within a provider instance and its enrolled account.
 func (s *Store) Remember(sel api.NewThreadSelection, modelSet, effortSet bool) error {
 	return s.change(func(d *document) error {
-		p := d.NewThreads
+		p := &d.NewThreads
 		if p.Remembered == nil {
 			p.Remembered = make(map[string]rememberedProfile)
 		}
@@ -190,11 +148,6 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 	}
 	if v.Effective.Permission == "" {
 		v.Effective.Permission = "Full access"
-	}
-
-	if p.Ambiguous[cwd] && explicitProfile == "" {
-		v.Source = "project"
-		return v, fmt.Errorf("%w: previous workflow registrations disagree for this folder. choose a project default or reset it to inherit", ErrSelectionUnavailable)
 	}
 
 	// A configured selection replaces the sticky model and its options.
@@ -278,9 +231,17 @@ func (s *Store) ConfigureWorkflow(enabled *bool, scope api.AutomationScope) (boo
 		} else if !d.Enabled {
 			return ErrWorkflowsOff
 		}
-		key := projectKey(scope.CWD)
-		if enabled == nil || (d.NewThreads.Projects[key].Selection == nil && !d.NewThreads.Ambiguous[key]) {
-			d.selectProject(key, scope)
+		key, err := filepath.EvalSymlinks(scope.CWD)
+		if err != nil {
+			key = scope.CWD
+		}
+		project := d.NewThreads.Projects[key]
+		if enabled == nil || project.Selection == nil {
+			project.Selection = &api.NewThreadSelection{Profile: scope.Profile, Provider: scope.Provider, Account: scope.Account, Model: scope.Model, Effort: scope.Effort}
+			if d.NewThreads.Projects == nil {
+				d.NewThreads.Projects = make(map[string]api.NewThreadPreferences)
+			}
+			d.NewThreads.Projects[key] = project
 		}
 		// Continues retain the original thread and terminal. Fresh workflow
 		// threads resolve their selection through View just like ordinary starts.
