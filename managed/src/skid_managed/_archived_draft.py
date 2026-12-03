@@ -1,6 +1,7 @@
 """Read and replace the words of an archived app editor without waking its writer."""
 
 import re
+import sqlite3
 from collections import Counter
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -59,55 +60,48 @@ def archived_draft(results: Path, row: dict, single_visit: bool, request: dict) 
     owner = visit(row)
     with ExitStack() as stack:
         # The parent defines inherited visibility. Take its lock before the child's, as archive does.
-        threads = [row["parent"], row["thread"]] if row.get("side") and row.get("parent") else [row["thread"]]
-        parent = {}
-        for thread in threads:
+        def open_visit(thread: str) -> sqlite3.Connection | None:
             path = _path(results, thread)
             if not path.is_file():
-                return unavailable
+                return None
             expected = (row["environment"], thread)
             db = stack.enter_context(closing(open_history(path, expected if write else None)))
             stack.enter_context(db)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            if db.execute("SELECT environment,thread FROM app").fetchall() != [expected]:
+            return db if db.execute("SELECT environment,thread FROM app").fetchall() == [expected] else None
+
+        parent = {}
+        if row.get("side") and row.get("parent"):
+            parent_db = open_visit(row["parent"])
+            if parent_db is None:
                 return unavailable
-            if thread != row["thread"]:
-                parent = life._state(db)
+            parent = life._state(parent_db)
+        db = open_visit(row["thread"])
+        if db is None:
+            return unavailable
         state = life._state(db)
         inherited = life.inherited_archive(row["thread"], state, parent)
         archive = state.get("archiveId") or inherited
         if state.get("deletedAt") or inherited == "deleted" or not archive:
             return unavailable
-        parked = state.get("editor")
-        if parked and "owner" in parked:
-            if parked["owner"] != owner:
+        parked: dict[str, Any]
+        if "editor" in state:
+            parked = state["editor"]
+            if parked.get("owner") != owner:
                 return unavailable
         else:
-            # Older parked snapshots predate visit ownership and file-group capture. A dormant
-            # archive can have only the writer's ledger, or no ledger if it never accepted input.
+            # With no writer to park, a single dormant visit may still have its own ledger.
             if not single_visit:
                 return unavailable
             ledgers = life.dormant_ledgers(results, row)
             if len(ledgers) > 1:
                 return unavailable
-            editor = ledgers[0].editor if ledgers else {"segments": []}
-            if not parked and not ledgers and (row.get("userAt") is not None or
+            if not ledgers and (row.get("userAt") is not None or
                     db.execute("SELECT EXISTS(SELECT 1 FROM authored)").fetchone()[0]):
                 return unavailable
-            if parked:
-                draft = parked["draft"]
-                if "restoredFiles" not in draft and editor.get("restoredFiles") and (
-                    editor["segments"] != draft["segments"]
-                    or editor.get("threadReferences", []) != draft.get("threadReferences", [])
-                ):
-                    return unavailable
-                content = saved_content(draft)
-                if "restoredFiles" not in draft:
-                    content["restoredFiles"] = editor.get("restoredFiles", [])
-                parked = dict(parked, draft=content)
-            else:
-                parked = {"id": archive + ":" + editor.get("id", "empty"), "draft": saved_content(editor),
-                          "revision": editor.get("revision", 0)}
+            editor: dict[str, Any] = ledgers[0].editor if ledgers else {"segments": []}
+            parked = {"id": archive + ":" + editor.get("id", "empty"), "draft": saved_content(editor),
+                      "revision": editor.get("revision", 0)}
         draft = parked["draft"]
         words, context = _words(draft)
         if parked.get("editRevision"):
