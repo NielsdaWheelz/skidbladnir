@@ -105,6 +105,16 @@ func (m *Manager) WorktreeHandoffOrigin(target api.ReviewTarget, socket string) 
 	return &api.WorktreeHandoffOrigin{ID: h.ID, From: h.Request.From, Epoch: h.Request.Epoch, EditorID: h.SourceEditorID}
 }
 
+// A committed move may leave a regular shell in its pane after the receiver
+// exits. The released generation lease distinguishes that from a busy worker.
+func (m *Manager) WorktreeReceiverExited(id string) bool {
+	if !api.ValidUUID(id) {
+		return false
+	}
+	generation, err := m.releasedWorkerGeneration(m.AgentLaunchSocket(id))
+	return err == nil && generation == id
+}
+
 // WorktreeMoveResult captures the bound checkout's chosen values. Rechecking
 // the moving source branch here would report today's base for yesterday's move.
 func (m *Manager) WorktreeMoveResult(out api.AgentSwitchReceipt) (map[string]any, error) {

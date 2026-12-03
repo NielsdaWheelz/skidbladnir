@@ -211,6 +211,9 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 			// The normal delivery path fences its claim if that visit is gone.
 			target, epoch, automatic = stored.Input.Target, stored.Input.Epoch, stored.Input.Automatic
 		case errors.Is(err, review.ErrMissing):
+			if g.sessions.WorktreeReceiverExited(id) {
+				return finish(api.ReviewReceipt{ActionID: out.ContinuationID, State: "refused", Reason: "the receiving writer exited before delivery"})
+			}
 			session, live, err := g.reviewActor(ctx, sessions.TerminalTarget(*out.Target))
 			var sessionErr *sessions.Error
 			if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.As(err, &sessionErr) &&
