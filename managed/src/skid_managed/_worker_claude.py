@@ -125,7 +125,7 @@ class ClaudeWorker:
         self.client = client
         self.terminal = terminal
         self.root: _Root | None = None
-        self._automatic_observer: asyncio.Task[None] | None = None
+        self._root_observer: asyncio.Task[None] | None = None
         self.pending: dict[str, _Root] = {}
         self.completed: OrderedDict[str, Outcome] = OrderedDict()
         self.tasks = ClaudeWork()
@@ -592,14 +592,8 @@ class ClaudeWorker:
                         if pending := self.pending.get(root):
                             if pending.result.done():
                                 return None
-                            if not pending.bound:
-                                position = await asyncio.to_thread(
-                                    self.history.delivery_position, root, pending.input_digest
-                                )
-                                if not position or position[0] != root:
-                                    return None
-                                pending.admitted(*position)
-                                pending.bound = True
+                            if not await self._bind_native_input(pending):
+                                return None
                             self.root = pending
                         elif origin and origin.get("kind") not in (None, "human") and self.root_id != root:
                             self._observe_root(root, origin)
@@ -1359,18 +1353,48 @@ class ClaudeWorker:
         self.terminal.review_view.observe_run(self.thread_id, root.id, "running")
         return root
 
-    async def _await_automatic_root(self, item: str) -> None:
-        # The SDK can start a turn before its main-chain user row reaches the journal.
-        # Its next stream frame may wait on a running tool. Observe only this live turn.
+    async def _bind_native_input(self, root: _Root) -> bool:
+        if root.bound:
+            return True
+        position = await asyncio.to_thread(self.history.delivery_position, root.id, root.input_digest)
+        if (
+            not position
+            or position[0] != root.id
+            or self.pending.get(root.id) is not root
+            or root.result.done()
+        ):
+            return False
+        # Another SDK frame may have published this same admission during the read.
+        if not root.bound:
+            root.admitted(*position)
+            root.bound = True
+            if self.root is root:
+                self.terminal.review_view.observe_run(self.thread_id, root.id, "running")
+                self.terminal.changed()
+        return True
+
+    async def _await_native_root(self, item: str = "", pending: _Root | None = None) -> None:
+        # SDK events and the main journal flush independently. A tool can keep
+        # the next frame waiting for the whole turn. Publish the exact native root.
         try:
-            while self.connected and self.synthetic and self.root is None:
-                active = await asyncio.to_thread(self.history.active_automatic, item)
-                if not self.synthetic or self.root is not None:
-                    return
-                if active and active[0] not in self.completed:
-                    self._observe_root(*active)
-                    self.terminal.changed()
-                    return
+            while self.connected:
+                if pending is not None:
+                    if (
+                        self.root is not pending
+                        or pending.result.done()
+                        or await self._bind_native_input(pending)
+                    ):
+                        return
+                else:
+                    if not self.synthetic or self.root is not None:
+                        return
+                    active = await asyncio.to_thread(self.history.active_automatic, item)
+                    if not self.synthetic or self.root is not None:
+                        return
+                    if active and active[0] not in self.completed:
+                        self._observe_root(*active)
+                        self.terminal.changed()
+                        return
                 await asyncio.sleep(0.15)
         except _INIT_JOURNAL_ERRORS:
             self.terminal.review_view.note_gap("provider_projection_unverified")
@@ -1398,9 +1422,9 @@ class ClaudeWorker:
             self.terminal.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
-            if self._automatic_observer is not None:
-                self._automatic_observer.cancel()
-                await asyncio.gather(self._automatic_observer, return_exceptions=True)
+            if self._root_observer is not None:
+                self._root_observer.cancel()
+                await asyncio.gather(self._root_observer, return_exceptions=True)
             guidance.disconnected()
             self.changed.set()
             if self.steering:
@@ -1513,9 +1537,9 @@ class ClaudeWorker:
                 if active and active[0] not in self.completed:
                     automatic = self._observe_root(*active)
                 else:
-                    if self._automatic_observer is not None:
-                        self._automatic_observer.cancel()
-                    self._automatic_observer = asyncio.create_task(self._await_automatic_root(item))
+                    if self._root_observer is not None:
+                        self._root_observer.cancel()
+                    self._root_observer = asyncio.create_task(self._await_native_root(item))
             auto_result = bool(
                 automatic
                 and automatic.origin
@@ -1573,11 +1597,20 @@ class ClaudeWorker:
                 self.unowned.discard(command)
                 if root and not root.result.done() and state != "completed":
                     root.result.set_exception(ProtocolDefect("Claude did not deliver the command"))
+            if (
+                not nested
+                and self.root is not None
+                and not self.root.bound
+                and not self.root.result.done()
+                and kind in ("stream_event", "assistant", "user", "command_lifecycle")
+                and (self._root_observer is None or self._root_observer.done())
+            ):
+                self._root_observer = asyncio.create_task(self._await_native_root(pending=self.root))
             if kind == "result":
                 self.synthetic = False
-                if self._automatic_observer is not None:
-                    self._automatic_observer.cancel()
-                    self._automatic_observer = None
+                if self._root_observer is not None:
+                    self._root_observer.cancel()
+                    self._root_observer = None
                 self.unowned.difference_update(echoes)
                 await self._observe_goal_result(message, error_item)
                 error_item = ""
@@ -1601,13 +1634,7 @@ class ClaudeWorker:
             for root in tuple(self.pending.values()):
                 if not relevant.intersection({root.id, *root.steered}) or root.result.done():
                     continue
-                if not root.bound:
-                    position = await asyncio.to_thread(
-                        self.history.delivery_position, root.id, root.input_digest
-                    )
-                    if position and position[0] == root.id:
-                        root.admitted(*position)
-                        root.bound = True
+                await self._bind_native_input(root)
                 outcome = self._for_root(root, message, automatic is root and auto_result)
                 if outcome is not None:
                     self.terminal.review_view.observe_run(
