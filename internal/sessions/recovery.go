@@ -949,10 +949,7 @@ func (manager *Manager) claimRecoveryWorkers(ctx context.Context, recipe *checkp
 			err = errors.New("the conversation already has a live worker")
 		} else if err == nil {
 			stateDir := filepath.Dir(manager.recovery.path)
-			worker := workerLaunch{LaunchID: id, ResumeThread: target.ID}
-			if agent.Provider == agentruntime.ProviderClaude {
-				worker.CheckpointDeadline, _ = ctx.Deadline()
-			}
+			worker := workerLaunch{LaunchID: id, ResumeThread: target.ID, CheckpointRestore: true}
 			worker.Key, err = managedworker.SocketKey(stateDir, held.Socket)
 			if err == nil {
 				command, err = worker.command(stateDir, manager.recovery.machine.String(), target.Profile, commands[key])

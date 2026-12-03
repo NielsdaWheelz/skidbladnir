@@ -211,6 +211,7 @@ class ClaudeWorker:
         resume: str = "",
         *,
         stopping: asyncio.Event,
+        checkpoint_restore: bool = False,
         empty_session_id: str = "",
         resume_dialogs: ClaudeResumeDialogs | None = None,
         output: WorkflowOutput | None = None,
@@ -502,12 +503,11 @@ class ClaudeWorker:
                         profile = Path(
                             os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
                         )
-                        # Checkpoint panes open together under the host's recovery deadline.
-                        deadline = os.environ.get("SKID_CHECKPOINT_DEADLINE_MS")
-                        wait = max(0.0, int(deadline) / 1000 - time()) if deadline else None
                         try:
                             await resume_gate.enter_async_context(
-                                _claude_daemon.wait_for_profile(profile, stopping, timeout=wait)
+                                _claude_daemon.wait_for_profile(
+                                    profile, stopping, checkpoint=checkpoint_restore
+                                )
                             )
                         except _claude_daemon.ProfileBusy:
                             raise LaunchRefused("native_writer_busy") from None

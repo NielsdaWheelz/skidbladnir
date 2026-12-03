@@ -129,7 +129,7 @@ def _reply(client: socket.socket, frame: bytes) -> object:
 
 @contextmanager
 def lock_profile(profile: Path) -> Iterator[None]:
-    """Serialize Skid's supervisor effects and Claude resume admission."""
+    """Keep a resume's roster check and native registration exclusive with other account starts."""
     if not profile.is_absolute():
         raise UnsupportedCapability("Claude has no selected local account")
     try:
@@ -151,11 +151,11 @@ def lock_profile(profile: Path) -> Iterator[None]:
 
 @asynccontextmanager
 async def wait_for_profile(
-    profile: Path, stopping: asyncio.Event, *, timeout: float | None = None
+    profile: Path, stopping: asyncio.Event, *, checkpoint: bool = False
 ) -> AsyncIterator[None]:
-    """Wait for a resume slot before checking for a native writer or connecting."""
+    """Queue an automatic checkpoint until cancelled. Bound an explicit resume at five seconds."""
     clock = asyncio.get_running_loop().time
-    deadline = clock() + (5.0 if timeout is None else timeout)
+    deadline = None if checkpoint else clock() + 5.0
     with ExitStack() as lease:
         while True:
             if stopping.is_set():
@@ -163,6 +163,9 @@ async def wait_for_profile(
             try:
                 lease.enter_context(lock_profile(profile))
             except ProfileBusy:
+                if deadline is None:
+                    await asyncio.sleep(0.05)
+                    continue
                 remaining = deadline - clock()
                 if remaining <= 0:
                     raise

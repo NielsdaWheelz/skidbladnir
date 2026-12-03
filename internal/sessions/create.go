@@ -327,11 +327,7 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 		"SKID_FORK_MODE="+quoteLaunchArgument(mode),
 		"SKID_FORK_TURN="+quoteLaunchArgument(launch.ForkTurn),
 		"SKID_FORK_NATIVE="+quoteLaunchArgument(launch.ForkNative))
-	deadline := ""
-	if !launch.CheckpointDeadline.IsZero() {
-		deadline = strconv.FormatInt(launch.CheckpointDeadline.UnixMilli(), 10)
-	}
-	assignments = append(assignments, "SKID_CHECKPOINT_DEADLINE_MS="+quoteLaunchArgument(deadline))
+	assignments = append(assignments, "SKID_CHECKPOINT_RESTORE="+strconv.FormatBool(launch.CheckpointRestore))
 	return strings.Join(append(assignments, profileCommand), " "), nil
 }
 

@@ -48,7 +48,7 @@ type workerLaunch struct {
 	RestoreArchive                         string
 	RetainedAccount                        string
 	NewThreadPermission                    string
-	CheckpointDeadline                     time.Time
+	CheckpointRestore                      bool
 }
 
 type ShellInput struct {

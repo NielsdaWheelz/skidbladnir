@@ -113,7 +113,7 @@ func writeAgentLaunch(w http.ResponseWriter, receipt api.AgentLaunchReceipt) {
 		case "native_writer_active":
 			receipt.Message = "This conversation already has an active writer"
 		case "native_writer_busy":
-			receipt.Message = "Claude account is busy with another supervisor operation"
+			receipt.Message = "Claude account is starting another session or handling a supervisor operation. Try again when it finishes."
 		case "native_writer_unverified":
 			receipt.Message = "Claude could not verify that this conversation is free to resume"
 		}

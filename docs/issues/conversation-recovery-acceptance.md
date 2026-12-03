@@ -51,5 +51,11 @@ evidence, 2026-10-23:
   recognized came back as a shell. two codex agents were mid-turn at the loss.
   the owner judged the recovery complete and chose to leave the unrecognized
   claude pane unless it recurs.
+- 2026-12-03, isolated stock linux-amd64. two saved claude 2.1.334 sessions on
+  one account reopened on cold boot with their original writer generations.
+  an early public reopen reattached after startup. cancellation and a positive
+  native writer check both stopped a competing resume before opening claude.
+  under concurrent emulated host load, tmux itself timed out during
+  reconstruction. the durable restore claim prevented a second dispatch.
 - real provider accounts, phone/desktop notice acceptance, actual macos/linux
   reboot and mid-turn loss are `NOT_RUN`.
