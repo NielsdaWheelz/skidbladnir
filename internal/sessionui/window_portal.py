@@ -102,6 +102,7 @@ def run(output):
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
 
+    streamed = False
     if supports(screenshot, "AvailableTargets"):
         result = request(screenshot, "Screenshot", "(sa{sv})", ("",), {"target": GLib.Variant("u", 2)})
         source = Gio.File.new_for_uri(result["uri"]).get_path()
@@ -111,6 +112,7 @@ def run(output):
     elif supports(screencast, "AvailableSourceTypes"):
         source = output.with_name("frame.png")
         stream_png(source)
+        streamed = True
     else:
         sys.exit(3)
     if not source.is_file() or not 0 < source.stat().st_size <= 32 << 20:
@@ -120,10 +122,32 @@ def run(output):
         if file.read(8) != b"\x89PNG\r\n\x1a\n":
             raise ValueError("expected PNG")
     _, width, height = GdkPixbuf.Pixbuf.get_file_info(str(source))
+    if width <= 0 or height <= 0 or width * height > 64_000_000:
+        raise ValueError("invalid window dimensions")
+    if streamed:
+        frame = GdkPixbuf.Pixbuf.new_from_file(str(source))
+        if frame.get_has_alpha():
+            # Mutter can return a monitor-sized transparent canvas around a small window.
+            pixels, stride = frame.get_pixels(), frame.get_rowstride()
+            left, top, right, bottom = width, height, 0, 0
+            for y in range(height):
+                start = y * stride
+                alpha = pixels[start + 3:start + 4 * width:4]
+                end = len(alpha.rstrip(b"\0"))
+                if end:
+                    left = min(left, width - len(alpha.lstrip(b"\0")))
+                    right, top, bottom = max(right, end), min(top, y), y + 1
+            if right <= left:
+                raise ValueError("window has no visible pixels")
+            width, height = right - left, bottom - top
+            frame = frame.new_subpixbuf(left, top, width, height)
     scale = min(1, 2560 / width, 1600 / height)
-    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(source), max(1, round(width * scale)),
-                                                      max(1, round(height * scale)), True)
-    pixbuf.savev(str(output), "png", [], [])
+    w, h = max(1, round(width * scale)), max(1, round(height * scale))
+    if not streamed:
+        frame = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(source), w, h, True)
+    elif scale < 1:
+        frame = frame.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    frame.savev(str(output), "png", [], [])
     # Both public portal replies identify the picked window only by URI/stream.
     print("{}")
 
