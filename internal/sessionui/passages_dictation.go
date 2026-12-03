@@ -29,7 +29,7 @@ type passageDictation struct {
 	Error     string
 }
 
-func localSpeechHelper() string {
+func localDesktopHelper(name string) string {
 	if runtime.GOOS != "darwin" || os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
 		return ""
 	}
@@ -41,7 +41,7 @@ func localSpeechHelper() string {
 	if err != nil {
 		return ""
 	}
-	path := filepath.Join(filepath.Dir(exe), "managed", "libexec", "skid-apple-speech")
+	path := filepath.Join(filepath.Dir(exe), "managed", "libexec", name)
 	if file, err := os.Stat(path); err == nil && file.Mode().IsRegular() && file.Mode().Perm()&0o111 != 0 {
 		return path
 	}

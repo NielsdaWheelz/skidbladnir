@@ -1,0 +1,185 @@
+import AppKit
+import QuickLookUI
+import WebKit
+
+// This process owns a single, client-local preview. Closing the window releases the downloaded file.
+@MainActor
+private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
+    let file: URL
+    let title: String
+    let mode: String
+    var reader: Process?
+    var window: NSWindow?
+    var loading: NSProgressIndicator?
+
+    init(file: URL, title: String, mode: String) {
+        self.file = file
+        self.title = title
+        self.mode = mode
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let rect = NSRect(x: 0, y: 0, width: 760, height: 540)
+        let window = NSWindow(contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        self.window = window
+        window.isReleasedWhenClosed = false
+        window.title = title
+        window.delegate = self
+        if mode == "image" {
+            if let image = ImagePreview(file: file) { present(image) }
+            else { showError() }
+        } else if mode != "document" {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+            let web = WKWebView(frame: rect, configuration: configuration)
+            let indicator = NSProgressIndicator()
+            indicator.style = .spinning
+            indicator.controlSize = .regular
+            indicator.translatesAutoresizingMaskIntoConstraints = false
+            web.addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+                indicator.centerYAnchor.constraint(equalTo: web.centerYAnchor),
+            ])
+            indicator.startAnimation(nil)
+            loading = indicator
+            web.navigationDelegate = self
+            present(web)
+            if mode == "rendered" {
+                web.loadFileURL(file, allowingReadAccessTo: file)
+            } else {
+                inspect(web, query: "")
+            }
+        } else {
+            guard let preview = QLPreviewView(frame: rect, style: .normal) else {
+                NSApp.terminate(nil)
+                return
+            }
+            preview.autostarts = false
+            preview.previewItem = file as NSURL
+            present(preview)
+        }
+        window.center()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        // The terminal owns the foreground when its explicit preview action launches this helper.
+        window.orderFrontRegardless()
+    }
+
+    private func present(_ viewer: NSView) {
+        let frame = NSView()
+        let ownership = NSTextField(labelWithString: "Working copy at open")
+        ownership.font = .preferredFont(forTextStyle: .caption1)
+        ownership.textColor = .secondaryLabelColor
+        ownership.translatesAutoresizingMaskIntoConstraints = false
+        viewer.translatesAutoresizingMaskIntoConstraints = false
+        frame.addSubview(ownership)
+        frame.addSubview(viewer)
+        NSLayoutConstraint.activate([
+            ownership.leadingAnchor.constraint(equalTo: frame.leadingAnchor, constant: 14),
+            ownership.topAnchor.constraint(equalTo: frame.topAnchor, constant: 6),
+            viewer.topAnchor.constraint(equalTo: ownership.bottomAnchor, constant: 6),
+            viewer.leadingAnchor.constraint(equalTo: frame.leadingAnchor),
+            viewer.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
+            viewer.bottomAnchor.constraint(equalTo: frame.bottomAnchor),
+        ])
+        window?.contentView = frame
+    }
+
+    // Re-read the private snapshot for navigation. An archive member is never a host pathname.
+    private func inspect(_ web: WKWebView, query: String) {
+        guard reader == nil, let executable = Bundle.main.executableURL else { return }
+        let python = executable.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("bin/python3.12")
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = python
+        process.arguments = ["-I", "-B", "-m", "skid_managed._file_preview", "--inspect", mode, title, file.path, query]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            showError()
+            return
+        }
+        reader = process
+        Task {
+            let html = await Task.detached(priority: .userInitiated) {
+                let data = try? output.fileHandleForReading.readToEnd()
+                process.waitUntilExit()
+                return process.terminationStatus == 0 ? data.flatMap { String(data: $0, encoding: .utf8) } : nil
+            }.value
+            reader = nil
+            if let html {
+                web.loadHTMLString(html, baseURL: nil)
+                web.window?.makeFirstResponder(web)
+            } else {
+                showError()
+            }
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let reader, reader.isRunning { reader.terminate() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loading?.removeFromSuperview()
+        loading = nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showError()
+    }
+
+    private func showError() {
+        let message = NSTextField(wrappingLabelWithString: "This file could not be previewed.")
+        message.alignment = .center
+        let stack = NSStackView(views: [message])
+        stack.orientation = .vertical
+        stack.distribution = .gravityAreas
+        present(stack)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard action.targetFrame?.isMainFrame == true, let url = action.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if mode == "rendered" {
+            decisionHandler(url == file ? .allow : .cancel)
+        } else if url.absoluteString == "about:blank" && action.navigationType == .other {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+            if url.scheme == "skid-preview", url.host == "file", url.path == "/" {
+                inspect(webView, query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? "")
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@main
+private struct FilePreviewApp {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        guard args.count == 4, ["document", "image", "rendered", "archive", "sqlite", "table", "markdown", "text"].contains(args[1]), args[3].hasPrefix("/") else { exit(2) }
+        let file = URL(fileURLWithPath: args[3])
+        let context = PreviewWindow(file: file, title: args[2], mode: args[1])
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.delegate = context
+        let menu = NSMenu()
+        let root = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        root.submenu = NSMenu()
+        root.submenu?.addItem(withTitle: "Close Preview", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        app.mainMenu = menu
+        withExtendedLifetime(context) { app.run() }
+    }
+}

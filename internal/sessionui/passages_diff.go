@@ -62,6 +62,9 @@ func (p *passageView) recheckDiff() {
 	}
 	if !p.canReadDiff(kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
 		kind == "workspace-diff" && page.WorkspaceCWD != req.WorkspaceCWD {
+		if p.diff.visualCancel != nil {
+			p.diff.visualCancel()
+		}
 		p.diff = nil
 		p.notice = "diff scope changed · reopen"
 	}

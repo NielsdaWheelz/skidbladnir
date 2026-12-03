@@ -188,7 +188,7 @@ type passageView struct {
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
-		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localSpeechHelper()}
+		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localDesktopHelper("skid-apple-speech")}
 	p.readLocal()
 	return p
 }
@@ -752,11 +752,16 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
 			if value.String() == "esc" || value.String() == "q" || value.String() == "ctrl+c" {
+				if p.diff.visualCancel != nil {
+					p.diff.visualCancel()
+				}
 				p.diff = p.diff.parent
 				return p, nil
 			}
 			if p.diff.workspace != "" {
 				switch value.String() {
+				case "v":
+					return p, p.diff.visualPreview()
 				case "o", "O", "enter":
 					return p, p.openDiffSelection(value.String())
 				case "r":
@@ -770,7 +775,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.MouseMsg:
 			_, command := p.diff.Update(msg)
 			return p, command
-		case checkoutMore, passageClipboardError:
+		case checkoutMore, passageClipboardError, filePreviewClosed:
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.WindowSizeMsg:

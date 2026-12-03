@@ -200,13 +200,18 @@ def build(source, platform, output):
                             "-Xlinker", speech / "Info.plist", speech / "Dictation.swift", speech / "AppleSpeechEngine.swift",
                             "-o", root / "libexec/skid-apple-speech"], check=True)
             shutil.copyfile(speech / "LICENSE", root / "licenses/LICENSE.apple-speech.txt")
+            preview = source / "macos/preview"
+            subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
+                            "-target", "arm64-apple-macos26.0", "-module-name", "SkidFilePreview",
+                            "-file-prefix-map", f"{preview}=macos/preview", preview / "FilePreview.swift", preview / "ImagePreview.swift",
+                            "-o", root / "libexec/skid-file-preview"], check=True)
         shutil.copyfile(source / "deployment/managed/check-imports.py", root / "libexec/check-imports.py")
         launcher = root / "bin/skid-managed-worker"
         launcher.write_text('#!/bin/sh\nbin=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P) || exit 1\n'
                             'exec "$bin/python3.12" -I -B -m skid_managed "$@"\n')
         for path in root.rglob("*"):
             execute = path.is_dir() or path in (launcher, root / "bin/python3.12", root / "libexec/skid-workflow-node",
-                                                root / "lib/workflow/node", root / "libexec/skid-apple-speech")
+                                                root / "lib/workflow/node", root / "libexec/skid-apple-speech", root / "libexec/skid-file-preview")
             path.chmod(0o755 if execute else 0o644)
         root.chmod(0o755)
         root.rename(output)

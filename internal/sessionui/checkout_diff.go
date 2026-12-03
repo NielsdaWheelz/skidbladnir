@@ -81,6 +81,7 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
+	visualCancel  context.CancelFunc
 	workspace     string
 	editor        bool
 	editPath      int
@@ -148,6 +149,15 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := message.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.drag = msg.Width, msg.Height, false
+	case filePreviewClosed:
+		if msg.view == m {
+			m.visualCancel = nil
+			m.notice = ""
+			if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
+				m.notice = reviewError(msg.err)
+			}
+		}
+		return m, nil
 	case checkoutMore:
 		if msg.view != m {
 			return m, nil
@@ -342,6 +352,14 @@ func (m *checkoutDiff) View() tea.View {
 		}
 		lines[y+2] = " " + drawn
 	}
+	previewHint := ""
+	if m.request.Kind == "workspace-file" && m.book.page.FilePreview != nil && visualDesktopAvailable() {
+		previewHint = ansi.Style{}.Bold().Styled("v") + " preview on this device"
+		if after := len(m.rows) + 3; after < m.height-1 {
+			lines[after] = " " + previewHint
+			previewHint = ""
+		}
+	}
 	switch {
 	case m.notice != "":
 		lines[m.height-1] = " " + m.notice
@@ -358,6 +376,9 @@ func (m *checkoutDiff) View() tea.View {
 	}
 	if lines[m.height-1] == "" && m.workspace != "" {
 		var hints []string
+		if previewHint != "" {
+			hints = append(hints, previewHint)
+		}
 		if len(m.book.page.Blocks) > 1 && m.request.Kind == "workspace-diff" {
 			hints = append(hints, "[ prev · ] next file")
 		}

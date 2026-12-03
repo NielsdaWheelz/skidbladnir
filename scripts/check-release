@@ -108,8 +108,8 @@ runtime_members = {"terminal-runtime", runtime, runtime + "/Contents", runtime +
                    runtime + "/Contents/Info.plist", runtime + "/Contents/MacOS/skid-terminals",
                    runtime + "/Contents/_CodeSignature", runtime + "/Contents/_CodeSignature/CodeResources"}
 if sys.argv[2] == "darwin-arm64":
-    required.update({"managed/libexec/skid-apple-speech", "managed/licenses/LICENSE.apple-speech.txt"})
-    executables.add("managed/libexec/skid-apple-speech")
+    required.update({"managed/libexec/skid-file-preview", "managed/libexec/skid-apple-speech", "managed/licenses/LICENSE.apple-speech.txt"})
+    executables.update({"managed/libexec/skid-apple-speech", "managed/libexec/skid-file-preview"})
     required.update({"Skid.app/Contents/Info.plist", "Skid.app/Contents/MacOS/skid-notifications",
                      "terminal-runtime/SkidTerminals.app/Contents/Info.plist",
                      "terminal-runtime/SkidTerminals.app/Contents/MacOS/skid-terminals"})
