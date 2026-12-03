@@ -240,12 +240,20 @@ async def control_work(
         grant = work_stop_grant(worker.tasks, target_id) if operation == "work.stop" else operation
         if not native or not worker.connected or not worker.permits(grant):
             raise UnsupportedCapability("This Claude task is no longer stoppable")
+        member = worker.tasks.progress.get(target_id)
         try:
             await worker.client.stop_task(native)
         except worker.sdk.ClaudeSDKError:
             raise SdkUnavailable("Claude did not confirm the stop request") from None
     async with asyncio.timeout(timeout):
         while worker.connected:
+            if member is not None:
+                current = worker.tasks.progress.get(target_id, {})
+                if (
+                    current.get("agentId") != native
+                    or current.get("attempt") != member.get("attempt")
+                ):
+                    break
             state = worker.tasks.rows.get(target_id, {}).get("state")
             if state in ("stopped", "killed"):
                 if (
@@ -492,15 +500,19 @@ class ClaudeWork:
                 phase_index = change.get("phaseIndex")
                 child = f"{key}/agent/{index}"
                 state = change.get("state", "")
+                prior = self.progress.get(child, {})
+                prior_attempt = prior.get("attempt", 1)
+                attempt = change.get("attempt", prior_attempt)
+                if type(attempt) is not int or attempt < prior_attempt:
+                    continue
+                prior_native = prior.get("agentId")
                 native = change.get("agentId")
-                self.progress[child] = {
-                    **self.progress.get(child, {}),
-                    **{
-                        field: change[field]
-                        for field in ("agentId", "resultPreview", "error")
-                        if field in change
-                    },
-                }
+                if native is not None and not isinstance(native, str):
+                    continue
+                if attempt == prior_attempt:
+                    if native and prior_native and native != prior_native:
+                        continue
+                    native = native or prior_native
                 state = (
                     "stopped"
                     if change.get("skipped") is True
@@ -509,11 +521,28 @@ class ClaudeWork:
                     else "failed"
                     if state == "error"
                     else "running"
-                    if state == "start" and native
+                    if state in ("start", "progress") and native
                     else "pending"
                     if state == "start"
                     else state
                 )
+                old_state = self.rows.get(child, {}).get("state")
+                if attempt == prior_attempt and old_state in _TERMINAL and state != old_state:
+                    continue
+                if attempt > prior_attempt:
+                    if prior_native and self.agent_owners.get(prior_native) == child:
+                        del self.agent_owners[prior_native]
+                    prior = {}
+                self.progress[child] = {
+                    **prior,
+                    "attempt": attempt,
+                    "agentId": native,
+                    **{
+                        field: change[field]
+                        for field in ("resultPreview", "error")
+                        if field in change
+                    },
+                }
                 self.rows[child] = {
                     "kind": "subagent",
                     "id": child,
@@ -559,7 +588,8 @@ class ClaudeWork:
         ):
             row["label"] = label
         if status := patch.get("status") or packet.get("status"):
-            row["state"] = status
+            if row["kind"] != "workflow" or row["state"] not in _TERMINAL:
+                row["state"] = status
         if parent := packet.get("parent_task_id"):
             self.parents[key] = parent
         if tool := packet.get("tool_use_id"):
