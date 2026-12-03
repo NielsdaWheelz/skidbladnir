@@ -58,11 +58,12 @@ def run_tool() -> None:
 
     @server.tool(
         STATUS,
-        description="Show this thread's project, attached worktree, branch and latest move request.",
+        description="Show this thread's project, attached worktree, branch and move result. Pass requestId to inspect an earlier move.",
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
     )
-    async def status(ctx: Context) -> dict[str, Any]:
-        return await invoke(STATUS, {"arguments": {}}, ctx)
+    async def status(ctx: Context, requestId: str | None = None) -> dict[str, Any]:
+        args = {"requestId": requestId} if requestId is not None else {}
+        return await invoke(STATUS, {"arguments": args}, ctx)
 
     @server.tool(
         HANDOFF,

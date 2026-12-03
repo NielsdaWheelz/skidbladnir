@@ -80,8 +80,16 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		StartFromOrigin    *bool   `json:"startFromOrigin"`
 		ContinuationPrompt *string `json:"continuationPrompt"`
 	}
+	var result map[string]any
 	settle := func(state, reason string) error {
-		data, err := json.Marshal(map[string]string{"state": state, "reason": reason})
+		if result == nil {
+			result = map[string]any{}
+		}
+		result["state"] = state
+		if reason != "" {
+			result["reason"] = reason
+		}
+		data, err := json.Marshal(result)
 		if err != nil {
 			return err
 		}
@@ -140,6 +148,12 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if errors.Is(err, sessions.ErrSwitchRefused) || errors.Is(err, sessions.ErrAgentLaunchConflict) {
 			return settle("refused", err.Error())
 		}
+		if err != nil {
+			return err
+		}
+	}
+	if out.State == "created" {
+		result, err = g.sessions.WorktreeMoveResult(out)
 		if err != nil {
 			return err
 		}
@@ -205,6 +219,9 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	if delivery.Digest != prior.Digest || in.Target != prior.Target || in.Target.Session != home || in.Target.PaneID != out.Target.PaneID ||
 		in.Mode != "queue" || in.Scope != "note" || in.Payload != *move.ContinuationPrompt || len(in.Attachments) != 0 || len(in.ThreadReferences) != 0 || in.Action != nil {
 		return errors.New("worktree continuation id belongs to another message")
+	}
+	if err := recordWorktreeContinuation(dir, id, prior); err != nil {
+		return err
 	}
 	// An uncertain delivery remains observable under its original input id.
 	return os.Remove(path)

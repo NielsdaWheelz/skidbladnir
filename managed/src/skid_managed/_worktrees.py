@@ -227,6 +227,7 @@ def attachment(results, app_thread, cwd):
             else row.get("branch", "skid/" + row["launchId"])
         )
         return dict(
+            launchId=row["launchId"],
             projectWorkspaceRoot=row.get("project", row["source"]),
             branch=branch,
             worktreePath=row["cwd"],
@@ -434,7 +435,9 @@ def main(args: list[str]) -> None:
             if not options.worktrees or options.after:
                 raise ValueError("inspect requires a single project")
             result = dict(
-                cwd=str(options.cwd), account=account, worktrees=[],
+                cwd=str(options.cwd),
+                account=account,
+                worktrees=[],
                 project=layout.project_facts(options.cwd, options.inspect_base_ref),
             )
         elif options.worktrees:

@@ -3887,7 +3887,9 @@ def main() -> None:
         options.worktree_repo is not None or options.worktree_branch or options.worktree_base_ref
     ) and not options.worktree:
         parser.error("repository selection requires a worktree")
-    if options.require_git_project and (not options.worktree or not options.worktree_base_ref or options.fork_from):
+    if options.require_git_project and (
+        not options.worktree or not options.worktree_base_ref or options.fork_from
+    ):
         parser.error("a fresh git worktree and selected base are required")
     if options.fork_from is not None and (
         not options.worktree or not _valid_uuid(options.fork_from)

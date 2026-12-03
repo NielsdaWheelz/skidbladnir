@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -83,4 +84,35 @@ func (m *Manager) WorktreeHandoffOrigin(target api.ReviewTarget, socket string) 
 		return nil
 	}
 	return &api.WorktreeHandoffOrigin{ID: h.ID, From: h.Request.From, Epoch: h.Request.Epoch, EditorID: h.SourceEditorID}
+}
+
+// WorktreeMoveResult captures the bound checkout's chosen values. Rechecking
+// the moving source branch here would report today's base for yesterday's move.
+func (m *Manager) WorktreeMoveResult(out api.AgentSwitchReceipt) (map[string]any, error) {
+	p, err := readCheckoutProgress(m.checkoutProgressPath(out.ID), out.ID)
+	if err != nil {
+		return nil, err
+	}
+	if out.State != "created" || out.Request.Worktree == nil || (p.State != "bound" && p.State != "removed") || p.Thread != out.Thread ||
+		p.CWD != out.Workspace || p.Account != out.Request.From.Account || p.Provider != strings.ToLower(out.Request.From.Foreground.Provider) {
+		return nil, errors.New("the checkout does not match the committed worktree handoff")
+	}
+	result := map[string]any{"worktreePath": p.CWD, "projectWorkspaceRoot": p.Project, "sourceCwd": p.Source, "branch": p.Branch}
+	if p.ChosenBaseRef != "" {
+		result["baseRef"], result["startedFromOrigin"] = p.ChosenBaseRef, p.StartedFromOrigin
+	}
+	if p.Base != "" {
+		result["baseOid"] = p.Base
+	}
+	setup := "no-script"
+	if enabled := out.Request.Worktree.RunSetupScript; enabled != nil && !*enabled {
+		setup = "skipped"
+	}
+	result["setupScript"] = map[string]string{"status": setup}
+	continuation := "skipped"
+	if out.ContinuationID != "" {
+		continuation = "pending"
+	}
+	result["continuation"] = map[string]string{"status": continuation}
+	return result, nil
 }

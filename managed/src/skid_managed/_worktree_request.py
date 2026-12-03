@@ -6,7 +6,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from . import _app_lifecycle, _worktrees
 from ._worker_review import replace_file
@@ -28,6 +28,37 @@ def valid_continuation(text: str) -> bool:
         return bool(text) and "\0" not in text and len(text.encode("utf-16-le")) <= 2 * 120_000
     except UnicodeEncodeError:
         return False
+
+
+def request_result(directory, ident, row, provider):
+    try:
+        if not isinstance(ident, str) or str(UUID(ident)) != ident:
+            return None
+        settled = directory / "settled"
+        try:
+            petition = json.loads((directory / f"{ident}.json").read_bytes())
+        except FileNotFoundError:
+            petition = json.loads((settled / f"{ident}.json").read_bytes())
+        if (petition["id"], petition["thread"], petition["account"], petition["provider"]) != (
+            ident,
+            row["thread"],
+            row["account"],
+            provider,
+        ):
+            return None
+        try:
+            outcome = json.loads((settled / f"{ident}.receipt").read_bytes())
+        except FileNotFoundError:
+            outcome = {"state": "submitted"}
+        if outcome.get("continuation", {}).get("status") == "pending":
+            path = directory.parent / "worktree-continuations" / f"{ident}.receipt"
+            try:
+                outcome["continuation"] = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                pass
+        return {"id": ident, **outcome}
+    except (FileNotFoundError, KeyError, ValueError):
+        return None
 
 
 def submit(
@@ -58,13 +89,17 @@ def submit(
             "projectWorkspaceRoot": cwd,
             **(attached or {}),
         }
-        if petitions:
-            ident = next(reversed(petitions))
-            try:
-                outcome = json.loads((directory / "settled" / f"{ident}.receipt").read_bytes())
-            except FileNotFoundError:
-                outcome = {"state": "submitted"}
-            result["lastRequest"] = {"id": ident, **outcome}
+        attached_id = result.pop("launchId", None)
+        explicit = "requestId" in args
+        ident = args.get("requestId") if explicit else next(reversed(petitions), attached_id)
+        if args.keys() - {"requestId"}:
+            return {"error": "Invalid worktree request."}
+        if ident or explicit:
+            outcome = request_result(directory, ident, row, provider.attachment_provider)
+            if outcome:
+                result["lastRequest"] = outcome
+            elif explicit:
+                return {"error": "No such worktree request in this conversation and account."}
         return result
     if attached:
         return {"error": "This conversation already has a worktree."}
