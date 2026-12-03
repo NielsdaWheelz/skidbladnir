@@ -193,6 +193,71 @@ def setup(results: Path, record: Path, thread: str) -> None:
         raise LaunchRefused("project_setup_failed", retained_root=Path(row["root"]))
 
 
+def busy(results: Path, thread: str) -> bool:
+    # A manual action may already have exited while its interactive shell is
+    # running a different child. Probe the live raw PTY, not the first exit file.
+    host = _host()
+    outer = _tmux(
+        host,
+        "list-panes",
+        "-a",
+        "-F",
+        "#{SKID_PROJECT_RUN}|#{pane_id}|#{pid}|#{start_time}",
+        check=False,
+    )
+    if outer.returncode:
+        if "no server running" in outer.stderr or "No such file or directory" in outer.stderr:
+            return False
+        raise LaunchRefused("project_terminal_unavailable")
+    owned = {}
+    for line in outer.stdout.splitlines():
+        ident, pane, server, stamp = line.rsplit("|", 3)
+        if not re.fullmatch(r"[0-9a-f-]{36}", ident):
+            continue
+        path = results / "project-runs" / thread / (ident + ".json")
+        if not path.is_file():
+            continue
+        row = json.loads(path.read_bytes())
+        if not row["action"]["stopOnSettle"] and (
+            row.get("pane", pane),
+            row.get("server", server),
+            row.get("serverStart", stamp),
+        ) == (pane, server, stamp):
+            owned[ident] = pane
+    if not owned:
+        return False
+    inner = _tmux(
+        {**host, "namespace": host["raw"]},
+        "list-panes",
+        "-a",
+        "-F",
+        "#{session_name}|#{SKID_RAW_PANE}|#{pane_pid}",
+        check=False,
+    )
+    if inner.returncode:
+        return True  # The anchor may still be starting.
+    roots = set()
+    for line in inner.stdout.splitlines():
+        ident, pane, pid = line.rsplit("|", 2)
+        if owned.get(ident) == pane:
+            roots.add(int(pid))
+    if len(roots) != len(owned):
+        return True
+    # A job can outlive the shell subshell that started it while still owning this PTY.
+    # Read numeric relationships and terminal names only.
+    table = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,tty="], capture_output=True, text=True, check=True, timeout=8
+    ).stdout
+    processes = [
+        (int(pid), int(ppid), tty)
+        for pid, ppid, tty in (line.split() for line in table.splitlines())
+    ]
+    terminals = {tty for pid, _, tty in processes if pid in roots and tty not in ("?", "??", "-")}
+    return any(
+        parent in roots or (pid not in roots and tty in terminals) for pid, parent, tty in processes
+    )
+
+
 def settlement_selection(results: Path, owner: dict) -> dict:
     # Captured under the lifecycle transaction and host gate, even when empty.
     # A replay may finish this transition but cannot choose new actions or terminals.
@@ -212,8 +277,11 @@ def settlement_selection(results: Path, owner: dict) -> dict:
         )
         if action:
             return {
-                "stop": stop, "action": action, "checkout": row["launchId"],
-                "cwd": str(cwd), "project": row["project"],
+                "stop": stop,
+                "action": action,
+                "checkout": row["launchId"],
+                "cwd": str(cwd),
+                "project": row["project"],
             }
     return {"stop": stop}
 
@@ -274,7 +342,9 @@ def settle(results: Path, thread: str, cwd: Path, request: dict) -> dict:
     return start(results, thread, project, cwd, True, ident, action, "settle")
 
 
-def dispatch(results: Path, thread: str, cwd: Path, op: str, request: dict) -> dict:
+def dispatch(results: Path, thread: str, cwd: Path, op: str, request: dict) -> dict | bool:
+    if op == "busy":
+        return busy(results, thread)
     if op == "settled":
         return settle(results, thread, cwd, request)
     record = _worktrees.attached_record(results, thread, cwd)

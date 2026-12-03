@@ -39,6 +39,16 @@ func (m *Manager) AutoSettle(ctx context.Context, c SettlementCandidate) error {
 		return err
 	}
 	defer m.release()
+	results := managedworker.ResultDirectory(filepath.Dir(m.recovery.path))
+	if _, err := os.Stat(filepath.Join(results, "project-runs", c.Thread)); err == nil {
+		var busy bool
+		owner := ConversationDescriptor{Thread: c.Thread, CWD: c.CWD}
+		if err := m.projectActionCommand(ctx, owner, "busy", nil, &busy); err != nil || busy {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	request := api.AppLifecycleChange{Operation: "settle", Selection: &api.SavedConversationScope{Profile: c.Profile, Account: c.Account, CWD: c.CWD}}
 	_, err := m.appLifecycleAction(ctx, c.Thread, api.NewUUID(), &request, nil, &c.Snapshot)
 	return err
