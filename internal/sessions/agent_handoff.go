@@ -35,6 +35,7 @@ type conversationHandoff struct {
 	Request           api.AgentSwitchRequest `json:"request"`
 	Owner             agentWriter            `json:"owner"`
 	Directories       []string               `json:"directories,omitempty"`
+	SourceEditorID    string                 `json:"sourceEditorId,omitempty"`
 	InitiatingRoot    string                 `json:"initiatingRoot,omitempty"`
 	Model             *string                `json:"model,omitempty"`
 	Effort            *string                `json:"effort,omitempty"`
@@ -66,7 +67,7 @@ func (m *Manager) handoffByID(id string) (conversationHandoff, error) {
 	if !api.ValidUUID(id) {
 		return h, ErrRetainedUnavailable
 	}
-	data, err := privatefile.Read(filepath.Join(m.handoffDirectory(), "handoff-"+id+".json"), 65536)
+	data, err := privatefile.Read(filepath.Join(m.handoffDirectory(), "handoff-"+id+".json"), 256<<10)
 	if err != nil {
 		return h, err
 	}
@@ -230,6 +231,10 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		if err != nil || controls.Thread != from.Thread || controls.Epoch != request.Epoch || controls.Workspace != h.Source.CWD || (controls.State != "idle" && (initiatingRoot == "" || controls.CurrentRoot != initiatingRoot)) {
 			return h, errors.New("finish the current turn before moving this conversation")
 		}
+		if controls.Editor == nil || !api.ValidUUID(controls.Editor.ID) {
+			return h, errors.New("the source editor changed")
+		}
+		h.SourceEditorID = controls.Editor.ID
 		h.InitiatingRoot, h.SourceDirectories = initiatingRoot, controls.AdditionalDirectories
 		if controls.Model != "" {
 			h.Model = &controls.Model

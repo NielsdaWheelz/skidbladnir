@@ -468,6 +468,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		c = &api.AgentConversation{Provider: transfer.Destination.Provider, Account: transfer.Destination.Account, Thread: transfer.Source.Thread}
 		birth.Conversation = c
 		input.Worker.SwitchThread = c.Thread
+		request.Conversation = c
 	}
 	if err == nil && request.ExpectedAccount != "" && request.ExpectedAccount != birth.Account {
 		err = errors.New("the selected profile account changed")

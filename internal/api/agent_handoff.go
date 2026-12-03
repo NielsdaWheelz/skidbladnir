@@ -37,9 +37,10 @@ type AgentSwitchReceipt struct {
 
 // WorktreeHandoffOrigin lets a receiving client locate its own parked files and note.
 type WorktreeHandoffOrigin struct {
-	ID    string       `json:"id"`
-	From  ReviewTarget `json:"from"`
-	Epoch string       `json:"epoch"`
+	EditorID string       `json:"editorId"`
+	ID       string       `json:"id"`
+	From     ReviewTarget `json:"from"`
+	Epoch    string       `json:"epoch"`
 }
 
 type AppHistoryRequest struct {

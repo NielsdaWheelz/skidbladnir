@@ -57,6 +57,7 @@ func (m *Manager) prepareWorktreeHandoff(ctx context.Context, h *conversationHan
 		return ErrRetainedUnavailable
 	}
 	selection := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: checkout.CWD, AdditionalDirectories: checkout.Directories, Model: h.Model, Effort: h.Effort}
+	selection.Conversation = &api.AgentConversation{Provider: h.Source.Provider, Account: h.Source.Account, Thread: h.Source.Thread}
 	if _, err = m.launchCommand(ctx, dest, checkout.CWD, selection, ""); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -71,12 +72,12 @@ func (m *Manager) prepareWorktreeHandoff(ctx context.Context, h *conversationHan
 // destination pane and generation before pointing it at another pane's draft.
 func (m *Manager) WorktreeHandoffOrigin(target api.ReviewTarget, socket string) *api.WorktreeHandoffOrigin {
 	h, err := m.threadHandoff(target.Thread)
-	if err != nil || h.Phase != "committed" || h.Request.Worktree == nil || h.Target == nil ||
+	if err != nil || !api.ValidUUID(h.SourceEditorID) || h.Phase != "committed" || h.Request.Worktree == nil || h.Target == nil ||
 		h.Environment != target.Session.Machine || h.Destination.Provider != target.Foreground.Provider ||
 		h.Destination.Account != target.Account || h.Destination.Profile != target.Profile ||
 		h.Target.TmuxID != target.Session.TmuxID || h.Target.IdentityToken != target.Session.IdentityToken || h.Target.PaneID != target.PaneID ||
 		m.AgentLaunchSocket(h.ID) != socket {
 		return nil
 	}
-	return &api.WorktreeHandoffOrigin{ID: h.ID, From: h.Request.From, Epoch: h.Request.Epoch}
+	return &api.WorktreeHandoffOrigin{ID: h.ID, From: h.Request.From, Epoch: h.Request.Epoch, EditorID: h.SourceEditorID}
 }
