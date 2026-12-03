@@ -5,6 +5,8 @@ import "time"
 const AppConversationsPath = "/v1/app-conversations/"
 
 type AppLifecycle struct {
+	ObservedAt       string `json:"observedAt,omitempty"`
+	LatestRunID      string `json:"latestRunId,omitempty"`
 	State            string `json:"state"`
 	SettledAt        string `json:"settledAt,omitempty"`
 	UnsettledAt      string `json:"unsettledAt,omitempty"`

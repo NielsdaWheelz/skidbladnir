@@ -1,5 +1,6 @@
 package dev.niels.skidbladnir
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +16,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -26,92 +28,173 @@ import kotlinx.serialization.json.put
 internal data class ConversationVisibility(
     val state: String,
     val snoozedUntil: String? = null,
+    val observedAt: String? = null,
+    val latestRunId: String? = null,
 ) {
-    val label: String get() {
-        if (state != "snoozed" || snoozedUntil == null) return state.replaceFirstChar(Char::uppercase)
-        val wake = runCatching { Instant.parse(snoozedUntil).atZone(ZoneId.systemDefault()) }.getOrNull()
-        return if (wake == null) "Snoozed" else "Snoozed until " + wake.format(DateTimeFormatter.ofPattern("EEE d MMM HH:mm"))
-    }
+    val label: String
+        get() {
+            if (state != "snoozed" || snoozedUntil == null) return state.replaceFirstChar(Char::uppercase)
+            val wake = runCatching { Instant.parse(snoozedUntil).atZone(ZoneId.systemDefault()) }.getOrNull()
+            return wake?.format(DateTimeFormatter.ofPattern("'Snoozed until' EEE d MMM HH:mm")) ?: "Snoozed"
+        }
 }
 
 @Serializable
-private data class VisibilityReceipt(val id: String, val thread: String, val state: String, val reason: String? = null, val lifecycle: ConversationVisibility)
+private data class VisibilityReceipt(
+    val id: String,
+    val thread: String,
+    val state: String,
+    val lifecycle: ConversationVisibility,
+    val reason: String? = null,
+)
 
 @Composable
 internal fun ConversationVisibilityButton(
-    gateway: ReviewGateway, machine: MachineHandle, thread: String,
-    initial: ConversationVisibility, enabled: Boolean = true, onChanged: () -> Unit = {},
+    gateway: ReviewGateway,
+    machine: MachineHandle,
+    thread: String,
+    initial: ConversationVisibility,
+    enabled: Boolean = true,
+    onOpenChanged: (Boolean) -> Unit = {},
+    onChanged: () -> Unit = {},
 ) {
     var opened by rememberSaveable(machine.encoded, thread) { mutableStateOf(false) }
     var id by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var pending by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var wake by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
-    var selected by remember(thread) { mutableStateOf(initial) }
-    var busy by remember(thread) { mutableStateOf(false) }
-    var custom by remember(thread) { mutableStateOf(false) }
-    var entry by rememberSaveable(thread) { mutableStateOf("") }
-    var notice by remember(thread) { mutableStateOf("") }
-    val scope=rememberCoroutineScope()
-    val path= listOf("v1","app-conversations",thread,"lifecycle")
+    var expected by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
+    var clock by remember(machine.encoded, thread) { mutableStateOf<Instant?>(null) }
+    var sampled by remember(machine.encoded, thread) { mutableLongStateOf(0) }
+    var entry by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
+    var selected by remember(machine.encoded, thread) { mutableStateOf(initial) }
+    var busy by remember(machine.encoded, thread) { mutableStateOf(false) }
+    var custom by remember(machine.encoded, thread) { mutableStateOf(false) }
+    var missing by remember(machine.encoded, thread) { mutableStateOf(false) }
+    var notice by remember(machine.encoded, thread) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val path = listOf("app-conversations", thread, "lifecycle")
+    val openChanged by rememberUpdatedState(onOpenChanged)
+    DisposableEffect(machine.encoded, thread, opened) {
+        openChanged(opened)
+        onDispose { if (opened) openChanged(false) }
+    }
+
     fun check(op: String = "", at: String = "", observe: Boolean = false) {
         if (busy) return
-        if (op.isNotEmpty()) {id=UUID.randomUUID().toString();pending=op;wake=at}
-        busy=true
+        if (op.isNotEmpty()) {
+            id = UUID.randomUUID().toString()
+            pending = op
+            wake = at
+            expected = if (op == "settle") selected.latestRunId.orEmpty() else ""
+        }
+        busy = true
+        missing = false
         scope.launch {
             try {
                 if (id.isEmpty()) {
-                    selected=gateway.read(machine,"GET",path)
-                    notice=""
+                    selected = gateway.read(machine, "GET", path)
+                    clock = selected.observedAt?.let(Instant::parse)
+                    sampled = SystemClock.elapsedRealtime()
+                    notice = ""
                 } else {
-                    val body=if(observe) null else buildJsonObject {
-                        put("operation",pending);if(wake.isNotEmpty()) put("until",wake)
+                    val body = if (observe) null else buildJsonObject {
+                        put("operation", pending)
+                        if (wake.isNotEmpty()) put("until", wake)
+                        if (expected.isNotEmpty()) put("expectedLatestRunId", expected)
                     }
-                    val receipt=gateway.read<VisibilityReceipt>(machine,if(observe) "GET" else "PUT",path+id,body)
-                    if(receipt.id!=id || receipt.thread!=thread || receipt.state !in setOf("applied","refused")) {
-                        throw ReviewCallFailure(null,"Conversation changed")
-                    }
-                    selected=receipt.lifecycle
-                    notice=receipt.reason.orEmpty()
-                    id="";pending="";wake=""
+                    val method = if (observe) "GET" else "PUT"
+                    val reply = gateway.read<VisibilityReceipt>(machine, method, path + id, body)
+                    kotlin.check(reply.id == id && reply.thread == thread && reply.state in setOf("applied", "refused"))
+                    selected = reply.lifecycle
+                    notice = reply.reason.orEmpty()
+                    id = ""
+                    pending = ""
+                    wake = ""
+                    expected = ""
                 }
-            } catch(e: CancellationException) {throw e}
-              catch(e: Exception) {notice=if(id.isEmpty()) "Could not read visibility." else "Change unconfirmed. Check the saved action."}
-            finally {busy=false}
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                missing = observe && id.isNotEmpty() && failure is ReviewCallFailure &&
+                    failure.status == 404 && failure.wireCode == "LifecycleNotFound"
+                notice = when {
+                    missing -> "The host has no record of this change."
+                    id.isEmpty() -> "Could not read visibility."
+                    else -> "Change unconfirmed. Check the saved action."
+                }
+            } finally {
+                busy = false
+            }
         }
     }
-    TextButton(enabled=enabled,onClick={opened=true;check(observe=true)}) {Text("Visibility")}
+    fun close() {
+        opened = false
+        custom = false
+        onChanged()
+    }
+
+    TextButton(enabled = enabled, onClick = {
+        opened = true
+        check(observe = true)
+    }) {
+        Text("Visibility")
+    }
     if (!opened) return
-    fun close() {opened=false; custom=false; onChanged()}
-    AlertDialog(onDismissRequest=::close, title={Text("Conversation visibility")},confirmButton={
-        TextButton(onClick=::close){Text("Done")}
-    }, text={
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text(selected.label)
-            if (notice.isNotBlank()) Text(notice)
-            when {
-                busy->Text("Checking…")
-                id.isNotEmpty()->TextButton(onClick={check(observe=true)}){Text("Check saved action")}
-                selected.state=="settled"->TextButton(onClick={check("unsettle")}){Text("Return to active")}
-                else -> {
-                    TextButton(onClick={check("settle")}){Text("Settle when idle")}
-                    if (selected.snoozedUntil!=null) TextButton(onClick={check("unsnooze")}){Text("Wake now")}
-                    TextButton(onClick={check("snooze",Instant.now().plusSeconds(3600).toString())}) {Text("Snooze for an hour")}
-                    TextButton(onClick={
-                        val zone=ZoneId.systemDefault()
-                        check("snooze",java.time.LocalDate.now(zone).plusDays(1).atTime(9,0).atZone(zone).toInstant().toString())
-                    }){Text("Snooze until tomorrow at 9")}
-                    TextButton(onClick={custom=!custom}) {Text("Choose wake time")}
-                    if (custom) {
-                        OutlinedTextField(entry,{entry=it},Modifier.fillMaxWidth(),label={Text("Local date and time")},placeholder={Text("yyyy-mm-dd hh:mm")},singleLine=true)
-                        TextButton(onClick={
-                            val parsed=runCatching { LocalDateTime.parse(entry,DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
-                                .withResolverStyle(java.time.format.ResolverStyle.STRICT)).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
-                            if(parsed!=null&&parsed>Instant.now()) {custom=false;check("snooze",parsed.toString())}
-                            else notice="Enter a future local date and time."
-                        }){Text("Snooze")}
+    AlertDialog(
+        onDismissRequest = ::close,
+        title = { Text("Conversation visibility") },
+        confirmButton = { TextButton(onClick = ::close) { Text("Done") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(selected.label)
+                if (notice.isNotBlank()) Text(notice)
+                when {
+                    busy -> Text("Checking…")
+                    missing -> TextButton(onClick = { check() }) { Text("Retry the same change") }
+                    id.isNotEmpty() -> TextButton(onClick = { check(observe = true) }) { Text("Check saved action") }
+                    selected.state == "settled" -> TextButton(onClick = { check("unsettle") }) { Text("Return to active") }
+                    else -> {
+                        TextButton(onClick = { check("settle") }) { Text("Settle when idle") }
+                        if (selected.snoozedUntil != null) {
+                            TextButton(onClick = { check("unsnooze") }) { Text("Wake now") }
+                        }
+                        TextButton(enabled = clock != null, onClick = {
+                            clock?.plusMillis(SystemClock.elapsedRealtime() - sampled)?.let { now ->
+                                check("snooze", now.plusSeconds(3600).toString())
+                            }
+                        }) {
+                            Text("Snooze for an hour")
+                        }
+                        TextButton(enabled = clock != null, onClick = {
+                            val zone = ZoneId.systemDefault()
+                            clock?.plusMillis(SystemClock.elapsedRealtime() - sampled)?.let { now ->
+                                val tomorrow = now.atZone(zone).toLocalDate().plusDays(1).atTime(9, 0).atZone(zone)
+                                check("snooze", tomorrow.toInstant().toString())
+                            }
+                        }) { Text("Snooze until tomorrow at 9") }
+                        TextButton(onClick = { custom = !custom }) { Text("Choose wake time") }
+                        if (custom) {
+                            OutlinedTextField(
+                                entry, { entry = it }, Modifier.fillMaxWidth(),
+                                label = { Text("Local date and time") },
+                                placeholder = { Text("yyyy-mm-dd hh:mm") },
+                                singleLine = true,
+                            )
+                            TextButton(onClick = {
+                                val format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
+                                val parsed = runCatching { LocalDateTime.parse(entry, format).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
+                                if (parsed != null) {
+                                    // The server checks the effective deadline on its own clock.
+                                    custom = false
+                                    check("snooze", parsed.toString())
+                                } else {
+                                    notice = "Enter a future local date and time."
+                                }
+                            }) { Text("Snooze") }
+                        }
                     }
                 }
             }
-        }
-    })
+        },
+    )
 }

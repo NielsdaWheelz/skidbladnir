@@ -238,7 +238,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             DraftRecoveryEntry(controller.draftRecovery)
             if (page?.workId == null && page?.conversation != null && page.lifecycle != null)
-                ConversationVisibilityButton(controller.reviewGateway, target.machineHandle, page.conversation.thread, page.lifecycle, !busy)
+                ConversationVisibilityButton(controller.reviewGateway, target.machineHandle,
+                    page.conversation.thread, page.lifecycle, !busy, onOpenChanged = { reader.visibilityOpen = it })
             if (drafts.providerSwitch != null || reader.workCurrent && providerOptions.isNotEmpty()) {
                 TextButton(enabled = !busy, onClick = {
                     if (drafts.providerSwitch != null) act { controller.switchProvider(target, null) }

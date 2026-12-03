@@ -131,6 +131,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         private set
     var scrollPosition = 0
     var composer = Composer.Main
+    var visibilityOpen = false
     var composerFocused = false
     var restoreTranscriptFocus = false
     val reading get() = Reading(window?.blocks.orEmpty())

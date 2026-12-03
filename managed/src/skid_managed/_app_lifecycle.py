@@ -56,12 +56,29 @@ def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     return value
 
 
+def _latest(db: sqlite3.Connection) -> str:
+    row = db.execute(
+        """SELECT turn FROM messages WHERE role IN ('user','assistant')
+           GROUP BY session,turn ORDER BY min(sequence) DESC LIMIT 1"""
+    ).fetchone()
+    return row[0] if row else ""
+
+
 def status(db: sqlite3.Connection) -> dict[str, str]:
-    return _public(_state(db), _now())
+    now = _now()
+    state = _state(db)
+    result = _public(state, now)
+    result["observedAt"] = now
+    if latest := state.get("lastRun") or _latest(db):
+        result["latestRunId"] = latest
+    return result
 
 
 def read(
-    results: Path, row: dict[str, Any], ident: str = "", match: dict[str, Any] | None = None,
+    results: Path,
+    row: dict[str, Any],
+    ident: str = "",
+    match: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     path = _path(results, row["thread"])
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -72,9 +89,11 @@ def read(
         if not db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'"
         ).fetchone():
-            return {"state": "missing" if ident else "active"}
+            return {"state": "missing"} if ident else {"state": "active", "observedAt": _now()}
         if ident:
-            r = db.execute("SELECT request,result FROM lifecycle_receipts WHERE id=?", (ident,)).fetchone()
+            r = db.execute(
+                "SELECT request,result FROM lifecycle_receipts WHERE id=?", (ident,)
+            ).fetchone()
             if r is None:
                 return {"state": "missing"}
             if match is not None and json.loads(r[0]) != match:
@@ -91,12 +110,12 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
             return
         acknowledged = state.get("questions", [])
         raised = sorted(
-            row["id"]
+            (row.get("request_id") or row["id"])
             for row in pending
             if row["kind"] != "question"
             or row.get("work_id")
             and row["work_id"] != root
-            or row["id"] not in acknowledged
+            or (row.get("request_id") or row["id"]) not in acknowledged
         )
         if raised == state.get("raised", []):
             return
@@ -108,15 +127,23 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
         _save(db, state)
 
 
-def completed(db: sqlite3.Connection, root: str, failed: bool) -> None:
+def native_run(db: sqlite3.Connection, native: str, root: str, phase: str, limited: bool) -> None:
+    """Record the live root edge once, including turns the provider starts itself."""
     with db:
         state = _state(db)
-        if not state.get("snoozedUntil") or (
-            state.get("lastRun") == root and bool(state.get("failedAt")) == failed
-        ):
+        same = state.get("lastNative") == native and state.get("lastRun") == root
+        if same and (state.get("phase") == phase or phase == "running"):
             return
-        state["lastRun"] = root
-        if failed:
+        if (
+            not same
+            and phase != "running"
+            and state.get("lastNative") == native
+            and state.get("phase") == "running"
+        ):
+            return  # A late completion cannot replace the newer foreground root.
+        state.update(lastNative=native, lastRun=root, phase=phase)
+        state["limited"] = phase == "failed" and limited
+        if state.get("snoozedUntil") and phase in ("failed", "disconnected"):
             state["failedAt"] = _now()
         else:
             state.pop("failedAt", None)
@@ -168,7 +195,15 @@ def _blocker(worker: Worker, operation: str) -> str:
         return "answer the pending question first"
     queued = [entry for _, entry in worker.inputs.queued() if entry["state"] == "queued"]
     limit = worker.provider.attention
-    held = bool(limit and limit["kind"] == "usage_limit" and worker.inputs.data.get("queue_paused"))
+    history = worker.conversation.history
+    state = _state(history.db) if limit and history else {}
+    held = bool(
+        limit
+        and limit["kind"] == "usage_limit"
+        and state.get("limited")
+        and state.get("lastNative") == worker.provider.thread_id
+        and worker.inputs.data.get("queue_paused")
+    )
     # A workflow step creates a system prompt. Only notifications and delegated
     # completions are exempt from the snooze queue guard; neither is a workflow prompt.
     if any(operation == "snooze" or not e.get("automatic") for e in queued) and (
@@ -181,6 +216,13 @@ def _blocker(worker: Worker, operation: str) -> str:
         return "the turn is still running"
     if worker.provider.input_blocked() or worker.session_background_work():
         return "this session still owns running work"
+    if worker.pending_work or any(
+        entry.get("want_result")
+        and entry["state"] in ("accepted", "steered")
+        and not (worker.results / f"review-{ident}.result").exists()
+        for ident, entry in worker.inputs.entries.items()
+    ):
+        return "a requested result is still being saved"
     if worker.editor.editor.get("pending") or any(
         e["state"] in ("unknown", "claimed") for e in worker.inputs.entries.values()
     ):
@@ -210,13 +252,10 @@ def change(
             return json.loads(prior[1]) if encoded == prior[0] else {"state": "conflict"}
         state = _state(db)
         result: dict[str, Any] = {"id": ident, "thread": thread, "state": "applied"}
-        if expected := request.get("expectedLatestRunId"):
-            latest = db.execute(
-                """SELECT turn FROM messages WHERE role='user'
-                   GROUP BY session,turn ORDER BY min(sequence) DESC LIMIT 1"""
-            ).fetchone()
-            if not latest or latest[0] != expected:
-                blocked = "the latest turn changed"
+        if (expected := request.get("expectedLatestRunId")) and expected != (
+            state.get("lastRun") or _latest(db)
+        ):
+            blocked = "the latest turn changed"
         if not blocked and worker is not None:
             blocked = _blocker(worker, operation)
         until = ""
@@ -256,7 +295,11 @@ def change(
             state.update(
                 snoozedAt=now,
                 snoozedUntil=until,
-                questions=[p["id"] for p in worker.terminal.pending_interactions] if worker else [],
+                questions=[
+                    p.get("request_id") or p["id"] for p in worker.terminal.pending_interactions
+                ]
+                if worker
+                else [],
             )
             state.pop("raised", None)
             state.pop("requestAt", None)
@@ -268,7 +311,7 @@ def change(
         else:
             raise ValueError("unknown app lifecycle operation")
         _save(db, state)
-        result["lifecycle"] = _public(state, now)
+        result["lifecycle"] = status(db)
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )

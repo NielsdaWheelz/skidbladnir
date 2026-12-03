@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,14 +13,15 @@ import (
 )
 
 type lifecycleMenu struct {
-	ctx             context.Context
-	client          *fleetclient.Client
-	machine, thread string
-	current         *api.AppLifecycle
-	id              string
-	change          *api.AppLifecycleChange
-	busy, custom    bool
-	text, notice    string
+	ctx                   context.Context
+	client                *fleetclient.Client
+	machine, thread       string
+	current               *api.AppLifecycle
+	id                    string
+	change                *api.AppLifecycleChange
+	busy, custom, missing bool
+	clock, sampled        time.Time
+	text, notice          string
 }
 type lifecycleReply struct {
 	menu   *lifecycleMenu
@@ -31,7 +33,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	if l.busy {
 		return nil
 	}
-	l.busy = true
+	l.busy, l.missing = true, false
 	if change != nil {
 		l.change, l.id = change, newUUID()
 	}
@@ -47,12 +49,21 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 func (l *lifecycleMenu) accept(r lifecycleReply) {
 	l.busy = false
 	if r.err != nil {
-		if l.id != "" {
+		var failure *fleetclient.Failure
+		if l.id != "" && errors.As(r.err, &failure) && failure.Code == "LifecycleNotFound" {
+			l.missing = true
+			l.notice = "the host has no record of this change"
+		} else if l.id != "" {
 			l.notice = "change unconfirmed · press r to check"
 		} else {
 			l.notice = "visibility unavailable · press r to check"
 		}
 		return
+	}
+	if l.id == "" && r.result.Lifecycle != nil {
+		if serverTime, err := time.Parse(time.RFC3339Nano, r.result.Lifecycle.ObservedAt); err == nil {
+			l.clock, l.sampled = serverTime, time.Now()
+		}
 	}
 	l.id, l.change = "", nil
 	l.current, l.notice = r.result.Lifecycle, r.result.Reason
@@ -78,6 +89,9 @@ func (l *lifecycleMenu) lines() []string {
 	}
 	if l.busy {
 		return append(lines, "checking…")
+	}
+	if l.missing {
+		return append(lines, "r   retry the same change", "esc back")
 	}
 	if l.id != "" || l.current == nil {
 		return append(lines, "r   check", "esc back")
@@ -132,7 +146,7 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	if key == "r" {
-		return l.send(nil, true), false
+		return l.send(nil, !l.missing), false
 	}
 	if l.current == nil || l.id != "" {
 		return nil, false
@@ -141,8 +155,10 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch key {
 	case "s":
 		q.Operation = "settle"
+		q.ExpectedLatestRunID = l.current.LatestRunID
 		if l.current.State == "settled" {
 			q.Operation = "unsettle"
+			q.ExpectedLatestRunID = ""
 		}
 	case "w":
 		if l.current.SnoozedUntil == "" {
@@ -158,7 +174,11 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 			l.notice = ""
 			return nil, false
 		}
-		now := time.Now()
+		if l.clock.IsZero() {
+			l.notice = "check the host time before snoozing"
+			return l.send(nil, true), false
+		}
+		now := l.clock.Add(time.Since(l.sampled)).Local()
 		until := now.Add(time.Hour)
 		if key == "9" {
 			future := now.AddDate(0, 0, 1)

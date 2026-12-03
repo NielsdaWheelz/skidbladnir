@@ -1342,6 +1342,8 @@ class CodexWorker:
                 pending.changed.set()
             for turn in self._active.values():
                 if not turn.done.done():
+                    if turn.thread == self.thread_id and turn.id == self.root_id:
+                        self.view.observe_run(self.thread_id, turn.id, "disconnected")
                     turn.done.set_result(Outcome("unknown", "provider_lost"))
 
     def _request_done(self, request_id: CodexRequestId, task: asyncio.Task[None]) -> None:
@@ -1524,6 +1526,8 @@ class CodexWorker:
             )
             if thread == self.thread.id:
                 self.root_id = turn_id
+                if not archival:
+                    self.view.observe_run(thread, turn_id, "running")
             self.terminal.changed()
             return
         turn = self._active.get(turn_id)
@@ -1580,6 +1584,8 @@ class CodexWorker:
             if self.root_id == turn_id:
                 self.root_id = None
             if thread == self.thread.id and not archival:
+                self.view.observe_run(thread, turn_id, outcome.state,
+                    limited=outcome.reason in ("quota_exhausted", "rate_limited"))
                 if outcome.state == "failed" and not turn.input_vetoed:
                     if outcome.reason == "credential_rejected":
                         self.attention = {"kind": "sign_in", "reason": "credential_rejected"}

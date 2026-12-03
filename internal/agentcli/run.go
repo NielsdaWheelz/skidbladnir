@@ -286,7 +286,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation settle|unsettle|snooze|unsnooze [--until RFC3339] | --id UUID --observe] --json
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation settle|unsettle|snooze|unsnooze [--until RFC3339] [--turn ID] | --id UUID --observe] --json
   read a saved conversation's visibility, settle it when its work has finished, or snooze it until the chosen time.
 `},
 	{"history", `skid history --machine-id HOST --thread-id UUID [--message-id UUID] [--cursor CURSOR] --json
@@ -641,7 +641,7 @@ func parse(args []string) (command, error) {
 		}
 		for key := range values {
 			switch key {
-			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--observe":
+			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe":
 			default:
 				return result, errors.New("invalid lifecycle option")
 			}
@@ -651,12 +651,12 @@ func parse(args []string) (command, error) {
 			return result, errors.New("invalid lifecycle action id")
 		}
 		if values.has("--operation") {
-			q := api.AppLifecycleChange{Operation: values["--operation"], Until: values["--until"]}
+			q := api.AppLifecycleChange{Operation: values["--operation"], Until: values["--until"], ExpectedLatestRunID: values["--turn"]}
 			if !q.Valid() || result.request.ID == "" || values.has("--observe") {
 				return result, errors.New("invalid lifecycle change")
 			}
 			result.request.Lifecycle = &q
-		} else if values.has("--until") || (result.request.ID != "") != values.has("--observe") {
+		} else if values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
 			return result, errors.New("observe requires the original action id")
 		}
 		return result, nil

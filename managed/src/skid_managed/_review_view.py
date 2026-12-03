@@ -583,6 +583,12 @@ class ReviewView:
         self.revisions: OrderedDict[str, tuple[str, tuple[str, ...]]] = OrderedDict()
         self.revision_counter = 0
 
+    def observe_run(self, native: str, root: str, phase: str, *, limited: bool = False) -> None:
+        if self.history is not None and self.history.native == native:
+            from ._app_lifecycle import native_run
+
+            native_run(self.history.db, native, root, phase, limited)
+
     def bind_window(
         self,
         results: Path,

@@ -1980,7 +1980,10 @@ internal class SkidbladnirController(
                 if (session != null) {
                     // The old writer deliberately exits before its successor is ready.
                     // Keep its managed reader and receipt until the switch resolves.
-                    if (drafts[current.target.pane]?.providerSwitch == null) current.attempt.observe(session)
+                    // Settlement can also close the writer while its app-level dialog is open.
+                    if (drafts[current.target.pane]?.providerSwitch == null && readers[current.target.pane]?.visibilityOpen != true) {
+                        current.attempt.observe(session)
+                    }
                 } else if (inventoryRead == machine.machine.handle && machine.inventory is InventoryState.Fresh &&
                     current.attempt.rawPane != null
                 ) {

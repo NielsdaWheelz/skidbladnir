@@ -1356,6 +1356,7 @@ class ClaudeWorker:
             observed=True,
         )
         self.pending[root_id] = self.root = root
+        self.terminal.review_view.observe_run(self.thread_id, root.id, "running")
         return root
 
     async def _await_automatic_root(self, item: str) -> None:
@@ -1406,6 +1407,8 @@ class ClaudeWorker:
                 self.steering.changed.set()
             for root in self.pending.values():
                 if not root.result.done():
+                    if root.bound and self.root is root:
+                        self.terminal.review_view.observe_run(self.thread_id, root.id, "disconnected")
                     if root.observed:
                         root.result.set_result(Outcome("unknown", "provider_lost"))
                     else:
@@ -1607,6 +1610,10 @@ class ClaudeWorker:
                         root.bound = True
                 outcome = self._for_root(root, message, automatic is root and auto_result)
                 if outcome is not None:
+                    self.terminal.review_view.observe_run(
+                        self.thread_id, root.id, outcome.state,
+                        limited=message.get("api_error_status") == 429 or outcome.reason == "rate_limited",
+                    )
                     self._finish(root, outcome)
 
     async def _observe_goal_result(self, message: dict[str, Any], error_item: str) -> None:

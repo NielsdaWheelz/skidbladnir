@@ -509,6 +509,8 @@ class Worker:
     ) -> None:
         entry = self.inputs.entries[action]
         if state in ("accepted", "steered") and root and item:
+            if self.provider.root_id == root:
+                self.view.observe_run(self.provider.thread_id, root, "running")
             body = entry.get("queue_text", entry.get("authored_text"))
             history = self.conversation.history
             if (
@@ -772,11 +774,9 @@ class Worker:
     def _finish_result(self, action: str, root: str, outcome: Outcome) -> None:
         if outcome.state == "unknown":
             return
-        if history := self.conversation.history:
-            _app_lifecycle.completed(history.db, root, outcome.state == "failed")
         self.inputs.finish_attachments(action, root)
         entry = self.inputs.entries[action]
-        if "output_schema" in entry and history:
+        if "output_schema" in entry and (history := self.conversation.history):
             ending = (
                 "completed"
                 if outcome.state == "answered" or outcome.reason == "no_final_answer"
