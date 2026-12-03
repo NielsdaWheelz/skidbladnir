@@ -41,9 +41,15 @@ skid now builds and packages its own codex and claude adapters. the installer se
 - temporary failures during linked start, result and paged answer reads recovered under the original step. a changed prompt with the same id was refused. revoking the link stopped further contact. evidence in `linked-workflow-retry/joined/peers.json`, sha256 `9ab1d1028fe867b6c605e933700137cecca2b114a694166d03f0c26645f0ae3c`.
 - after explicit consent, signed codex sent the selected rollout and diagnostics to a disposable local receiver. the caller recovered the original thread id after success and when the receiver accepted the report but rejected diagnostic attachments. other native controls worked during the upload. the blocked-egress rehearsal used only synthetic data. evidence in `skid-owned/feedback-upload-delayed-receipts/codex.json`, sha256 `2f4dc5e31afd2862b7eac9b4588248579ae9226a2eaf4814d50f4aeb68f84292`.
 
+codex completed two native forks after their callers timed out. skid retained the files each branch could still read without assigning either fork to a guessed conversation. evidence in `question-retention/late-fork.json`, sha256 `d1ad5028dc99a2479a7fdbad737aed894ef292656cdb26feb7a4988a271b1756`.
+
+the mac terminal and android opened the file at its current contents from an older edit. the host editor opened the selected file or folder once after a lost reply. the file checks are in `skid-native/worker/workspace-{mac,android}-filename`. [rich file previews](managed-rich-file-preview.md) remain open.
+
+signed codex completed a feedback upload after the gateway stopped waiting. observing the original action returned its thread id. the terminal and android both showed the sharing choice before send. cancel produced zero uploads. the loopback observations are in `skid-owned/feedback-upload-after-disconnect` and `skid-native/worker/feedback-android-selected-text`.
+
 ## cutover gate
 
-the pr stays in draft. open checks include a delayed native fork, workspace file viewing and editor launch, ordinary permission and model controls across cold reopen, active-goal clear, and account attention after a usage limit. check each [reference family](../managed-session-references.md) and run the final installed builds together through host drain, terminal and handset actions. the installed-host and phone results apply to the revisions exercised.
+the pr stays in draft. open checks include permission and model controls after a cold reopen, active-goal clear, account recovery, and idle claude compaction. check each [reference family](../managed-session-references.md) and run the final installed builds together through host drain, terminal and handset actions. the installed-host and phone results apply to the revisions exercised.
 
 ## earlier service-backed evidence
 
