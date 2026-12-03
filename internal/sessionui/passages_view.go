@@ -1125,7 +1125,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if d.project.field == 0 {
 					d.project.draft.Name += displaytext.SingleLine(event.Content)
 				} else {
-					d.project.draft.Command += event.Content
+					d.project.draft.Command += strings.ReplaceAll(strings.ReplaceAll(event.Content, "\r\n", "\n"), "\r", "\n")
 				}
 			} else if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
