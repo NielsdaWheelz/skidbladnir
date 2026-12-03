@@ -102,7 +102,7 @@ def _completed_revision(state: dict[str, Any]) -> str:
     if state.get("phase") not in ("answered", "failed", "interrupted"):
         return ""
     # A provider switch or a newer explicit mark must fence an older displayed page.
-    identity = [state["lastNative"], state["lastRun"], state.get("unreadMark")]
+    identity = [state["lastNative"], state["lastRun"], state.get("latestRunCompletedAt"), state.get("unreadMark")]
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 

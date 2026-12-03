@@ -74,122 +74,125 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
-	pasteTarget              string
-	pasteSequence            int
-	selection                *composerSelection
-	plainPaste               bool
-	promptEdit               *selectedPrompt
-	shellHit                 shellViewport
-	terminalDrawer           *passageTerminal
-	lifecycle                *lifecycleMenu
-	shortcutsOpen            bool
-	stashPicker              *passageStashPicker
-	speechHelper             string
-	speechConfirm            bool
-	speech                   *speechCapture
-	speechText               string
-	speechTop                int
-	rootPainted              bool
-	appPainted, appAttempted string
-	readPainted              string
-	readAttempted            string
-	blurred                  bool
-	transcript               *passageTranscript
-	work                     *passageWorkPanel
-	detail                   *passageDetail
-	workCurrent              bool
-	workBusy                 bool
-	sideChatBusy             bool
-	switchBusy               bool
-	switchChoices            []api.Profile
-	switchRow                int
-	workNotice               string
-	windowGeneration         uint64
-	checkout                 *checkout.Report
-	diff                     *checkoutDiff
-	ground                   *ground
-	gitHit                   *passageCheckoutHit
-	gitHeadingY              int
-	gitShelfWidth            int
-	gitError                 string
-	gitReadAt                time.Time
-	gitLane                  lane
-	gitReview                uint64
-	gitTargetMissing         bool
-	gitFiles                 map[int]api.ReviewFile
-	gitCopyReview            pointerTarget
-	seekGeneration           uint64
-	journal                  string
-	answer                   *api.ReviewInteraction
-	answerTarget             api.ReviewTarget
-	answerEpoch              string
-	answerManaged            bool
-	answerText               string
-	answerChoice             int
-	answerTop                int
-	answerBusy               string
-	answerFeedback           string
-	bindings                 map[api.ReviewBindingItem]api.ReviewBinding
-	searching                bool
-	jumpBack                 bool
-	chips                    []passageChip
-	shelfFirst               int
-	shelfRows                int
-	composerY                int
-	browser                  *model
-	familyShelf              passageFamilyShelf
-	ctx                      context.Context
-	cancel                   context.CancelFunc
-	client                   *fleetclient.Client
-	ref                      fleetclient.Reference
-	name                     string
-	profile                  string
-	cwd                      string
-	inventoryCWD             string
-	previous                 *passageHistory
-	leave                    func() tea.Msg
-	stateDir                 string
-	local                    passageEditorState
-	localUnavailable         bool
-	note                     bool
-	editGeneration           uint64
-	editing                  bool
-	sending                  bool
-	queueReadInFlight        bool
-	sendAfterEdit            *passageSendIntent
-	deliveryArm              freshContextArm
-	attachmentPicker         *passageAttachmentPicker
-	workspacePicker          *passageWorkspacePicker
-	threadPicker             *passageThreadPicker
-	inputHistory             *passageInputHistory
-	child                    *passageChild
-	width                    int
-	height                   int
-	focus                    passageFocus
-	follow                   bool
-	book                     reading
-	window                   api.ReviewPage
-	latest                   api.ReviewPage
-	shelf                    []api.ReviewCitation
-	row                      int
-	notice                   string
-	rows                     bookRows
-	startX                   int
-	startY                   int
-	textW                    int
-	shelfX                   int
-	shelfY                   int
-	copyY                    int
-	drag                     bool
-	save                     bool
-	copy                     string
-	reading                  bool
-	latestReading            bool
-	latestFailure            string
-	reveal                   *passageReturn
-	seekCancel               context.CancelFunc
-	seekRequest              *api.ReviewPageRequest
-	inspectionTop            int
+	pasteTarget       string
+	pasteSequence     int
+	selection         *composerSelection
+	plainPaste        bool
+	promptEdit        *selectedPrompt
+	shellHit          shellViewport
+	terminalDrawer    *passageTerminal
+	lifecycle         *lifecycleMenu
+	shortcutsOpen     bool
+	stashPicker       *passageStashPicker
+	speechHelper      string
+	speechConfirm     bool
+	speech            *speechCapture
+	speechText        string
+	speechTop         int
+	rootPainted       bool
+	appPainted        string
+	appAttempted      string
+	appReadID         string
+	appInFlight       bool
+	readPainted       string
+	readAttempted     string
+	blurred           bool
+	transcript        *passageTranscript
+	work              *passageWorkPanel
+	detail            *passageDetail
+	workCurrent       bool
+	workBusy          bool
+	sideChatBusy      bool
+	switchBusy        bool
+	switchChoices     []api.Profile
+	switchRow         int
+	workNotice        string
+	windowGeneration  uint64
+	checkout          *checkout.Report
+	diff              *checkoutDiff
+	ground            *ground
+	gitHit            *passageCheckoutHit
+	gitHeadingY       int
+	gitShelfWidth     int
+	gitError          string
+	gitReadAt         time.Time
+	gitLane           lane
+	gitReview         uint64
+	gitTargetMissing  bool
+	gitFiles          map[int]api.ReviewFile
+	gitCopyReview     pointerTarget
+	seekGeneration    uint64
+	journal           string
+	answer            *api.ReviewInteraction
+	answerTarget      api.ReviewTarget
+	answerEpoch       string
+	answerManaged     bool
+	answerText        string
+	answerChoice      int
+	answerTop         int
+	answerBusy        string
+	answerFeedback    string
+	bindings          map[api.ReviewBindingItem]api.ReviewBinding
+	searching         bool
+	jumpBack          bool
+	chips             []passageChip
+	shelfFirst        int
+	shelfRows         int
+	composerY         int
+	browser           *model
+	familyShelf       passageFamilyShelf
+	ctx               context.Context
+	cancel            context.CancelFunc
+	client            *fleetclient.Client
+	ref               fleetclient.Reference
+	name              string
+	profile           string
+	cwd               string
+	inventoryCWD      string
+	previous          *passageHistory
+	leave             func() tea.Msg
+	stateDir          string
+	local             passageEditorState
+	localUnavailable  bool
+	note              bool
+	editGeneration    uint64
+	editing           bool
+	sending           bool
+	queueReadInFlight bool
+	sendAfterEdit     *passageSendIntent
+	deliveryArm       freshContextArm
+	attachmentPicker  *passageAttachmentPicker
+	workspacePicker   *passageWorkspacePicker
+	threadPicker      *passageThreadPicker
+	inputHistory      *passageInputHistory
+	child             *passageChild
+	width             int
+	height            int
+	focus             passageFocus
+	follow            bool
+	book              reading
+	window            api.ReviewPage
+	latest            api.ReviewPage
+	shelf             []api.ReviewCitation
+	row               int
+	notice            string
+	rows              bookRows
+	startX            int
+	startY            int
+	textW             int
+	shelfX            int
+	shelfY            int
+	copyY             int
+	drag              bool
+	save              bool
+	copy              string
+	reading           bool
+	latestReading     bool
+	latestFailure     string
+	reveal            *passageReturn
+	seekCancel        context.CancelFunc
+	seekRequest       *api.ReviewPageRequest
+	inspectionTop     int
 }
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
@@ -202,6 +205,12 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 
 // Only a rendered full conversation can acknowledge the completion it saw.
 // List polling, search, background windows and child work never touch read state.
+type appReadReply struct {
+	view     *passageView
+	revision string
+	err      error
+}
+
 func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 	revision := p.readPainted
 	page := p.window
@@ -209,12 +218,18 @@ func (p *passageView) acknowledgeDisplayed() tea.Cmd {
 		return nil
 	}
 	var appRead tea.Cmd
-	if painted := p.appPainted; painted != "" && painted != p.appAttempted && page.Lifecycle != nil && painted == page.Lifecycle.CompletedRevision {
-		p.appAttempted = painted
-		thread := page.Conversation.Thread
-		appRead = func() tea.Msg {
-			_, _ = p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, newUUID(), &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: painted})
-			return nil
+	if painted := p.appPainted; !p.appInFlight && painted != "" && page.Lifecycle != nil && painted == page.Lifecycle.CompletedRevision {
+		if p.appAttempted != painted {
+			p.appAttempted, p.appReadID = painted, newUUID()
+		}
+		if p.appReadID != "" {
+			p.appInFlight = true
+			id := p.appReadID
+			thread := page.Conversation.Thread
+			appRead = func() tea.Msg {
+				_, err := p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, id, &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: painted})
+				return appReadReply{view: p, revision: painted, err: err}
+			}
 		}
 	}
 	if revision == "" || revision == p.readAttempted || revision != page.ReadRevision ||
@@ -907,6 +922,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if event.err != nil {
 				p.detail.problem = reviewError(event.err)
+			}
+		}
+	case appReadReply:
+		if event.view == p {
+			p.appInFlight = false
+			if event.err == nil && p.appAttempted == event.revision {
+				p.appReadID = ""
 			}
 		}
 	case passageRendered:

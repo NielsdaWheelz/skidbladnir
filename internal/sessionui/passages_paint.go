@@ -470,7 +470,13 @@ func (p *passageView) paint() string {
 			if len(p.rows) > 0 && !p.blurred && p.window.WorkID == "" && p.follow {
 				p.readPainted = p.window.ReadRevision
 				if lifecycle := p.window.Lifecycle; lifecycle != nil && lifecycle.Read != nil && !*lifecycle.Read {
-					p.appPainted = lifecycle.CompletedRevision
+					for _, span := range p.rows {
+						block := p.book.page.Blocks[span.block]
+						if block.Sealed && block.Source.Turn == lifecycle.LatestRunID && (block.Source.ItemKind == "assistant" || block.Source.ItemKind == "agentMessage" || block.Source.ItemKind == "plan") {
+							p.appPainted = lifecycle.CompletedRevision
+							break
+						}
+					}
 				}
 			}
 			for row, span := range p.rows {

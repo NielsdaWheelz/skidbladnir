@@ -160,17 +160,31 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         workspacePick != null || threadPick != null || inputHistory != null
     ReportPassageFocus(controller, reader, obscured)
     val painted = layout?.let { reading.text.isNotEmpty() && it.layoutInput.text.text == reading.text } == true
-    val completion = page?.lifecycle?.takeIf { it.read == false }?.completedRevision
+    val completion = page?.lifecycle?.takeIf { state ->
+        state.read == false && page.blocks.any { block ->
+            block.sealed && block.source.word("turn") == state.latestRunId &&
+                block.source.word("itemKind") in setOf("assistant", "agentMessage", "plan")
+        }
+    }?.completedRevision
     LaunchedEffect(reader, completion, windowFocused, painted, obscured, reader.follow) {
         if (completion == null || !windowFocused || !painted || obscured || !reader.follow ||
             page?.session != target.lifetime || page.workId != null) return@LaunchedEffect
         val thread = page.conversation?.thread ?: return@LaunchedEffect
         withFrameNanos { }
         if (reader.window?.lifecycle?.completedRevision != completion) return@LaunchedEffect
-        guarded(report) {
-            controller.reviewGateway.request(target.machineHandle, "PUT",
-                listOf("app-conversations", thread, "lifecycle", java.util.UUID.randomUUID().toString()),
-                buildJsonObject { put("operation", "mark-read"); put("completedRevision", completion) })
+        val id = java.util.UUID.randomUUID().toString()
+        while (true) {
+            try {
+                controller.reviewGateway.request(target.machineHandle, "PUT",
+                    listOf("app-conversations", thread, "lifecycle", id),
+                    buildJsonObject { put("operation", "mark-read"); put("completedRevision", completion) })
+                break
+            } catch (_: IOException) {
+                delay(2000)
+            } catch (e: ReviewCallFailure) {
+                if (e.status != null && e.status < 500) break
+                delay(2000)
+            }
         }
     }
     val revision = page?.readRevision
