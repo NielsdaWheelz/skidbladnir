@@ -69,9 +69,13 @@ android at `309540db` queued a message and files offline. after a cold restart a
 
 retained usage at `b6c6f34c` passed the signed accounting, terminal and emulator checks. the price editor and combined-machine selection are tracked separately. the reopened evidence index for these changes is `independent-reference-audit/joined-saved-input-usage.json`, sha256 `70f48281a8addd26940f11aed493063341f8a22befb6ffca1a6d55faa224ae2e`. [usage comparison](usage-history-price-overrides.md).
 
+on the mac, signed codex and claude moved the same app conversation to its selected in-project worktree. both preserved the native thread, history, attachment bytes and draft, ran one continuation of 120,000 utf-16 units, and recovered the move result after a cold reopen. a multi-repository launch verified the selected checkouts and their branches, including a directory outside the project. the terminal and android used their existing repository selectors. android draft recovery ran on an emulator. the detached move matrix is in `managed-in-project-worktrees/journey/moves-final`, receipt sha256 `f4b1845b4d52aeb7b01a4d82badfd06e79277e292cc8efc28a56f215e09250e7`.
+
+in the terminal’s new-session form, ctrl-p opens the initial message. enter opens the selected session. f6 submits it and opens the next draft. ctrl-t selects ready models for one worktree per model on the chosen git base. the signed terminal fanout exercised two model selections with the same png, a disconnect during launch, and an occupied branch. retry created only the failed model’s replacement. the detached receipt at `managed-in-project-worktrees/journey/fan-fixed` has sha256 `e32c2df52cc0a7ce70a34722691a93a7666b82f3e194cfb4f9202915cd2e76a2`.
+
 | remaining work | what closes it |
 | --- | --- |
-| launch and worktrees | qualify the multi-repository chooser, moving the same thread, background launch and multi-model launch. cover project layout commands, adding a repository later, and recovering the initiating tool’s continuation and result. |
+| launch and worktrees | qualify project layout commands and adding a repository to an existing thread on the joined release. |
 | composer and workspace | finish plan export, typed commands, the adjacent terminal, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
 | settings and extensions | verify what new threads inherit across projects and accounts, combined-machine usage and custom pricing, and a claude mcp sign-in within the selected thread. |
 | assembled release | install the same joined build on both hosts. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, a native workflow decision and background attention through the installed clients. record real account observations separately from disposable model responses. |
