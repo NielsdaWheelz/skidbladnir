@@ -904,22 +904,14 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 }
 
 func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) error {
-	generation := target.writerGeneration()
-	if generation == "" {
+	if target.LaunchID == "" {
 		return errors.New("no verified writer generation saved")
 	}
 	held, err := manager.readWriter(*request.Conversation)
-	if err != nil || held.LaunchID != generation {
+	if err != nil || held.LaunchID != target.LaunchID {
 		return errors.New("the checkpoint writer generation changed")
 	}
 	if !manager.matchesCheckpointBirth(held, target.Profile, target.AdditionalDirectories) {
-		// Earlier automatic Codex restores created a generation without a birth
-		// record. Its verified thread can resume, but no exact birth is attested.
-		if request.Conversation.Provider == agentruntime.ProviderCodex.String() {
-			if _, err := os.Lstat(manager.birthPath(held.birthID())); errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-		}
 		return errors.New("the original launch is unverified")
 	}
 	if request.Conversation.Provider == agentruntime.ProviderClaude.String() {
@@ -951,7 +943,7 @@ func (manager *Manager) claimRecoveryWorkers(ctx context.Context, recipe *checkp
 		target := agent.Resume
 		id := localLaunchID("recovery", recipe.Source.Server.Epoch+"\x00"+key)
 		c := api.AgentConversation{Provider: agent.Provider.String(), Account: target.AccountScope, Thread: target.ID}
-		held, err := manager.claimConversation(ctx, id, c, nil, nil, target.writerGeneration())
+		held, err := manager.claimConversation(ctx, id, c, nil, nil, target.LaunchID)
 		var command string
 		if err == nil && held.Target != nil {
 			err = errors.New("the conversation already has a live worker")

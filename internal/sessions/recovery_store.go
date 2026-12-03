@@ -82,18 +82,9 @@ type checkpointResume struct {
 	ClaudeOptions         *checkpointClaudeOptions `json:"claudeOptions,omitempty"`
 }
 
-// Older schema-2 checkpoints stored the writer generation only with Claude's options.
-func (target checkpointResume) writerGeneration() string {
-	if target.LaunchID == "" && target.ClaudeOptions != nil {
-		return target.ClaudeOptions.LegacyLaunchID
-	}
-	return target.LaunchID
-}
-
 type checkpointClaudeOptions struct {
-	LegacyLaunchID string `json:"launchId,omitempty"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 func (options checkpointClaudeOptions) valid() bool {
@@ -221,9 +212,7 @@ func validCheckpointAgents(recipe checkpoint) bool {
 				target.LaunchID != "" && !api.ValidUUID(target.LaunchID) {
 				return false
 			}
-			if options := target.ClaudeOptions; options != nil && (agent.Provider != agentruntime.ProviderClaude ||
-				!options.valid() || !api.ValidUUID(target.writerGeneration()) ||
-				options.LegacyLaunchID != "" && options.LegacyLaunchID != target.writerGeneration()) {
+			if options := target.ClaudeOptions; options != nil && (agent.Provider != agentruntime.ProviderClaude || !options.valid()) {
 				return false
 			}
 		} else {
