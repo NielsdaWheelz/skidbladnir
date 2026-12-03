@@ -90,6 +90,17 @@ func (m *model) resolvedDraftProfile() string {
 	return ""
 }
 
+func (m *model) newThreadProfileLabel(key string) string {
+	if peer := m.draftPeer(); peer != nil {
+		for _, profile := range peer.Profiles {
+			if profile.Key == key && profile.Label != "" && profile.Label != key {
+				return displaytext.SingleLine(profile.Label + " (" + key + ")")
+			}
+		}
+	}
+	return key
+}
+
 func (m *model) newThreadLabel() string {
 	v := m.defaultsCurrent()
 	if v == nil || v.page.DefaultsRevision == "" {
@@ -116,7 +127,7 @@ func (m *model) newThreadLabel() string {
 	if m.form.parent != nil {
 		permission = "Supervised"
 	}
-	return strings.Join([]string{s.Profile, cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission}, " · ")
+	return strings.Join([]string{m.newThreadProfileLabel(s.Profile), cmp.Or(model, "provider model"), cmp.Or(effort, "provider effort"), permission + " preference"}, " · ")
 }
 
 func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
@@ -304,16 +315,22 @@ func (m *model) newThreadEditorKeys() []key {
 	}
 	keys := []key{
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd { v.editor = nil; return nil }},
-		{keys: []string{"tab", "down"}, show: "tab", label: "next", act: func(*model) tea.Cmd { return step(1) }},
+		{keys: []string{"tab", "down"}, show: "tab", label: "next", rank: 1, act: func(*model) tea.Cmd { return step(1) }},
 		{keys: []string{"shift+tab", "up"}, act: func(*model) tea.Cmd { return step(-1) }},
-		{keys: []string{"left"}, show: "←→", label: "choose", act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
-		{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
 		{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor},
 		{keys: []string{"backspace"}, act: (*model).backspace},
-		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }},
+	}
+	switch e.field {
+	case 0, 1, 4:
+		keys = append(keys,
+			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
+			key{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
+		)
+	case 2, 3:
+		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 3, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
 	}
 	if e.field == 2 && e.profile != "" {
-		keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "list models", act: func(*model) tea.Cmd {
+		keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "list models", rank: 2, act: func(*model) tea.Cmd {
 			peer := m.draftPeer()
 			if peer == nil {
 				return nil
@@ -339,8 +356,8 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
-	labels := []string{"apply to", "profile", "model", "effort", "permission", "apply"}
-	values := []string{defaultScopes[e.scope], cmp.Or(e.profile, "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), ""}
+	labels := []string{"apply to", "profile", "model", "effort", "access", "apply"}
+	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
 	for i, label := range labels {
 		if i == 4 && e.scope == 0 {

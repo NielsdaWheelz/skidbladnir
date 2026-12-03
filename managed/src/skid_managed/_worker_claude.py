@@ -527,27 +527,12 @@ class ClaudeWorker:
             if new_thread_permission:
                 state = worker.claude_controls
                 available = _claude_controls._mode_choices(worker)
-                rules = native_settings.get("permissions", {})
-                if state.permission_limits is None or not isinstance(rules, dict) or not state.mode:
+                if state.permission_limits is None or not state.mode:
                     raise LaunchRefused("new_thread_permission_unavailable")
-                modes = tuple(_claude_controls._PERMISSION_MODES.values())
                 requested_mode = _claude_controls._PERMISSION_MODES[new_thread_permission]
-                mode = requested_mode
-                for configured in (permission, rules.get("defaultMode")):
-                    if configured in ("plan", "dontAsk"):
-                        mode = configured
-                        break
-                    if configured is not None:
-                        if configured not in modes:
-                            raise LaunchRefused("new_thread_permission_unavailable")
-                        if modes.index(configured) < modes.index(mode):
-                            mode = configured
-                if mode == "bypassPermissions" and (
-                    rules.get("deny") or rules.get("ask") or native_settings.get("sandbox", {}).get("enabled")
-                ):
-                    mode = "default"
-                if mode not in ("plan", "dontAsk") and mode not in available.values():
-                    mode = "acceptEdits" if mode == "auto" and "acceptEdits" in available.values() else "default"
+                mode = _claude_controls.initial_mode(
+                    new_thread_permission, permission, native_settings, available
+                )
                 if mode != requested_mode:
                     state.permission_notice = f"settings limit the new-thread choice {new_thread_permission}"
                 if state.mode != mode:

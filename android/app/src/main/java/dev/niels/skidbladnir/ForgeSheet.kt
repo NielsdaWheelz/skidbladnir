@@ -3,6 +3,8 @@ package dev.niels.skidbladnir
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -103,18 +105,17 @@ internal fun ForgeSheet(
 
 internal data class SessionFormChoice<T>(val value: T, val label: String, val enabled: Boolean = true)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun <T> SessionChoiceField(
     label: String,
     choices: List<SessionFormChoice<T>>,
     selected: T?,
+    wrap: Boolean = false,
     onSelect: (T) -> Unit,
 ) {
     Text(label, color = Muted, style = MaterialTheme.typography.labelLarge)
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val chips: @Composable () -> Unit = {
         for (choice in choices) {
             key(choice.value) {
                 FilterChip(
@@ -125,6 +126,11 @@ internal fun <T> SessionChoiceField(
                 )
             }
         }
+    }
+    if (wrap) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { chips() }
+    } else {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { chips() }
     }
 }
 
@@ -228,7 +234,7 @@ private fun ForgeFormContent(
                 listOf(SessionFormChoice<LaunchChoice?>(null, "Use new-thread defaults", fieldsEnabled)) +
                     inventory?.profiles.orEmpty().map { SessionFormChoice<LaunchChoice?>(LaunchChoice.Agent(it.key), it.label, fieldsEnabled) } +
                     SessionFormChoice(LaunchChoice.Terminal, "Terminal", fieldsEnabled),
-                forge.form.launch,
+                forge.form.launch, wrap = true,
             ) { launch -> controller.updateForgeDraft { it.copy(launch = launch) } }
             if (retained == null && forge.form.launch != LaunchChoice.Terminal && editable) {
                 NewThreadSettings(forge.form, selected, fieldsEnabled, controller)

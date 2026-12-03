@@ -30,6 +30,7 @@ from .errors import (
     AgentRuntimeError,
     IncompleteNativeAction,
     InvalidAgentRequest,
+    LaunchRefused,
     ProtocolDefect,
     SdkUnavailable,
     SessionMismatch,
@@ -258,20 +259,69 @@ def _idle(worker: ClaudeWorker) -> bool:
     )
 
 
-def cached_permission_limits() -> tuple[bool, bool]:
+def cached_managed_settings() -> dict[str, Any] | None:
     # The native SDK can omit this account's cached organization policy from its sources.
     home = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
     try:
         cached = json.loads((home / "remote-settings.json").read_bytes())
     except FileNotFoundError:
-        return True, True
+        return {}
     except (OSError, UnicodeError, ValueError):
-        return False, False
-    if not isinstance(cached, dict) or not isinstance(rules := cached.get("permissions", {}), dict):
+        return None
+    return cached if isinstance(cached, dict) else None
+
+
+def cached_permission_limits(cached: dict[str, Any] | None = None) -> tuple[bool, bool]:
+    if cached is None:
+        cached = cached_managed_settings()
+    if cached is None or not isinstance(rules := cached.get("permissions", {}), dict):
         return False, False
     auto = (cached.get("disableAutoMode"), rules.get("disableAutoMode"))
     full = rules.get("disableBypassPermissionsMode")
     return all(value is None or value is False for value in auto), full is None or full is False
+
+
+def initial_mode(choice: str, launch: str | None, settings: dict[str, Any], available: dict[str, str]) -> str:
+    modes = tuple(_PERMISSION_MODES.values())
+    mode = _PERMISSION_MODES[choice]
+    configured_modes = [launch]
+    restrict_bypass = False
+    cached = cached_managed_settings()
+    for layer in (settings, cached):
+        if (layer is None or not isinstance(rules := layer.get("permissions", {}), dict)
+                or not isinstance(sandbox := layer.get("sandbox", {}), dict)):
+            raise LaunchRefused("new_thread_permission_unavailable")
+        configured_modes.append(rules.get("defaultMode"))
+        restrict_bypass |= bool(rules.get("deny") or rules.get("ask") or sandbox.get("enabled"))
+    # A mode can honor a stricter default, but cannot enforce an omitted rule
+    # or enable a required native sandbox. Admit only effective restrictions.
+    assert cached is not None
+    for key in ("deny", "ask"):
+        required = cached.get("permissions", {}).get(key, [])
+        effective = settings.get("permissions", {}).get(key, [])
+        if (not isinstance(required, list) or not isinstance(effective, list)
+                or any(rule not in effective for rule in required)):
+            raise LaunchRefused("new_thread_permission_unavailable")
+    for key, value in cached.get("sandbox", {}).items():
+        if (key != "enabled" or value) and settings.get("sandbox", {}).get(key) != value:
+            raise LaunchRefused("new_thread_permission_unavailable")
+    for configured in configured_modes:
+        if configured is None:
+            continue
+        if configured in ("plan", "dontAsk"):
+            if mode in ("plan", "dontAsk") and configured != mode:
+                raise LaunchRefused("new_thread_permission_unavailable")
+            mode = configured
+        elif configured not in modes:
+            raise LaunchRefused("new_thread_permission_unavailable")
+        elif mode in modes and modes.index(configured) < modes.index(mode):
+            mode = configured
+    allow_auto, allow_full = cached_permission_limits(cached)
+    if mode == "bypassPermissions" and (restrict_bypass or not allow_full):
+        return "default"
+    if mode not in ("plan", "dontAsk") and (mode not in available.values() or mode == "auto" and not allow_auto):
+        return "acceptEdits" if mode == "auto" and "acceptEdits" in available.values() else "default"
+    return mode
 
 
 def permission_limits(reply: dict[str, Any]) -> tuple[bool, bool] | None:
