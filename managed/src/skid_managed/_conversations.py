@@ -439,6 +439,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                 target["id"],
                 target["command"],
                 blocked=target.get("blocked", ""),
+                dormant=_app_lifecycle.dormant_ledgers(results, row),
             )
         finally:
             history.db.close()

@@ -106,6 +106,7 @@ class ReviewInputs:
         *,
         account: str,
         native_thread: str,
+        recover: bool = True,
     ) -> None:
         self.path, self.close = path, close
         self.account = account
@@ -125,6 +126,8 @@ class ReviewInputs:
         self.entries: dict[str, dict[str, Any]] = data["entries"]
         self.editor: dict[str, Any] = data["editor"]
         self.epoch = str(uuid4())
+        if not recover:
+            return  # The host owns an exited writer's ledger only for a scoped cancellation.
         pending = self.editor.get("pending")
         for entry in self.entries.values():
             if entry["state"] != "claimed":

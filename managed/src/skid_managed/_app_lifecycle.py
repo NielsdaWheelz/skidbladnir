@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._app_history import _path
+from ._app_history import AppHistory, _path
+from ._worker_review import ReviewInputs
 
 if TYPE_CHECKING:
     from .worker import Worker
@@ -163,10 +164,56 @@ def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
             _save(db, state)
 
 
+def dormant_ledgers(results: Path, owner: dict[str, Any]) -> list[ReviewInputs]:
+    """The manager has verified that this provider visit has no remaining writer."""
+    ledgers = []
+    replacements, _ = AppHistory.context_visits(results, owner["thread"])
+    for path in results.glob("managed-*.identity.json"):
+        row = json.loads(path.read_bytes())
+        if any(
+            row[key] != owner[key]
+            for key in ("environment", "thread", "provider", "account", "cwd")
+        ):
+            continue
+        if replacements.get(row["native"], row["native"]) != owner["native"]:
+            continue
+        ledger = path.with_name(path.name.removesuffix(".identity.json") + ".json")
+        if not ledger.exists():
+            continue  # A visit can end between binding its identity and accepting its first input.
+        native = json.loads(ledger.read_bytes())["nativeThread"]
+        if replacements.get(native, native) != owner["native"]:
+            raise ValueError("dormant input belongs to a different native visit")
+        ledgers.append(
+            ReviewInputs(
+                ledger,
+                owner["thread"],
+                lambda: None,
+                account=owner["account"],
+                native_thread=native,
+                recover=False,
+            )
+        )
+    return ledgers
+
+
+def _cancel_recorded(state: dict[str, Any], ledgers: list[ReviewInputs]) -> None:
+    for ledger in ledgers:
+        for ident in state.get("cancelledInputs", {}).get(ledger.path.name, ()):
+            entry = ledger.entries.get(ident)
+            if (
+                entry
+                and entry.get("automatic")
+                and entry["state"] == "queued"
+                and not entry.get("accepted_item")
+            ):
+                ledger.settle(ident, "refused", reason="conversation_settled")
+
+
 def restore(db: sqlite3.Connection, worker: Worker) -> None:
     """Copy a parked editor once per settled visit. Preserve its unsent content."""
     with db:
         state = _state(db)
+        _cancel_recorded(state, [worker.inputs])
         parked = state.get("editor")
         if parked is None:
             return
@@ -178,6 +225,16 @@ def restore(db: sqlite3.Connection, worker: Worker) -> None:
             worker.inputs.save()
         del state["editor"]
         _save(db, state)
+
+
+def _queue_blocks(ledger: ReviewInputs, operation: str, held: bool) -> bool:
+    # Scheduled and workflow inputs are cancelled at settlement. A workflow prompt
+    # still counts as a queued message when the user asks to snooze.
+    return any(
+        e["state"] == "queued"
+        and (operation == "snooze" and not held or operation == "settle" and not e.get("automatic"))
+        for _, e in ledger.queued()
+    )
 
 
 def _blocker(worker: Worker, operation: str) -> str:
@@ -193,7 +250,6 @@ def _blocker(worker: Worker, operation: str) -> str:
         or any(row.get("work_id") and row["work_id"] != worker.provider.root_id for row in pending)
     ):
         return "answer the pending question first"
-    queued = [entry for _, entry in worker.inputs.queued() if entry["state"] == "queued"]
     limit = worker.provider.attention
     history = worker.conversation.history
     state = _state(history.db) if limit and history else {}
@@ -204,11 +260,7 @@ def _blocker(worker: Worker, operation: str) -> str:
         and state.get("lastNative") == worker.provider.thread_id
         and worker.inputs.data.get("queue_paused")
     )
-    # A workflow step creates a system prompt. Only notifications and delegated
-    # completions are exempt from the snooze queue guard; neither is a workflow prompt.
-    if any(operation == "snooze" or not e.get("automatic") for e in queued) and (
-        operation == "settle" or not held
-    ):
+    if _queue_blocks(worker.inputs, operation, held):
         return "send or remove the queued message first"
     if operation == "snooze":
         return ""
@@ -238,10 +290,12 @@ def change(
     worker: Worker | None = None,
     *,
     blocked: str = "",
+    dormant: list[ReviewInputs] | None = None,
 ) -> dict[str, Any]:
     """Called under the host writer gate and, when attached, on its worker event loop."""
     encoded = json.dumps(request, sort_keys=True)
     operation = request["operation"]
+    ledgers = [worker.inputs] if worker is not None else dormant or []
     now = _now()
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -258,6 +312,28 @@ def change(
             blocked = "the latest turn changed"
         if not blocked and worker is not None:
             blocked = _blocker(worker, operation)
+        elif not blocked and operation in ("settle", "snooze"):
+            _cancel_recorded(state, ledgers)
+            for ledger in ledgers:
+                held = (
+                    state.get("limited")
+                    and state.get("lastNative") == ledger.data["nativeThread"]
+                    and ledger.data.get("queue_paused")
+                )
+                if _queue_blocks(ledger, operation, bool(held)):
+                    blocked = "send or remove the queued message first"
+                    break
+                if ledger.editor.get("pending") or any(
+                    e["state"] in ("claimed", "unknown") for e in ledger.entries.values()
+                ):
+                    blocked = "reopen the conversation to check its unconfirmed input"
+                    break
+            if (
+                not blocked
+                and operation == "settle"
+                and state.get("phase") in ("running", "disconnected")
+            ):
+                blocked = "reopen the conversation to check the unfinished turn"
         until = ""
         if operation == "snooze":
             when = datetime.fromisoformat(request["until"])
@@ -279,6 +355,17 @@ def change(
                 "requestAt",
             ):
                 state.pop(key, None)
+            for ledger in ledgers:
+                discard = [
+                    key
+                    for key, e in ledger.queued()
+                    if e.get("automatic") and e["state"] == "queued"
+                ]
+                if discard:
+                    recorded = state.setdefault("cancelledInputs", {})
+                    recorded[ledger.path.name] = list(
+                        dict.fromkeys([*recorded.get(ledger.path.name, ()), *discard])
+                    )
             if worker is not None:
                 state["editor"] = {
                     "id": ident,
@@ -315,11 +402,10 @@ def change(
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )
-    if not blocked and operation == "settle" and worker is not None:
-        if history := worker.conversation.history:
-            history.mark_empty()
-        worker.retiring = ident
-        for key, entry in worker.inputs.queued():
-            if entry.get("automatic") and entry["state"] == "queued":
-                worker.inputs.settle(key, "refused", reason="conversation_settled")
+    if not blocked and operation == "settle":
+        if worker is not None:
+            worker.retiring = ident
+            if history := worker.conversation.history:
+                history.mark_empty()
+        _cancel_recorded(state, ledgers)
     return result
