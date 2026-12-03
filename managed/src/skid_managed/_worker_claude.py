@@ -41,6 +41,7 @@ from ._claude_history import (
     sent_message_calls,
     tool_figure,
     tool_outputs,
+    workflow_member_id,
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -2422,9 +2423,9 @@ class ClaudeWorker:
         for child in message.get("workflow_progress", []):
             if child.get("type") != "workflow_agent" or type(child.get("index")) is not int:
                 continue
-            child_id = f"{owner}/agent/{child['index']}"
             if type(attempt := child.get("attempt")) is not int:
                 continue
+            child_id = workflow_member_id(owner, child["index"], attempt)
             parts = [
                 f"{label}: {child[key]}"
                 for label, key in (
@@ -2440,7 +2441,7 @@ class ClaudeWorker:
                 "claude",
                 self.thread_id,
                 child_id,
-                f"{child_id}/attempt/{attempt}",
+                f"{workflow_member_id(owner, child['index'])}/attempt/{attempt}",
                 "status",
                 None,
                 "\n".join(parts),

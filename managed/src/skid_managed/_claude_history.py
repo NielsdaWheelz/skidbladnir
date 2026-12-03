@@ -34,6 +34,11 @@ from ._workflow_output import CLAUDE_SENT_MESSAGE
 from .errors import SessionMismatch
 
 
+def workflow_member_id(run: str, index: int, attempt: object = 1) -> str:
+    member = f"{run}/agent/{index}"
+    return f"{member}/attempt/{attempt}" if type(attempt) is int and attempt > 1 else member
+
+
 def saved_workspace(journal: Path, thread: str, initial: str | None) -> str | None:
     """The SDK's cwd comes from the journal head. Claude records moves separately."""
     cwd = initial
@@ -1232,7 +1237,7 @@ class ClaudeHistory:
                 ):
                     continue
                 work = (
-                    f"{task}/{next(iter(runs))}/agent/{index}"
+                    workflow_member_id(f"{task}/{next(iter(runs))}", index, phase.get("attempt"))
                     if len(runs) == 1
                     else f"agent:{child}"
                 )
@@ -1286,7 +1291,10 @@ class ClaudeHistory:
                 if (
                     item.get("type") == "workflow_agent"
                     and (child := item.get("agentId"))
-                    and (not isinstance(child, str) or result.get(child) != f"{root}/agent/{index}")
+                    and (
+                        not isinstance(child, str)
+                        or result.get(child) != workflow_member_id(root, index, item.get("attempt"))
+                    )
                 ):
                     complete = False
                     continue

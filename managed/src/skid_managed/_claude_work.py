@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from ._action_forms import WORKFLOW_LOCATIONS, WORKFLOW_START_GRANTS, field, form
 from ._claude_commands import refresh_commands, reload_skills, workflow_catalog
+from ._claude_history import workflow_member_id
 from ._review_items import display_json, visible_text
 from .errors import (
     InvalidAgentRequest,
@@ -247,13 +248,11 @@ async def control_work(
             raise SdkUnavailable("Claude did not confirm the stop request") from None
     async with asyncio.timeout(timeout):
         while worker.connected:
-            if member is not None:
-                current = worker.tasks.progress.get(target_id, {})
-                if (
-                    current.get("agentId") != native
-                    or current.get("attempt") != member.get("attempt")
-                ):
-                    break
+            if (
+                member is not None
+                and worker.tasks.progress.get(target_id, {}).get("agentId") != native
+            ):
+                break
             state = worker.tasks.rows.get(target_id, {}).get("state")
             if state in ("stopped", "killed"):
                 if (
@@ -279,6 +278,7 @@ class ClaudeWork:
         self.parents: dict[str, str] = {}
         self.background: set[str] = set()
         self.progress: dict[str, dict[str, Any]] = {}
+        self.retries: dict[str, int] = {}
 
     def visible(self) -> list[dict[str, str]]:
         result = []
@@ -348,7 +348,7 @@ class ClaudeWork:
                 child_counts[parent] = (complete + (member["state"] == "completed"), total + 1)
         raw_progress = (
             {
-                f"{run}/agent/{item['index']}": item
+                workflow_member_id(run, item["index"], item.get("attempt")): item
                 for item in data.get("workflowProgress", [])
                 if isinstance(item, dict)
                 and item.get("type") == "workflow_agent"
@@ -498,21 +498,30 @@ class ClaudeWork:
                 }
             elif change.get("type") == "workflow_agent":
                 phase_index = change.get("phaseIndex")
-                child = f"{key}/agent/{index}"
-                state = change.get("state", "")
-                prior = self.progress.get(child, {})
-                prior_attempt = prior.get("attempt", 1)
+                slot = workflow_member_id(key, index)
+                prior_attempt = self.retries.get(slot, 1)
                 attempt = change.get("attempt", prior_attempt)
                 if type(attempt) is not int or attempt < prior_attempt:
                     continue
-                prior_native = prior.get("agentId")
                 native = change.get("agentId")
                 if native is not None and not isinstance(native, str):
                     continue
-                if attempt == prior_attempt:
-                    if native and prior_native and native != prior_native:
-                        continue
-                    native = native or prior_native
+                if attempt > prior_attempt:
+                    old = workflow_member_id(key, index, prior_attempt)
+                    self.stoppable.pop(old, None)
+                    self.rows.pop(old, None)
+                    self.progress.pop(old, None)
+                    self.retries[slot] = attempt
+                child = workflow_member_id(key, index, attempt)
+                prior = self.progress.get(child, {})
+                prior_native = prior.get("agentId")
+                if attempt > 1 and "attempt" not in change and (not native or native != prior_native):
+                    continue
+                if native and prior_native and native != prior_native:
+                    continue
+                native = native or prior_native
+                old_row = self.rows.get(child, {})
+                state = change.get("state")
                 state = (
                     "stopped"
                     if change.get("skipped") is True
@@ -521,21 +530,15 @@ class ClaudeWork:
                     else "failed"
                     if state == "error"
                     else "running"
-                    if state in ("start", "progress") and native
+                    if state == "progress" or (state == "start" and native)
                     else "pending"
                     if state == "start"
-                    else state
+                    else state or old_row.get("state", "pending")
                 )
-                old_state = self.rows.get(child, {}).get("state")
-                if attempt == prior_attempt and old_state in _TERMINAL and state != old_state:
+                if old_row.get("state") in _TERMINAL and state != old_row["state"]:
                     continue
-                if attempt > prior_attempt:
-                    if prior_native and self.agent_owners.get(prior_native) == child:
-                        del self.agent_owners[prior_native]
-                    prior = {}
                 self.progress[child] = {
                     **prior,
-                    "attempt": attempt,
                     "agentId": native,
                     **{
                         field: change[field]
@@ -547,12 +550,15 @@ class ClaudeWork:
                     "kind": "subagent",
                     "id": child,
                     "state": str(state),
-                    "parent_id": f"{key}/phase/{phase_index}" if type(phase_index) is int else key,
-                    "label": str(change.get("label") or "workflow agent"),
+                    "parent_id": (
+                        f"{key}/phase/{phase_index}"
+                        if type(phase_index) is int else old_row.get("parent_id", key)
+                    ),
+                    "label": str(change.get("label") or old_row.get("label") or "workflow agent"),
                 }
                 if isinstance(native, str) and native:
                     self.agent_owners[native] = child
-                if state == "running" and native and row["state"] not in _TERMINAL:
+                if state == "running" and native and row["state"] == "running":
                     self.stoppable[child] = native
                 else:
                     self.stoppable.pop(child, None)
