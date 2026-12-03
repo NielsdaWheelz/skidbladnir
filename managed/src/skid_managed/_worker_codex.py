@@ -387,7 +387,9 @@ class CodexWorker:
                         qualification
                         and operation in qualification(worker.qualification_settings())
                     )
-                    await controls.restore_modes(worker, saved_modes or {"permission": "Auto"})
+                    if select_auto:
+                        saved_modes = {**saved_modes, "permission": "Auto"}
+                    await controls.restore_modes(worker, saved_modes)
                 if new_thread_permission and not controls.within_new_thread_limit(
                     worker, new_thread_permission
                 ):
@@ -626,6 +628,8 @@ class CodexWorker:
             profile is None or isinstance(profile, dict) and isinstance(profile.get("id"), str)
         ):
             settings["permission_profile"] = display_json(profile)
+        if preset := controls._current_permission(self):
+            settings["permission_preset"] = preset
         if isinstance(reviewer := native.get("approvalsReviewer"), str):
             settings["approvals_reviewer"] = reviewer
         if mode := self._history_mode(self.thread_id):

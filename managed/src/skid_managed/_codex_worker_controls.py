@@ -2276,7 +2276,7 @@ async def _update_settings(
         on_native_reply,
     )
     after = worker.qualification_settings()
-    permission_keys = {"permission_profile", "approval_policy", "approvals_reviewer", "sandbox"}
+    permission_keys = {"permission_profile", "permission_preset", "approval_policy", "approvals_reviewer", "sandbox"}
     if (
         not _settings_match(state.settings, args)
         or _current_permission(worker) != label

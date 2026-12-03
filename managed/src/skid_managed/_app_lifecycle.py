@@ -457,7 +457,7 @@ def park_side(worker: Worker, ident: str) -> dict[str, Any]:
         _park(worker, state, ident)
         state["parkedArchive"] = {"id": ident, "inputs": _archive_inputs(worker.inputs, worker.provider.root_id)}
         _save(history.db, state)
-    history.mark_empty()
+    history.mark_empty(worker.reopen_settings)
     worker.parked_archive_inputs = set(state["parkedArchive"]["inputs"].get(worker.inputs.path.name, {}))
     worker.retiring = ident
     return {"state": "parked"}
@@ -728,7 +728,7 @@ def change(
     if closing_writer is not None:
         closing_writer.retiring = ident
         if history := closing_writer.conversation.history:
-            history.mark_empty()
+            history.mark_empty(closing_writer.reopen_settings)
     if not blocked and operation == "archive":
         for entries in inputs.values():
             for action, binding in entries.items():

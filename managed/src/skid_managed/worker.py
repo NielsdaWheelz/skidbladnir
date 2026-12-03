@@ -417,6 +417,14 @@ class Worker:
     def can_receive(self) -> bool:
         return self.provider.connected or self.parked
 
+    def reopen_settings(self, provider: Provider | None = None) -> dict[str, str]:
+        effective = (provider if provider is not None else self.provider).qualification_settings()
+        fields = (
+            "model", "model_provider", "effort", "approval_policy", "sandbox", "permission_mode",
+            "permission_profile", "permission_preset", "approvals_reviewer", "service_tier",
+        )
+        return {key: value for key in fields if isinstance(value := effective.get(key), str)}
+
     async def change_session(self, kind: str, action: str) -> None:
         ready = asyncio.get_running_loop().create_future()
         self.retiring = action
@@ -3968,6 +3976,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         # Checkpoints keep explicit launch options. Mapped roots are reconstructed
         # from the verified checkout manifest at the receiving writer.
     replace_empty = False
+    selection: dict[str, str] = {}
     if (
         resume and binding.row and not options.fork_from
         and not binding.switch and not restore_native
@@ -3988,6 +3997,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 raise LaunchRefused("native_conversation_missing")
             if "session.start" not in qualified:
                 raise LaunchRefused("launch_unverified")
+            if options.provider == "codex":
+                selection = AppHistory.empty_settings(options.results, binding.row)
+                required = {"approval_policy", "sandbox", "permission_profile", "approvals_reviewer"}
+                if not required.issubset(selection):
+                    raise LaunchRefused("native_session_settings_unavailable")
             resume = ""
     worker.outputs = WorkflowOutput(options.socket, worker)
     worker.check_operations = check_operations
@@ -4102,9 +4116,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     ).encode(),
                 )
 
-            approval = selection.get("approval_policy") or options.approval_policy
-            if not isinstance(approval, str) or approval.startswith("{"):
-                approval = options.approval_policy
+            if not resume and "permission" not in saved_modes:
+                # /clear opens a new native thread. Use the outgoing thread's observed
+                # preset through the same project and administrator checks as its birth.
+                # A custom policy comes from current native configuration, then readback.
+                new_thread_permission = selection.get("permission_preset", new_thread_permission)
             try:
                 async with CodexWorker.open(
                     executable,
@@ -4112,7 +4128,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     worker.terminal,
                     model,
                     effort,
-                    approval,
+                    options.approval_policy,
                     options.sandbox,
                     resume,
                     additional_dirs=tuple(options.add_dir),
@@ -4186,8 +4202,9 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 yield provider
 
     async with AsyncExitStack() as native:
-        selection: dict[str, str] = {}
         provider = await native.enter_async_context(open_provider(not replace_empty, selection))
+        if replace_empty and selection and worker.reopen_settings(provider) != selection:
+            raise LaunchRefused("native_session_settings_changed")
         await bind_initial(provider)
         service = asyncio.create_task(worker.serve(options.socket, provider))
         try:
@@ -4207,10 +4224,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         if kind in ("park","roots") and provider.review_workspace != str(cwd):
                             raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
                         await provider.capture_settings()
-                        captured = provider.qualification_settings()
-                        keys = ("model", "model_provider", "effort", "approval_policy", "sandbox",
-                                "permission_mode", "permission_profile", "approvals_reviewer", "service_tier")
-                        selection = {k: v for k in keys if isinstance(v := captured.get(k), str)}
+                        selection = worker.reopen_settings(provider)
                         if kind in ("park", "roots"):
                             if kind == "roots" and provider.busy():
                                 raise UnsupportedCapability("The active turn still owns this workspace", reason="workspace_in_use")
@@ -4238,7 +4252,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     replacement = await native.enter_async_context(open_provider(False, selection))
                     if replacement.review_workspace != str(cwd):
                         raise SessionMismatch("Provider reopened in another working directory")
-                    actual = replacement.qualification_settings()
+                    actual = worker.reopen_settings(replacement)
                     opened_dirs = tuple(map(str, options.add_dir))
                     added = set(opened_dirs).difference(worker.additional_directories)
                     expected = dict(selection)
@@ -4255,7 +4269,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     if any(actual.get(k) != v for k, v in expected.items()):
                         raise SessionMismatch("Provider reopened with different settings")
                     if fresh:
-                        binding.start_fresh(action, replacement.thread_id)
+                        binding.start_fresh(action, replacement.thread_id, actual)
                         if options.worktree or binding.worktree_source is not None:
                             _worktrees.bind(options.results, options.socket.name, generation,
                                             cwd, binding.public, replacement.thread_id)

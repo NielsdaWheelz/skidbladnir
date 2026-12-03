@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS fork_items(
 CREATE TABLE IF NOT EXISTS context_breaks(
   action TEXT PRIMARY KEY, prior INTEGER NOT NULL, destination INTEGER UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS visit_contact(session INTEGER PRIMARY KEY, dispatched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS empty_visit_settings(session INTEGER PRIMARY KEY, settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS empty_aliases(native TEXT PRIMARY KEY, session INTEGER NOT NULL);
 CREATE VIEW IF NOT EXISTS turnless_visits AS SELECT s.* FROM sessions s
   WHERE s.imported=0 AND s.omitted=0
@@ -471,18 +472,23 @@ class AppHistory:
                     )
             self.db.execute("UPDATE sessions SET imported=0,omitted=0 WHERE id=?", (self.session,))
 
-    def mark_empty(self) -> bool:
+    def mark_empty(self, settings: Callable[[], dict[str, str]]) -> bool:
         with self.db:
             self.db.execute(
                 "INSERT OR IGNORE INTO visit_contact SELECT id,0 FROM turnless_visits WHERE id=?",
                 (self.session,),
             )
-            return bool(
+            empty = bool(
                 self.db.execute(
                     "SELECT 1 FROM turnless_visits JOIN visit_contact ON session=id WHERE id=?",
                     (self.session,),
                 ).fetchone()
             )
+            if empty and self.provider == "codex":
+                self.db.execute(
+                    "INSERT OR REPLACE INTO empty_visit_settings VALUES (?,?)", (self.session, _json(settings()))
+                )
+            return empty
 
     def occupy(self) -> None:
         # Persist potential provider contact before dispatch, even if its reply is lost.
@@ -492,6 +498,19 @@ class AppHistory:
                    ON CONFLICT(session) DO UPDATE SET dispatched=1 WHERE dispatched=0""",
                 (self.session,),
             )
+            self.db.execute("DELETE FROM empty_visit_settings WHERE session=?", (self.session,))
+
+    @staticmethod
+    def empty_settings(results: Path, row: dict[str, Any]) -> dict[str, str]:
+        with closing(sqlite3.connect(_path(results, row["thread"]).as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='empty_visit_settings'").fetchone():
+                return {}
+            entry = db.execute(
+                """SELECT e.settings FROM empty_visit_settings e JOIN turnless_visits v ON v.id=e.session
+                WHERE v.provider=? AND v.account=? AND v.native=?""",
+                (row["provider"], row["account"], row["native"]),
+            ).fetchone()
+            return json.loads(entry[0]) if entry else {}
 
     @staticmethod
     def empty_visit(results: Path, row: dict[str, Any]) -> bool:
@@ -531,7 +550,7 @@ class AppHistory:
         ).fetchone()
         return row[0] if row else None
 
-    def start_fresh(self, action: str, native: str) -> None:
+    def start_fresh(self, action: str, native: str, settings: dict[str, str]) -> None:
         """Commit the new native address and its visible boundary before dispatching the input."""
         if native == self.native or str(UUID(action)) != action or str(UUID(native)) != native:
             raise ValueError("fresh session did not receive a new native address")
@@ -551,6 +570,8 @@ class AppHistory:
                 (destination, action, action, _json(source)),
             )
             self.db.execute("INSERT INTO visit_contact VALUES (?,0)", (destination,))
+            if self.provider == "codex":
+                self.db.execute("INSERT INTO empty_visit_settings VALUES (?,?)", (destination, _json(settings)))
             self.db.execute(
                 "INSERT INTO context_breaks VALUES (?,?,?)", (action, previous, destination)
             )

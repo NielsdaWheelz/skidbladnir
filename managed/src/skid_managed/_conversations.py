@@ -374,10 +374,10 @@ class ConversationBinding:
             self._checkout_entry = None
         return self.public
 
-    def start_fresh(self, action: str, native: str) -> None:
+    def start_fresh(self, action: str, native: str, settings: dict[str, str]) -> None:
         if self.history is None:
             raise ValueError("no app history for the active visit")
-        self.history.start_fresh(action, native)
+        self.history.start_fresh(action, native, settings)
         self.row["native"] = self.expected = native
         self._save()
 
