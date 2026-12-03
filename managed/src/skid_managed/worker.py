@@ -32,6 +32,7 @@ from . import (
     _plan_workspace,
     _prompt_edit,
     _usage_recovery,
+    _worktrees,
 )
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
@@ -3725,7 +3726,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         qualified_operations=qualified,
         additional_directories=tuple(map(str, options.add_dir)),
     )
-    from . import _worktrees
     from ._question_history import QuestionFiles
     from ._retained_conversations import scope
 
