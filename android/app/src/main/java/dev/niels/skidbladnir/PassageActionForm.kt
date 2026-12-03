@@ -86,8 +86,8 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
 
     fun setValue(field: ReviewActionField, value: String) {
         if (offer.operation == "queue.edit" && field.key == "text") {
-            promptError = promptProblem(value)
-            if (promptError != null && value.length >= value(field).length) return
+            promptError = promptEditProblem(value) { value(field) }
+            if (promptError != null) return
         } else if (value.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) return
         if (value.isEmpty()) values.remove(field.key) else values[field.key] = value
         cleared.remove(field.key)
@@ -113,7 +113,10 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
                 args[field.key] = JsonNull
                 continue
             }
-            if (value.isBlank()) {
+            val prompt = offer.operation == "queue.edit" && field.key == "text"
+            if (prompt && promptProblem(value) != null) return null
+            val blank = if (prompt) value.all(Char::isPromptSpace) else value.isBlank()
+            if (blank) {
                 if (field.required || field.mustBeTrue) return null
                 continue
             }

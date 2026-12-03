@@ -21,6 +21,7 @@ internal const val CONTEXT_PAGE_BYTES = 32 * 1024
 private const val PROMPT_CHARS = 120_000
 private const val PROMPT_REQUEST_BYTES = 3 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
 private const val PROMPT_RESPONSE_BYTES = 5 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
+private const val DELIVERY_RESPONSE_BYTES = 3 * PROMPT_REQUEST_BYTES + REVIEW_REQUEST_BYTES
 internal const val PROMPT_LIMIT_NOTICE = "Message limit is 120,000 characters after expanding quotes"
 
 internal fun Char.isPromptSpace(): Boolean = this == '\uFEFF' || this in '\t'..'\r' || Character.isSpaceChar(this)
@@ -29,6 +30,12 @@ internal fun promptProblem(text: String): String? = when {
     '\u0000' in text -> "Remove the null character from the message"
     text.trim(Char::isPromptSpace).length > PROMPT_CHARS -> PROMPT_LIMIT_NOTICE
     else -> null
+}
+
+internal fun promptEditProblem(text: String, previous: () -> String): String? {
+    val problem = promptProblem(text)
+    if (problem == PROMPT_LIMIT_NOTICE && text.trim(Char::isPromptSpace).length < previous().trim(Char::isPromptSpace).length) return null
+    return problem
 }
 
 internal fun reviewId(): String = UUID.randomUUID().toString()
@@ -242,9 +249,13 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
         if (encoded != null && encoded.encodeToByteArray().size > requestLimit) {
             throw ReviewCallFailure(413, "Request exceeds the ${requestLimit / 1024} KiB transport limit", "RequestTooLarge", notSent = true)
         }
-        val promptResponse = editor || delivery || path == listOf("review-pages") || path == listOf("review-input-history")
+        val responseLimit = when {
+            delivery -> DELIVERY_RESPONSE_BYTES
+            editor || path == listOf("review-pages") || path == listOf("review-input-history") -> PROMPT_RESPONSE_BYTES
+            else -> REVIEW_RESPONSE_BYTES
+        }
         return when (val result = GatewayClient.call(paired(machine), method, listOf("v1") + path, encoded, null, { it },
-            query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = if (promptResponse) PROMPT_RESPONSE_BYTES else REVIEW_RESPONSE_BYTES,
+            query = query, client = GatewayClient.reviewHttp, maximumResponseBytes = responseLimit,
             conflictBody = conflictBody)) {
             is GatewayResult.Success -> result.value
             is GatewayResult.Failure -> throw result.failure.reviewCallFailure()

@@ -192,7 +192,14 @@ func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.Revi
 			continue
 		}
 		value := f.values[field.Key]
-		if strings.TrimSpace(value) == "" {
+		blank := strings.TrimSpace(value) == ""
+		if offer.Operation == "queue.edit" && field.Key == "text" {
+			if problem := promptProblem(value); problem != "" {
+				return nil, problem
+			}
+			blank = api.TrimPromptText(value) == ""
+		}
+		if blank {
 			if field.Required || field.MustBeTrue {
 				return nil, "enter " + field.Label
 			}

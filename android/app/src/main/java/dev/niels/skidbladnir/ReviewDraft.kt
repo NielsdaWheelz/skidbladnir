@@ -519,11 +519,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val previous = field.saved()
         val composing = field.composition
         field.edit(value, threads)
-        if (field.segments != previous.segments && field.value.text.length >= previous.segments.fieldText().length) {
-            try { field.segments.checkPrompt() }
-            catch (failure: ReviewCallFailure) {
+        if (field.segments != previous.segments) {
+            promptEditProblem(field.segments.deliveryText()) { previous.segments.deliveryText() }?.let { problem ->
                 field.restore(previous, composing)
-                throw failure
+                throw ReviewCallFailure(413, problem, notSent = true)
             }
         }
         val draft = journal.noteThreadReferences
@@ -1704,7 +1703,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val files = attachments(note)
         val words = field.segments
         if (readingAttachment || (if (note) notePending else mainPending) ||
-            words.fieldText().isBlank() && files.isEmpty()) throw ReviewCallFailure(null, "nothing available to queue")
+            words.fieldText().all(Char::isPromptSpace) && files.isEmpty()) throw ReviewCallFailure(null, "nothing available to queue")
         val body = envelope(if (note) "note" else "main", "queue")
         val destination = body.objectAt("target")
         if (destination != journal.queueContext?.target || destination?.word("thread").isNullOrBlank() ||
@@ -1952,7 +1951,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             note.composition = null
             val words = note.segments
             val files = attachments(note = true)
-            if (words.fieldText().isBlank() && files.isEmpty()) throw ReviewCallFailure(null, "nothing to send")
+            if (words.fieldText().all(Char::isPromptSpace) && files.isEmpty()) throw ReviewCallFailure(null, "nothing to send")
             words.checkPrompt()
             val id = reviewId()
             val frozen = envelope("note", mode)

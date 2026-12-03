@@ -898,7 +898,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             sendingFiles = false
         }
     } }
-    val canSend = !busy && !unsettled && !heldMain && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
+    val canSend = !busy && !unsettled && !heldMain && referencesCurrent && (!field.value.text.all(Char::isPromptSpace) || files.isNotEmpty())
     fun supports(mode: String) = page?.offersDelivery(if (compactCommand) "queue" else mode, fresh) == true &&
         (!compactCommand || COMPOSER_COMPACTION_CAPABILITY in page.capabilities) &&
         files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
