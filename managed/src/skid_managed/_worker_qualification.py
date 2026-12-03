@@ -336,6 +336,8 @@ def qualification_checker(
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
+                if settings.get("feedback_upload") is True:
+                    operations |= {"feedback.upload"}
                 if settings.get("default_mode_request_user_input") == "true":
                     operations |= {"request.answer.question-default.root", "request.answer.question-default.child"}
                 if settings.get("goals") == "true" and settings.get("goal_readable") is True:

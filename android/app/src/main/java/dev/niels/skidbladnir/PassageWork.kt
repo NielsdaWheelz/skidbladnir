@@ -203,7 +203,11 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
         title = {
             Column {
                 Text(if (showCommands) "Native commands and skills" else "Work")
-                drafts.workNotice?.let { Text(it, color = Gold, style = MaterialTheme.typography.bodyMedium) }
+                drafts.workNotice?.let {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(it, color = Gold, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         },
         text = {

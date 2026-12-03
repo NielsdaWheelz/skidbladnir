@@ -559,9 +559,12 @@ class CodexWorker:
         native = self.effective
         settings: dict[str, object] = {"goal_readable": self._goals_available}
         agent = self.client.metadata.get("userAgent")
-        settings["manual_compaction"] = (
-            isinstance(agent, str)
-            and agent.partition(" ")[0] == f"{self.client.config.client_name}/0.171.0"
+        pinned = isinstance(agent, str) and agent.partition(" ")[0] == f"{self.client.config.client_name}/0.171.0"
+        settings["manual_compaction"] = pinned
+        state = self._native_controls
+        settings["feedback_upload"] = bool(
+            pinned and self.feedback_account and state
+            and state.registry.can_read_config and state.registry.feedback_enabled
         )
         profile = native.get("activePermissionProfile")
         if "activePermissionProfile" in native and (

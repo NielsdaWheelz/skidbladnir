@@ -33,6 +33,7 @@ from .codex_app_server import (
 from .errors import (
     AgentRuntimeDefect,
     AgentRuntimeError,
+    IncompleteNativeAction,
     InvalidAgentRequest,
     ProtocolDefect,
     UnsupportedCapability,
@@ -1631,6 +1632,8 @@ def available(worker: CodexWorker) -> list[_Args]:
             )
     if not any(row["operation"] == "thread.fork" for row in rows):
         rows.append({"operation": "thread.fork", "target": thread})
+    if worker.permits("feedback.upload"):
+        rows.append({"operation": "feedback.upload", "target": thread})
     return rows
 
 
@@ -3325,6 +3328,31 @@ async def apply(
     state = _state(worker)
     if state is None:
         raise UnsupportedCapability("Codex controls have not been discovered")
+    if operation == "feedback.upload":
+        # Uploading a report may take minutes. Other conversation controls stay available.
+        _keys(args, "reason", "includeLogs")
+        if target != worker.thread.id or args.get("includeLogs") is not True:
+            raise InvalidAgentRequest("sending feedback requires consent for conversation and logs")
+        params: _Args = {"threadId": target, "classification": "bug", "includeLogs": True}
+        if args.get("reason", "") != "":
+            params["reason"] = _string(args, "reason")
+        try:
+            reply = _object(await worker.client.request(
+                "feedback/upload", params, timeout_seconds=305,
+                on_write=lambda: worker.require_permits(operation),
+            ))
+        except CodexAppServerResponseError as error:
+            if error.code == -32600 and error.detail == "sending feedback is disabled by configuration":
+                raise UnsupportedCapability("feedback is disabled in Codex settings") from None
+            if (
+                error.code == -32603 and error.detail ==
+                "failed to upload feedback: feedback report was accepted, but some attachments failed to upload"
+            ):
+                raise IncompleteNativeAction(target, partial=True) from None
+            raise
+        if reply.get("threadId") != target:
+            raise ProtocolDefect("Codex returned an unexpected feedback thread")
+        return target
     if operation == _RECAP and state.recap_running:
         raise UnsupportedCapability("a recap is already being generated")
     async with state.lock:

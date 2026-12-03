@@ -45,6 +45,7 @@ class Registry:
     user_file: str | None = None
     user_version: str | None = None
     can_read_config: bool = False
+    feedback_enabled: bool = False
     defaults: _Args = field(default_factory=dict)
     mode_efforts: _Args | None = None
     default_provider: str | None = None
@@ -127,6 +128,11 @@ async def _config(worker: CodexWorker, state: Registry, ids: list[int]) -> None:
     _trust(state, scoped, cwd)
 
     configured = scoped["config"]
+    # The app-server enforces its launch policy; also respect this workspace's setting.
+    state.feedback_enabled = all(
+        policy is None or isinstance(policy, dict) and policy.get("enabled", True) is True
+        for policy in (user["config"].get("feedback"), configured.get("feedback"))
+    )
     state.mode_efforts = {
         key: configured.get(key) for key in ("model_reasoning_effort", "plan_mode_reasoning_effort")
     }

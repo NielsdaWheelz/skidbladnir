@@ -66,6 +66,18 @@ _FIXED_FORMS: dict[str, tuple[str, list[dict[str, Any]]]] = {
     "queue.remove": ("Remove queued message", [form()]),
     "queue.send_now": ("Send now", [form()]),
     "queue.recall": ("Recall last queued message", [form()]),
+    "feedback.upload": (
+        "Send feedback to OpenAI",
+        [
+            form(
+                field("reason", "Describe the problem (optional)"),
+                field(
+                    "includeLogs", "Send this conversation, related agent history and diagnostic logs to OpenAI",
+                    "boolean", required=True, mustBeTrue=True,
+                ),
+            )
+        ],
+    ),
     "thread.compact": ("Compact conversation", [form()]),
     "thread.fork": (
         "Fork conversation",

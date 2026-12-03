@@ -418,7 +418,11 @@ func (p *passageView) settleWork(result passageWorkResult) {
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
 		}
-		if receipt.State == "applied" && receipt.Reason == "claude_diagnostic_started" {
+		if receipt.State == "applied" && operation == "feedback.upload" {
+			p.workNotice = "feedback sent to OpenAI · thread id " + displaytext.SingleLine(receipt.NativeID)
+		} else if operation == "feedback.upload" && receipt.Reason == "native_action_partial" {
+			p.workNotice = "report received · some diagnostics failed · thread id " + displaytext.SingleLine(receipt.NativeID)
+		} else if receipt.State == "applied" && receipt.Reason == "claude_diagnostic_started" {
 			p.workNotice = displaytext.NativeActionReason(receipt.Reason)
 		} else {
 			p.workNotice = operation + " " + receipt.State
