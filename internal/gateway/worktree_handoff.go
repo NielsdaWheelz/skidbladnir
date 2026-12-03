@@ -112,6 +112,10 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 	}
 	move := &api.AgentWorktreeMove{Branch: petition.Branch, BaseRef: petition.BaseRef, RunSetupScript: petition.RunSetupScript, StartFromOrigin: petition.StartFromOrigin, ContinuationPrompt: petition.ContinuationPrompt}
 	out, err := g.sessions.ObserveSwitch(ctx, id)
+	if err == nil && out.Request.Worktree != nil {
+		// The host chose this bit on first admission. It is absent from a provider petition.
+		move.AllowProjectCommands = out.Request.Worktree.AllowProjectCommands
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		c := api.AgentConversation{Provider: petition.Provider, Account: petition.Account, Thread: petition.Thread}
 		pane, ok := g.sessions.RecordedConversationPane(c)
@@ -144,7 +148,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if confirmation.State != "confirmed" {
 			return settle("refused", "the source writer did not confirm this tool call")
 		}
-		move.AllowProjectCommands = controls.DelegationModes.Permission == "Full access"
+		move.AllowProjectCommands = confirmation.DelegationModes.Permission == "Full access"
 		target.Thread = c.Thread
 		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: move}
 	} else if err != nil {

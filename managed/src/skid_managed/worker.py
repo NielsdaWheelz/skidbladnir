@@ -3076,6 +3076,8 @@ class Worker:
                         and self.outputs.petitions.get(ident) == digest
                     )
                     response = {"state": "confirmed" if confirmed else "changed"}
+                    if confirmed and self.provider.connected:
+                        response["delegation_modes"] = self.provider.delegation_modes()
                 case {
                     "op": "park-side",
                     "parent": str(parent),
