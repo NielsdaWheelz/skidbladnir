@@ -36,6 +36,22 @@ func (m *Manager) handoffCheckout(ctx context.Context, h conversationHandoff, di
 		args = append(args, "--track", path)
 	}
 	if discard {
+		progress, err := readCheckoutProgress(m.checkoutProgressPath(h.ID), h.ID)
+		if err != nil {
+			return result, err
+		}
+		if progress.State == "removed" {
+			return handoffCheckout{State: "removed"}, nil
+		}
+		// A refused launch can leave its ordinary terminal open at the
+		// checkout, even when the provider has proved it released its writer.
+		holders, err := m.checkoutPaneHolders(ctx, progress.Root)
+		if err != nil {
+			return result, err
+		}
+		if len(holders) > 0 {
+			return handoffCheckout{State: "retained"}, nil
+		}
 		args = append(args, "--discard")
 		if h.Phase == "failed" && h.Destination.Native != "" {
 			args = append(args, "--released-native", h.Destination.Native)

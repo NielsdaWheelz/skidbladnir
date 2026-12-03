@@ -273,11 +273,8 @@ func (manager *Manager) selectedWorktree(ctx context.Context, in api.AgentWorktr
 	}
 }
 
-func (manager *Manager) worktreeHolders(ctx context.Context, provider agentruntime.Provider, in api.AgentWorktreeRemoval) ([]checkoutHolder, error) {
+func (manager *Manager) checkoutPaneHolders(ctx context.Context, root string) (map[api.Target]checkoutHolder, error) {
 	unconfirmed := errors.New("checkout holder could not be verified")
-	if manager.checkoutLaunchUnsettled(in.Root) {
-		return nil, unconfirmed
-	}
 	observed, present, err := manager.tmux.InspectServer(ctx)
 	if err != nil {
 		return nil, err
@@ -306,14 +303,14 @@ func (manager *Manager) worktreeHolders(ctx context.Context, provider agentrunti
 					return nil, unconfirmed
 				}
 				cwd, err = filepath.EvalSymlinks(physical)
-				if errors.Is(err, os.ErrNotExist) && physical != in.Root && !strings.HasPrefix(physical, in.Root+"/") {
+				if errors.Is(err, os.ErrNotExist) && physical != root && !strings.HasPrefix(physical, root+"/") {
 					continue
 				}
 			}
 			if err != nil || !validWorkspacePath(cwd) {
 				return nil, unconfirmed
 			}
-			if cwd != in.Root && !strings.HasPrefix(cwd, in.Root+"/") {
+			if cwd != root && !strings.HasPrefix(cwd, root+"/") {
 				continue
 			}
 			fg, err := paneForeground(processinfo.PID(pane.PID))
@@ -327,6 +324,18 @@ func (manager *Manager) worktreeHolders(ctx context.Context, provider agentrunti
 		if err != nil || !slices.Equal(after, panes) {
 			return nil, unconfirmed
 		}
+	}
+	return byTarget, nil
+}
+
+func (manager *Manager) worktreeHolders(ctx context.Context, provider agentruntime.Provider, in api.AgentWorktreeRemoval) ([]checkoutHolder, error) {
+	unconfirmed := errors.New("checkout holder could not be verified")
+	if manager.checkoutLaunchUnsettled(in.Root) {
+		return nil, unconfirmed
+	}
+	byTarget, err := manager.checkoutPaneHolders(ctx, in.Root)
+	if err != nil {
+		return nil, err
 	}
 	if in.OwnerThread != "" {
 		c := api.AgentConversation{Provider: provider.String(), Account: in.Account, Thread: in.OwnerThread}
