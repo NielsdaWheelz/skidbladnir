@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -57,6 +58,7 @@ func success(value any) Result {
 }
 
 type Client struct {
+	triageSync     atomic.Bool
 	quotaLocal     fleet.Local
 	peers          []peer
 	firstByMachine map[string]int

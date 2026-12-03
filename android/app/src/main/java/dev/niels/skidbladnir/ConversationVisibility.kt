@@ -28,6 +28,9 @@ import kotlinx.serialization.json.put
 internal data class ConversationVisibility(
     val state: String,
     val autoSettleDisabled: Boolean = false,
+    val triageStamp: String? = null,
+    val canQueueSettle: Boolean = false,
+    val canQueueSnooze: Boolean = false,
     val pinnedAt: String? = null,
     val snoozedUntil: String? = null,
     val observedAt: String? = null,
@@ -44,12 +47,13 @@ internal data class ConversationVisibility(
 }
 
 @Serializable
-private data class VisibilityReceipt(
+internal data class VisibilityReceipt(
     val id: String,
     val thread: String,
     val state: String,
     val lifecycle: ConversationVisibility,
     val reason: String? = null,
+    val titleOutcome: String? = null,
 )
 
 internal data class SavedVisibilityScope(val profile: String, val account: String, val cwd: String)
@@ -70,8 +74,8 @@ internal fun ConversationVisibilityButton(
     var pending by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var wake by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var expected by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
-    var clock by remember(machine.encoded, thread) { mutableStateOf<Instant?>(null) }
-    var sampled by remember(machine.encoded, thread) { mutableLongStateOf(0) }
+    var clock by remember(machine.encoded, thread) { mutableStateOf<Instant?>(Instant.now()) }
+    var sampled by remember(machine.encoded, thread) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var entry by rememberSaveable(machine.encoded, thread) { mutableStateOf("") }
     var selected by remember(machine.encoded, thread) { mutableStateOf(initial) }
     var busy by remember(machine.encoded, thread) { mutableStateOf(false) }
@@ -104,10 +108,13 @@ internal fun ConversationVisibilityButton(
         scope.launch {
             try {
                 if (id.isEmpty()) {
-                    selected = gateway.read(machine, "GET", path)
-                    clock = selected.observedAt?.let(Instant::parse)
-                    sampled = SystemClock.elapsedRealtime()
-                    notice = ""
+                    val local = gateway.triage.pending(machine, thread)
+                    selected = local?.lifecycle ?: gateway.read(machine, "GET", path)
+                    if (local==null) {
+                        clock = selected.observedAt?.let(Instant::parse)
+                        sampled = SystemClock.elapsedRealtime()
+                    }
+                    notice = local?.reason.orEmpty()
                 } else {
                     val body = if (observe) null else buildJsonObject {
                         put("operation", pending)
@@ -120,9 +127,12 @@ internal fun ConversationVisibilityButton(
                         if (wake.isNotEmpty()) put("until", wake)
                         if (expected.isNotEmpty()) put(if (pending == "settle") "expectedLatestRunId" else "completedRevision", expected)
                     }
-                    val method = if (observe) "GET" else "PUT"
-                    val reply = gateway.read<VisibilityReceipt>(machine, method, path + id, body)
-                    kotlin.check(reply.id == id && reply.thread == thread && reply.state in setOf("applied", "refused"))
+                    val action = body?.let { TriageAction(machine, thread, it, selected, id) }
+                    val reply = if (action != null) gateway.triage.apply(action) else gateway.read<VisibilityReceipt>(machine, "GET", path + id)
+                    if (reply.state in setOf("applied", "queued")) {
+                        gateway.triage.remembered(action ?: TriageAction(machine, thread, visibilityChange(pending, selection, wake.ifEmpty { null }), selected, id))
+                    }
+                    kotlin.check(reply.id == id && reply.thread == thread && reply.state in setOf("applied", "refused", "queued"))
                     selected = reply.lifecycle
                     notice = reply.reason.orEmpty()
                     id = ""
@@ -202,6 +212,7 @@ internal fun ConversationVisibilityButton(
                     }
                     TextButton(onClick = { check("archive") }) { Text("Archive conversation") }
                 }
+                TriageFeedback(gateway.triage, onChanged = { check(observe = true); onChanged() })
                 when {
                     busy -> Text("Checking…")
                     missing -> TextButton(onClick = { check() }) { Text("Retry the same change") }

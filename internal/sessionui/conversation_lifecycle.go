@@ -13,6 +13,7 @@ import (
 )
 
 type lifecycleMenu struct {
+	undo                                 *triageNotice
 	ctx                                  context.Context
 	client                               *fleetclient.Client
 	machine, thread                      string
@@ -43,8 +44,17 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	if observe {
 		q = nil
 	}
+	seen := l.current
 	return func() tea.Msg {
-		result, err := l.client.ConversationLifecycle(l.ctx, l.machine, l.thread, id, q)
+		var result api.AppLifecycleReceipt
+		var err error
+		if q != nil {
+			result, err = l.client.EditTriage(l.ctx, l.machine, l.thread, id, *q, seen)
+		} else if local, ok := l.client.PendingTriages(l.ctx, l.machine)[l.thread]; id == "" && ok {
+			result = local
+		} else {
+			result, err = l.client.ConversationLifecycle(l.ctx, l.machine, l.thread, id, nil)
+		}
 		return lifecycleReply{l, result, err}
 	}
 }
@@ -62,7 +72,10 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 		}
 		return
 	}
-	if l.id == "" && r.result.Lifecycle != nil {
+	if l.id != "" && l.change != nil && r.result.ID == l.id && (r.result.State == "applied" || r.result.State == "queued") {
+		l.undo.remember(triageAction{l.machine, l.thread, l.id, *l.change, l.current})
+	}
+	if r.result.Lifecycle != nil && r.result.State != "queued" {
 		if serverTime, err := time.Parse(time.RFC3339Nano, r.result.Lifecycle.ObservedAt); err == nil {
 			l.clock, l.sampled = serverTime, time.Now()
 		}
@@ -96,6 +109,12 @@ func (l *lifecycleMenu) lines() []string {
 		default:
 			lines = append(lines, "snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
 		}
+	}
+	if label := l.undo.caption(); label != "" {
+		lines = append(lines, "u   "+label)
+	}
+	if message := l.undo.status(); message != "" {
+		lines = append(lines, message)
 	}
 	if l.notice != "" {
 		lines = append(lines, l.notice)
@@ -163,7 +182,7 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		return nil, true
 	}
-	if l.busy {
+	if l.busy || l.undo != nil && l.undo.busy {
 		return nil, false
 	}
 	if l.custom {
@@ -187,6 +206,9 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 			}
 		}
 		return nil, false
+	}
+	if key == "u" && l.undo != nil {
+		return l.undo.reverse(l.ctx, l.client), false
 	}
 	if key == "r" {
 		return l.send(nil, !l.missing), false
@@ -258,11 +280,10 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 			l.notice = ""
 			return nil, false
 		}
-		if l.clock.IsZero() {
-			l.notice = "check the host time before snoozing"
-			return l.send(nil, true), false
+		now := time.Now()
+		if !l.clock.IsZero() {
+			now = l.clock.Add(time.Since(l.sampled)).Local()
 		}
-		now := l.clock.Add(time.Since(l.sampled)).Local()
 		until := now.Add(time.Hour)
 		if key == "9" {
 			future := now.AddDate(0, 0, 1)

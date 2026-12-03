@@ -98,10 +98,11 @@ type SideChatVisibility struct {
 }
 
 type AppLifecycleReceipt struct {
-	SideChats []SideChatVisibility `json:"sideChats,omitempty"`
-	ID        string               `json:"id"`
-	Thread    string               `json:"thread"`
-	State     string               `json:"state"`
-	Reason    string               `json:"reason,omitempty"`
-	Lifecycle *AppLifecycle        `json:"lifecycle,omitempty"`
+	TitleOutcome string               `json:"titleOutcome,omitempty"`
+	SideChats    []SideChatVisibility `json:"sideChats,omitempty"`
+	ID           string               `json:"id"`
+	Thread       string               `json:"thread"`
+	State        string               `json:"state"`
+	Reason       string               `json:"reason,omitempty"`
+	Lifecycle    *AppLifecycle        `json:"lifecycle,omitempty"`
 }

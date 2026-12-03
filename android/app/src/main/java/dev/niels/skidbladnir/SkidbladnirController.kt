@@ -174,6 +174,9 @@ internal class SkidbladnirController(
         override fun changed() = publish()
         override fun inventoryReadStarting() = notifications.refresh()
         override fun inventoryRead(handle: MachineHandle) {
+            reviewGateway.triage.sync(handle) {
+                (activeForge()?.surface as? ForgeSurface.Conversations)?.request?.takeIf { it.scope.machine == handle }?.let { refineForgeConversations(it) }
+            }
             publish(handle)
             advanceTerminalRename(handle)
             advanceGroupEditor(handle)
@@ -182,7 +185,7 @@ internal class SkidbladnirController(
         }
         override fun accessLost(handle: MachineHandle, failure: GatewayFailure.Api) = machineAccessLost(handle, failure)
     }, closeActions.lanes)
-    val reviewGateway = ReviewGateway(machines::credential)
+    val reviewGateway = ReviewGateway(machines::credential, applicationContext.noBackupFilesDir, app)
     fun retryPassageFocusClose(report: PassageFocusReport) {
         app.launch { reviewGateway.retryPassageFocusClose(report) }
     }
@@ -941,7 +944,7 @@ internal class SkidbladnirController(
         val forge = activeForge() ?: return
         val current = (forge.surface as? ForgeSurface.Conversations)?.request ?: return
         if (current.pickerLease !== request.pickerLease ||
-            forge.form.conversationScope(machines[request.scope.machine]) != request.scope) return
+            forge.form.conversationScope(machines[request.scope.machine], allowCached = !request.worktrees) != request.scope) return
         val nextQuery = query ?: current.query
         if (nextQuery.utf8Size() > 256 || nextQuery.hasDisplayUnsafeCodePoint()) return
         val directory = when (matchDirectory) {
@@ -1003,6 +1006,10 @@ internal class SkidbladnirController(
                 receipt?.actionId != id || receipt.state == "unknown" ->
                     updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Choose the same action to check.")) }
                 receipt.state in setOf("applied", "observed") && (receipt.conversation == row.conversation || receipt.nativeId == row.conversation.thread) -> {
+                    if (op.startsWith("app.")) {
+                        val scope=SavedVisibilityScope(request.scope.profile.encoded,row.conversation.account,row.cwd)
+                        reviewGateway.triage.remembered(TriageAction(request.scope.machine,row.conversation.thread,visibilityChange(op.removePrefix("app."),scope),row.lifecycle ?: ConversationVisibility("active"),id))
+                    }
                     if (confirmedDelete) updateForge { currentForge ->
                         if (currentForge.form.retained?.conversation == row.conversation)
                             currentForge.withForm(currentForge.form.copy(retained = null))

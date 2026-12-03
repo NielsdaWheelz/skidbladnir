@@ -497,6 +497,8 @@ class Worker:
                     if native and entry.get("native_id", native) == native:
                         entry["native_id"] = native
                         self.inputs.settle(action, "applied")
+            self.inputs.after_save = lambda: _app_lifecycle.queued_work(history.db, self.inputs)
+            self.inputs.after_save()
             _app_lifecycle.restore(history.db, self)
             def requests_changed() -> None:
                 _app_lifecycle.prompts(history.db, self.terminal.pending_interactions, self.provider.root_id)

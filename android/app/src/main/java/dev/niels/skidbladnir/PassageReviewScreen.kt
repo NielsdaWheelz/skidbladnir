@@ -310,6 +310,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
+        if (!reader.visibilityOpen) TriageFeedback(controller.reviewGateway.triage) {}
         val picked = passage
         val selectedBlock = picked?.let { at -> reading.windows.singleOrNull { at.min >= it.start && at.min < it.end && at.max <= it.end }?.block }
         Row(Modifier.horizontalScroll(rememberScrollState())) {

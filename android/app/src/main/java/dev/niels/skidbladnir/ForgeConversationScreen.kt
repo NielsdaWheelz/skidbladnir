@@ -33,11 +33,34 @@ internal fun ForgeConversationScreen(
     canMatchDirectory: Boolean,
     enabled: Boolean,
     controller: SkidbladnirController,
+    triageEnabled: Boolean,
 ) {
     val request = picker.request
     if (request.worktrees) {
         ForgeWorktreeScreen(picker, enabled, controller)
         return
+    }
+    val triage=controller.reviewGateway.triage
+    var selected by remember(request.scope) {mutableStateOf(emptyMap<String,RetainedConversation>())}
+    val cached = remember(request.pickerLease) { androidx.compose.runtime.mutableStateMapOf<Triple<String?,String,String>, RetainedConversations>() }
+    val key = Triple(request.cwd, request.query, request.shelf)
+    val source = (picker.result as? GatewayResult.Success)?.value
+    if (source != null) androidx.compose.runtime.SideEffect { cached[key] = source }
+    val offline = (picker.result as? GatewayResult.Failure)?.failure == GatewayFailure.Transport && triageEnabled && cached.isNotEmpty()
+    val local = triage.queued(request.scope.machine)
+    val page = source ?: cached[key] ?: RetainedConversations(emptyList())
+    val rows = buildList {
+        for (row in page.conversations) {
+            val queued = local[row.conversation.thread]?.pending()?.lifecycle
+            if (queued == null) add(row) else if (queued.state == request.shelf) add(row.copy(lifecycle=queued, pinned=queued.pinnedAt!=null))
+        }
+        for ((other, record) in cached) if (other!=key && other.first==request.cwd && other.second==request.query) {
+            for (row in record.conversations) {
+                val queued = local[row.conversation.thread]?.pending()?.lifecycle ?: continue
+                if (queued.state == request.shelf && none { it.conversation.thread == row.conversation.thread })
+                    add(row.copy(lifecycle=queued, pinned=queued.pinnedAt!=null))
+            }
+        }
     }
     val shelf = request.shelf
     val directoryMatched = request.cwd != null
@@ -86,52 +109,60 @@ internal fun ForgeConversationScreen(
                 selected=shelf==value, onClick={controller.refineForgeConversations(request, shelf=value)}, label={Text(value.replaceFirstChar(Char::uppercase))},
             )
         }
+        TriageFeedback(triage) {controller.refineForgeConversations(request)}
+        if (selected.isNotEmpty()) BulkTriage(request, selected.values.toList(), triage, {selected=emptyMap()}) {controller.refineForgeConversations(request)}
         picker.notice?.let { Text(it, color = Muted) }
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            if (!enabled) {
+            if (!triageEnabled) {
                 item { Text("This profile changed or is unavailable.", color = Muted) }
                 return@LazyColumn
             }
-            when (val result = picker.result) {
-                null -> item { Text("Loading conversations…", color = Muted) }
-                is GatewayResult.Failure -> item {
+            if (offline) item {Text("Offline · last observed conversations", color=Muted)}
+            when {
+                picker.result == null -> item { Text("Loading conversations…", color = Muted) }
+                picker.result is GatewayResult.Failure && !offline -> item {
                     Text("Could not list conversations.", color = Muted)
                     TextButton(onClick = { controller.refineForgeConversations(request) }) {
                         Text("Try again")
                     }
                 }
-                is GatewayResult.Success -> {
-                    val rows = result.value.conversations
+                else -> {
                     if (rows.isEmpty()) item { Text("No matching $shelf conversations.", color = Muted) }
-                    if (result.value.truncated) item { Text("More conversations match. Refine the search.", color = Muted) }
+                    if (page.truncated) item { Text("More conversations match. Refine the search.", color = Muted) }
                     items(rows, key = { it.conversation.thread }) { row ->
+                        if (row.lifecycle!=null && !row.archived) {
+                            val id=row.conversation.thread
+                            androidx.compose.material3.FilterChip(selected=id in selected, onClick={
+                                selected=if(id in selected) selected-id else selected+(id to row)
+                            }, label={Text(if(id in selected) "Selected" else "Select ${row.title}")})
+                        }
                         Row(Modifier.fillMaxWidth()) {
                             TextButton(
-                                onClick = { controller.selectForgeConversation(request, row) },
+                                enabled = enabled, onClick = { controller.selectForgeConversation(request, row) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(row.detail, color = Muted, style = MaterialTheme.typography.labelMedium,
+                                    Text(row.detail + (if (row.conversation.thread in local) " · waiting to sync" else ""), color = Muted, style = MaterialTheme.typography.labelMedium,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (row.lifecycle != null && (!row.archived || row.lifecycle.state == "archived")) ConversationVisibilityButton(
-                                controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, enabled, selection = SavedVisibilityScope(request.scope.profile.encoded, row.conversation.account, row.cwd),
+                                controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, triageEnabled, selection = SavedVisibilityScope(request.scope.profile.encoded, row.conversation.account, row.cwd),
                             ) { controller.refineForgeConversations(request) }
                             if (row.lifecycle == null && !row.archived) TextButton(
-                                enabled = picker.pendingAction?.running != true,
+                                enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row, archive = true) },
                             ) { Text("Archive") }
                             if (row.pinOperation in setOf("thread.pin", "thread.unpin", "app.pin", "app.unpin")) TextButton(
-                                enabled = picker.pendingAction?.running != true,
+                                enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row) },
                             ) { Text(if (row.pinned == true) "Unpin" else "Pin") }
                             if (row.archived && row.deleteArchived) TextButton(
-                                enabled = picker.pendingAction?.running != true,
+                                enabled = enabled && picker.pendingAction?.running != true,
                                 onClick = { deleteSelection = row },
                             ) { Text("Delete archive") }
                         }

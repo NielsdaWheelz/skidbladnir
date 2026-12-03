@@ -549,7 +549,9 @@ func (p *passageView) paint() string {
 		}
 		stage(p.height-2, dim.Styled(displaytext.SingleLine(hint)))
 	}
-	if p.notice != "" {
+	if caption := p.triage.caption(); caption != "" {
+		stage(p.height-1, "ctrl-z  "+caption)
+	} else if p.notice != "" {
 		stage(p.height-1, displaytext.SingleLine(p.notice))
 	} else if len(p.pageInteractions()) != 0 {
 		stage(p.height-1, "agent needs an answer · option+i")

@@ -232,14 +232,15 @@ internal fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitiv
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject
 
 internal class ReviewCallFailure(
-    val status: Int?, message: String, val wireCode: String? = null, val notSent: Boolean = false,
+    val status: Int?, message: String, val wireCode: String? = null, val notSent: Boolean = false, val transport: Boolean = false,
 ) : Exception(message) {
     val missing: Boolean get() = status == 404 && wireCode == "ReviewNotFound"
 }
 
 // Each hop resolves its own paired machine. Read errors and ambiguous writes remain
 // distinguishable from an authenticated "no such action" at the destination.
-internal class ReviewGateway(private val credential: (MachineHandle) -> MachineCredential?) {
+internal class ReviewGateway(private val credential: (MachineHandle) -> MachineCredential?, directory: java.io.File, app: kotlinx.coroutines.CoroutineScope) {
+    val triage = ConversationTriage(this, directory, app)
     internal fun paired(machine: MachineHandle): MachineCredential =
         credential(machine)?.takeIf { it.machine.origin != null } ?: throw ReviewCallFailure(null, "machine unavailable", notSent = true)
 
@@ -297,7 +298,7 @@ internal class ReviewGateway(private val credential: (MachineHandle) -> MachineC
 
 internal fun GatewayFailure.reviewCallFailure(): ReviewCallFailure =
     ReviewCallFailure((this as? GatewayFailure.Api)?.httpStatus, gatewayFailureMessage(this),
-        (this as? GatewayFailure.Api)?.wireCode, gatewayRefusedBeforeDispatch(this))
+        (this as? GatewayFailure.Api)?.wireCode, gatewayRefusedBeforeDispatch(this), this == GatewayFailure.Transport)
 
 internal fun checkReviewPayload(text: String) {
     if (text.encodeToByteArray().size > REVIEW_PAYLOAD_BYTES) throw ReviewCallFailure(413, "expanded input exceeds 32 kib")

@@ -60,7 +60,13 @@ func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
-	case m.fold.kind == foldConversations && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+	case m.fold.kind == foldConversations && m.fold.conversations.bulkCustom:
+		p := m.fold.conversations
+		value := change(p.bulkWake)
+		if len(value) <= 16 {
+			p.bulkWake = value
+		}
+	case m.fold.kind == foldConversations && !m.fold.conversations.bulk && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
 		query := m.fold.conversations.query
 		if value := change(query); value != query {
 			return m.searchConversations(value)

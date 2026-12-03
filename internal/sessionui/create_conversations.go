@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,30 +24,38 @@ type retainedSelection struct {
 }
 
 type conversationPicker struct {
-	lifecycle      *lifecycleMenu
-	shelf          string
-	draft          fold
-	scope          retainedScope
-	cwd, query     string
-	page           api.AgentConversationPage
-	worktrees      *api.AgentWorktreePage
-	cursor         int
-	search         *conversationSearch
-	problem        string
-	pendingAction  *savedConversationAction
-	keepThread     string
-	confirmDelete  *api.AgentConversationRow
-	confirmRemoval *api.AgentWorktreeRemoval
-	layoutCommands *layoutCommandPicker
-	worktreeNotice string
-	worktreeOffer  *worktreeRemoval
+	cached            map[[3]string]api.AgentConversationPage
+	pending           map[string]api.AppLifecycleReceipt
+	offline           bool
+	bulkWake          string
+	bulkCustom        bool
+	selected          []api.AgentConversationRow
+	bulk, bulkConfirm bool
+	lifecycle         *lifecycleMenu
+	shelf             string
+	draft             fold
+	scope             retainedScope
+	cwd, query        string
+	page              api.AgentConversationPage
+	worktrees         *api.AgentWorktreePage
+	cursor            int
+	search            *conversationSearch
+	problem           string
+	pendingAction     *savedConversationAction
+	keepThread        string
+	confirmDelete     *api.AgentConversationRow
+	confirmRemoval    *api.AgentWorktreeRemoval
+	layoutCommands    *layoutCommandPicker
+	worktreeNotice    string
+	worktreeOffer     *worktreeRemoval
 }
 
 type conversationSearch struct{ cancel context.CancelFunc }
 
 type conversationSearchMsg struct {
-	search *conversationSearch
-	result fleetclient.Result
+	pending map[string]api.AppLifecycleReceipt
+	search  *conversationSearch
+	result  fleetclient.Result
 }
 
 type savedConversationAction struct {
@@ -98,6 +107,9 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 	p.pendingAction = nil
 	if (msg.receipt.State != "applied" && msg.receipt.State != "observed") || msg.receipt.ActionID != msg.attempt.id || (msg.receipt.Conversation == nil || *msg.receipt.Conversation != msg.attempt.input.Conversation) && msg.receipt.NativeID != msg.attempt.input.Conversation.Thread {
 		m.inform("saved conversation changed or unavailable")
+	} else if op, ok := strings.CutPrefix(msg.attempt.input.Operation, "app."); ok {
+		input := msg.attempt.input
+		m.triage.remember(triageAction{p.scope.machine, input.Conversation.Thread, msg.attempt.id, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}}, nil})
 	} else if selected := m.form.retained; msg.attempt.input.Confirm && selected != nil &&
 		selected.row.Conversation == msg.attempt.input.Conversation {
 		m.form.retained = nil
@@ -154,6 +166,11 @@ func (m *model) conversationScopeProblem() string {
 	}
 	scope, refusal := m.retainedScope()
 	if refusal != "" {
+		p := m.fold.conversations
+		peer := m.draftPeer()
+		if p != nil && p.worktrees == nil && len(p.cached) > 0 && peer != nil && !peer.OK && peer.Error != nil && peer.Error.Code == "unavailable" && p.scope.machine == peer.Machine && p.scope.profile == m.resolvedDraftProfile() {
+			return ""
+		}
 		return refusal
 	}
 	if scope != m.fold.conversations.scope {
@@ -188,7 +205,7 @@ func (m *model) searchConversations(query string) tea.Cmd {
 		return func() tea.Msg {
 			defer cancel()
 			result := client.Worktrees(ctx, scope.machine, api.AgentWorktreesRequest{Profile: scope.profile, Account: scope.account, CWD: cwd})
-			return conversationSearchMsg{search, result}
+			return conversationSearchMsg{search: search, result: result}
 		}
 	}
 	return func() tea.Msg {
@@ -202,7 +219,8 @@ func (m *model) searchConversations(query string) tea.Cmd {
 			case <-timer.C:
 			}
 		}
-		return conversationSearchMsg{search, client.SearchConversations(ctx, scope.machine, scope.profile, cwd, query, shelf)}
+		result := client.SearchConversations(ctx, scope.machine, scope.profile, cwd, query, shelf)
+		return conversationSearchMsg{search: search, result: result, pending: client.PendingTriages(ctx, scope.machine)}
 	}
 }
 
@@ -213,6 +231,12 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 	}
 	p.stop()
 	if m.conversationScopeProblem() != "" {
+		return
+	}
+	p.offline = false
+	if !message.result.OK && p.worktrees == nil && message.result.Error != nil && message.result.Error.Code == "unavailable" && len(p.cached) > 0 {
+		p.offline = true
+		p.project(message.pending)
 		return
 	}
 	if !message.result.OK {
@@ -240,6 +264,11 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 			p.page.Conversations = append(p.page.Conversations, row)
 		}
 	}
+	if p.cached == nil {
+		p.cached = make(map[[3]string]api.AgentConversationPage)
+	}
+	p.cached[[3]string{p.cwd, p.query, p.shelfLabel()}] = p.page
+	p.project(message.pending)
 	for i, row := range p.page.Conversations {
 		if row.Conversation.Thread == p.keepThread {
 			p.cursor = i
@@ -247,6 +276,10 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 		}
 	}
 	p.keepThread = ""
+}
+
+func (p *conversationPicker) selectionIndex(thread string) int {
+	return slices.IndexFunc(p.selected, func(row api.AgentConversationRow) bool { return row.Conversation.Thread == thread })
 }
 
 func (m *model) closeConversations(field int) tea.Cmd {
@@ -261,6 +294,9 @@ func (m *model) conversationKeys() []key {
 	p := m.fold.conversations
 	if p.worktrees != nil {
 		return m.worktreeKeys(p)
+	}
+	if p.bulk {
+		return m.bulkConversationKeys(p)
 	}
 	if p.lifecycle != nil {
 		return []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
@@ -316,6 +352,15 @@ func (m *model) conversationKeys() []key {
 			act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
 	}
 	keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "active / snoozed / settled / archived", rank: 2, act: func(m *model) tea.Cmd { p.nextShelf(); return m.searchConversations(p.query) }})
+	if m.triage.caption() != "" {
+		keys = append(keys, key{keys: []string{"ctrl+z"}, show: "ctrl-z", label: m.triage.caption(), rank: 1, act: func(*model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }})
+	}
+	if len(m.triage.retry) > 0 {
+		keys = append(keys, key{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "retry unconfirmed", act: func(*model) tea.Cmd { return m.triage.run(m.ctx, m.client, m.triage.retry) }})
+	}
+	if len(p.selected) > 0 {
+		keys = append(keys, key{keys: []string{"ctrl+b"}, show: "ctrl-b", label: "selected actions", rank: 1, act: func(*model) tea.Cmd { p.bulk = true; return nil }})
+	}
 	if p.cwd != "" {
 		keys = append(keys, key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "all directories", rank: 3,
 			act: func(m *model) tea.Cmd {
@@ -325,10 +370,21 @@ func (m *model) conversationKeys() []key {
 	}
 	if len(p.page.Conversations) > 0 {
 		row := p.page.Conversations[p.cursor]
+		if row.Lifecycle != nil && !row.Archived {
+			keys = append(keys, key{keys: []string{"ctrl+space", "ctrl+@"}, show: "ctrl-space", label: "select row", rank: 2, act: func(*model) tea.Cmd {
+				i := p.selectionIndex(row.Conversation.Thread)
+				if i >= 0 {
+					p.selected = slices.Delete(p.selected, i, i+1)
+				} else {
+					p.selected = append(p.selected, row)
+				}
+				return nil
+			}})
+		}
 		if row.Lifecycle != nil && (!row.Archived || row.Lifecycle.State == "archived") {
 			keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "conversation visibility", rank: 2, can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd {
 				p.keepThread = row.Conversation.Thread
-				p.lifecycle = &lifecycleMenu{ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
+				p.lifecycle = &lifecycleMenu{undo: &m.triage, ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
 				return p.lifecycle.send(nil, true)
 			}})
 		}
@@ -384,6 +440,30 @@ func (m *model) conversationLines(capacity, width int) []line {
 		{{text: p.shelfLabel() + " · profile " + m.form.launch.label() + " · " + directory, bold: true}},
 		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true), bold: true}},
 	}
+	if p.offline {
+		lines = append(lines, line{{text: "offline · last observed conversations"}})
+	}
+	if text := m.triage.caption(); text != "" {
+		lines = append(lines, line{{text: "ctrl-z  " + text}})
+	}
+	if m.triage.status() != "" {
+		lines = append(lines, line{{text: m.triage.status()}})
+	}
+	if len(p.selected) > 0 {
+		lines = append(lines, line{{text: fmt.Sprintf("%d selected · ctrl-b actions", len(p.selected))}})
+	}
+	if p.bulk {
+		if p.bulkCustom {
+			return append(lines, line{{text: "wake at · local yyyy-mm-dd hh:mm"}}, line{{text: p.bulkWake}})
+		}
+		if p.bulkConfirm {
+			return append(lines, line{{text: fmt.Sprintf("permanently delete %d selected app histories? enter to confirm", len(p.selected))}})
+		}
+		for _, k := range m.bulkConversationKeys(p) {
+			lines = append(lines, line{{text: k.show + "  " + k.label}})
+		}
+		return lines
+	}
 	problem := m.conversationScopeProblem()
 	switch {
 	case problem != "":
@@ -407,10 +487,17 @@ func (m *model) conversationLines(capacity, width int) []line {
 	rows := p.page.Conversations
 	start := max(0, p.cursor-room+1)
 	for i := start; i < min(len(rows), start+room); i++ {
+		label := retainedLabel(rows[i])
+		if _, ok := p.pending[rows[i].Conversation.Thread]; ok {
+			label += " · waiting to sync"
+		}
+		if p.selectionIndex(rows[i].Conversation.Thread) >= 0 {
+			label = "[x] " + label
+		}
 		if i == p.cursor {
-			lines = append(lines, line{{text: "› " + retainedLabel(rows[i]), role: goldRole, bold: true}})
+			lines = append(lines, line{{text: "› " + label, role: goldRole, bold: true}})
 		} else {
-			lines = append(lines, line{{text: "  " + retainedLabel(rows[i])}})
+			lines = append(lines, line{{text: "  " + label}})
 		}
 	}
 	return lines

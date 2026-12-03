@@ -38,7 +38,7 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	p := m.managedViews[ref]
 	if p == nil {
 		p = openPassageView(m.ctx, m.client, ref, name)
-		p.browser, p.ground = m, &m.ground
+		p.browser, p.ground, p.triage = m, &m.ground, &m.triage
 		p.cwd, p.inventoryCWD = cwd, cwd
 		m.managedViews[ref] = p
 		if m.readerTTY == nil {
@@ -245,6 +245,16 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case readerTerminalEnded:
 		return m.restoreReaderTerminal(event), true
+	case triageBatch:
+		if p == nil || p.triage != event.notice {
+			return nil, false
+		}
+		owner = p
+	case triageSynced:
+		if p == nil {
+			return nil, false
+		}
+		owner = p
 	case lifecycleReply:
 		if p == nil || p.lifecycle != event.menu {
 			return nil, false

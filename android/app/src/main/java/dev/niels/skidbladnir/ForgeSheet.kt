@@ -90,7 +90,8 @@ internal fun ForgeSheet(
                 val machine = machines.singleOrNull { it.machine.handle == surface.request.scope.machine }
                 val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == surface.request.scope.profile }
                 ForgeConversationScreen(surface, profile?.label.orEmpty(), forge.form.conversationDirectoryFilter() != null,
-                    forge.form.conversationScope(machine) == surface.request.scope, controller)
+                    forge.form.conversationScope(machine) == surface.request.scope, controller,
+                    forge.form.conversationScope(machine, allowCached = true) == surface.request.scope)
             }
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)

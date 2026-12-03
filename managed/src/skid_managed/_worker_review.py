@@ -124,6 +124,7 @@ class ReviewInputs:
         native_thread: str,
         recover: bool = True,
     ) -> None:
+        self.after_save: Callable[[], None] | None = None
         self.editing_prompt = False
         self.path, self.close = path, close
         self.account = account
@@ -184,6 +185,8 @@ class ReviewInputs:
     def save(self) -> None:
         try:
             replace_file(self.path, _encode(self.data))
+            if self.after_save:
+                self.after_save()
         except OSError:
             self.close()
             raise

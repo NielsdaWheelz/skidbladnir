@@ -51,6 +51,7 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	triage                triageNotice
 	launches              []*desktopLaunch
 	recapFocus            *desktopReviewFocus
 	ground                ground
@@ -287,7 +288,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tickMsg:
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), tick())
+			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
 		}
 		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
 			m.feedback = actionCaption{}
@@ -298,7 +299,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), tick())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
 			if m.now.Sub(m.reveal) < revealFrames*revealFrame {
@@ -377,6 +378,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.settleLayoutCommand(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
+	case triageBatch:
+		message.notice.accept(message)
+		if p := m.fold.conversations; p != nil {
+			command = m.searchConversations(p.query)
+		}
+	case triageSynced:
+		if p := m.fold.conversations; p != nil {
+			command = m.searchConversations(p.query)
+		}
 	case lifecycleReply:
 		if p := m.fold.conversations; p != nil && p.lifecycle == message.menu {
 			p.lifecycle.accept(message)

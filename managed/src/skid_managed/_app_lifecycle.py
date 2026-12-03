@@ -175,12 +175,12 @@ def status(
     requests = state.get("triageRequests", [])
     phase = state.get("phase", "")
     count = db.execute("SELECT count(*) FROM messages").fetchone()[0]
-    seen = [result.get("latestRunId"), phase, count, requests, result["state"] == "archived",
+    seen = [result.get("latestRunId"), phase, count, requests, state.get("triageWork"), result["state"] == "archived",
             *[state.get(k) for k in ("settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "pinnedAt")]]
     result["triageStamp"] = hashlib.sha256(json.dumps(seen).encode()).hexdigest()
-    eligible = result["state"] not in ("archived", "settled")
+    eligible = result["state"] not in ("archived", "settled") and not state.get("triageWork")
     result["canQueueSettle"] = eligible and not requests and phase not in ("running", "disconnected")
-    result["canQueueSnooze"] = eligible and all(row[1] == "question" for row in requests)
+    result["canQueueSnooze"] = eligible and all(row[1] == "question" and not any(row[2:]) for row in requests)
     return result
 
 
@@ -266,11 +266,27 @@ def read(
         return status(db, row, saved=True)
 
 
+def queued_work(db: sqlite3.Connection, ledger: ReviewInputs) -> None:
+    if db.in_transaction:
+        return
+    pending = [entry["state"] for _, entry in ledger.queued() if not entry.get("automatic")]
+    work = "preparing" if any(s != "queued" for s in pending) else "queued" if pending else None
+    with db:
+        state = _state(db)
+        if state.get("triageWork") != work:
+            if work:
+                state["triageWork"] = work
+            else:
+                state.pop("triageWork", None)
+            _save(db, state)
+
+
 def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
     """An existing root question can be snoozed. Any outstanding child request needs attention."""
     with db:
         state = _state(db)
-        requests = sorted([[row.get("request_id") or row["id"], row["kind"]] for row in pending])
+        requests = sorted([[row.get("request_id") or row["id"], row["kind"],
+                            bool(row.get("work_id") and row["work_id"] != root)] for row in pending])
         if requests != state.get("triageRequests", []) or bool(pending) != bool(state.get("pendingInteraction")):
             state["triageRequests"] = requests
             state["pendingInteraction"] = bool(pending)

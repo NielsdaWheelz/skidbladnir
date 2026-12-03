@@ -29,7 +29,7 @@ func (client *Client) ConversationLifecycle(ctx context.Context, machine, thread
 		body = q
 	}
 	err := client.Review(ctx, machine, method, path+"/"+id, body, &out)
-	if err == nil && (out.Thread != thread || out.ID != id || out.Lifecycle == nil || (out.State != "applied" && out.State != "refused")) {
+	if err == nil && (out.Thread != thread || out.ID != id || out.Lifecycle == nil || (out.State != "applied" && out.State != "refused" && (out.State != "pending" || out.TitleOutcome != "pending"))) {
 		return out, Failed("protocol_error", "unknown").Error
 	}
 	return out, err

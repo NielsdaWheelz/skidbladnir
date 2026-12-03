@@ -74,6 +74,7 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	triage            *triageNotice
 	pasteTarget       string
 	pasteSequence     int
 	selection         *composerSelection
@@ -199,7 +200,7 @@ type passageView struct {
 
 func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, name string) *passageView {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &passageView{ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
+	p := &passageView{triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
 		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localDesktopHelper("skid-apple-speech")}
 	p.readLocal()
 	return p
@@ -904,6 +905,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !wasWide && p.width >= compositor.WideColumns {
 			return p, p.readCheckout()
 		}
+	case triageBatch:
+		event.notice.accept(event)
+		if p.lifecycle != nil {
+			return p, p.lifecycle.send(nil, true)
+		}
+	case triageSynced:
+		if p.lifecycle != nil {
+			return p, p.lifecycle.send(nil, true)
+		}
 	case lifecycleReply:
 		if p.lifecycle == event.menu {
 			p.lifecycle.accept(event)
@@ -966,7 +976,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
 				checkout = p.readCheckout()
 			}
-			return p, tea.Batch(p.read(passageLatest, "", nil), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
+			return p, tea.Batch(p.read(passageLatest, "", nil), syncTriage(p.ctx, p.client), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
 		}
 	case passageQueueReceipts:
 		if event.view == p {
@@ -1215,6 +1225,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	if p.outputActions != nil {
 		return p.outputActionKey(key.String())
 	}
+	if key.String() == "ctrl+z" && p.triage.caption() != "" && p.terminalDrawer == nil && p.lifecycle == nil {
+		return p.triage.reverse(p.ctx, p.client)
+	}
 	if p.promptEdit != nil {
 		return p.confirmPromptEdit(key.String())
 	}
@@ -1359,7 +1372,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		if p.latest.Conversation == nil || p.latest.Lifecycle == nil || p.child != nil {
 			return nil
 		}
-		p.lifecycle = &lifecycleMenu{ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
+		p.lifecycle = &lifecycleMenu{undo: p.triage, ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
 		return p.lifecycle.send(nil, true)
 	case "alt+v":
 		return p.openSwitch()
