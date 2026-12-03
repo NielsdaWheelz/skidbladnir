@@ -21,7 +21,7 @@ NAME = "t3_submit_output"
 SERVER = "skid_workflow"
 CLAUDE_TOOL = f"mcp__{SERVER}__{NAME}"
 CLAUDE_SENT_MESSAGE = f"mcp__{SERVER}__{_sent_message.NAME}"
-CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__html_render", f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}")
+CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__html_render", f"mcp__{SERVER}__html_preview", f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}")
 MAX_CHARS = 200_000
 _NOT_ASKED = "This turn was not asked for a result. Reply in your message instead."
 
@@ -110,9 +110,9 @@ class WorkflowOutput:
             or not provider.review_workspace
         ):
             return denied
-        if op == "html_render":
-            from ._published_html import publish
-            return await publish(worker, args, root, call)
+        if op in ("html_render", "html_preview"):
+            from ._published_html import render
+            return await render(worker, op, args, root, call)
         return submit(worker, self.socket.name, self.petitions, op, args, root, call)
 
     def _owed(self, native: str, root: str) -> tuple[str, str, str, str, int] | None:

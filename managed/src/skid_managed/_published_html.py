@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from . import _html_preview
+from ._review_items import visible_text
+
 if TYPE_CHECKING:
     from ._app_history import AppHistory
     from .worker import Worker
@@ -46,23 +49,23 @@ def retain(history: AppHistory, row: PublishedCall) -> None:
             "UPDATE published_html SET item=?,document=NULL WHERE session=? AND turn=? AND call_id=?",
             (row["id"], *identity),
         )
-    row["visibleText"] = ref["title"]
-    row["figures"] = [{"kind": "html", "ordinal": 0, "label": ref["title"]}]
+    title = visible_text(ref["title"]).replace("\n", " ").strip() or "HTML"
+    row["visibleText"] = title
+    row["figures"] = [{"kind": "html", "ordinal": 0, "label": title}]
     manifest = [{"ordinal": 0, "length": size, "sha256": sha, "mimeType": "text/html"}]
-    history._insert_detail(row, ref["title"], revision=revision, private={"assetManifest": manifest})
+    history._insert_detail(row, title, revision=revision, private={"assetManifest": manifest})
 
 
-async def publish(
-    worker: Worker, args: dict[str, Any], root: str, call: str,
+async def render(
+    worker: Worker, operation: str, args: dict[str, Any], root: str, call: str,
 ) -> dict[str, Any]:
     history = worker.conversation.history
     if history is None:
         return {"error": "The conversation changed."}
-    title = args.get("title")
-    height = args.get("height")
-    if (args.keys() - {"title", "height", "html", "path"} or not isinstance(title, str)
-            or not 1 <= len(title.encode("utf-16-le")) // 2 <= 200 or type(height) is not int):
-        return {"error": "Choose a title of 1 to 200 characters and a height in CSS pixels."}
+    preview = operation == "html_preview"
+    allowed = {"width", "appearance"} if preview else {"title", "height"}
+    if args.keys() - allowed - {"html", "path"}:
+        return {"error": "Unexpected HTML tool argument."}
     if ("html" in args) == ("path" in args):
         return {"error": "Pass exactly one of html or path."}
     source = "html" if "html" in args else "path"
@@ -70,13 +73,22 @@ async def publish(
         return {"error": "Pass an HTML string or an absolute HTML path."}
 
     identity = (history.session, root, call)
-    digest = hashlib.sha256(json.dumps(args, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    previous = history.db.execute(
-        "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?",
-        identity,
-    ).fetchone()
-    if previous:
-        return json.loads(previous[1]) if previous[0] == digest else {"error": "The tool call changed."}
+    title = args.get("title", "")
+    height = args.get("height", 0)
+    digest = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()
+    if preview:
+        if type(args.get("width", 728)) is not int or args.get("appearance", "dark") not in ("light", "dark"):
+            return {"error": "Choose an integer width and a light or dark appearance."}
+    else:
+        if (not isinstance(title, str) or not 1 <= len(title.encode("utf-16-le")) // 2 <= 200
+                or type(height) is not int):
+            return {"error": "Choose a title of 1 to 200 characters and a height in CSS pixels."}
+        previous = history.db.execute(
+            "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?",
+            identity,
+        ).fetchone()
+        if previous:
+            return json.loads(previous[1]) if previous[0] == digest else {"error": "The tool call changed."}
 
     def can_read() -> bool:
         return source == "html" or (worker.provider.delegation_modes() or {}).get("permission") == "Full access"
@@ -90,7 +102,7 @@ async def publish(
     )
     try:
         data, _ = await proc.communicate(json.dumps({
-            source: args[source], "privateRoot": str(worker.results.parent), "preview": False,
+            source: args[source], "privateRoot": str(worker.results.parent), "preview": preview,
         }, ensure_ascii=False).encode())
     finally:
         if proc.returncode is None:
@@ -101,12 +113,33 @@ async def publish(
     page = json.loads(data)
     if "error" in page:
         return {"error": page["error"]}
-    if (worker.conversation.history is not history or not worker.provider.connected
-            or worker.closed.is_set() or worker.retiring or worker.provider.root_id != root or not can_read()):
-        return {"error": "The calling turn or its permissions changed."}
+    def current() -> bool:
+        return (
+            worker.conversation.history is history and worker.provider.connected
+            and not worker.closed.is_set() and not worker.retiring and worker.provider.root_id == root
+            and can_read()
+        )
+
+    changed = {"error": "The calling turn or its permissions changed."}
+    if not current():
+        return changed
+    if preview:
+        try:
+            capture = await _html_preview.preview(page["html"], args.get("width", 728), args.get("appearance", "dark"))
+        except (RuntimeError, ValueError, OSError) as error:
+            return {"error": str(error)}
+        if page["missing"]:
+            capture["missingImages"] = page["missing"]
+        return capture if current() else changed
 
     document = page["html"].encode()
-    ref = {"attachmentId": str(uuid4()), "title": title.strip() or "HTML", "height": min(2000, max(80, height))}
+    ref: dict[str, Any] = {
+        "attachmentId": str(uuid4()), "title": title.strip() or "HTML", "height": min(2000, max(80, height)),
+    }
+    if heights := await _html_preview.measure(page["html"]):
+        ref["heights"] = heights
+    if not current():
+        return changed
     reply = {"htmlRender": ref, "message": "Shown in this conversation. Reply with what the page doesn't already say."}
     with history.db:
         history.db.execute(

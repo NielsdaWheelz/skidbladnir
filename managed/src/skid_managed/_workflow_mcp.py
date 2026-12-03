@@ -6,7 +6,7 @@ import os
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from . import _sent_message
@@ -31,7 +31,9 @@ def run_tool() -> None:
             "call": meta.get("callId") or meta.get("claudecode/toolUseId"),
             **args,
         }
-        reader, writer = await asyncio.open_unix_connection(socket)
+        # A 1600 by 4000 PNG can exceed the ordinary 64 KiB tool receipt.
+        reply_limit = 36 << 20 if op == "html_preview" else 64 << 10
+        reader, writer = await asyncio.open_unix_connection(socket, limit=reply_limit)
         try:
             writer.write(codec.dumps(request, ensure_ascii=False).encode() + b"\n")
             await writer.drain()
@@ -73,6 +75,28 @@ def run_tool() -> None:
         ],
     ) -> dict[str, str]:
         return _sent_message.publish(message)
+
+    @server.tool(
+        "html_preview",
+        description=(
+            "Check a self-contained HTML page before publishing. Returns a PNG, measured height, "
+            "console messages and missing images. Pass inline html, or a path in full access."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
+        meta={"anthropic/alwaysLoad": True},
+    )
+    async def html_preview(
+        ctx: Context, html: Annotated[str | None, Field(max_length=512000)] = None,
+        path: str | None = None, width: int | None = None, appearance: str | None = None,
+    ) -> CallToolResult:
+        args = {"html": html, "path": path, "width": width, "appearance": appearance}
+        reply = await invoke("html_preview", {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx)
+        png = reply.pop("png")
+        reply["screenshot"] = {"width": reply["width"], "height": reply["capturedHeight"], "mimeType": "image/png"}
+        return CallToolResult(
+            content=[TextContent(type="text", text=codec.dumps(reply)), ImageContent(type="image", data=png, mimeType="image/png")],
+            structuredContent=reply,
+        )
 
     @server.tool(
         "html_render",
