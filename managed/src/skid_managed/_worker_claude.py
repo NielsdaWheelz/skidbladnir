@@ -10,7 +10,7 @@ import re
 import subprocess
 import warnings
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,6 +128,7 @@ class ClaudeWorker:
         self.terminal = terminal
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.root: _Root | None = None
+        self.context_request: tuple[str, str, int] | None = None
         self._root_observer: asyncio.Task[None] | None = None
         self.pending: dict[str, _Root] = {}
         self.completed: OrderedDict[str, Outcome] = OrderedDict()
@@ -587,6 +588,7 @@ class ClaudeWorker:
         *,
         operation: str = "send",
         init: ProjectInit | None = None,
+        before_write: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         content = (
             await asyncio.to_thread(_claude_controls.input_content, text)
@@ -626,6 +628,8 @@ class ClaudeWorker:
             self.queued_payloads[prompt] = composed_digest(text)
 
         async def _input() -> AsyncIterator[dict[str, Any]]:
+            if before_write is not None:
+                await before_write()
             if self.on_input is not None:
                 self.on_input(prompt)
             yield {
@@ -1595,6 +1599,13 @@ class ClaudeWorker:
                 )
             automatic = self.root if self.root and self.root.origin else None
             origin = message.get("origin") or {}
+            if not nested and not message.get("isReplay") and kind == "stream_event":
+                event = message.get("event") or {}
+                if event.get("type") == "message_start":
+                    message_id = (event.get("message") or {}).get("id")
+                    root = self.root.id if self.root else ""
+                    if root and (not echoes or root in echoes) and isinstance(message_id, str):
+                        self.context_request = (root, message_id, int(time() * 1000))
             if (
                 not nested
                 and not echoes

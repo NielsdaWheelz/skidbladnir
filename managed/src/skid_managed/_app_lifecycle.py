@@ -57,6 +57,17 @@ def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     return value
 
 
+def dismissed_resume_compaction(db: sqlite3.Connection) -> bool:
+    return _state(db).get("dismissedResumeCompaction") is True
+
+
+def dismiss_resume_compaction(db: sqlite3.Connection) -> None:
+    with db:
+        state = _state(db)
+        state["dismissedResumeCompaction"] = True
+        _save(db, state)
+
+
 def _latest(db: sqlite3.Connection) -> str:
     row = db.execute(
         """SELECT turn FROM messages WHERE role IN ('user','assistant')

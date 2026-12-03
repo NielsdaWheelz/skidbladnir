@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2328,9 +2328,12 @@ async def _edit_saved_metadata(
     return await asyncio.to_thread(edit)
 
 
-async def _compact(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
+async def _compact(
+    worker: ClaudeWorker, arguments: dict[str, Any], action_id: str | None,
+    before_write: Callable[[], Awaitable[None]] | None,
+) -> str:
     instructions = _argument(arguments, "instructions") if arguments else ""
-    action = _Compaction(str(uuid4()), asyncio.get_running_loop().create_future())
+    action = _Compaction(action_id or str(uuid4()), asyncio.get_running_loop().create_future())
     worker.claude_controls.compact = action
     try:
         async with asyncio.timeout(90):
@@ -2338,6 +2341,7 @@ async def _compact(worker: ClaudeWorker, arguments: dict[str, Any]) -> str:
                 action.input_id,
                 "/compact" + (" " + instructions if instructions else ""),
                 operation="compact",
+                before_write=before_write,
             )
             boundary = await action.result
         if not boundary:
@@ -2705,6 +2709,9 @@ async def apply(
     target: str,
     arguments: dict[str, Any],
     on_native_reply: Callable[[str], None] | None = None,
+    *,
+    compact_id: str | None = None,
+    before_compact_write: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     row = next(
         (
@@ -3092,7 +3099,7 @@ async def apply(
             return identifier
         if operation == "compact":
             with _confirm_mutation(worker):
-                return await _compact(worker, arguments)
+                return await _compact(worker, arguments, compact_id, before_compact_write)
         if operation in ("rewind_conversation", "rewind_both"):
             return await _rewind(worker, operation, arguments)
         if operation == "rewind_files":

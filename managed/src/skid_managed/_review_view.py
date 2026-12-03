@@ -566,6 +566,7 @@ def _prefer_archived(
 class ReviewView:
     def __init__(self) -> None:
         self.history: AppHistory | None = None
+        self.run_changed: Callable[[str, str, str], None] | None = None
         self.question_owner: tuple[QuestionFiles, str, str] | None = None
         self.cursors: OrderedDict[str, Cursor | Forward] = OrderedDict()
         self.items: OrderedDict[tuple[str, ...], str] = OrderedDict()
@@ -592,6 +593,8 @@ class ReviewView:
             from ._app_lifecycle import native_run
 
             native_run(self.history, native, root, phase, limit, reset)
+            if self.run_changed is not None:
+                self.run_changed(native, root, phase)
 
     def bind_window(
         self,

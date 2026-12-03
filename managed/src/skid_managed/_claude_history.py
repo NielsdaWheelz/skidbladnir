@@ -18,6 +18,7 @@ from typing import Any, BinaryIO
 from xml.etree import ElementTree
 
 from ._claude_guidance import retained_guidance
+from ._idle_compaction import ClaudeContextSample, context_sample
 from ._input_attachments import claude_input_digest
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._review_items import block, display_json, tool_content
@@ -1515,6 +1516,25 @@ class ClaudeHistory:
                         partial = True
                     matches.append((stamp, text))
             return matches, partial
+
+    def latest_context(self, request_start: tuple[str, str, int] | None) -> ClaudeContextSample | None:
+        path = self.locate(self.thread, str(self.cwd))
+        if path is None:
+            return None
+        with self.lock, path.open("rb") as stream:
+            self._refresh(stream)
+            for addr in reversed(self.visible):
+                if not addr.get("compaction") and addr["type"] != "assistant":
+                    continue
+                stream.seek(addr["offset"])
+                row = json.loads(stream.readline())
+                if row.get("uuid") != addr["uuid"] or row.get("sessionId") != self.thread:
+                    raise SessionMismatch("The native Claude context source changed")
+                completed = self.visible[-1]["turn"] == addr["turn"] and addr["turn"] in self.finished
+                sample = context_sample(self.thread, addr, row, completed, request_start)
+                if sample is not None or addr.get("compaction") or row.get("isApiErrorMessage"):
+                    return sample
+            return None
 
     def delivery_position(
         self, action: str, expected_digest: str | None = None

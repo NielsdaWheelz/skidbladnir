@@ -14,16 +14,18 @@ import signal
 import socket
 import sqlite3
 import sys
+import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from . import _app_lifecycle
+from . import _idle_compaction
 from . import _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
@@ -247,14 +249,110 @@ class Worker:
         self.closed = asyncio.Event()
         self.retiring: str | None = None
         self.view = self.terminal.review_view
+        self.compaction_changed = asyncio.Event()
+        self.compaction_changed.set()
+        self.last_compaction_run: tuple[str, str, str] | None = None
+        self._context_sample: _idle_compaction.ClaudeContextSample | None = None
+        self._compacting_input = ""
         self.work_views: OrderedDict[str, ReviewView] = OrderedDict()
 
     @property
     def qualified_operations(self) -> frozenset[str]:
         return self.check_operations(self.provider.qualification_settings())
 
+    def _native_run_changed(self, native: str, turn: str, phase: str) -> None:
+        self.last_compaction_run = native, turn, "completed" if phase == "answered" else phase
+        self._context_sample = None
+        self.compaction_changed.set()
+
+    def compaction_mode(self) -> _idle_compaction.ModeSetting:
+        scope = self.conversation.scope
+        return _idle_compaction.read_mode(
+            self.results, self.conversation.environment, scope["profile"], scope["account"]
+        )
+
+    def dismissed_resume_compaction(self) -> bool:
+        history = self.conversation.history
+        return bool(history and _app_lifecycle.dismissed_resume_compaction(history.db))
+
+    def dismiss_resume_compaction(self) -> None:
+        if history := self.conversation.history:
+            _app_lifecycle.dismiss_resume_compaction(history.db)
+            self.compaction_changed.set()
+
+    async def claude_context_sample(self) -> _idle_compaction.ClaudeContextSample | None:
+        from ._worker_claude import ClaudeWorker
+
+        provider = self.provider
+        if not isinstance(provider, ClaudeWorker):
+            return None
+        sample = await asyncio.to_thread(provider.history.latest_context, provider.context_request)
+        if provider is not self.provider:
+            return None
+        self._context_sample = sample
+        return sample
+
+    def compaction_idle(self, excluding: str = "", *, control_id: str = "") -> bool:
+        from . import _claude_controls
+        from ._worker_claude import ClaudeWorker
+
+        provider, history = self.provider, self.conversation.history
+        if not isinstance(provider, ClaudeWorker) or not history or not provider.connected:
+            return False
+        control = provider.claude_controls.compact
+        if (
+            self.closed.is_set() or self.retiring or not provider.permits("compact")
+            or provider.commands.get("compact", {}).get("builtin") is not True
+            or not _claude_controls._idle(provider) or self.steering
+            or self.turn is not None and (not excluding or self._compacting_input != excluding)
+            or provider.input_blocked() and (not control or control.input_id != control_id)
+            or any(i != excluding for i, _ in self.inputs.queued())
+            or history.native != provider.thread_id
+        ):
+            return False
+        handoff = history.db.execute(
+            "SELECT delivered,source FROM handoffs WHERE destination=? ORDER BY rowid DESC LIMIT 1",
+            (history.session,),
+        ).fetchone()
+        return not handoff or handoff[0] == 1 or handoff[1] == history.session
+
+    async def compact_sample(
+        self, sample: _idle_compaction.ClaudeContextSample, action_id: str, *,
+        before_expiry: bool = False, excluding: str = "",
+    ) -> dict[str, Any]:
+        async def check() -> None:
+            current = await self.claude_context_sample()
+            mode = self.compaction_mode().effective
+            usable = current == sample and sample.thread == self.provider.thread_id
+            if before_expiry:
+                history = self.conversation.history
+                usable = bool(
+                    usable and mode == "beforeCacheExpires" and sample.kind == "message"
+                    and sample.completed and sample.used_tokens >= _idle_compaction.MIN_TOKENS
+                    and sample.cache_expires_at_ms
+                    and time.time_ns() // 1_000_000 < sample.cache_expires_at_ms
+                    and history and _app_lifecycle.status(history.db)["state"] == "active"
+                    and not self.conversation.row.get("side")
+                )
+            else:
+                usable = usable and mode != "off" and sample.stale() and not self.dismissed_resume_compaction()
+            if not usable or not self.compaction_idle(excluding, control_id=action_id):
+                raise UnsupportedCapability("Claude context changed", reason="compaction_context_changed")
+
+        spec = f"{sample.thread}/{sample.turn}/{sample.item}/{'expiry' if before_expiry else 'return'}"
+        request = {
+            "op": "review-action", "action_id": action_id, "epoch": self.editor.epoch,
+            "thread": sample.thread, "target_id": sample.thread, "operation": "compact",
+            "digest": hashlib.sha256(spec.encode()).hexdigest(), "arguments": {},
+        }
+        return await self._review_action(request, before_compact_write=check)
+
     def bind_provider(self, provider: Provider) -> None:
         self.provider = provider
+        self.view.run_changed = self._native_run_changed
+        self.last_compaction_run = None
+        self._context_sample = None
+        self.compaction_changed.set()
         provider.permits = lambda op: (
             (
                 not self.retiring
@@ -292,9 +390,11 @@ class Worker:
                 self.inputs.save()
         if history := self.conversation.history:
             _app_lifecycle.restore(history.db, self)
-            self.terminal.requests_changed = lambda: _app_lifecycle.prompts(
-                history.db, self.terminal.pending_interactions, self.provider.root_id
-            )
+            def requests_changed() -> None:
+                _app_lifecycle.prompts(history.db, self.terminal.pending_interactions, self.provider.root_id)
+                self.compaction_changed.set()
+
+            self.terminal.requests_changed = requests_changed
             self.terminal.requests_changed()
         self._wake_queue()
         self.terminal.attach(self.editor)
@@ -559,6 +659,7 @@ class Worker:
         self.terminal.changed()
         if event := self.review_changed.get(action):
             event.set()
+        self.compaction_changed.set()
 
     def _unbound_queue(self) -> str | None:
         return next(
@@ -573,6 +674,7 @@ class Worker:
         )
 
     def _wake_queue(self) -> None:
+        self.compaction_changed.set()
         if self.queue_task is None and "queue" in self.qualified_operations:
             self.queue_task = asyncio.create_task(self._dispatch_queue())
 
@@ -1091,6 +1193,8 @@ class Worker:
             for item in self.provider.available_actions()
         ]
         if self.provider.connected and not self.retiring:
+            if self.provider.attachment_provider == "Claude":
+                offers.append(self.compaction_mode().action(self.provider.thread_id))
             occupied = (
                 "save or clear the current draft first" if self.inputs.draft_occupied() else ""
             )
@@ -1138,6 +1242,12 @@ class Worker:
                     )
         history = self.conversation.history
         lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
+        sample = self._context_sample
+        resume_compaction = (
+            sample.offer() if sample and sample.stale() and "queue" in verified and self.compaction_idle()
+            and self.compaction_mode().effective != "off" and not self.dismissed_resume_compaction()
+            else None
+        )
         limit, recovery = _usage_recovery.controls(self, lifecycle)
         if limit:
             work.append(limit)
@@ -1158,6 +1268,7 @@ class Worker:
             "work": work,
             "commands": self.provider.commands_catalog(),
             "available_actions": offers,
+            **({"resume_compaction": resume_compaction} if resume_compaction else {}),
             **(
                 {"lifecycle": lifecycle, "issues": history.issues(history.db)} if history else {}
             ),
@@ -1182,7 +1293,9 @@ class Worker:
         record.pop("verified_thread_references", None)
         return record
 
-    async def _review_action(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _review_action(
+        self, request: dict[str, Any], *, before_compact_write: Callable[[], Awaitable[None]] | None = None
+    ) -> dict[str, Any]:
         action = request["action_id"]
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
@@ -1195,6 +1308,24 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation == _idle_compaction.OPERATION:
+            args = request.get("arguments", {})
+            if (self.retiring or not self.provider.connected or self.provider.attachment_provider != "Claude"
+                or target != self.provider.thread_id):
+                self.inputs.settle(action, "refused", reason="control_unavailable")
+            elif args.keys() != {"scope", "mode"}:
+                self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            else:
+                scope = self.conversation.scope
+                try:
+                    _idle_compaction.write_mode(self.results, self.conversation.environment,
+                        scope["profile"], scope["account"], args["scope"], args["mode"])
+                except ValueError:
+                    self.inputs.settle(action, "invalid", reason="invalid_arguments")
+                else:
+                    entry["native_id"] = action
+                    self.inputs.settle(action, "applied")
+                    self.compaction_changed.set()
         elif (
             operation
             in ("queue.pause", "queue.resume", "queue.edit", "queue.remove", "queue.send_now")
@@ -1331,9 +1462,20 @@ class Worker:
                         ):
                             self.inputs.data["queue_paused"] = True
                             self.inputs.save()
-                        native = await self.provider.act(
-                            operation, target, arguments, record_native_reply
-                        )
+                        if before_compact_write is not None:
+                            from . import _claude_controls
+                            from ._worker_claude import ClaudeWorker
+
+                            if operation != "compact" or not isinstance(self.provider, ClaudeWorker):
+                                raise UnsupportedCapability("Claude compaction unavailable")
+                            native = await _claude_controls.apply(
+                                self.provider, operation, target, arguments, record_native_reply,
+                                compact_id=action, before_compact_write=before_compact_write,
+                            )
+                        else:
+                            native = await self.provider.act(
+                                operation, target, arguments, record_native_reply
+                            )
                         if policy_history is not None:
                             policy_history.remember_mode(
                                 action,
@@ -1395,6 +1537,7 @@ class Worker:
                     # A storage error leaves the conservative recovery fence in place.
                     with suppress(sqlite3.Error):
                         policy_history.cancel_mode(action)
+                self.compaction_changed.set()
                 if any(entry["state"] == "queued" for entry in self.inputs.entries.values()):
                     self._wake_queue()
         return self.inputs.receipt(entry)
@@ -1561,6 +1704,8 @@ class Worker:
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
             return self.inputs.receipt(entry)
+        compact_item = request.get("compact_before_send", "")
+        sample = await self.claude_context_sample() if compact_item else None
         active_root = self.provider.root_id or ""
         if (
             request["thread"] != self.provider.thread_id
@@ -1572,6 +1717,13 @@ class Worker:
             self._record(action, "refused", reason="target_changed")
         elif not destination_valid:
             self._record(action, "refused", reason="model_changed")
+        elif compact_item and (
+            not sample or sample.item != compact_item or not sample.stale() or not self.compaction_idle()
+            or not self.provider.permits("queue")
+            or self.compaction_mode().effective == "off" or self.dismissed_resume_compaction()
+            or brief.strip().casefold().split(maxsplit=1)[:1] == ["/compact"]
+        ):
+            self._record(action, "refused", reason="compaction_context_changed")
         elif "sealed_input" in request and (
             self.turn is not None
             or self.steering
@@ -1623,7 +1775,7 @@ class Worker:
                 text = (
                     workflow_prompt(brief, entry["output_schema"]) if "output_schema" in entry else brief
                 )
-            if mode == "queue":
+            if mode == "queue" and not compact_item:
                 entry["queue_text"] = request.get("brief", "")
                 self.inputs.admit_queue(action, text)
                 if history := self.conversation.history:
@@ -1633,7 +1785,7 @@ class Worker:
             event = self.review_changed[action] = asyncio.Event()
             starting = not active_root and self.turn is None
             if starting:
-                self.turn = asyncio.create_task(self._turn(text, action))
+                self.turn = asyncio.create_task(self._turn(text, action, compact=sample))
             else:
                 self.steering = asyncio.create_task(self._review_steer(text, action, active_root))
             try:
@@ -1720,7 +1872,10 @@ class Worker:
         self.inputs.save()
         return plan.inline(text)
 
-    async def _turn(self, text: Input, action: str, *, queued: bool = False) -> None:
+    async def _turn(
+        self, text: Input, action: str, *, queued: bool = False,
+        compact: _idle_compaction.ClaudeContextSample | None = None,
+    ) -> None:
         prior = bool(self.inputs.data.get("occupied"))
         provider_admitted = False
         outcome_binding = None
@@ -1736,6 +1891,14 @@ class Worker:
                 self._record(action, "refused", reason="control_unavailable")
                 return
             self.terminal.show("working…")
+            if compact:
+                self._compacting_input = action
+                compact_id = str(uuid5(UUID(action), "compact-before-send"))
+                receipt = await self.compact_sample(compact, compact_id, excluding=action)
+                if receipt["state"] != "applied" or not receipt.get("native_id"):
+                    state = "refused" if receipt["state"] in ("refused", "invalid") else "unknown"
+                    self._record(action, state, reason=receipt.get("reason") or "compaction_unconfirmed")
+                    return
             if self.inputs.entries[action].get("fresh_context"):
                 history = self.conversation.history
                 if (
@@ -1800,7 +1963,7 @@ class Worker:
 
                 if not self.provider.connected:
                     outcome = Outcome("failed", "unavailable")
-                elif queued or recovery:
+                elif queued or recovery or compact:
                     # Native queue admission always starts a distinct turn, even if automatic work wins a race.
                     outcome = await self.provider.enqueue(text, action, admitted)
                 else:
@@ -1850,8 +2013,11 @@ class Worker:
             if not self.provider.connected:
                 self.closed.set()
         finally:
+            if self._compacting_input == action:
+                self._compacting_input = ""
             if not queued:
                 self.turn = None
+            self.compaction_changed.set()
 
     async def _archive_page(
         self, cursor: str, direction: str, thread: str, work_id: str = ""
@@ -2028,6 +2194,8 @@ class Worker:
             ]
 
         try:
+            if not work_id:
+                await self.claude_context_sample()
             view.pin(account, thread)
             view.bind_window(
                 self.results, self.socket, resumed=bool(os.getenv("SKID_RESUME_THREAD"))
@@ -2457,6 +2625,7 @@ class Worker:
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
+                    await self.claude_context_sample()
                     response = self._review_controls()
                     response.update(await self.provider.fork_point())
                 case {"op": "status"} if request.keys() == {"op"}:
@@ -2721,6 +2890,7 @@ class Worker:
                         "editor_revision",
                         "want_result",
                         "fresh_context",
+                        "compact_before_send",
                         "scope",
                         "epoch",
                         "sealed_input",
@@ -2774,6 +2944,14 @@ class Worker:
                     and request.get("automatic", "") in ("", "schedule", "workflow")
                     and isinstance(request.get("want_result", False), bool)
                     and isinstance(request.get("fresh_context", False), bool)
+                    and (
+                        "compact_before_send" not in request or
+                        isinstance(request["compact_before_send"], str)
+                        and _valid_uuid(request["compact_before_send"])
+                        and request.get("scope") in ("main", "note")
+                        and not request.get("fresh_context") and not request.get("observed_root")
+                        and not request.get("automatic") and "sealed_input" not in request
+                    )
                     and (not request.get("fresh_context") or "sealed_input" not in request)
                     and mode in ("direct", "queue")
                 ):
