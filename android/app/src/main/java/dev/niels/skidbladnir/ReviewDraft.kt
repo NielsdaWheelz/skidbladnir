@@ -513,7 +513,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (state.recalledFrom == null) freshContexts.remove(key) else freshContexts[key] = state.copy(arm = null)
     }
 
-    private fun editComposer(note: Boolean, value: TextFieldValue) {
+    private fun editComposer(note: Boolean, value: TextFieldValue, paste: PickedAttachment? = null) {
         val field = if (note) this.note else main
         val threads = threadReferences(note)
         val previous = field.saved()
@@ -525,18 +525,52 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 throw ReviewCallFailure(413, problem, notSent = true)
             }
         }
-        val draft = journal.noteThreadReferences
-        if (!note || draft == null || threads.isEmpty()) {
-            persist()
-            return
+        try {
+            persist {
+                val updated = when {
+                    paste == null -> this
+                    note -> copy(noteAttachments = noteAttachments + paste)
+                    else -> copy(mainAttachments = mainAttachments + paste)
+                }
+                val draft = noteThreadReferences
+                if (!note || draft == null || threads.isEmpty()) return@persist updated
+                val remaining = draft.items.usedIn(field.value.text)
+                updated.copy(noteThreadReferences = draft.copy(items = remaining).takeIf {
+                    remaining.isNotEmpty() || draft.target != composerPage?.target || draft.epoch != composerPage?.epoch
+                })
+            }
+        } catch (failure: IOException) {
+            field.restore(previous, composing)
+            throw failure
         }
-        val after = threadReferenceLinks(field.value.text).map { it.groupValues[1] }.toSet()
-        val remaining = draft.items.filter { it.contextId in after }
-        if (remaining == draft.items) persist()
-        else persist { copy(noteThreadReferences = draft.copy(items = remaining).takeIf {
-            remaining.isNotEmpty() || draft.target != composerPage?.target || draft.epoch != composerPage?.epoch
-        }) }
     }
+
+    suspend fun attachPastedText(note: Boolean, original: List<ReviewSegment>, range: TextRange, bytes: ByteArray,
+        pick: ReviewAttachmentPick): String {
+        val field = if (note) this.note else main
+        val files = attachments(note)
+        var number = 1
+        var name = "pasted-text.txt"
+        while (files.any { it.descriptor.name.equals(name, ignoreCase = true) }) {
+            name = "pasted-text-${++number}.txt"
+        }
+        val id = reviewId()
+        val path = File(attachmentDir, id)
+        val part = withContext(Dispatchers.IO) {
+            val descriptor = ReviewAttachment("file", FILE_MEDIA_TYPE, name, bytes.size, sha256(bytes))
+            PrivateFile(path).write(bytes)
+            PickedAttachment(id, descriptor)
+        }
+        if (attachmentPick(note, pick.onPhone) != pick || field.segments != original || attachments(note) != files ||
+            (if (note) notePending else mainPending)) {
+            path.delete()
+            throw ReviewCallFailure(null, "Draft changed · paste again")
+        }
+        val next = original.fieldText().removeRange(range.min, range.max)
+        editComposer(note, TextFieldValue(next, TextRange(range.min)), part)
+        return name
+    }
+
     fun attachTerminal(citation: ReviewCitation) {
         val editor = page?.editor
         if (editor == null || base != editor || flushing || journal.edit != null || mainPending || editor.pending != null ||

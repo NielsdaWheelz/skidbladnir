@@ -1,5 +1,10 @@
 package dev.niels.skidbladnir
 
+import android.content.ClipboardManager
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -83,15 +88,57 @@ internal class ChipDisplay(segments: List<ReviewSegment>, threads: List<ReviewTh
     }
 }
 
+// Both Android IME commitText overloads and the platform paste command arrive as a
+// completed replacement here. A composing update is still the keyboard's draft.
+private fun committedPaste(before: TextFieldValue, after: TextFieldValue): Pair<TextRange, String>? {
+    if (after.composition != null || before.text == after.text) return null
+    val range = before.composition ?: before.selection
+    val size = after.text.length - before.text.length + range.length
+    if (size < 2 || size < 32768 / 3 && after.text.length <= PROMPT_CHARS) return null
+    val end = range.min + size
+    if (!after.selection.collapsed || end !in 0..after.text.length || after.selection.end != end ||
+        !after.text.regionMatches(0, before.text, 0, range.min) ||
+        !after.text.regionMatches(end, before.text, range.max, before.text.length - range.max)) return null
+    val text = after.text.substring(range.min, end)
+    if (text.codePointCount(0, text.length) < 2) return null
+    return range to text
+}
+
 /** A full-width segment editor. Tapping a chip jumps to its original; the caret stays where it was. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun SegmentField(field: DraftField, label: String, onChange: (TextFieldValue) -> Unit,
     onCitation: (ReviewCitation) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    threadReferences: List<ReviewThreadReference> = emptyList(), compact: Boolean = false) {
+    threadReferences: List<ReviewThreadReference> = emptyList(), compact: Boolean = false,
+    onPaste: ((TextFieldValue, TextRange, String) -> Boolean)? = null) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    fun clipboardText() = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+    fun pasteFromClipboard(plain: Boolean): Boolean {
+        val clip = clipboardText() ?: return false
+        val value = field.value
+        val range = value.selection
+        if (!plain && onPaste?.invoke(value, range, clip) == true) return true
+        onChange(TextFieldValue(value.text.replaceRange(range.min, range.max, clip), TextRange(range.min + clip.length)))
+        return true
+    }
+    val pasteKeys = if (onPaste == null || !enabled) Modifier else Modifier.onPreviewKeyEvent { e ->
+        if (e.key != Key.V || !e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return@onPreviewKeyEvent false
+        e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0 && pasteFromClipboard(e.isShiftPressed)
+    }.appendTextContextMenuComponents {
+        item(key = "skid-paste-plain", label = "Paste as text") { pasteFromClipboard(true); close() }
+    }
     val display = remember(field.segments, threadReferences) { ChipDisplay(field.segments, threadReferences) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Column {
         Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
-        BasicTextField(field.value, onChange, modifier.fillMaxWidth().heightIn(
+        BasicTextField(field.value, { next ->
+            val value = field.value
+            val paste = if (onPaste == null) null else committedPaste(value, next)?.takeUnless { (range, text) ->
+                // A small commit that continues composing text can be an ordinary prediction.
+                value.composition != null && text.startsWith(value.text.substring(range.min, range.max)) &&
+                    text.length < 32 * 1024 && text.encodeToByteArray().size < 32 * 1024 && clipboardText() != text
+            }
+            if (paste == null || onPaste?.invoke(value, paste.first, paste.second) != true) onChange(next)
+        }, modifier.then(pasteKeys).fillMaxWidth().heightIn(
             min = if (compact) 48.dp else 72.dp, max = if (compact) 88.dp else 240.dp)
             .background(DeepSurface).padding(8.dp)
             .pointerInput(display) {

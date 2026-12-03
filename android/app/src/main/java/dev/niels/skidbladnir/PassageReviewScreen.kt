@@ -945,7 +945,26 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 catch (failure: ReviewCallFailure) { outcome = failure.message }
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
-            threadReferences = threadReferences, compact = compact, enabled = !heldMain)
+            threadReferences = threadReferences, compact = compact, enabled = !heldMain,
+            onPaste = { value, range, text ->
+                val bytes = text.encodeToByteArray()
+                val overflow = value.text.length.toLong() - range.length + text.length > PROMPT_CHARS
+                val pick = drafts.attachmentPick(note, offline = !live)
+                when {
+                    text.isEmpty() || bytes.size < 32 * 1024 && !overflow -> false
+                    pick != null && FILE_MEDIA_TYPE in pick.types && !unsettled && !busy &&
+                        files.size < REVIEW_FILE_COUNT && bytes.size <= 50 * 1024 * 1024 -> {
+                        val original = field.segments
+                        act {
+                            val added = drafts.attachPastedText(note, original, range, bytes, pick)
+                            outcome = "Attached $added · choose Paste as text to keep it inline"
+                        }
+                        true
+                    }
+                    overflow -> { outcome = PROMPT_LIMIT_NOTICE; true }
+                    else -> false
+                }
+            })
         if (note) drafts.noteFromAnotherConversation?.let { original ->
             Text("Recovered from ${original.target.word("profile")} · ${original.target.word("thread")}", color = Gold)
             val target = page?.target
