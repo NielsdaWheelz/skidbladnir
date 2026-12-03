@@ -1,7 +1,7 @@
 """Determine when git may force-remove the selected worktree's private submodules.
 
 The remote reachability and recursive status checks follow T3's storageCleanup.ts
-at bc0f04da94f64b5e487c598761a43b4cf06b2ac9. See _worktree_layout_LICENSE.
+at bc0f04da94f64b5e487c598761a43b4cf06b2ac9. See LICENSE.t3.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 
-def removable(root: Path, source: Path, modules: Path, git) -> bool:
+def removable(root: Path, source: Path, modules: Path, git, checkpoint_refs) -> bool:
     # Git may delete these private databases together with the worktree.
     # Every database below modules must belong to an inspected gitlink.
     inspected = set()
@@ -73,7 +73,11 @@ def removable(root: Path, source: Path, modules: Path, git) -> bool:
                     (name, (oid, target)) for name, oid, target in (r.split("\0") for r in refs)
                 )
                 origin = values.get("refs/remotes/origin/HEAD", ("", ""))[1]
-                for ref, (oid, _) in values.items():
+                for ref, (oid, symref) in values.items():
+                    if ref.startswith("refs/skid/prompt-checkpoints/"):
+                        if symref or (str(admin), ref, oid) not in checkpoint_refs:
+                            return False
+                        continue
                     if ref.startswith("refs/remotes/"):
                         continue
                     if (

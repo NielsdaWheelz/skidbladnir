@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import time
 from collections.abc import Iterable
@@ -321,19 +322,40 @@ def discard_refs(snapshot: dict[str, Any]) -> None:
                 )
 
 
-def discard_checkout(row: dict[str, Any]) -> None:
-    """Only the confirmed removed registration owns this namespace, even after a move."""
-    if not row.get("thread"):
-        return
-    prefix = f"refs/skid/prompt-checkpoints/{row['thread']}/{row['launchId']}/"
-    for directory in {Path(member["common"]) for member in layout.members(row)}:
+def checkout_refs(results: Path, row: dict[str, Any]) -> frozenset[tuple[str, str, str]]:
+    """Bind the saved prompt's tree to the still registered checkout before removal."""
+    from ._app_history import AppHistory
+
+    try:
+        app, launch = row["thread"], row["launchId"]
+        snapshots = AppHistory.checkout_checkpoints(results, app, launch, row["account"])
+        if not snapshots:
+            return frozenset()
+        members = {(m["root"], m.get("registration"), m["common"]) for m in _members(row)}
+        found = set()
+        for action, saved in snapshots:
+            if saved["root"] != row["root"] or saved["registration"] != row["registration"]:
+                continue
+            for i, m in enumerate(saved["members"]):
+                ref = f"refs/skid/prompt-checkpoints/{app}/{launch}/{action}/{i}"
+                if (m["ref"] == ref and m["tree"] and
+                        (m["root"], m["registration"], m["common"]) in members):
+                    found.add((m["common"], ref, m["tree"]))
+        return frozenset(found)
+    except (*_ERRORS, sqlite3.Error):
+        return frozenset()
+
+
+def discard_checkout(refs: frozenset[tuple[str, str, str]]) -> None:
+    """Only delete a recorded, unchanged direct ref which survived checkout removal."""
+    for common, ref, oid in refs:
+        directory = Path(common)
         if directory.is_dir():
-            git = ("--git-dir", str(directory))
-            updates = layout.git(
-                directory, *git, "for-each-ref", "--format=delete %(refname) %(objectname)", prefix
-            )
-            if updates:
-                layout.git(directory, *git, "update-ref", "--stdin", stdin_text=updates + "\n")
+            git = ("--git-dir", common)
+            current = layout.git(directory, *git, "for-each-ref",
+                                 "--format=%(refname)%00%(objectname)%00%(symref)", ref)
+            if current == f"{ref}\0{oid}\0":
+                layout.git(directory, *git, "update-ref", "--no-deref", "-d", ref, oid)
 
 
 def entering(results: Path, cwd: str) -> ExitStack:

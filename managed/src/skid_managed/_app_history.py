@@ -89,6 +89,20 @@ def _json(value: object) -> str:
 
 
 class AppHistory:
+    @staticmethod
+    def checkout_checkpoints(results: Path, thread: str, launch: str, account: str):
+        path = _path(results, thread)
+        if not path.exists():
+            return []
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                "SELECT p.action, json_extract(p.draft, '$.checkpoint') FROM prompt_sources p "
+                "JOIN sessions s ON p.session=s.id WHERE s.account=? "
+                "AND json_extract(p.draft, '$.checkpoint.launch')=? AND (SELECT thread FROM app)=?",
+                (account, launch, thread),
+            )
+            return [(action, json.loads(snapshot)) for action, snapshot in rows]
+
     def __init__(self, results: Path, binding: dict[str, Any]) -> None:
         self.thread, self.native, self.provider = (
             binding["thread"],

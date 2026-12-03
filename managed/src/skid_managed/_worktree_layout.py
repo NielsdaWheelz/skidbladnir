@@ -463,7 +463,7 @@ def revision(row):
     return sha256(json.dumps(heads).encode()).hexdigest()
 
 
-def _member_removal(row, m, checkouts, allocating):
+def _member_removal(row, m, checkouts, allocating, checkpoint_refs):
     """Return the exact git removal flags or None when user state must stay."""
     root = Path(m["root"])
     verify_member(m, row.get("branch", "skid/" + row["launchId"]) if allocating else None)
@@ -485,7 +485,7 @@ def _member_removal(row, m, checkouts, allocating):
     modules = admin / "modules"
     if os.path.lexists(modules):
         # Only the confirmed bound checkout can authorize forced git removal.
-        if row.get("state") != "bound" or not _worktree_submodules.removable(root, Path(m["source"]), modules, git):
+        if row.get("state") != "bound" or not _worktree_submodules.removable(root, Path(m["source"]), modules, git, checkpoint_refs):
             return None
         flags = ("--force",)
     # A nested checkout is removed before its parent. Exclude just those
@@ -510,7 +510,7 @@ def _member_removal(row, m, checkouts, allocating):
     return flags
 
 
-def removable(row, *, allocating=False, project_teardown=False, missing_ok=False):
+def removable(row, *, allocating=False, project_teardown=False, missing_ok=False, checkpoint_refs=frozenset()):
     """Check the whole folder before removing any part, including files outside git."""
     if row.get("addingRepository"):
         return False
@@ -519,7 +519,7 @@ def removable(row, *, allocating=False, project_teardown=False, missing_ok=False
         root = Path(m["root"])
         if not root.exists() and (missing_ok or allocating and not m.get("registration")):
             continue
-        if _member_removal(row, m, checkouts, allocating) is None:
+        if _member_removal(row, m, checkouts, allocating, checkpoint_refs) is None:
             return False
     roots = {Path(m["root"]) for m in checkouts}
     base = Path(row["root"])
@@ -554,13 +554,13 @@ def removable(row, *, allocating=False, project_teardown=False, missing_ok=False
     return not base.exists() or clean(base)
 
 
-def remove(row, lease):
+def remove(row, lease, *, checkpoint_refs=frozenset()):
     checkouts = members(row)
     for member in reversed(checkouts):
         root = Path(member["root"])
         flags = ()
         if root.exists():
-            flags = _member_removal(row, member, checkouts, row["state"] in ("allocating", "allocated"))
+            flags = _member_removal(row, member, checkouts, row["state"] in ("allocating", "allocated"), checkpoint_refs)
             if flags is None:
                 raise LaunchRefused("checkout_retained")
         if root.exists() or (

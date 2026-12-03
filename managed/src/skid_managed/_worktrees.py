@@ -406,25 +406,25 @@ def attachment(results, app_thread, cwd):
     return None
 
 
-def _clean_for_removal(record, row, *, allocating=False):
+def _clean_for_removal(record, row, *, allocating=False, checkpoint_refs=frozenset()):
     """Execute a confirmed project's teardown at most once, then verify ordinary git cleanup."""
     custom = row.get("layoutCommand")
     if not custom:
-        return layout.removable(row, allocating=allocating)
+        return layout.removable(row, checkpoint_refs=checkpoint_refs, allocating=allocating)
     if custom["create"]["state"] != "succeeded":
         return False
     prior = custom.get("remove")
     if prior:
         return (prior["state"] == "succeeded" and not Path(row["root"]).is_symlink()
-                and layout.removable(row, missing_ok=True))
-    if not layout.removable(row, allocating=allocating, project_teardown=True):
+                and layout.removable(row, checkpoint_refs=checkpoint_refs, missing_ok=True))
+    if not layout.removable(row, checkpoint_refs=checkpoint_refs, allocating=allocating, project_teardown=True):
         return False
     try:
         teardown = commands.command(record.parent.parent, Path(row["project"]), "remove")
     except LaunchRefused:
         teardown = None
     if teardown is None:
-        return layout.removable(row, allocating=allocating)
+        return layout.removable(row, checkpoint_refs=checkpoint_refs, allocating=allocating)
     custom["remove"] = {"state": "started", "sha256": commands.digest(teardown)}
     replace_file(record, json.dumps(row).encode())
     try:
@@ -435,7 +435,7 @@ def _clean_for_removal(record, row, *, allocating=False):
         return False
     custom["remove"]["state"] = "succeeded"
     replace_file(record, json.dumps(row).encode())
-    return not Path(row["root"]).is_symlink() and layout.removable(row, missing_ok=True)
+    return not Path(row["root"]).is_symlink() and layout.removable(row, checkpoint_refs=checkpoint_refs, missing_ok=True)
 
 
 def discard_locked(record, row, lease):
@@ -590,7 +590,10 @@ def _remove(results, source, options):
     ):
         return {"state": "refused", "reason": "selection_changed"}
     fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if not layout.removable(row, project_teardown=bool(row.get("layoutCommand"))):
+    from . import _prompt_checkpoint
+
+    checkpoint_refs = _prompt_checkpoint.checkout_refs(results, row)
+    if not layout.removable(row, project_teardown=bool(row.get("layoutCommand")), checkpoint_refs=checkpoint_refs):
         return {"state": "retained", "reason": "checkout_retained"}
     with socket.socket(fileno=4) as gate:
         gate.sendall(b"?")
@@ -600,15 +603,13 @@ def _remove(results, source, options):
     # project command, so an edit made during confirmation is preserved.
     if layout.revision(row) != options.revision:
         return {"state": "refused", "reason": "selection_changed"}
-    if not _clean_for_removal(path, row):
+    if not _clean_for_removal(path, row, checkpoint_refs=checkpoint_refs):
         return {"state": "retained", "reason": "checkout_retained"}
-    layout.remove(row, 3)
+    layout.remove(row, 3, checkpoint_refs=checkpoint_refs)
     row["state"] = "removed"
     replace_file(path, json.dumps(row).encode())
-    from . import _prompt_checkpoint
-
     try:
-        _prompt_checkpoint.discard_checkout(row)
+        _prompt_checkpoint.discard_checkout(checkpoint_refs)
     except (OSError, subprocess.SubprocessError):
         return {"state": "applied", "reason": "checkpoint_refs_retained"}
     return {"state": "applied"}
