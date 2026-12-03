@@ -306,6 +306,11 @@ given a new `release-v2.json` archive. the old service remains available to
 finish work. the new installer keeps `current/release.json` at its installed
 path. subsequent compatible releases use ordinary `skid update`.
 
+the inspected predecessor is v0.37.0. if an earlier release's service
+definition or stored work cannot be identified, settle its work on that host
+and use the verified bootstrap from the v0.37.0 release
+(`bash install v0.37.0`) before following this sequence.
+
 1. pause the callers that can start or send work. include jarvis intake and
    retry workers, peer callers, desktop and phone pending sends, ssh users,
    raw tmux clients and local native agents. keep the original gateway and
