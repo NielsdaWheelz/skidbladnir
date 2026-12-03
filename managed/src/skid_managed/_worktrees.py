@@ -171,12 +171,22 @@ async def prepare(
         raise LaunchRefused("worktree_setup_required") from error
 
 
-def external_roots(results, socket_name, launch_id):
-    return _external_roots(json.loads(_record(results, socket_name, launch_id).read_bytes()))
+def external_roots(results, socket_name, launch_id, *, check_trust=False):
+    row = json.loads(_record(results, socket_name, launch_id).read_bytes())
+    layout.revision(row)
+    return _external_roots(row, check_trust=check_trust)
 
 
-def _external_roots(row):
+def _external_roots(row, *, check_trust=False):
     cwd = Path(row["cwd"])
+    if check_trust:
+        from ._claude_trust import workspace_trusted
+
+        if not all(
+            workspace_trusted(path)
+            for path in {cwd, *(Path(m["root"]) for m in layout.members(row))}
+        ):
+            raise LaunchRefused("workspace_trust_required")
     return [
         p
         for m in layout.members(row)
@@ -193,9 +203,9 @@ def _attached_row(results, app_thread, cwd):
     return None
 
 
-def attached_roots(results, app_thread, cwd):
+def attached_roots(results, app_thread, cwd, *, check_trust=False):
     row = _attached_row(results, app_thread, cwd)
-    return _external_roots(row) if row else []
+    return _external_roots(row, check_trust=check_trust) if row else []
 
 
 def attachment(results, app_thread, cwd):
@@ -224,6 +234,17 @@ def discard_locked(record, row, lease):
         if not layout.removable(row, allocating=True):
             return False
         layout.remove(row, lease)
+        # A failed preflight never handed these newly created branches to a
+        # conversation. Remove only a still-unclaimed ref at its original tip.
+        for m in layout.members(row):
+            if m.get("registration"):
+                source, ref = (
+                    Path(m["source"]),
+                    "refs/heads/" + row.get("branch", "skid/" + row["launchId"]),
+                )
+                registrations = _git(source, "worktree", "list", "--porcelain", "-z").split("\0")
+                if "branch " + ref not in registrations:
+                    _git(source, "update-ref", "-d", ref, m["base"], lease=lease)
     except (OSError, LaunchRefused, subprocess.CalledProcessError):
         return False
     # Retain a tombstone even if allocation failed before it could obtain a stamp.

@@ -147,8 +147,14 @@ def plan(
     require_current_branch,
 ):
     top = optional_git(source, "rev-parse", "--show-toplevel")
+    # A folder of repositories is a project even inside a larger checkout.
+    # Keep the longstanding single-repository subdirectory launch.
+    tracked = discover(source)
+    if top and Path(top).resolve() != source and (tracked or selection or tracked_roots):
+        top = None
     project = Path(top).resolve() if top else source
-    tracked = discover(project)
+    if project != source:
+        tracked = discover(project)
     for external in map(Path, tracked_roots):
         if (
             not external.is_absolute()
@@ -347,12 +353,24 @@ def removable(row, *, allocating=False):
     cwd = Path(row["projectPath"])
     project = Path(row["project"])
 
+    expected_dirs = {base, cwd}
+    for child in [
+        *roots,
+        *(
+            cwd / Path(p).relative_to(project)
+            for p in row.get("tracked", [])
+            if Path(p).is_relative_to(project)
+        ),
+    ]:
+        expected_dirs.update(p for p in child.parents if p.is_relative_to(base))
+    expected_dirs.update(p for p in cwd.parents if p.is_relative_to(base))
+
     def clean(path):
         if path.is_symlink():
             return path.is_relative_to(cwd) and path.readlink() == project / path.relative_to(cwd)
         if path in roots:
             return True
-        if not path.is_dir():
+        if path not in expected_dirs or not path.is_dir():
             return False
         return all(clean(x) for x in path.iterdir())
 

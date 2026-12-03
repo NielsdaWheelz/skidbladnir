@@ -3315,11 +3315,13 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             provider=options.provider,
             account=worker.input_account,
         )
-        if options.provider == "claude":
-            from ._claude_trust import workspace_trusted
-
-            if not workspace_trusted(cwd):
-                raise LaunchRefused("workspace_trust_required")
+        try:
+            mapped = _worktrees.external_roots(
+                options.results, options.socket.name, generation, check_trust=options.provider == "claude"
+            )
+        except LaunchRefused:
+            _worktrees.discard(options.results, options.socket.name, generation)
+            raise
         os.chdir(cwd)
     try:
         binding = worker.conversation = ConversationBinding(
@@ -3343,18 +3345,22 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             binding.parent = options.fork_from
     except (OSError, ValueError, KeyError):
         raise LaunchRefused("conversation_changed") from None
-    if options.worktree:
-        mapped = _worktrees.external_roots(options.results, options.socket.name, generation)
-    elif requested or saved or binding.switch:
-        mapped = _worktrees.attached_roots(options.results, binding.public, cwd)
-    else:
-        mapped = []
+    require_directory_grant = bool(options.add_dir)
+    if binding.worktree_source is not None:
+        mapped = _worktrees.external_roots(
+            options.results, options.socket.name, generation, check_trust=options.provider == "claude"
+        )
+    elif not options.worktree:
+        mapped = (
+            _worktrees.attached_roots(
+                options.results, binding.public, cwd, check_trust=options.provider == "claude"
+            ) if requested or saved or binding.switch else []
+        )
     if mapped:
+        # The host owns these checkouts. Both adapters verify the native workspace
+        # roots before binding the conversation. User-supplied extra directories
+        # still require the selected profile's add-dir qualification.
         options.add_dir = list(dict.fromkeys([*options.add_dir, *mapped]))
-        if "session.add_dirs" not in qualified:
-            raise LaunchRefused("additional_directories_unverified")
-        if refusal := _check_additional_directories(options):
-            raise LaunchRefused(refusal)
         worker.additional_directories = tuple(map(str, options.add_dir))
     replace_empty = False
     if (
@@ -3401,7 +3407,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         raise LaunchRefused("restore_unverified")
 
     async def bind_initial(provider: Provider) -> None:
-        if options.add_dir and "session.add_dirs.effect" not in check_operations(
+        if require_directory_grant and "session.add_dirs.effect" not in check_operations(
             provider.qualification_settings()
         ):
             raise LaunchRefused("additional_directories_effect_unverified")

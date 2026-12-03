@@ -226,7 +226,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   --resume-from uses the recorded settings of that exact earlier launch.
   reopening Claude requires current trust for every saved additional directory.
   --scratch opens a private, empty working folder on the selected machine.
-  --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories for one workspace. add --fork-from JSON to fork a saved conversation in the selected folder.
+  --worktree creates an isolated checkout. repeat --worktree-repo PATH to select repositories, or use --no-worktree-repos to omit all additional repositories. add --fork-from JSON to fork a saved conversation in the selected folder.
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
@@ -485,7 +485,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs":
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -575,6 +575,12 @@ func parse(args []string) (command, error) {
 	result.request.Observe = values.has("--observe")
 	result.request.RestoreArchive = values.has("--restore-archive")
 	result.request.NewWorktree = values.has("--worktree")
+	if values.has("--no-worktree-repos") {
+		if result.request.WorktreeRepositories != nil {
+			return result, errors.New("choose repositories or --no-worktree-repos")
+		}
+		result.request.WorktreeRepositories = []string{}
+	}
 	result.request.WorktreeBranch = values["--branch"]
 	result.request.WorktreeBaseRef = values["--base-ref"]
 	result.request.Scratch = values.has("--scratch")
@@ -609,7 +615,7 @@ func parse(args []string) (command, error) {
 		return result, nil
 	}
 	if len(operands) == 0 {
-		if len(result.request.ThreadReferences) != 0 || len(result.request.WorktreeRepositories) != 0 || len(result.request.AdditionalDirectories) != 0 {
+		if len(result.request.ThreadReferences) != 0 || result.request.WorktreeRepositories != nil || len(result.request.AdditionalDirectories) != 0 {
 			return result, errors.New("missing command")
 		}
 		for option := range values {
@@ -627,7 +633,7 @@ func parse(args []string) (command, error) {
 		}
 		result.shellPane = pane
 	}
-	if len(result.request.WorktreeRepositories) != 0 && (result.request.Operation != "start" || !result.request.NewWorktree || result.request.Observe) {
+	if result.request.WorktreeRepositories != nil && (result.request.Operation != "start" || !result.request.NewWorktree || result.request.Observe) {
 		return result, errors.New("--worktree-repo requires a new worktree launch")
 	}
 	if len(result.request.AdditionalDirectories) != 0 &&
