@@ -222,6 +222,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 			source.sendAfterEdit = nil
 			return m.resumeReader(next), true
 		}
+	case workspaceMarkdownResult:
+		owner = event.view
 	case passageSourceResolved:
 		if p == event.from && !m.terminalLent {
 			return m.followCitation(event), true

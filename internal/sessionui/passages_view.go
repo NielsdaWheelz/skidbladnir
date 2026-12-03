@@ -752,6 +752,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
+			if handled, cmd := p.markdownKey(value.String()); handled {
+				return p, cmd
+			}
 			if value.String() == "esc" || value.String() == "q" || value.String() == "ctrl+c" {
 				if p.diff.visualCancel != nil {
 					p.diff.visualCancel()
@@ -773,7 +776,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			_, command := p.diff.Update(msg)
 			return p, command
+		case workspaceMarkdownResult:
+			return p, p.finishMarkdown(value)
 		case tea.MouseMsg:
+			if p.diff.markdown != nil {
+				if click, ok := value.(tea.MouseClickMsg); ok {
+					return p, p.markdownClick(click)
+				}
+				return p, nil
+			}
 			_, command := p.diff.Update(msg)
 			return p, command
 		case checkoutMore, passageClipboardError, filePreviewClosed:
@@ -868,7 +879,11 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
 		receipt := p.selectedPlanReceipt()
 		planSave := receipt != nil && receipt.ID == event.id
+		markdown := p.selectedMarkdownReceipt()
 		p.settleWork(event)
+		if markdown != nil && markdown.ID == event.id && event.view == p {
+			return p, p.finishMarkdownSave(markdown, event)
+		}
 		if planSave && event.view == p {
 			p.notice = p.workNotice
 		}

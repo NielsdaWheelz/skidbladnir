@@ -81,6 +81,12 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
+	markdown        *workspaceMarkdownEdit
+	markdownStatus  string
+	markdownWriter  bool
+	markdownPending bool
+	unsavedMarkdown *string
+
 	visualCancel  context.CancelFunc
 	workspace     string
 	editor        bool
@@ -394,6 +400,7 @@ func (m *checkoutDiff) View() tea.View {
 		}
 		lines[m.height-1] = " " + strings.Join(hints, "  ·  ")
 	}
+	m.paintMarkdown(lines)
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}

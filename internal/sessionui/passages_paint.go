@@ -18,6 +18,8 @@ func (p *passageView) View() tea.View {
 	p.readPainted = ""
 	p.rootPainted = false
 	if p.diff != nil {
+		p.diff.markdownWriter = p.canWriteMarkdown()
+		p.diff.markdownPending = p.selectedMarkdownReceipt() != nil
 		view := p.diff.View()
 		view.ReportFocus = true
 		return view
