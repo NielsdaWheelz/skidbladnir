@@ -48,7 +48,7 @@ def block(
 class ProposedPlan(dict[str, Any]):
     """A visible native row with its undisplayed, unmodified Markdown source."""
 
-    def __init__(self, row: dict[str, Any], markdown: str):
+    def __init__(self, row: dict[str, Any], markdown: str) -> None:
         super().__init__(row)
         self.markdown = markdown
 

@@ -35,7 +35,14 @@ from ._input_attachments import (
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._limits import _MAX_MESSAGE_BYTES
-from ._review_items import ProposedPlan, block, codex_file_change, display_json, tool_content, visible_text
+from ._review_items import (
+    ProposedPlan,
+    block,
+    codex_file_change,
+    display_json,
+    tool_content,
+    visible_text,
+)
 from ._worker_terminal import WorkerTerminal
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
