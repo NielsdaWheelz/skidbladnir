@@ -3223,6 +3223,7 @@ class Worker:
                         response.update(
                             workspace=workspace,
                             fresh_context="review-fresh-context/1",
+                            composer_pull_requests="review-pull-requests/1",
                             composer_compaction="review-composer-compaction/1",
                             composer_goal="review-composer-goal/1",
                             thread=self.provider.thread_id,

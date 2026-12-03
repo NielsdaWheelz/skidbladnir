@@ -963,7 +963,7 @@ func parse(args []string) (command, error) {
 		request.Parent = &exact
 	}
 	if values.has("--id") && (!api.ValidUUID(request.ID) ||
-		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read") {
+		operation != "start" && operation != "send" && operation != "action" && operation != "answer" && operation != "draft-edit" && operation != "side-chat" && operation != "switch" && operation != "reference-read" && operation != "pull-requests") {
 		return result, invalid
 	}
 	if request.ID != "" && (operation == "send" || operation == "action") {

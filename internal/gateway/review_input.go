@@ -120,9 +120,9 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	if err != nil {
 		return api.ReviewReceipt{}, err
 	}
-	if input.FreshContext || input.CompactCommand || input.GoalCommand {
+	if input.FreshContext || input.CompactCommand || input.GoalCommand || len(input.PullRequests) != 0 {
 		version, err := managedworker.ReviewCompositionTarget(ctx, socket, input.Target.Thread, input.Epoch)
-		if err != nil || input.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
+		if err != nil || len(input.PullRequests) != 0 && version.ComposerPullRequests != api.ReviewPullRequestsCapability || input.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
 			input.CompactCommand && version.ComposerCompaction != api.ReviewComposerCompactionCapability ||
 			input.GoalCommand && version.ComposerGoal != api.ReviewComposerGoalCapability {
 			return api.ReviewReceipt{}, managedworker.ErrSessionProtocol

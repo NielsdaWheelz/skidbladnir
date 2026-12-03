@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+const ReviewPullRequestsCapability = "review-pull-requests/1"
+
 // PullRequestContext is the metadata selected from a forge. It contains no
 // credential, checkout command, or permission to link the PR to a conversation.
 type PullRequestContext struct {

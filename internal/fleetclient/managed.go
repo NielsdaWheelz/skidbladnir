@@ -589,6 +589,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if compactCommand && !slices.Contains(view.Capabilities, api.ReviewComposerCompactionCapability) {
 		return Failed("ReviewComposerCompactionUnavailable", "not_sent")
 	}
+	if len(pullPositions) > 0 && !slices.Contains(view.Capabilities, api.ReviewPullRequestsCapability) {
+		return Failed("ReviewPullRequestsUnavailable", "not_sent")
+	}
 	if request.FreshContext && !slices.Contains(view.Capabilities, api.ReviewFreshContextCapability) {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent")
 	}

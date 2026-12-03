@@ -299,6 +299,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			if composition.ComposerCompaction == api.ReviewComposerCompactionCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewComposerCompactionCapability)
 			}
+			if composition.ComposerPullRequests == api.ReviewPullRequestsCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewPullRequestsCapability)
+			}
 			if composition.FreshContext == api.ReviewFreshContextCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewFreshContextCapability)
 			}

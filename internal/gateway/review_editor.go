@@ -370,9 +370,10 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 	if err != nil {
 		return api.ReviewDelivery{}, err
 	}
-	if req.FreshContext || req.CompactCommand || req.GoalCommand {
+	hasPull := slices.ContainsFunc(req.Segments, func(s api.ReviewSegment) bool { return s.PullRequest != nil })
+	if req.FreshContext || req.CompactCommand || req.GoalCommand || hasPull {
 		version, err := managedworker.ReviewCompositionTarget(ctx, socket, req.Target.Thread, req.Epoch)
-		if err != nil || req.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
+		if err != nil || hasPull && version.ComposerPullRequests != api.ReviewPullRequestsCapability || req.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
 			req.CompactCommand && version.ComposerCompaction != api.ReviewComposerCompactionCapability ||
 			req.GoalCommand && version.ComposerGoal != api.ReviewComposerGoalCapability {
 			return api.ReviewDelivery{}, managedworker.ErrSessionProtocol
