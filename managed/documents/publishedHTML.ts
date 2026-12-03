@@ -1,5 +1,5 @@
 // Image discovery and CSS sizing follow T3 v0.1.13, bc0f04da (LICENSE.t3).
-import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { injectHtmlRenderBootstrap } from "./publishedHTMLTheme.ts";
 import { extname, isAbsolute, sep } from "node:path";
 
@@ -13,19 +13,7 @@ const CSS_SOURCE =
 const VIEWPORT_HEIGHT_UNIT =
   /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;
 
-
-const IMAGE_MIME_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  svg: "image/svg+xml",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-};
-const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES).join("|");
+const IMAGE_EXTENSIONS = "png|jpg|jpeg|gif|webp|avif|svg|bmp|ico";
 const ABSOLUTE_PATH = String.raw`(?:/(?!/)|[a-z]:[\\/])`;
 const LOCAL_IMAGE_PATTERN = new RegExp(
   String.raw`(["'\x60])(${ABSOLUTE_PATH}(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))\1` +
@@ -55,27 +43,20 @@ const findLocalImages = (html: string) =>
 const filePathFor = (reference: string) =>
   /^[a-z]:/i.test(reference) ? reference.replaceAll("\\\\", "\\") : reference;
 
-const dataUriPrefix = (path: string) =>
-  `data:${IMAGE_MIME_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"};base64,`;
-
 const latin1 = (bytes: Uint8Array, start: number, end: number) =>
   String.fromCharCode(...bytes.subarray(start, end));
 
-// Validate bytes, not filenames, so renamed files or symlinks cannot inline secrets.
-const isImageBytes = (bytes: Uint8Array) => {
+// The extension identifies candidate paths. The bytes determine the embedded media type.
+const imageType = (bytes: Uint8Array): string | undefined => {
   const head = latin1(bytes, 0, 12);
-  if (
-    head.startsWith("\x89PNG") ||
-    head.startsWith("\xff\xd8\xff") ||
-    head.startsWith("GIF8") ||
-    head.startsWith("\0\0\x01\0") ||
-    (head.startsWith("BM") && head.slice(6, 10) === "\0\0\0\0") ||
-    (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") ||
-    /^ftyp(?:avif|avis|mif1)$/.test(head.slice(4, 12))
-  ) {
-    return true;
-  }
-  return hasSvgRoot(new TextDecoder().decode(bytes.subarray(0, 4096)));
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
+  if (head.startsWith("\0\0\x01\0")) return "image/x-icon";
+  if (head.startsWith("BM") && head.slice(6, 10) === "\0\0\0\0") return "image/bmp";
+  if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return "image/webp";
+  if (/^ftyp(?:avif|avis|mif1)$/.test(head.slice(4, 12))) return "image/avif";
+  if (hasSvgRoot(new TextDecoder().decode(bytes.subarray(0, 4096)))) return "image/svg+xml";
 };
 
 const after = (text: string, token: string, from: number) => {
@@ -172,7 +153,8 @@ export function preparePublishedHTML(input: {
       let value = null;
       try {
         const bytes = readFile(filePathFor(ref.path), IMAGE_LIMIT, root, allowedRoots, false);
-        if (isImageBytes(bytes)) value = dataUriPrefix(ref.path) + bytes.toString("base64");
+        const mime = imageType(bytes);
+        if (mime) value = `data:${mime};base64,${bytes.toString("base64")}`;
       } catch (error) {
         if (error instanceof RangeError) throw error;
       }

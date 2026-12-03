@@ -49,7 +49,7 @@ def retain(history: AppHistory, row: PublishedCall) -> None:
             "UPDATE published_html SET item=?,document=NULL WHERE session=? AND turn=? AND call_id=?",
             (row["id"], *identity),
         )
-    title = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in ref["title"]).strip() or "HTML"
+    title = ref["title"]
     row["visibleText"] = title
     row["figures"] = [{"kind": "html", "ordinal": 0, "label": title}]
     manifest = [{"ordinal": 0, "length": size, "sha256": sha, "mimeType": "text/html"}]
@@ -137,8 +137,9 @@ async def render(
         return capture if current() else changed
 
     document = page["html"].encode()
+    title = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in title).strip() or "HTML"
     ref: dict[str, Any] = {
-        "attachmentId": str(uuid4()), "title": title.strip() or "HTML", "height": min(2000, max(80, height)),
+        "attachmentId": str(uuid4()), "title": title, "height": min(2000, max(80, height)),
     }
     if heights := await _html_preview.measure(page["html"]):
         ref["heights"] = heights
