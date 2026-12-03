@@ -107,12 +107,19 @@ def retained(history, row):
             for m in manifest
         ]
         private = {"imageManifest": manifest}
+    else:
+        return
+    # Codex legacy item-N is a position local to its original turn.
+    origin = row["source"]
+    if origin["provider"] == "codex" and re.fullmatch(r"item-\d+", origin["item"]):
+        if not origin.get("cutoff"):
+            return
+        revision = hashlib.sha256(json.dumps([origin["turn"], revision]).encode()).hexdigest()
+    if images := getattr(row, "images", None):
         history.db.executemany(
             "INSERT OR IGNORE INTO figure_bytes VALUES(?,?,?,?,?)",
             ((history.session, row["id"], revision, n, data) for n, _, data in images),
         )
-    else:
-        return
     row["figures"] = figures
     history._insert_detail(row, markdown, revision=revision, private=private)
 

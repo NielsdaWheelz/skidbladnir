@@ -477,12 +477,14 @@ class AppHistory:
                     "INSERT INTO fork_items VALUES (?,?,?)", (sequence, public_id, action)
                 )
             # Detail revisions hold the full text behind immutable compact rows.
-            details = source.execute("""SELECT s.provider,s.account,s.native,d.item,d.revision,d.block
+            details = source.execute("""SELECT s.provider,s.account,s.native,d.item,d.revision,d.block,
+                                              json_extract(d.block,'$.source.turn'),json_extract(d.block,'$.source.itemKind')
                                        FROM details d JOIN sessions s ON s.id=d.session""")
-            for provider, account, native, item, revision, raw in details:
+            for provider, account, native, item, revision, raw, turn, kind in details:
                 if visit := visits.get((provider, account, native)):
                     if not self.db.execute(
-                        "SELECT 1 FROM messages WHERE session=? AND item=?", (visit, item)
+                        "SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?",
+                        (visit, turn, item, kind),
                     ).fetchone():
                         continue
                     self.db.execute("INSERT INTO details VALUES (?,?,?,?)", (visit, item, revision, raw))
