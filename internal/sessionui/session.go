@@ -283,7 +283,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tickMsg:
 		if m.rail.client == nil {
-			return m, tea.Batch(m.refresh(false), tick())
+			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), tick())
 		}
 		if !m.feedback.expires.IsZero() && !m.now.Before(m.feedback.expires) {
 			m.feedback = actionCaption{}
@@ -294,7 +294,7 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.touch.hovered = pointerTarget{}
 		}
 		m.touch.rested = true
-		command = tea.Batch(m.refresh(false), tick())
+		command = tea.Batch(m.refresh(false), m.retryDraftLaunches(), tick())
 	case revealMsg:
 		if message.generation == m.revealGeneration && !m.reveal.IsZero() {
 			if m.now.Sub(m.reveal) < revealFrames*revealFrame {

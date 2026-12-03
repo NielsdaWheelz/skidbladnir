@@ -23,12 +23,13 @@ import (
 // The desktop owns one immutable draft snapshot. Each target gets its own
 // launch, upload scope and first input. Only the execution host decides them.
 type launchDraft struct {
-	ID      string
-	Machine string
-	Prompt  string
-	Files   []api.ReviewAttachment
-	Choices []launchChoiceRequest
-	Created time.Time
+	ID       string
+	Machine  string
+	Prompt   string
+	Files    []api.ReviewAttachment
+	Choices  []launchChoiceRequest
+	Created  time.Time
+	Complete bool
 }
 
 type launchChoiceRequest struct {
@@ -174,29 +175,46 @@ func (m *model) addDraftLaunch(d launchDraft, open bool) tea.Cmd {
 	}
 	run := &desktopLaunch{draft: d, rows: make([]launchProgress, len(d.Choices)), running: make([]bool, len(d.Choices)), open: open}
 	m.launches = append(m.launches, run)
-	return m.advanceDraftLaunch(run, false)
+	return m.advanceDraftLaunch(run)
 }
 
 func (m *model) retryDraftLaunches() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, run := range m.launches {
-		cmds = append(cmds, m.advanceDraftLaunch(run, true))
+		cmds = append(cmds, m.advanceDraftLaunch(run))
 	}
 	return tea.Batch(cmds...)
 }
 
-func (m *model) advanceDraftLaunch(run *desktopLaunch, retry bool) tea.Cmd {
+func (m *model) retryDraftLaunchAt(index int) tea.Cmd {
+	for _, run := range m.launches {
+		if index >= 0 && index < len(run.rows) {
+			if !run.running[index] && run.rows[index].State == "refused" {
+				return m.advanceDraftRow(run, index, true)
+			}
+			return nil
+		}
+		index -= len(run.rows)
+	}
+	return nil
+}
+
+func (m *model) advanceDraftLaunch(run *desktopLaunch) tea.Cmd {
 	var cmds []tea.Cmd
-	client, ctx, draft := m.client, m.ctx, run.draft
-	for i := range draft.Choices {
+	for i := range run.draft.Choices {
 		row := run.rows[i]
-		if run.running[i] || row.State == "sent" || row.State == "created" {
+		if run.running[i] || row.State == "sent" || row.State == "created" || row.State == "refused" {
 			continue
 		}
-		run.running[i] = true
-		cmds = append(cmds, func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i, retry, row) })
+		cmds = append(cmds, m.advanceDraftRow(run, i, false))
 	}
 	return tea.Batch(cmds...)
+}
+
+func (m *model) advanceDraftRow(run *desktopLaunch, i int, retry bool) tea.Cmd {
+	client, ctx, draft, previous := m.client, m.ctx, run.draft, run.rows[i]
+	run.running[i] = true
+	return func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i, retry, previous) }
 }
 
 func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraft, i int, retry bool, expected launchProgress) launchUpdated {
@@ -250,6 +268,9 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return pending(err.Error())
 	}
+	if d.Complete {
+		return pending("saved launch outcome unavailable")
+	}
 	if row.Ref.IsZero() {
 		if choice.Request.Parent != nil {
 			choice.Request.Admission = strings.ReplaceAll(row.LaunchID, "-", "")
@@ -298,7 +319,11 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		}
 		r := c.SendDraftInput(ctx, row.Ref, fleetclient.Request{Operation: "send", ID: row.InputID, Mode: "direct", ReviewTarget: &row.Target, Epoch: row.Epoch, Text: d.Prompt, Attachments: uploads})
 		if !r.OK {
-			return pending(cmp.Or(r.Error.Message, r.Error.Code))
+			reason := cmp.Or(r.Error.Message, r.Error.Code)
+			if r.Error.Dispatch == "not_sent" && (r.Error.Code == "ReviewAttachmentsUnavailable" || r.Error.Code == "invalid_attachment") {
+				return save("refused", reason)
+			}
+			return pending(reason)
 		}
 		receipt := r.Value.(api.ReviewReceipt)
 		switch receipt.State {
@@ -368,6 +393,22 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 				continue
 			}
 			run.rows[v.index], run.running[v.index] = v.row, false
+			if !run.draft.Complete && !slices.ContainsFunc(run.rows, func(r launchProgress) bool { return r.State != "sent" && r.State != "created" }) {
+				// Every receipt already owns its target's input. Release the
+				// desktop's file copies and prompt, leaving a small summary.
+				summary := run.draft
+				summary.Prompt, summary.Files, summary.Complete = "", nil, true
+				dir := launchDir(m.client, summary.ID)
+				if err := os.RemoveAll(filepath.Join(dir, "files")); err == nil {
+					if err = writeLaunchJSON(filepath.Join(dir, "draft.json"), summary); err == nil {
+						run.draft = summary
+					} else {
+						m.fail(err.Error())
+					}
+				} else {
+					m.fail(err.Error())
+				}
+			}
 			if run.open && v.observed != nil {
 				run.open = false
 				if index := m.peerIndex(run.draft.Machine); index >= 0 {
