@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 const [source,output]=process.argv.slice(2);
-const inputs=["inputs.json","document-inputs.json"].flatMap(file=>Object.keys(JSON.parse(fs.readFileSync(file,"utf8")).inputs));
+const inputs=["inputs.json","document-inputs.json","preview-inputs.json"].flatMap(file=>Object.keys(JSON.parse(fs.readFileSync(file,"utf8")).inputs));
 const dirs=new Set();
 for(const name of inputs){
   if(!name.startsWith("node_modules/"))continue;
@@ -10,7 +10,7 @@ for(const name of inputs){
   while(dir!=="."&&!fs.existsSync(path.join(dir,"package.json")))dir=path.dirname(dir);
   if(dir!==".")dirs.add(dir);
 }
-let notes="Skid workflow engine\nIncludes T3 Tools workflow and document extraction sources from v0.1.13, commit bc0f04da94f64b5e487c598761a43b4cf06b2ac9.\n\n"+fs.readFileSync(path.join(source,"../src/skid_managed/LICENSE.t3"),"utf8");
+let notes="Skid workflow engine\nIncludes T3 Tools workflow, document extraction, and HTML preview sources from v0.1.13, commit bc0f04da94f64b5e487c598761a43b4cf06b2ac9.\n\n"+fs.readFileSync(path.join(source,"../src/skid_managed/LICENSE.t3"),"utf8");
 for(const dir of [...dirs].sort()){
   const pkg=JSON.parse(fs.readFileSync(path.join(dir,"package.json"),"utf8"));
   const files=fs.readdirSync(dir).filter(f=>/^(licen[sc]e|copying|notice)([. -]|$)/i.test(f));

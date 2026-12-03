@@ -27,6 +27,14 @@ the signed host archive includes the session worker, its private python runtime
 and a private javascript engine for optional workflows. a managed session uses
 the provider cli and account you selected on that computer.
 
+the first explicit preview of generated reply html downloads a verified chrome headless shell
+to `$XDG_CACHE_HOME/skidbladnir/tools/chrome-headless-shell` (default `~/.cache/skidbladnir/tools/chrome-headless-shell`).
+the download is about 105 mb on macos and 132 mb on linux. the installed version uses about
+215 mb and 296 mb respectively. later previews reuse it. publishing can measure an already
+installed browser and otherwise uses the page's declared height. on linux the shell needs its
+system libraries and a non-root account permitted to start chrome's user-namespace sandbox.
+a launch failure is returned to the preview caller.
+
 Using skid on one computer needs no account and no network. Reaching a computer
 from your phone or from another computer needs a Tailscale account, with every
 device signed in to the same tailnet. The installer and `skid connect` check the
