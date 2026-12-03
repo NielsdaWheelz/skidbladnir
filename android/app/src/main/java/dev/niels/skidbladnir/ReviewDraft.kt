@@ -1767,12 +1767,31 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 return receipt
             }
             val req = entry.send.request
-            if (!entry.note && base?.id == entry.editorId && main.segments == entry.words) {
-                // Keep the accepted words read-only until the shared editor reports its successor.
-                val latest = outboxPage()
-                if (latest.target == req.objectAt("target") && latest.epoch == req.word("epoch")) {
+            // A receipt consumes only the revision it reserved. A later draft can have identical words.
+            fun holdsReservedMain() = !entry.note && base?.id == entry.editorId &&
+                base?.revision == req.word("editorRevision")?.toLongOrNull() && main.segments == entry.words &&
+                journal.target == req.objectAt("target") && journal.epoch == req.word("epoch")
+            if (holdsReservedMain()) {
+                val latest = try {
+                    outboxPage()
+                } catch (failure: ReviewCallFailure) {
+                    val lifetimeGone = failure.status == 404 && failure.wireCode == "SessionNotFound" ||
+                        failure.status == 409 && failure.wireCode == "SessionIdentityMismatch"
+                    if (!lifetimeGone) throw failure
+                    null
+                }
+                if (latest == null) {
+                    // The original lifetime is gone. Its accepted revision cannot acquire a successor here.
+                    if (holdsReservedMain()) {
+                        val saved = main.saved()
+                        val composing = main.composition
+                        main.reset(emptyList())
+                        try { persist { copy(base = null, mainThreadReferences = emptyList()) } }
+                        catch (failure: IOException) { main.restore(saved, composing); throw failure }
+                    }
+                } else if (latest.target == req.objectAt("target") && latest.epoch == req.word("epoch")) {
                     observe(latest)
-                    if (base?.id == entry.editorId && base?.revision == req.word("editorRevision")?.toLongOrNull()) {
+                    if (holdsReservedMain()) {
                         outboxWait = id to "waiting for the shared editor"
                         return receipt
                     }
