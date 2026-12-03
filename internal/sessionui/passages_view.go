@@ -74,6 +74,10 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	pasteTarget       string
+	pasteSequence     int
+	selection         *composerSelection
+	plainPaste        bool
 	promptEdit        *selectedPrompt
 	shellHit          shellViewport
 	terminalDrawer    *passageTerminal
@@ -1052,6 +1056,8 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		plain := p.plainPaste
+		p.plainPaste = false
 		if d := p.terminalDrawer; d != nil {
 			if d.mode == "live" {
 				if err := d.stage.Paste(d.ctx, event.Content); err != nil {
@@ -1094,15 +1100,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.answer != nil {
-			previous := p.answerText
-			p.insertAnswerText(event.Content)
-			if p.answer.AllowsAttachments && previous != p.answerText {
-				d := p.questionDraft()
-				d.Text = p.answerText
-				if !p.saveQuestion(d) {
-					p.answerText = previous
-				}
-			}
+			p.pasteAnswer(event.Content, plain)
 			return p, nil
 		}
 		if p.work != nil && p.work.confirm != nil {
@@ -1111,7 +1109,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.familyShelf.tree == nil && p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {
-			return p, p.insertText(event.Content)
+			return p, p.pasteComposer(event.Content, plain)
 		}
 	case tea.KeyPressMsg:
 		return p, p.key(event)
@@ -1120,6 +1118,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.plainPaste && p.notice == "next paste stays inline" {
+		p.notice = ""
+	}
+	p.plainPaste = false
 	if p.promptEdit != nil {
 		return p.confirmPromptEdit(key.String())
 	}

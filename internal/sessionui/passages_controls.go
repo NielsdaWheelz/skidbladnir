@@ -179,6 +179,9 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	}()
 	choices := p.answer.Choices
 	switch key.String() {
+	case "ctrl+v":
+		p.plainPaste = true
+		p.notice = "next paste stays inline"
 	case "alt+f":
 		if p.questionAllowsFiles() && p.answerBusy == "" {
 			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"*/*"}, imageReader: viewerImageReader()}

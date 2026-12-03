@@ -427,8 +427,13 @@ func (p *passageView) editorText() (*[]api.ReviewSegment, *int) {
 }
 
 func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) tea.Cmd {
+	cmd, _ := p.replaceEditor(start, end, insert)
+	return cmd
+}
+
+func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) (tea.Cmd, bool) {
 	if p.child != nil && p.child.busy() {
-		return nil
+		return nil, false
 	}
 	current, caret := p.editorText()
 	left, _ := passageSplit(*current, start)
@@ -438,7 +443,7 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	if p.child == nil && len(insert) != 0 {
 		if problem := composerProblem(next); problem != "" {
 			p.notice = problem
-			return nil
+			return nil, false
 		}
 	}
 	saved, oldCaret, oldDirty := *current, *caret, p.local.Dirty
@@ -446,8 +451,7 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	*current = next
 	if p.child != nil {
 		p.child.Manifest = nil
-		p.persist()
-		return nil
+		return nil, p.persist()
 	}
 	if !p.note && current == &p.local.Draft {
 		p.local.Dirty = true
@@ -458,14 +462,15 @@ func (p *passageView) changeEditor(start, end int, insert []api.ReviewSegment) t
 	}
 	if !p.persist() {
 		*current, *caret, p.local.Dirty = saved, oldCaret, oldDirty
-		return nil
+		return nil, false
 	}
+	p.selection = nil
 	if p.note || current == &p.local.FollowUp {
-		return nil
+		return nil, true
 	}
 	p.editGeneration++
 	generation := p.editGeneration
-	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return passageFlush{p, generation} })
+	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return passageFlush{p, generation} }), true
 }
 
 func (p *passageView) insertText(text string) tea.Cmd {
@@ -473,8 +478,8 @@ func (p *passageView) insertText(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	_, caret := p.editorText()
-	return p.changeEditor(*caret, *caret, []api.ReviewSegment{{Text: &text}})
+	start, end := p.editorRange()
+	return p.changeEditor(start, end, []api.ReviewSegment{{Text: &text}})
 }
 
 func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
@@ -1101,20 +1106,57 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	segments, caret := p.editorText()
 	size := passageDraftSize(*segments)
+	start, end := p.editorRange()
 	switch key.String() {
+	case "ctrl+v":
+		p.plainPaste = true
+		p.notice = "next paste stays inline"
+		return nil
+	case "shift+left", "shift+right", "shift+home", "shift+end":
+		if p.selection == nil {
+			p.selection = &composerSelection{owner: segments, segments: *segments, anchor: *caret}
+		}
+		switch key.String() {
+		case "shift+left":
+			*caret = max(0, *caret-1)
+		case "shift+right":
+			*caret = min(size, *caret+1)
+		case "shift+home":
+			*caret = 0
+		case "shift+end":
+			*caret = size
+		}
+		p.selection.head = *caret
+		return nil
 	case "left":
+		p.selection = nil
 		*caret = max(0, *caret-1)
+		if start != end {
+			*caret = start
+		}
 	case "right":
+		p.selection = nil
 		*caret = min(size, *caret+1)
+		if start != end {
+			*caret = end
+		}
 	case "home":
+		p.selection = nil
 		*caret = 0
 	case "end":
+		p.selection = nil
 		*caret = size
 	case "backspace":
+		if start != end {
+			return p.changeEditor(start, end, nil)
+		}
 		if *caret > 0 {
 			return p.changeEditor(*caret-1, *caret, nil)
 		}
 	case "delete":
+		if start != end {
+			return p.changeEditor(start, end, nil)
+		}
 		if *caret < size {
 			return p.changeEditor(*caret, *caret+1, nil)
 		}

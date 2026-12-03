@@ -632,6 +632,7 @@ func (p *passageView) line(row blockSpan, y int) string {
 
 func (p *passageView) composer(width, y, height int) []string {
 	current, caret := p.editorText()
+	start, end := p.editorRange()
 	var row strings.Builder
 	var lines []string
 	var chips []passageChip
@@ -651,6 +652,9 @@ func (p *passageView) composer(width, y, height int) []string {
 		if cite != nil {
 			style = chip
 			chips = append(chips, passageChip{p.startX + column, len(lines), cellWidth, *cite})
+		}
+		if p.focus == passageEditor && at >= start && at < end {
+			style = style.Reverse(true)
 		}
 		if at == *caret {
 			caretRow = len(lines)
