@@ -4,6 +4,14 @@ import { extractDocumentText } from "./documentTextWorker.ts";
 
 async function main() {
   const [, , path, extension, purpose] = process.argv;
+  if (purpose === "published-html") {
+    const { preparePublishedHTML } = await import("./publishedHTML.ts");
+    try {
+      return JSON.stringify(preparePublishedHTML(JSON.parse(readFileSync(0, "utf8"))));
+    } catch (error) {
+      return JSON.stringify({ error: error instanceof Error ? error.message : "Could not prepare the page." });
+    }
+  }
   if (purpose === "source-preview") {
     const bytes = readFileSync(0);
     const prefix = bytes.subarray(0, 1024 * 1024);

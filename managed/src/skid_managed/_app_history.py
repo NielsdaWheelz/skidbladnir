@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS prompt_rewinds(
 CREATE TABLE IF NOT EXISTS workflow_outputs(
   action TEXT PRIMARY KEY REFERENCES authored(action), schema_json TEXT NOT NULL,
   digest TEXT NOT NULL, ending TEXT, value_json TEXT);
+CREATE TABLE IF NOT EXISTS published_html(
+  session INTEGER NOT NULL, turn TEXT NOT NULL, call_id TEXT NOT NULL, digest TEXT NOT NULL,
+  reference TEXT NOT NULL, document BLOB NOT NULL, PRIMARY KEY(session,turn,call_id));
 CREATE TABLE IF NOT EXISTS workflow_output_calls(
   session INTEGER NOT NULL, turn TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL,
   PRIMARY KEY(session,turn,call_id));

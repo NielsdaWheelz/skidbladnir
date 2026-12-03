@@ -1,0 +1,81 @@
+"""A generated HTML document belongs to the native call that published it."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+if TYPE_CHECKING:
+    from .worker import Worker
+
+
+async def publish(
+    worker: Worker, args: dict[str, Any], root: str, call: str,
+) -> dict[str, Any]:
+    history = worker.conversation.history
+    if history is None:
+        return {"error": "The conversation changed."}
+    title = args.get("title")
+    height = args.get("height")
+    if (args.keys() - {"title", "height", "html", "path"} or not isinstance(title, str)
+            or not 1 <= len(title.encode("utf-16-le")) // 2 <= 200 or type(height) is not int):
+        return {"error": "Choose a title of 1 to 200 characters and a height in CSS pixels."}
+    if ("html" in args) == ("path" in args):
+        return {"error": "Pass exactly one of html or path."}
+    source = "html" if "html" in args else "path"
+    if not isinstance(args[source], str):
+        return {"error": "Pass an HTML string or an absolute HTML path."}
+
+    identity = (history.session, root, call)
+    digest = hashlib.sha256(json.dumps(args, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    previous = history.db.execute(
+        "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?",
+        identity,
+    ).fetchone()
+    if previous:
+        return json.loads(previous[1]) if previous[0] == digest else {"error": "The tool call changed."}
+
+    def can_read() -> bool:
+        return source == "html" or (worker.provider.delegation_modes() or {}).get("permission") == "Full access"
+
+    if not can_read():
+        return {"error": "Only full-access sessions may provide a path. Pass inline HTML."}
+    lib = Path(sys.executable).resolve().parent.parent / "libexec"
+    proc = await asyncio.create_subprocess_exec(
+        lib / "skid-workflow-node", lib / "skid-document-text.cjs", "-", "-", "published-html",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        data, _ = await proc.communicate(json.dumps({
+            source: args[source], "privateRoot": str(worker.results.parent), "preview": False,
+        }, ensure_ascii=False).encode())
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    if proc.returncode:
+        return {"error": "Could not prepare the HTML document."}
+    page = json.loads(data)
+    if "error" in page:
+        return {"error": page["error"]}
+    if (worker.conversation.history is not history or not worker.provider.connected
+            or worker.closed.is_set() or worker.retiring or worker.provider.root_id != root or not can_read()):
+        return {"error": "The calling turn or its permissions changed."}
+
+    document = page["html"].encode()
+    ref = {"attachmentId": str(uuid4()), "title": title.strip() or "HTML", "height": min(2000, max(80, height))}
+    reply = {"htmlRender": ref, "message": "Shown in this conversation. Reply with what the page doesn't already say."}
+    with history.db:
+        history.db.execute(
+            "INSERT INTO published_html VALUES (?,?,?,?,?,?) ON CONFLICT(session,turn,call_id) DO NOTHING",
+            (*identity, digest, json.dumps(reply, ensure_ascii=False), document),
+        )
+        stored, saved = history.db.execute(
+            "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?", identity,
+        ).fetchone()
+    return json.loads(saved) if stored == digest else {"error": "The tool call changed."}

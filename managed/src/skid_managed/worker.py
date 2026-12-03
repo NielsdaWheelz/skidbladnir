@@ -3098,8 +3098,8 @@ class Worker:
                 ):
                     source["thread"] = native
             match request:
-                case {"op": "t3_worktree_handoff" | "t3_worktree_status"} if self.outputs:
-                    response = await self.outputs.worktree(request)
+                case {"op": "t3_worktree_handoff" | "t3_worktree_status" | "html_render"} if self.outputs:
+                    response = await self.outputs.caller_action(request)
                 case {
                     "op": "worktree-request-confirm",
                     "session_protocol": protocol,

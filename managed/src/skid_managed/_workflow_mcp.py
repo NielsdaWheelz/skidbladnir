@@ -75,6 +75,23 @@ def run_tool() -> None:
         return _sent_message.publish(message)
 
     @server.tool(
+        "html_render",
+        description=(
+            "Show a finished, self-contained HTML chart, diagram or mockup in this conversation. "
+            "Use inline styles and scripts. Local images at absolute paths are embedded. "
+            "Pass html or, in full access, an absolute HTML path. Use content or fixed heights."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=True),
+        meta={"anthropic/alwaysLoad": True},
+    )
+    async def html_render(
+        ctx: Context, title: Annotated[str, Field(min_length=1, max_length=200)], height: int,
+        html: Annotated[str | None, Field(max_length=512000)] = None, path: str | None = None,
+    ) -> dict[str, Any]:
+        args = {"title": title, "height": height, "html": html, "path": path}
+        return await invoke("html_render", {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx)
+
+    @server.tool(
         STATUS,
         description="Show this thread's project, attached worktree, branch and move result. Pass requestId to inspect an earlier move.",
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
