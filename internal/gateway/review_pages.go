@@ -27,6 +27,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
+	if in.PlanOffset != nil && (in.Detail == nil || *in.PlanOffset < 0 || *in.PlanOffset%api.ReviewPageSize != 0) {
+		return false
+	}
 	if in.Detail != nil && in.Kind != "conversation" || in.FileRevision != "" && (in.Kind != "workspace-file" || !api.ValidSHA256(in.FileRevision) || in.Cursor != "") {
 		return false
 	}

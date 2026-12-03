@@ -30,6 +30,7 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	PlanOffset   *int                `json:"planOffset,omitempty"`
 	FileRevision string              `json:"fileRevision,omitempty"`
 	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
 	Epoch        string              `json:"epoch,omitempty"`
@@ -167,16 +168,17 @@ func (d ReviewItemDetail) Valid() bool {
 }
 
 type ReviewBlock struct {
-	EditFiles   []string          `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
-	Warning     bool              `json:"warning,omitempty"`
-	Detail      *ReviewItemDetail `json:"detail,omitempty"`
-	StartByte   int               `json:"startByte,omitempty"` // offset of this visible window in the frozen block
-	ID          string            `json:"id"`
-	WorkID      string            `json:"workId,omitempty"`
-	Source      ReviewSource      `json:"source"`
-	VisibleText string            `json:"visibleText"`
-	Sealed      bool              `json:"sealed,omitempty"`
-	MoreInItem  bool              `json:"moreInItem,omitempty"`
+	PlanExport  *ReviewPlanExportPage `json:"planExport,omitempty"`
+	EditFiles   []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
+	Warning     bool                  `json:"warning,omitempty"`
+	Detail      *ReviewItemDetail     `json:"detail,omitempty"`
+	StartByte   int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
+	ID          string                `json:"id"`
+	WorkID      string                `json:"workId,omitempty"`
+	Source      ReviewSource          `json:"source"`
+	VisibleText string                `json:"visibleText"`
+	Sealed      bool                  `json:"sealed,omitempty"`
+	MoreInItem  bool                  `json:"moreInItem,omitempty"`
 }
 
 func (b ReviewBlock) IsNativeEdit() bool {

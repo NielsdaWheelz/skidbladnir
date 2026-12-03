@@ -73,9 +73,13 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val managedGateway: String? = null, val managedWorker: String? = null)
 @Serializable internal data class ReviewItemDetail(val sourceThreadId: String, val sourceItemId: String, val revision: String)
 
+internal data class ReviewPlanExport(val filename: String, val markdown: String)
+@Serializable internal data class ReviewPlanExportPage(val filename: String, val length: Int, val sha256: String,
+    val offset: Int, val data: String)
+
 @Serializable internal data class ReviewBlock(val id: String, val source: JsonObject, val visibleText: String,
     val startByte: Int = 0, val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
-    val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList())
+    val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
 
 /** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor, seek or detail. */

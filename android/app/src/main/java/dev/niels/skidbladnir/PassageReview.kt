@@ -276,6 +276,46 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         if (on) window = latest
     }
 
+    suspend fun readPlanExport(selected: ReviewItemDetail, page: ConversationPage): ReviewPlanExport {
+        val conversation = page.conversation ?: throw ReviewCallFailure(409, "Conversation changed")
+        val epoch = page.epoch ?: throw ReviewCallFailure(409, "Conversation changed")
+        fun current() = workCurrent && latest?.conversation == conversation &&
+            latest?.epoch == epoch && page.session == pane.lifetime
+        val contents = java.io.ByteArrayOutputStream()
+        var first: ReviewPlanExportPage? = null
+        while (current()) {
+            val offset = contents.size()
+            val reply = read(request(conversation, epoch = epoch) {
+                put("detail", productJson.encodeToJsonElement(selected))
+                put("planOffset", offset)
+            })
+            val block = reply.blocks.singleOrNull()
+            val chunk = block?.planExport
+            if (!current() || reply.session != pane.lifetime || reply.conversation != conversation ||
+                reply.epoch != epoch || block?.detail != selected || chunk == null ||
+                chunk.offset != offset || chunk.length <= offset ||
+                !Regex("[a-z0-9]+(-[a-z0-9]+)*[.]md").matches(chunk.filename)) {
+                throw ReviewCallFailure(409, "Selected plan changed")
+            }
+            val previous = first
+            if (previous == null) first = chunk
+            else if (chunk.filename != previous.filename || chunk.length != previous.length || chunk.sha256 != previous.sha256) {
+                throw ReviewCallFailure(409, "Selected plan changed")
+            }
+            val data = java.util.Base64.getDecoder().decode(chunk.data)
+            if (data.size != minOf(CONTEXT_PAGE_BYTES, chunk.length - offset)) {
+                throw ReviewCallFailure(409, "Incomplete plan")
+            }
+            contents.write(data)
+            if (contents.size() == chunk.length) {
+                val bytes = contents.toByteArray()
+                if (sha256(bytes) != chunk.sha256) throw ReviewCallFailure(409, "Selected plan bytes changed")
+                return ReviewPlanExport(chunk.filename, bytes.decodeToString(throwOnInvalidSequence = true))
+            }
+        }
+        throw ReviewCallFailure(409, "Conversation changed")
+    }
+
     suspend fun openItemDetail(selected: ReviewItemDetail, page: ConversationPage) {
         val conversation = page.conversation ?: return
         val epoch = page.epoch ?: return

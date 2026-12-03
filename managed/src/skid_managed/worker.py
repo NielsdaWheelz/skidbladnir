@@ -2458,7 +2458,7 @@ class Worker:
         thread = self.provider.thread_id
         if selection := request.get("detail"):
             if (
-                set(request) != {"op", "account", "thread", "epoch", "detail"}
+                set(request) - {"plan_offset"} != {"op", "account", "thread", "epoch", "detail"}
                 or not isinstance(selection, dict)
                 or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
                 or not all(isinstance(value, str) for value in selection.values())
@@ -2473,6 +2473,17 @@ class Worker:
             detail = self.view.history.item_detail(selection)
             if detail is None:
                 return {"state": "position_unavailable"}
+            from ._proposed_plan import export_page, plan_block
+
+            if "plan_offset" in request:
+                try:
+                    chunk = export_page(detail, selection, request["plan_offset"])
+                except ValueError:
+                    return {"state": "position_unavailable"}
+                detail = {**detail, "visibleText": "", "planExport": chunk}
+            elif plan_block(detail):
+                # The detail popup shows a bounded preview. Export requests read all original bytes.
+                detail = {**detail, "visibleText": visible_text(detail["visibleText"][:8192])}
             return {
                 "state": "page",
                 "thread": thread,

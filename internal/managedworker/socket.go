@@ -21,6 +21,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	PlanOffset               *int                        `json:"plan_offset,omitempty"`
 	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
@@ -255,7 +256,7 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 	}
 	input := Request{Op: "review_page", Account: account, Thread: thread, WorkID: request.WorkID, Latest: request.Latest, Delta: request.Delta, Cursor: request.Cursor, Seek: request.Seek, Since: request.Since}
 	if request.Detail != nil {
-		input.Detail, input.Epoch = request.Detail, request.Epoch
+		input.Detail, input.Epoch, input.PlanOffset = request.Detail, request.Epoch, request.PlanOffset
 	}
 	if input.Delta && CheckSessionProtocol(ctx, path) != nil {
 		input.Delta = false
@@ -314,6 +315,10 @@ func ReadView(ctx context.Context, path, provider, account string, request api.R
 				return View{}, ErrReviewViewIncompatible
 			}
 			block := result.Blocks[0]
+			if (block.PlanExport != nil) != (request.PlanOffset != nil) ||
+				block.PlanExport != nil && (!block.IsProposedPlan() || !block.PlanExport.Valid(*request.PlanOffset)) {
+				return View{}, ErrReviewViewIncompatible
+			}
 			if block.Detail == nil || *block.Detail != *selection || block.Source.Kind != "item" ||
 				(!strings.EqualFold(block.Source.Provider, provider) && !savedAppSource(block.Source)) ||
 				(block.Source.OriginThread != "" && block.Source.OriginThread != selection.SourceThreadID) ||
