@@ -600,10 +600,13 @@ class Worker:
         }
 
     async def _load_attachments(self, request: dict[str, Any]) -> ComposedInput:
+        # Upload manifests name the app thread. The current adapter receives its native id.
+        if request["thread"] not in (self.conversation.public, self.provider.thread_id):
+            raise ValueError("attachment conversation changed")
         return await asyncio.to_thread(
             load_composed_input,
             self.results,
-            request,
+            {**request, "thread": self.conversation.public},
             self.socket_name,
             self.provider.attachment_provider,
         )
@@ -1532,7 +1535,9 @@ class Worker:
                 entry["thread_references"] = references
             if composed is not None:
                 text = composed
-                self.inputs.bind_attachments(action, {**request, "brief": brief}, composed)
+                self.inputs.bind_attachments(
+                    action, {**request, "thread": self.conversation.public, "brief": brief}, composed
+                )
             elif "sealed_input" in request:
                 from ._context_transfer import load_context
 

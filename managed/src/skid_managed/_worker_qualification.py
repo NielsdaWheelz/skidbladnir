@@ -15,6 +15,7 @@ from typing import Protocol, TypeGuard
 
 from ._action_forms import WORKFLOW_START_GRANTS
 from ._claude_diagnostics import SESSION_DIAGNOSTICS
+from ._input_attachments import CLAUDE_TYPES, IMAGE_TYPES, attachment_grant
 
 _REGISTRY = "_worker_qualification.json"
 # Change a revision when the adapter's qualified launch or effect contract changes.
@@ -327,6 +328,11 @@ def qualification_checker(
             )
         ):
             operations |= {"send", "steer", "queue", "work.stop"}
+            # The adapter verifies native model support and exact bytes at dispatch.
+            # Claude's native mid-turn message forwards images and drops documents.
+            for mode in ("send", "steer", "queue"):
+                media = CLAUDE_TYPES if provider == "claude" and mode != "steer" else IMAGE_TYPES
+                operations |= {attachment_grant(mode, kind) for kind in media}
             if provider == "codex":
                 if settings.get("goals") == "true" and settings.get("goal_readable") is True:
                     operations |= {"goal.set", "goal.clear"}

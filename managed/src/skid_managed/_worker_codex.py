@@ -134,6 +134,8 @@ class CodexWorker:
     def _check_direct_input(self, text: Input, action: str, *, steering: bool) -> None:
         if not self.can_steer:
             raise UnsupportedCapability("Codex cannot accept direct input during this work")
+        if isinstance(text, ComposedInput):
+            self.validate_input(text, "steer" if steering else "send")
         if self.blocking_question:
             if (
                 self.has_thread_references(action)
@@ -808,6 +810,8 @@ class CodexWorker:
                     )
             elif mode == "queue":
                 self.require_permits("queue")
+                if isinstance(text, ComposedInput):
+                    self.validate_input(text, "queue")
                 require_input(self.permits, "queue", text)
                 # A queued submission starts a new turn. A veto in the current
                 # turn cannot have been caused by this input.
