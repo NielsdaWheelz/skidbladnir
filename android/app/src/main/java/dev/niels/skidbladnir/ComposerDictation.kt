@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +39,7 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
     val speech = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
     } }
     var finishing by remember { mutableStateOf(false) }
     var words by rememberSaveable { mutableStateOf("") }
@@ -58,17 +60,25 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
             val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             recognizer = active
             active.setRecognitionListener(object : RecognitionListener {
+                private var partial = ""
                 override fun onReadyForSpeech(params: Bundle?) { if (recognizer === active) status = "Listening on this phone…" }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if (recognizer === active) { finishing = true; status = "Transcribing on this phone…" } }
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (recognizer === active) partial = transcript(partialResults)
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== active) return
-                    words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    status = if (words.isEmpty()) "No speech recognized." else "Review before inserting."
+                    val final = transcript(results)
+                    words = final.ifEmpty { partial }
+                    status = when {
+                        words.isEmpty() -> "No speech recognized."
+                        final.isEmpty() -> "Review suggested words."
+                        else -> "Review before inserting."
+                    }
                     stop()
                 }
                 override fun onError(error: Int) {
@@ -106,6 +116,8 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
         try {
             val active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             downloader = active
+            needsModel = false
+            status = "Download requested. Try recording once the model is ready."
             if (Build.VERSION.SDK_INT >= 34) {
                 fun done(message: String, retry: Boolean) {
                     if (downloader !== active) return
@@ -114,7 +126,6 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
                     needsModel = retry
                     status = message
                 }
-                status = "Requesting speech model…"
                 active.triggerModelDownload(speech, context.mainExecutor, object : ModelDownloadListener {
                     override fun onProgress(completedPercent: Int) {
                         if (downloader === active) status = "Downloading speech model · ${completedPercent}%"
@@ -125,12 +136,11 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
                 })
             } else {
                 active.triggerModelDownload(speech)
-                needsModel = false
-                status = "Download requested. Try recording once the model is ready."
             }
         } catch (_: RuntimeException) {
             downloader?.destroy()
             downloader = null
+            needsModel = true
             status = "The speech model download could not start."
         }
     }
@@ -153,7 +163,12 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
     AlertDialog(
         onDismissRequest = { open = false },
         title = { Text("Dictate on this phone") },
-        text = { Text(if (words.isEmpty()) status else words) },
+        text = {
+            Column {
+                Text(status)
+                if (words.isNotEmpty()) Text(words)
+            }
+        },
         confirmButton = {
             when {
                 words.isNotEmpty() -> TextButton(enabled = enabled, onClick = { insert(words); open = false }) { Text("Insert at caret") }
@@ -172,3 +187,6 @@ internal fun ComposerDictation(enabled: Boolean, insert: (String) -> Unit) {
         dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
     )
 }
+
+private fun transcript(results: Bundle?) =
+    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()

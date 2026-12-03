@@ -31,9 +31,11 @@ skid now builds and packages its own codex and claude adapters. the installer se
 - codex’s private app-server finishes its active turn after the worker dies. the native process held the writer lock until its answer reached disk, then released it. a separate native shell and background child held no writer lock. evidence in `skid-owned/codex-worker-loss-mid-turn` and `skid-owned/codex-tool-fd-inheritance`, sha256 `a98f8b251a9db60e19c1d5455d82c70c2fbb483787514efabf3214ec1a9d9111` and `336fb4693bd7c00ac406bf7574a634e1b7d77746b5cf6eca56638f8a584b3723`.
 - the stock linux update test held an old worker and a delayed login shell across three releases. each returned a verified provider answer before exit. a later normal update collected both old releases. the private host and checkout were removed. see `skid-owned-package/release-update-chain`, sha256 `bd3d3fd2c9b9fc121328a26a066368566870e115cca2c5e80ba3bf20906f3795`.
 
+- the android emulator’s installed english model recognized a synthetic sentence with host microphone input off. when android returned words only in interim updates, skid offered them for review. cancel preserved the draft. insertion used the cursor, and the signed codex process received exactly one message after send. the fixture app, route, gateway, tmux server and checkout were removed. evidence in `skid-owned/android-transcript-review`, client sha256 `8fe5525b1d9b5cf0ab3c6c8d3634f3652daf7c44bf31fbe317cd83d1733bfa60`, server `3bac3bfcf4823e184b31873b1b3ad970f0386e4fd72d7a887b759a1069e25771`.
+
 ## cutover gate
 
-the pr stays in draft. check the final installed artifacts together, full host drain, final handset and terminal actions, typed workflow returns and successful on-device android transcription. compare every required [reference family](../managed-session-references.md). the installed-host and phone results apply to the revisions exercised.
+the pr stays in draft. check the final installed artifacts together, full host drain and final handset and terminal actions. linked workflow steps, project tracker triggers and custom question attachments still need end-to-end qualification. compare every required [reference family](../managed-session-references.md). the installed-host and phone results apply to the revisions exercised.
 
 ## earlier service-backed evidence
 
