@@ -264,8 +264,20 @@ func receiptMode(input api.ReviewInput) string {
 	return input.Mode
 }
 
-func validReceipt(mode string, r api.ReviewReceipt) bool {
-	if len(r.Reason) > 256 || len(r.ActualRoot) > 256 || len(r.AcceptedItem) > 256 || len(r.NativeID) > 256 ||
+func planSavePath(input api.ReviewInput) string {
+	var path string
+	if input.Action != nil && input.Action.Operation == "plan.save" {
+		_ = json.Unmarshal(input.Action.Arguments["path"], &path)
+	}
+	return path
+}
+
+func validReceipt(mode string, r api.ReviewReceipt, planPath string) bool {
+	if planPath != "" && r.State == "applied" && r.NativeID != planPath {
+		return false
+	}
+	if len(r.Reason) > 256 || len(r.ActualRoot) > 256 || len(r.AcceptedItem) > 256 ||
+		len(r.NativeID) > 256 && (r.NativeID != planPath || len(r.NativeID) > 4096) ||
 		(r.AcceptedItem != "" && r.State != "accepted" && r.State != "steered") {
 		return false
 	}
@@ -324,7 +336,7 @@ func (s *Store) Receipt(handle, id string, next api.ReviewReceipt) error {
 		if next.ActionID != id || next.Target != a.Input.Target || next.Digest != a.Digest || next.Epoch != a.Input.Epoch {
 			return ErrStale
 		}
-		if !validReceipt(receiptMode(a.Input), next) {
+		if !validReceipt(receiptMode(a.Input), next, planSavePath(a.Input)) {
 			return ErrInvalid
 		}
 		if !advance(a.Receipt, next) {
@@ -398,6 +410,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
 		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: receiptMode(input), Receipt: out, WantResult: input.WantResult}
+		claim.PlanPath = planSavePath(input)
 		if input.SealedInput != nil {
 			claim.ContextAside = input.SealedInput.AsideID
 			if context := input.SealedInput.Manifest; context.CitationSHA256 != "" {
@@ -457,7 +470,7 @@ func (s *Store) FinishInput(next api.ReviewReceipt) (out api.ReviewReceipt, err 
 		if prev.Target != next.Target || prev.Digest != next.Digest || prev.Epoch != next.Epoch {
 			return ErrStale
 		}
-		if !validReceipt(claim.Mode, next) {
+		if !validReceipt(claim.Mode, next, claim.PlanPath) {
 			// The provider adapter could not prove the outcome it reported.
 			next.State, next.ActualRoot, next.AcceptedItem, next.Reason = "unknown", "", "", "delivery unknown. inspect the destination."
 			next.NativeID = ""

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
-from . import _app_lifecycle, _goal_delivery, _idle_compaction, _usage_recovery
+from . import _app_lifecycle, _goal_delivery, _idle_compaction, _plan_workspace, _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -1395,6 +1395,8 @@ class Worker:
                     )
         history = self.conversation.history
         lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
+        if _plan_workspace.workspace(self) is not None:
+            offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
         sample = self._context_sample
         resume_compaction = (
             sample.offer() if sample and sample.stale() and "queue" in verified and self.compaction_idle()
@@ -1481,6 +1483,8 @@ class Worker:
                     self.inputs.settle(action, "unknown", reason="restart_unconfirmed")
                 finally:
                     self.terminal.changed()
+        elif operation == _plan_workspace.OPERATION:
+            _plan_workspace.save(self, request, entry)
         elif operation == _idle_compaction.OPERATION:
             args = request.get("arguments", {})
             if (self.retiring or not self.provider.connected or self.provider.attachment_provider != "Claude"

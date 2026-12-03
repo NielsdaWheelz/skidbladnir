@@ -52,6 +52,7 @@ type collection struct {
 }
 
 type InputClaim struct {
+	PlanPath         string                      `json:",omitempty"`
 	ThreadReferences []api.ReviewThreadReference `json:",omitempty"`
 	ContextHome      *api.SessionRef             `json:",omitempty"`
 	Home             string                      `json:",omitempty"`

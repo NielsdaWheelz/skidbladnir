@@ -388,7 +388,7 @@ func (s *Store) AsideReceipt(handle, id, action string, r api.ReviewReceipt) (ou
 			r.Epoch != out.Input.Epoch || !advance(t.Receipt, r) {
 			return ErrStale
 		}
-		if !validReceipt("direct", r) {
+		if !validReceipt("direct", r, "") {
 			return ErrInvalid
 		}
 		if t.Receipt == nil || *t.Receipt != r {
