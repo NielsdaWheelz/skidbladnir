@@ -186,7 +186,13 @@ type ReviewPromptOffer struct {
 	EditFromHere *ReviewPromptEdit `json:"editFromHere,omitempty"`
 }
 
+type ReviewTemplate struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
 type ReviewBlock struct {
+	Templates    []ReviewTemplate      `json:"templates,omitempty"`
 	EditFromHere *ReviewPromptEdit     `json:"editFromHere,omitempty"`
 	PlanExport   *ReviewPlanExportPage `json:"planExport,omitempty"`
 	EditFiles    []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
