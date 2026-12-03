@@ -22,19 +22,26 @@ import (
 )
 
 type workspaceMarkdownEdit struct {
+	id, recovery          string
 	target                api.ReviewTarget
 	revision, key, source string
 	tasks                 []markdownTask
 	row                   int
 }
 
+type markdownSelection struct {
+	revision string
+	offset   int
+}
+
 type workspaceMarkdownResult struct {
-	view     *passageView
-	file     *checkoutDiff
-	edit     *workspaceMarkdownEdit
-	contents string
-	edited   bool
-	err      error
+	view      *passageView
+	file      *checkoutDiff
+	edit      *workspaceMarkdownEdit
+	contents  string
+	unchanged bool
+	edited    bool
+	err       error
 }
 
 func (m *checkoutDiff) markdownPath() string {
@@ -90,29 +97,51 @@ func (m *checkoutDiff) paintMarkdown(lines []string) {
 			if t.Checked {
 				box = "[x]"
 			}
-			label := fmt.Sprintf(" %s  line %d  %s", box, t.Line, displaytext.SingleLine(t.Label))
+			label := fmt.Sprintf("  %s  line %d  %s", box, t.Line, displaytext.SingleLine(t.Label))
 			if i == edit.row {
-				label = ansi.Style{}.Reverse(true).Styled(label)
+				label = ansi.Style{}.Reverse(true).Styled(">" + label[1:])
 			}
 			lines[2+i-from] = label
 		}
 		lines[len(lines)-1] = " ↑/↓ select · space toggle task · esc back"
+		if m.markdownPending {
+			lines[1] = " save pending"
+			lines[len(lines)-1] = " r check save receipt · esc back"
+		} else if m.markdownStatus != "" {
+			lines[1] = " " + displaytext.SingleLine(m.markdownStatus)
+		}
 		return
 	}
 	status := m.markdownStatus
 	switch {
 	case m.markdownPending:
-		status = "save pending · r check receipt"
+		status = "save pending"
 	case pin.Length > workdir.TextPreviewLimit:
 		status = "read only · larger than 1 MiB"
 	case !m.markdownWriter:
 		status = "read only"
 	}
+	if m.markdownRecovery != "" && m.notice != "" && !m.markdownPending {
+		status = m.notice
+	}
 	if status != "" {
 		lines[1] = " current working copy · " + displaytext.SingleLine(status)
 	}
-	if m.unsavedMarkdown != nil && m.notice == "" {
-		lines[len(lines)-1] = " c copy unsaved edit · esc back"
+	if m.markdownRecovery != "" {
+		copyHint := " c copy unsaved edit · p copy path"
+		if m.markdownWriter && pin.Length <= workdir.TextPreviewLimit {
+			copyHint += " · e edit current · t checklist"
+		}
+		if m.markdownPending {
+			copyHint = " r check save receipt · p copy path"
+		}
+		rows := strings.Split(ansi.Hardwrap("recovery copy  "+displaytext.SingleLine(m.markdownRecovery), max(1, m.width-2), true), "\n")
+		for i := 0; i < min(len(rows), len(lines)-3); i++ {
+			lines[len(lines)-2-i] = " " + rows[len(rows)-1-i]
+		}
+		lines[len(lines)-1] = copyHint
+	} else if m.markdownPending {
+		lines[len(lines)-1] = " r check save receipt"
 	} else if m.markdownWriter && !m.markdownPending && pin.Length <= workdir.TextPreviewLimit && m.notice == "" && m.copied == "" {
 		hints := " e edit markdown · t checklist"
 		existing := strings.TrimSpace(lines[len(lines)-1])
@@ -133,7 +162,7 @@ func (p *passageView) markdownClick(msg tea.MouseClickMsg) tea.Cmd {
 		return nil
 	}
 	edit.row = row
-	if msg.X >= 1 && msg.X <= 3 {
+	if msg.X >= 2 && msg.X <= 4 {
 		_, cmd := p.markdownKey("space")
 		return cmd
 	}
@@ -142,7 +171,15 @@ func (p *passageView) markdownClick(msg tea.MouseClickMsg) tea.Cmd {
 
 func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 	m := p.diff
+	if key == "r" {
+		if r := p.selectedMarkdownReceipt(); r != nil {
+			return true, p.workRequest(r, false)
+		}
+	}
 	if edit := m.markdown; edit != nil {
+		if p.selectedMarkdownReceipt() != nil && key != "esc" && key != "q" && key != "ctrl+c" {
+			return true, nil
+		}
 		switch key {
 		case "esc", "q", "ctrl+c":
 			m.markdown, m.notice = nil, ""
@@ -162,17 +199,23 @@ func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
-	if key == "r" {
-		if r := p.selectedMarkdownReceipt(); r != nil {
-			return true, p.workRequest(r, false)
+	if (key == "c" || key == "p") && m.markdownRecovery != "" {
+		text := m.markdownRecovery
+		if key == "c" {
+			raw, err := readMarkdownEditorFile(text)
+			if err != nil || !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+				m.markdownStatus = "use p to copy the recovery path"
+				return true, nil
+			}
+			text = string(raw)
 		}
-	}
-	if key == "c" && m.unsavedMarkdown != nil {
-		cmd := viewerCopy(p.ctx, *m.unsavedMarkdown)
+		cmd := viewerCopy(p.ctx, text)
 		if cmd == nil {
-			m.notice = "clipboard unavailable"
+			m.markdownStatus = "clipboard unavailable"
+		} else if key == "c" {
+			m.markdownStatus = "copied unsaved edit"
 		} else {
-			m.notice = "copied unsaved edit"
+			m.markdownStatus = "copied recovery path"
 		}
 		return true, cmd
 	}
@@ -184,7 +227,7 @@ func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 		m.notice = "a control is pending · r checks its receipt"
 		return true, nil
 	}
-	edit := &workspaceMarkdownEdit{target: *p.latest.Target, revision: pin.Revision, key: key}
+	edit := &workspaceMarkdownEdit{id: newUUID(), target: *p.latest.Target, revision: pin.Revision, key: key}
 	m.markdown, m.notice = edit, "reading markdown…"
 	request, snapshot := m.request, *pin
 	return true, func() tea.Msg {
@@ -195,11 +238,26 @@ func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 }
 
 func (p *passageView) finishMarkdown(r workspaceMarkdownResult) tea.Cmd {
-	m := p.diff
-	if m != r.file || m.markdown != r.edit {
+	m, edit := p.diff, r.edit
+	if r.unchanged {
+		_ = os.RemoveAll(filepath.Dir(edit.recovery))
+		if m == r.file && m.markdown == edit {
+			m.markdown = nil
+			if r.err != nil {
+				m.notice = reviewError(r.err)
+			}
+		}
 		return nil
 	}
-	edit := r.edit
+	if r.edited && edit.recovery != "" {
+		r.file.markdownRecovery = edit.recovery
+	}
+	if m != r.file || m.markdown != r.edit {
+		if r.edited {
+			p.notice = "editor copy kept at " + edit.recovery
+		}
+		return nil
+	}
 	m.notice = ""
 	if r.err != nil || !utf8.ValidString(r.contents) || strings.ContainsRune(r.contents, 0) {
 		m.markdown = nil
@@ -211,28 +269,29 @@ func (p *passageView) finishMarkdown(r workspaceMarkdownResult) tea.Cmd {
 	}
 	if !p.visible() || !p.canWriteMarkdown() || *p.latest.Target != edit.target || m.book.page.FilePreview == nil || edit.revision != m.book.page.FilePreview.Revision {
 		m.markdown, m.notice = nil, "workspace changed · reopen the file"
-		if r.edited {
-			m.unsavedMarkdown = &r.contents
-		}
 		return nil
 	}
 	if r.edited {
-		if r.contents == edit.source {
-			m.markdown = nil
-			return nil
-		}
 		return p.saveMarkdown(edit, r.contents)
 	}
 	edit.source = r.contents
 	if edit.key == "t" {
 		edit.tasks = markdownTasks(edit.source)
+		if resume := m.markdownResume; resume != nil {
+			m.markdownResume = nil
+			edit.row = slices.IndexFunc(edit.tasks, func(task markdownTask) bool { return task.Offset == resume.offset })
+			if edit.row < 0 {
+				m.markdown, m.notice = nil, "checklist changed · reopen"
+				return nil
+			}
+		}
 		if len(edit.tasks) == 0 {
 			m.markdown, m.notice = nil, "no checklist tasks in this file"
 		}
 		return nil
 	}
-	dir, err := os.MkdirTemp("", "skid-markdown-*")
-	if err != nil {
+	dir := filepath.Join(p.markdownCopyFolder(m.workspace, m.markdownPath()), edit.id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		m.markdown, m.notice = nil, reviewError(err)
 		return nil
 	}
@@ -242,60 +301,57 @@ func (p *passageView) finishMarkdown(r workspaceMarkdownResult) tea.Cmd {
 		m.markdown, m.notice = nil, reviewError(err)
 		return nil
 	}
+	edit.recovery = path
 	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"), "vi")
 	cmd := exec.CommandContext(p.ctx, "sh", "-c", "exec "+editor+" \"$1\"", "skid-markdown", path)
 	return tea.Exec(&markdownTerminalEditor{Cmd: cmd}, func(err error) tea.Msg {
-		defer os.RemoveAll(dir)
-		var raw []byte
-		if err == nil {
-			var file *os.File
-			file, err = os.Open(path)
-			if err == nil {
-				defer file.Close()
-				raw, err = io.ReadAll(io.LimitReader(file, api.WorkspaceMarkdownWireLimit+1))
-				if len(raw) > api.WorkspaceMarkdownWireLimit {
-					err = fmt.Errorf("edited markdown exceeds the %d byte request limit", api.WorkspaceMarkdownWireLimit)
-				}
-			}
-		}
-		return workspaceMarkdownResult{view: p, file: m, edit: edit, edited: true, contents: string(raw), err: err}
+		raw, readErr := readMarkdownEditorFile(path)
+		err = errors.Join(err, readErr)
+		return workspaceMarkdownResult{view: p, file: m, edit: edit, edited: true, unchanged: readErr == nil && bytes.Equal(raw, []byte(edit.source)), contents: string(raw), err: err}
 	})
 }
 
 func (p *passageView) saveMarkdown(edit *workspaceMarkdownEdit, contents string) tea.Cmd {
 	m := p.diff
-	m.markdown = nil
+	if edit.key != "t" {
+		m.markdown = nil
+	}
 	if !p.canWriteMarkdown() || edit.target != *p.latest.Target || m.book.page.FilePreview == nil || m.book.page.FilePreview.Revision != edit.revision {
-		m.unsavedMarkdown, m.notice = &contents, "workspace changed · reopen the file"
+		m.markdown, m.notice = nil, "workspace changed · reopen the file"
 		return nil
 	}
 	arguments := api.ReviewArguments{}
 	for key, value := range map[string]string{"path": m.markdownPath(), "workspace": m.workspace, "revision": edit.revision, "contents": contents} {
-		arguments[key], _ = json.Marshal(value)
+		arguments[key], _ = api.EncodeJSON(value)
 	}
-	cmd := p.startWorkControl(edit.target, m.request.Epoch, api.ReviewAction{Operation: api.WorkspaceMarkdownSave, Arguments: arguments})
+	cmd := p.submitWorkReceipt(&passageWorkReceipt{ID: edit.id, Target: edit.target, Epoch: m.request.Epoch, Action: api.ReviewAction{Operation: api.WorkspaceMarkdownSave, Arguments: arguments}})
 	if cmd == nil {
-		m.unsavedMarkdown, m.notice = &contents, p.workNotice
+		m.markdown, m.notice = nil, p.workNotice
 	}
 	return cmd
 }
 
-func (p *passageView) finishMarkdownSave(pending *passageWorkReceipt, result passageWorkResult) tea.Cmd {
+func (p *passageView) finishMarkdownSave(pending *passageWorkReceipt, result passageWorkResult, selected bool) tea.Cmd {
 	m := p.diff
 	if p.local.WorkReceipt != nil {
-		m.notice = p.workNotice
 		return nil
 	}
-	switch result.receipt.State {
-	case "applied":
-		m.markdownStatus, m.unsavedMarkdown = "saved", nil
-	default:
-		var contents string
-		if json.Unmarshal(pending.Action.Arguments["contents"], &contents) == nil {
-			m.unsavedMarkdown = &contents
+	if result.receipt.State == "applied" {
+		var workspace, path string
+		if api.ValidUUID(pending.ID) && json.Unmarshal(pending.Action.Arguments["workspace"], &workspace) == nil && json.Unmarshal(pending.Action.Arguments["path"], &path) == nil {
+			_ = os.RemoveAll(filepath.Join(p.markdownCopyFolder(workspace, path), pending.ID))
 		}
-		m.markdownStatus = "save " + result.receipt.State + " · " + displaytext.SingleLine(result.receipt.Reason)
 	}
+	if !selected {
+		return nil
+	}
+	m.markdownStatus = "saved"
+	if result.receipt.State != "applied" {
+		m.markdownStatus = "save " + result.receipt.State + " · " + strings.ReplaceAll(displaytext.SingleLine(result.receipt.Reason), "_", " ")
+	} else if edit := m.markdown; edit != nil && edit.id == pending.ID && len(edit.tasks) > 0 {
+		m.markdownResume = &markdownSelection{revision: result.receipt.NativeID, offset: edit.tasks[edit.row].Offset}
+	}
+	m.markdown = nil
 	m.book = capturedPage(api.ReviewPage{})
 	return m.fetch("")
 }

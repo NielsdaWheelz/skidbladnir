@@ -81,11 +81,12 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
-	markdown        *workspaceMarkdownEdit
-	markdownStatus  string
-	markdownWriter  bool
-	markdownPending bool
-	unsavedMarkdown *string
+	markdown         *workspaceMarkdownEdit
+	markdownStatus   string
+	markdownWriter   bool
+	markdownPending  bool
+	markdownRecovery string
+	markdownResume   *markdownSelection
 
 	visualCancel  context.CancelFunc
 	workspace     string

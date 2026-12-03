@@ -380,17 +380,20 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 }
 
 func (p *passageView) startWorkControl(target api.ReviewTarget, epoch string, action api.ReviewAction) tea.Cmd {
-	return p.startConfirmedWork(target, epoch, action, nil)
+	return p.submitWorkReceipt(&passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action})
 }
 
 func (p *passageView) startConfirmedWork(target api.ReviewTarget, epoch string, action api.ReviewAction, feedback *passageFeedbackDraft) tea.Cmd {
+	return p.submitWorkReceipt(&passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action, Feedback: feedback})
+}
+
+func (p *passageView) submitWorkReceipt(pending *passageWorkReceipt) tea.Cmd {
 	if p.local.WorkReceipt != nil {
 		p.workNotice = "a control is pending · r checks its receipt"
 		return nil
 	}
-	pending := &passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action, Feedback: feedback}
 	p.local.WorkReceipt = pending
-	if action.Operation == claudeMCPCallback {
+	if pending.Action.Operation == claudeMCPCallback {
 		// Recovery reads the receipt by id. Only the live submission needs the code.
 		saved := *pending
 		saved.Action.Arguments = nil
