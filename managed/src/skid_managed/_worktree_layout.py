@@ -11,6 +11,7 @@ import os
 import subprocess
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, TypedDict
 
 from .errors import LaunchRefused
 
@@ -300,11 +301,19 @@ def link_plain(source, target, tracked):
             raise LaunchRefused("worktree_selection_changed")
 
 
-def members(row):
+class CheckoutMember(TypedDict):
+    source: str
+    root: str
+    common: str
+    base: str
+    registration: str | None
+
+
+def members(row: dict[str, Any]) -> list[CheckoutMember]:
     if "repositories" in row:
         return row["repositories"]
     return [
-        dict(
+        CheckoutMember(
             source=row["source"],
             root=row["root"],
             common=row["common"],

@@ -2110,7 +2110,8 @@ class CodexWorker:
             family == "mcp-permission"
             and scope == "root"
             and params.get("serverName") == WORKFLOW_SERVER
-            and params["_meta"].get("tool_name") == HANDOFF
+            and isinstance(meta := params.get("_meta"), dict)
+            and meta.get("tool_name") == HANDOFF
             and not self.permits(operation)
         ):
             # This owned tool accepts one native decision. Persistent grants
