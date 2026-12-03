@@ -65,10 +65,12 @@ internal fun ProposedPlanDialog(plan: SelectedPlan, reader: ConversationReader, 
     }
     AlertDialog(onDismissRequest = close, title = { Text("Proposed plan") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SelectionContainer {
-                    Text(plan.export.markdown, Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
-                        color = Bone, fontFamily = NidavellirType.Data)
+            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    SelectionContainer {
+                        Text(plan.export.markdown, Modifier.verticalScroll(rememberScrollState()),
+                            color = Bone, fontFamily = NidavellirType.Data)
+                    }
                 }
                 TextButton(enabled = current && !busy, onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
