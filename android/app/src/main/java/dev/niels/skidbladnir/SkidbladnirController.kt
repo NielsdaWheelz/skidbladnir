@@ -289,19 +289,28 @@ internal class SkidbladnirController(
     fun returnFromAttachmentPicker(pick: ReviewAttachmentPick, uri: Uri?) {
         val pane = pick.pane
         val reader = reader(pane)
-        reader.composer = if (pick.note) Composer.Note else Composer.Main
+        if (pick.question == null) reader.composer = if (pick.note) Composer.Note else Composer.Main
         if ((state as? SkidbladnirUiState.Terminal)?.target?.pane != pane) {
             val life = pane.lifetime
             claimNavigation()
             openSessionReference(NotificationKey(life.machine.encoded, life.tmuxId, life.identityToken, pane.paneId), managed = true)
         }
-        if (uri != null) app.launch {
+        if (uri != null || pick.question != null) app.launch {
+            val draft = drafts(pane)
             try {
-                drafts(pane).addAttachment(pick, applicationContext.contentResolver, uri)
+                if (pick.question != null) {
+                    reader.poll()
+                    val live = reader.latest
+                    if (!reader.workCurrent || live == null) throw ReviewCallFailure(null, "question unavailable · select the file again")
+                    draft.observe(live)
+                }
+                if (uri != null) draft.addAttachment(pick, applicationContext.contentResolver, uri)
             } catch (failure: ReviewCallFailure) {
                 reader.notice = failure.message
             } catch (_: IOException) {
                 reader.notice = "could not save the selected attachment"
+            } finally {
+                if (pick.question != null) draft.returnToQuestion(pick)
             }
         }
     }

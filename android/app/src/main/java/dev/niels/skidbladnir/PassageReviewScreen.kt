@@ -401,7 +401,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 attempts.any { it.id == prompt.id } || feedback?.resolved == true && feedback.id == prompt.id
             }
             key(actor, page.epoch, managed) {
-                InteractionPrompts(prompts, enabled = !busy && reader.workCurrent, managed = managed) { prompt, answer, note ->
+                InteractionPrompts(prompts, drafts, enabled = !busy && !drafts.readingAttachment && reader.workCurrent, managed = managed,
+                    pickFile = onAttachmentPick, act = act) { prompt, answer, note, files ->
                     act {
                         val current = reader.latest
                         val epoch = page.epoch
@@ -412,7 +413,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                         }
                         drafts.interactionAnswer(InteractionAnswerAttempt(prompt.id, prompt.requestId?.ifEmpty { null },
                             java.util.UUID.randomUUID().toString(), actor, epoch, answer, note,
-                            prompt.message.lineSequence().first()), actor, submit = true)
+                            prompt.message.lineSequence().first(), attachments = files.map { it.descriptor }), actor, submit = true)
                     }
                 }
             }
@@ -538,8 +539,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
 }
 
-@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, enabled: Boolean, managed: Boolean,
-    answer: (ReviewInteraction, String, String) -> Unit) {
+@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, drafts: SessionDrafts, enabled: Boolean, managed: Boolean,
+    pickFile: (ReviewAttachmentPick) -> Unit, act: (suspend () -> Unit) -> Unit,
+    answer: (ReviewInteraction, String, String, List<PickedAttachment>) -> Unit) {
     if (prompts.isEmpty()) return
     var open by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -551,12 +553,23 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     fun select(request: ReviewInteraction) {
         val fresh = fingerprintOf(request)
         if (fresh != fingerprint) {
-            words = TextFieldValue()
-            note = TextFieldValue()
-            choice = null
+            val saved = drafts.questionDraft(request)
+            words = TextFieldValue(saved?.words.orEmpty())
+            note = TextFieldValue(saved?.note.orEmpty())
+            choice = saved?.choice
         }
         selected = request.id
         fingerprint = fresh
+    }
+    val returned = drafts.returnedQuestion
+    LaunchedEffect(returned) {
+        val pick = returned ?: return@LaunchedEffect
+        val request = pick.question
+        if (request != null && request in prompts && drafts.questionDraft(request)?.let { it.target == pick.target && it.epoch == pick.epoch } == true) {
+            select(request)
+            open = true
+        }
+        drafts.questionShown(pick)
     }
     val current = prompts.firstOrNull { it.id == selected }
     val currentFingerprint = remember(current) { current?.let(::fingerprintOf) }
@@ -568,11 +581,15 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val answerAvailable = managed && prompt != null && prompt.answerUnavailableReason.isNullOrEmpty()
     val freeText = answerAvailable && prompt?.allowsText == true
     val selectedChoice = prompt?.choices?.firstOrNull { it == choice }
+    val files = prompt?.let(drafts::questionDraft)?.files.orEmpty()
+    fun saveWords() {
+        prompt?.let { drafts.editQuestion(it, choice, words.text, note.text) }
+    }
     val response = selectedChoice ?: words.text.takeIf { freeText }
     val selectedNote = note.text.takeIf { selectedChoice != null && prompt?.allowsNote == true }.orEmpty()
     fun submit(request: ReviewInteraction, value: String, detail: String) {
         open = false
-        answer(request, value, detail)
+        answer(request, value, detail, files)
         words = TextFieldValue()
         note = TextFieldValue()
         choice = null
@@ -598,19 +615,31 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     prompt.instructions?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelMedium) }
                     for (option in prompt.choices) FilterChip(selected = choice == option, onClick = {
                         if (choice != option) note = TextFieldValue()
-                        choice = option
+                        choice = option.takeUnless { it == choice && freeText }
+                        saveWords()
                     },
-                        enabled = answerAvailable, label = { Text(option) })
+                        enabled = enabled && answerAvailable, label = { Text(option) })
                     if (answerAvailable && selectedChoice != null && prompt.allowsNote) {
-                        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Optional note") })
+                        OutlinedTextField(note, {
+                            note = it
+                            saveWords()
+                        }, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("Optional note") })
                     }
                     if (freeText) OutlinedTextField(if (choice == null) words else TextFieldValue(), {
                         words = it
                         choice = null
                         note = TextFieldValue()
+                        saveWords()
                     },
-                        Modifier.fillMaxWidth(), label = { Text(if (prompt.choices.isEmpty()) "Your answer" else "Custom answer") })
+                        Modifier.fillMaxWidth(), enabled = enabled, label = { Text(if (prompt.choices.isEmpty()) "Your answer" else "Custom answer") })
                     else if (prompt.choices.isEmpty() && answerAvailable) Text("No answer options available", color = Muted)
+                    if (freeText && prompt.allowsAttachments) {
+                        for (file in files) InputChip(selected = false, label = { Text(file.descriptor.name) }, enabled = enabled,
+                            onClick = { act { drafts.removeQuestionFile(prompt, file) } }, trailingIcon = { Text("×") })
+                        TextButton(enabled = enabled && selectedChoice == null && drafts.questionPick(prompt) != null,
+                            onClick = { drafts.questionPick(prompt)?.let(pickFile) }) { Text("Attach files") }
+                        if (selectedChoice != null) Text("Tap the selected choice again to use a custom answer.", color = Muted)
+                    }
                     if (!managed) Text("Reconnect to the live conversation to answer", color = Gold)
                     prompt.answerUnavailableReason?.let { Text(it, color = Gold) }
                 }
@@ -618,8 +647,9 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         },
         confirmButton = {
             if (answerAvailable) Row {
-                if (prompt.allowsSkip) TextButton(enabled = enabled, onClick = { submit(prompt, "", "") }) { Text("Skip question") }
-                TextButton(enabled = enabled && response != null && response.isNotBlank() &&
+                if (prompt.allowsSkip && files.isEmpty()) TextButton(enabled = enabled, onClick = { submit(prompt, "", "") }) { Text("Skip question") }
+                TextButton(enabled = enabled && response != null && (response.isNotBlank() || files.isNotEmpty()) &&
+                    (files.isEmpty() || selectedChoice == null) &&
                     '\u0000' !in response && '\u0000' !in selectedNote &&
                     response.encodeToByteArray().size + selectedNote.encodeToByteArray().size <= REVIEW_PAYLOAD_BYTES,
                     onClick = { submit(prompt, requireNotNull(response), selectedNote) }) { Text("Answer") }

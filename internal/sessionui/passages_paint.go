@@ -126,6 +126,10 @@ func (p *passageView) paint() string {
 			p.drawFamily(p.startX, 1, p.textW, parent, place, false)
 		}
 	}
+	if p.attachmentPicker != nil {
+		p.paintAttachments(stage)
+		return strings.Join(lines, "\n")
+	}
 	if p.answer != nil {
 		heading, details, _ := strings.Cut(p.answer.Message, "\n")
 		titleLines := wrapped(heading, p.textW)
@@ -133,6 +137,10 @@ func (p *passageView) paint() string {
 		content := strings.TrimSpace(details + "\n" + p.answer.Instructions)
 		answerRow := p.height - 3
 		if p.editingChoiceNote() {
+			answerRow--
+		}
+		files := p.questionDraft().Files
+		if len(files) != 0 {
 			answerRow--
 		}
 		choices := p.answer.Choices
@@ -234,11 +242,22 @@ func (p *passageView) paint() string {
 			}
 			hints = "↑↓ choice · " + hints
 		}
-		if p.editingAnswerText() && strings.TrimSpace(p.answerText) != "" || p.answerChoice >= 0 && p.answerChoice < len(p.answer.Choices) {
+		if p.editingAnswerText() && (strings.TrimSpace(p.answerText) != "" || len(files) > 0) || p.answerChoice >= 0 && p.answerChoice < len(p.answer.Choices) {
 			hints = "enter confirms · " + hints
 		}
-		if p.answer.AllowsSkip {
+		if p.questionAllowsFiles() {
+			hints = "alt+f question files · " + hints
+		}
+		if p.answer.AllowsSkip && len(files) == 0 {
 			hints = "alt+s skips · " + hints
+		}
+		if len(files) != 0 {
+			stage(answerRow+1, ansi.Truncate("files · "+displaytext.SingleLine(questionFileNames(files)), p.textW, "…"))
+		}
+		if p.notice != "" {
+			stage(p.height-1, displaytext.SingleLine(p.notice))
+		} else if p.answerBusy != "" {
+			stage(p.height-1, "uploading question files…")
 		}
 		stage(answerRow, label+"  "+displaytext.SingleLine(answer))
 		if p.editingChoiceNote() {
@@ -302,10 +321,6 @@ func (p *passageView) paint() string {
 	}
 	if p.work != nil {
 		p.paintWork(stage)
-		return strings.Join(lines, "\n")
-	}
-	if p.attachmentPicker != nil {
-		p.paintAttachments(stage)
 		return strings.Join(lines, "\n")
 	}
 	if p.inputHistory != nil {

@@ -31,6 +31,7 @@ type passageEditorState struct {
 	Switch         *passageSwitch                  `json:"switch,omitempty"`
 	MainThreads    []api.ReviewThreadReference     `json:"mainThreads,omitempty"`
 	SideChat       *passageSideChat                `json:"sideChat,omitempty"`
+	Questions      map[string]passageQuestionDraft `json:"questions,omitempty"`
 	AnswerAttempts map[string]passageAnswerAttempt `json:"answerAttempts,omitempty"`
 	NoteThreads    []api.ReviewThreadReference     `json:"noteThreads,omitempty"`
 	WorkReceipt    *passageWorkReceipt             `json:"workReceipt,omitempty"`

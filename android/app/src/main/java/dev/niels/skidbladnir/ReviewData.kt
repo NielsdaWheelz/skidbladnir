@@ -46,6 +46,7 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val id: String, val kind: String, val message: String, val instructions: String? = null,
     val requestId: String? = null, val workId: String? = null, val choices: List<String> = emptyList(),
     val allowsText: Boolean = false,
+    val allowsAttachments: Boolean = false,
     val allowsNote: Boolean = false,
     val allowsSkip: Boolean = false,
     val answerUnavailableReason: String? = null,

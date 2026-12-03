@@ -386,6 +386,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		p.pruneQuestions()
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
 		var bindings tea.Cmd
@@ -813,6 +814,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case passageWorkResult:
 		p.settleWork(event)
+	case passageQuestionStaged:
+		if event.view == p {
+			return p, p.finishQuestionUpload(event)
+		}
 	case passageAnswerResult:
 		if event.view == p {
 			p.settleAnswer(event)
@@ -959,7 +964,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		if p.answer != nil {
+			previous := p.answerText
 			p.insertAnswerText(event.Content)
+			if p.answer.AllowsAttachments && previous != p.answerText {
+				d := p.questionDraft()
+				d.Text = p.answerText
+				if !p.saveQuestion(d) {
+					p.answerText = previous
+				}
+			}
 			return p, nil
 		}
 		if p.work != nil && p.work.confirm != nil {

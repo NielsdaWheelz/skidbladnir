@@ -120,9 +120,15 @@ internal fun JsonObject.sameComposerAs(other: JsonObject) =
     listOf("session", "paneId", "profile", "account", "thread").all { this[it] == other[it] } &&
         objectAt("foreground")?.word("provider") == other.objectAt("foreground")?.word("provider")
 
+@Serializable internal data class QuestionDraft(
+    val prompt: ReviewInteraction, val target: JsonObject, val epoch: String,
+    val choice: String? = null, val words: String = "", val note: String = "", val files: List<PickedAttachment> = emptyList(),
+)
+
 @Serializable internal data class InteractionAnswerAttempt(
     val id: String, val requestId: String?, val actionId: String, val target: JsonObject,
     val epoch: String, val answer: String, val note: String, val label: String = "", val recorded: Boolean = false,
+    val attachments: List<ReviewAttachment> = emptyList(),
 ) {
     fun belongsTo(actor: JsonObject?) = actor != null && !actor.word("thread").isNullOrEmpty() && target.sameComposerAs(actor)
 }
@@ -159,6 +165,7 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val mainThreadReferences: List<ReviewThreadReference> = emptyList(),
     val noteThreadReferences: DraftThreadReferences? = null,
     val answers: Map<String, InteractionAnswerAttempt> = emptyMap(),
+    val questions: Map<String, QuestionDraft> = emptyMap(),
     val sideChat: SideChatAttempt? = null,
 )
 
@@ -263,6 +270,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     var workNotice by mutableStateOf<String?>(null)
     val fork get() = journal.fork
     val answerAttempts get() = journal.answers.values
+    var returnedQuestion by mutableStateOf<ReviewAttachmentPick?>(null)
+        private set
     var answerFeedback by mutableStateOf<InteractionAnswerFeedback?>(null)
         private set
     private var flushing = false
@@ -271,7 +280,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     init {
         val retained = (journal.mainAttachments + journal.noteAttachments +
-            journal.queuedAttachments.flatMap { it.files }).mapTo(mutableSetOf()) { it.id }
+            journal.queuedAttachments.flatMap { it.files } + journal.questions.values.flatMap { it.files }).mapTo(mutableSetOf()) { it.id }
         // A draft upgrade can have moved the attachments before it could publish their journal.
         if (file.isFile && !referenceDrainRequired) attachmentDir.listFiles()?.filter { it.name !in retained }?.forEach { it.delete() }
     }
@@ -303,6 +312,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun observe(next: ConversationPage) {
         page = next
         if (referenceDrainRequired) return
+        if (next.target != null && !next.epoch.isNullOrEmpty() && MANAGED_SESSION_PROTOCOL in next.capabilities && next.activity != "offline") {
+            val expired = journal.questions.filterValues { draft -> draft.epoch != next.epoch || draft.target != next.target ||
+                next.interactions().none { it.id == draft.prompt.id } }
+            if (expired.isNotEmpty()) {
+                persist { copy(questions = questions - expired.keys) }
+                expired.values.flatMap { it.files }.forEach { File(attachmentDir, it.id).delete() }
+            }
+        }
         val editor = next.editor ?: return
         val recalled = editor.recalledInput
         if (recalled?.freshContext == true && recalled.actionId.isNotEmpty() && FRESH_CONTEXT_CAPABILITY in next.capabilities) {
@@ -634,6 +651,44 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (note) copy(noteAttachments = files) else copy(mainAttachments = files)
     }
 
+    fun questionDraft(prompt: ReviewInteraction): QuestionDraft? {
+        val current = page ?: return null
+        val target = current.target ?: return null
+        val epoch = current.epoch ?: return null
+        if (!prompt.allowsAttachments || !prompt.allowsText || !prompt.answerUnavailableReason.isNullOrEmpty() ||
+            prompt !in current.interactions() || MANAGED_SESSION_PROTOCOL !in current.capabilities || prompt.id in journal.answers) return null
+        return journal.questions[prompt.id]?.takeIf { it.target == target && it.epoch == epoch && it.prompt == prompt }
+            ?: QuestionDraft(prompt, target, epoch)
+    }
+
+    fun editQuestion(prompt: ReviewInteraction, choice: String?, words: String, note: String) {
+        val draft = questionDraft(prompt) ?: return
+        val next = draft.copy(choice = choice, words = words, note = note)
+        if (draft != next) persist { copy(questions = questions + (prompt.id to next)) }
+    }
+
+    fun returnToQuestion(pick: ReviewAttachmentPick) {
+        val draft = pick.question?.let(::questionDraft) ?: return
+        if (draft.target == pick.target && draft.epoch == pick.epoch) returnedQuestion = pick
+    }
+
+    fun questionShown(pick: ReviewAttachmentPick) {
+        if (returnedQuestion == pick) returnedQuestion = null
+    }
+
+    fun questionPick(prompt: ReviewInteraction): ReviewAttachmentPick? {
+        val draft = questionDraft(prompt) ?: return null
+        if (draft.files.size >= QUESTION_FILE_COUNT || readingAttachment) return null
+        return ReviewAttachmentPick(pane, false, listOf("*/*"), page?.conversation?.provider, draft.target, draft.epoch, prompt)
+    }
+
+    fun removeQuestionFile(prompt: ReviewInteraction, file: PickedAttachment) {
+        val draft = questionDraft(prompt) ?: return
+        if (file !in draft.files) return
+        persist { copy(questions = questions + (prompt.id to draft.copy(files = draft.files - file))) }
+        File(attachmentDir, file.id).delete()
+    }
+
     fun attachmentPick(note: Boolean): ReviewAttachmentPick? {
         val current = page ?: return null
         val types = attachmentTypes(note)
@@ -820,14 +875,36 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
 
     suspend fun addAttachment(pick: ReviewAttachmentPick, resolver: ContentResolver, uri: Uri) {
         val note = pick.note
-        if (pick.pane != pane || readingAttachment || (if (note) notePending else mainPending)) return
-        val files = attachments(note)
-        if (files.size >= ATTACHMENT_COUNT) throw ReviewCallFailure(null, "no more attachments available")
+        if (pick.pane != pane || readingAttachment) return
+        val prompt = pick.question
+        if (prompt == null && (if (note) notePending else mainPending)) return
+        val draft = prompt?.let(::questionDraft)
+        if (prompt != null && (draft == null || draft.target != pick.target || draft.epoch != pick.epoch)) {
+            throw ReviewCallFailure(null, "question changed · select the file again")
+        }
+        val files = draft?.files ?: attachments(note)
+        if (files.size >= if (prompt != null) QUESTION_FILE_COUNT else ATTACHMENT_COUNT) {
+            throw ReviewCallFailure(null, "no more attachments available")
+        }
         val id = reviewId()
         val path = File(attachmentDir, id)
         readingAttachment = true
         try {
-            val picked = readAttachment(resolver, uri, path, id, pick.types, pick.provider)
+            val picked = readAttachment(resolver, uri, path, id, pick.types, pick.provider, question = prompt != null)
+            if (prompt != null) {
+                val current = questionDraft(prompt)
+                if (current == null || current.target != pick.target || current.epoch != pick.epoch || current.files != files) {
+                    throw ReviewCallFailure(null, "question changed · select the file again")
+                }
+                val group = journal.questions.values.filter { it.target == current.target && it.epoch == current.epoch &&
+                    (it.prompt.id == prompt.id || prompt.requestId != null && it.prompt.requestId == prompt.requestId) }
+                val all = group.flatMap { it.files } + picked
+                if (all.size > QUESTION_FILE_COUNT || all.filter { it.descriptor.kind == "image" }.sumOf { it.descriptor.length.toLong() } > QUESTION_IMAGES_TOTAL) {
+                    throw ReviewCallFailure(null, "question file limit reached")
+                }
+                persist { copy(questions = questions + (prompt.id to current.copy(files = files + picked))) }
+                return
+            }
             val current = page
             if (attachments(note) != files || current != null && (current.target != pick.target || current.epoch != pick.epoch ||
                     picked.descriptor.mediaType !in attachmentTypes(note))) {
@@ -836,7 +913,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             saveAttachments(note, files + picked)
         } finally {
             readingAttachment = false
-            if (attachments(note).none { it.id == id }) path.delete()
+            if ((if (prompt == null) attachments(note) else journal.questions[prompt.id]?.files.orEmpty()).none { it.id == id }) path.delete()
         }
     }
 
@@ -973,6 +1050,21 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (!attempt.belongsTo(actor)) return
         if (submit) {
             if (attempt.id in journal.answers || actor != attempt.target) return
+            if (attempt.attachments.isNotEmpty()) {
+                val draft = journal.questions[attempt.id]
+                if (draft == null || questionDraft(draft.prompt) != draft || draft.target != actor || draft.epoch != attempt.epoch ||
+                    draft.files.map { it.descriptor } != attempt.attachments) throw ReviewCallFailure(null, "question files changed · review them again")
+                answerFeedback = InteractionAnswerFeedback(attempt.id, actor, "Uploading question files…", false)
+                try {
+                    for ((index, file) in draft.files.withIndex()) {
+                        api.uploadAttachment(pane.lifetime.machine, attempt.actionId, actor, attempt.epoch, index, file.descriptor,
+                            File(attachmentDir, file.id), attempt.id)
+                    }
+                    if (questionDraft(draft.prompt) != draft) throw ReviewCallFailure(null, "question changed during upload · review it again")
+                } finally {
+                    answerFeedback = null
+                }
+            }
             persist { copy(answers = answers + (attempt.id to attempt)) }
         } else if (journal.answers[attempt.id] != attempt) return
         answerFeedback = null
@@ -981,6 +1073,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             put("target", actor)
             put("epoch", attempt.epoch)
             put("answer", attempt.answer)
+            if (attempt.attachments.isNotEmpty()) put("attachments", productJson.encodeToJsonElement(attempt.attachments))
             if (attempt.note.isNotEmpty()) put("note", attempt.note)
             put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         }

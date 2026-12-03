@@ -24,12 +24,13 @@ type passageAttachment struct {
 }
 
 type passageAttachmentPicker struct {
-	note    bool
-	row     int
-	mime    string
-	path    string
-	loading bool
-	choices []string
+	question *api.ReviewInteraction
+	note     bool
+	row      int
+	mime     string
+	path     string
+	loading  bool
+	choices  []string
 }
 
 type passageAttachmentPicked struct {
@@ -76,6 +77,11 @@ func (p *passageView) pruneAttachmentCache() {
 			retained[file.CacheID] = true
 		}
 	}
+	for _, draft := range p.local.Questions {
+		for _, file := range draft.Files {
+			retained[file.CacheID] = true
+		}
+	}
 	for _, queued := range p.local.QueuedAttachments {
 		for _, file := range queued.Files {
 			retained[file.CacheID] = true
@@ -94,6 +100,43 @@ func (p *passageView) composerAttachments(note bool) *[]passageAttachment {
 		return &p.local.NoteAttachments
 	}
 	return &p.local.MainAttachments
+}
+
+func (p *passageView) pickerFiles(picker *passageAttachmentPicker) []passageAttachment {
+	if picker.question != nil {
+		return p.questionDraft().Files
+	}
+	return *p.composerAttachments(picker.note)
+}
+
+func (p *passageView) setPickerFiles(picker *passageAttachmentPicker, files []passageAttachment) bool {
+	if picker.question != nil {
+		d := p.questionDraft()
+		if len(files) > len(d.Files) && d.Choice < len(p.answer.Choices) {
+			d.Choice = len(p.answer.Choices)
+		}
+		d.Files = files
+		if !p.saveQuestion(d) {
+			return false
+		}
+		p.answerChoice, p.answerText = d.Choice, d.Text
+		return true
+	}
+	existing := p.composerAttachments(picker.note)
+	previous := *existing
+	*existing = files
+	if p.persist() {
+		return true
+	}
+	*existing = previous
+	return false
+}
+
+func (p *passageView) pickerRecoveries(picker *passageAttachmentPicker) []passageQueuedAttachments {
+	if picker.question != nil {
+		return nil
+	}
+	return p.attachmentRecoveries(picker.note)
 }
 
 func (p *passageView) attachmentTypes(mode string) []string {
@@ -131,6 +174,8 @@ func (p *passageView) attachmentsFit(mode string, files []passageAttachment) boo
 
 func passageAttachmentType(mime string) (label, kind string) {
 	switch mime {
+	case "*/*":
+		return "file", "file"
 	case "image/png":
 		return "PNG image", "image"
 	case "image/jpeg":
@@ -179,35 +224,37 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	if picker.loading {
 		return nil
 	}
-	files := p.composerAttachments(picker.note)
+	if picker.question != nil && (p.answer != picker.question || !p.questionAllowsFiles()) {
+		p.notice = "question changed · review it again"
+		return nil
+	}
+	files := p.pickerFiles(picker)
 	if picker.mime == "" {
-		recoveries := p.attachmentRecoveries(picker.note)
-		firstRecovery := len(picker.choices) + len(*files)
+		recoveries := p.pickerRecoveries(picker)
+		firstRecovery := len(picker.choices) + len(files)
 		switch key.String() {
 		case "up":
 			picker.row = max(0, picker.row-1)
 		case "down":
 			picker.row = max(0, min(firstRecovery+len(recoveries)-1, picker.row+1))
 		case "enter":
-			if picker.row < len(picker.choices) && len(*files) < api.ReviewAttachmentCount {
+			if picker.row < len(picker.choices) && len(files) < api.ReviewAttachmentCount {
 				picker.mime = picker.choices[picker.row]
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
 				p.removeQueuedAttachments(recoveries[index], true)
-				picker.row = max(0, min(picker.row, len(picker.choices)+len(*files)+len(p.attachmentRecoveries(picker.note))-1))
+				picker.row = max(0, min(picker.row, len(picker.choices)+len(files)+len(p.pickerRecoveries(picker))-1))
 			}
 		case "delete", "x":
-			if index := picker.row - len(picker.choices); index >= 0 && index < len(*files) {
-				previous := *files
-				*files = slices.Delete(slices.Clone(previous), index, index+1)
-				if !p.persist() {
-					*files = previous
-				} else {
-					p.releaseAttachment(previous[index])
-					picker.row = max(0, min(picker.row, len(picker.choices)+len(*files)+len(recoveries)-1))
+			if index := picker.row - len(picker.choices); index >= 0 && index < len(files) {
+				remaining := slices.Delete(slices.Clone(files), index, index+1)
+				if p.setPickerFiles(picker, remaining) {
+					p.releaseAttachment(files[index])
+					files = remaining
+					picker.row = max(0, min(picker.row, len(picker.choices)+len(files)+len(recoveries)-1))
 				}
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
 				p.removeQueuedAttachments(recoveries[index], false)
-				picker.row = max(0, min(picker.row, firstRecovery+len(p.attachmentRecoveries(picker.note))-1))
+				picker.row = max(0, min(picker.row, firstRecovery+len(p.pickerRecoveries(picker))-1))
 			}
 		}
 		return nil
@@ -231,12 +278,28 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 		p.notice = "reading attachment…"
 		return func() tea.Msg {
 			picked := passageAttachmentPicked{view: p, picker: picker}
-			file, err := fleetclient.OpenReviewAttachment(path, kind)
+			var file *fleetclient.ReviewAttachmentFile
+			var err error
+			if picker.question != nil {
+				file, err = fleetclient.OpenQuestionAttachment(path)
+			} else {
+				file, err = fleetclient.OpenReviewAttachment(path, kind)
+			}
 			if err != nil {
 				picked.err = fmt.Errorf("could not read %s", filepath.Base(path))
 				return picked
 			}
 			defer file.Close()
+			if picker.question != nil {
+				picked.file = passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
+				sealed, err := file.Snapshot(p.attachmentPath(picked.file))
+				if err != nil {
+					picked.err = fmt.Errorf("could not preserve %s", filepath.Base(path))
+				} else {
+					_ = sealed.Close()
+				}
+				return picked
+			}
 			if file.Descriptor.MediaType != mime {
 				picked.err = fmt.Errorf("file is %s", file.Descriptor.MediaType)
 				return picked
@@ -254,33 +317,48 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 	if event.view != p || p.attachmentPicker != event.picker {
+		event.view.releaseAttachment(event.file)
 		return
 	}
 	picker := event.picker
 	picker.loading = false
 	if event.err != nil {
+		p.releaseAttachment(event.file)
 		p.notice = event.err.Error()
 		return
 	}
-	if !slices.Contains(p.composerAttachmentTypes(), event.file.Descriptor.MediaType) {
+	if picker.question != nil {
+		if p.answer != picker.question || !p.questionAllowsFiles() {
+			p.releaseAttachment(event.file)
+			p.notice = "question changed · review it again"
+			return
+		}
+		if !p.questionFilesFit(event.file.Descriptor) {
+			p.releaseAttachment(event.file)
+			p.notice = "question file limit reached"
+			return
+		}
+	} else if !slices.Contains(p.composerAttachmentTypes(), event.file.Descriptor.MediaType) {
 		p.notice = "attachment type became unavailable"
 		return
 	}
-	files := p.composerAttachments(picker.note)
-	previous := *files
-	*files = append(*files, event.file)
-	if !p.persist() {
-		*files = previous
+	files := append(slices.Clone(p.pickerFiles(picker)), event.file)
+	if !p.setPickerFiles(picker, files) {
+		p.releaseAttachment(event.file)
 		return
 	}
 	picker.mime, picker.path = "", ""
-	picker.row = len(picker.choices) + len(*files) - 1
+	picker.row = len(picker.choices) + len(files) - 1
 	p.notice = ""
 }
 
 func (p *passageView) paintAttachments(stage func(int, string)) {
 	picker := p.attachmentPicker
-	stage(2, "local attachments")
+	if picker.question != nil {
+		stage(2, "question files")
+	} else {
+		stage(2, "local attachments")
+	}
 	if picker.mime != "" {
 		label, _ := passageAttachmentType(picker.mime)
 		stage(3, label+" · local file path")
@@ -296,10 +374,10 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			label, _ := passageAttachmentType(mime)
 			rows = append(rows, "add "+label)
 		}
-		for i, file := range *p.composerAttachments(picker.note) {
+		for i, file := range p.pickerFiles(picker) {
 			rows = append(rows, fmt.Sprintf("%d. %s", i+1, file.Descriptor.Name))
 		}
-		for _, entry := range p.attachmentRecoveries(picker.note) {
+		for _, entry := range p.pickerRecoveries(picker) {
 			var names []string
 			for _, file := range entry.Files {
 				names = append(names, file.Descriptor.Name)

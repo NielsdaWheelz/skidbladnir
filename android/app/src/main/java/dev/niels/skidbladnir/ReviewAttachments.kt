@@ -19,6 +19,8 @@ import kotlinx.serialization.json.put
 
 private const val IMAGE_LIMIT = 1 shl 30
 private const val CLAUDE_LIMIT = 32 shl 20
+internal const val QUESTION_FILE_COUNT = 100
+internal const val QUESTION_IMAGES_TOTAL = 80 shl 20
 internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 
 @Serializable internal data class ReviewAttachment(
@@ -28,7 +30,7 @@ internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
     val source: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,
-    val provider: String?, val target: JsonObject, val epoch: String)
+    val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null)
 @Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
 
 private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")
@@ -54,6 +56,9 @@ private fun attachmentType(header: ByteArray): String? {
     return when {
         header.size >= png.size && png.indices.all { header[it] == png[it] } -> "image/png"
         header.size >= 3 && header[0] == 0xff.toByte() && header[1] == 0xd8.toByte() && header[2] == 0xff.toByte() -> "image/jpeg"
+        header.size >= 4 && header[0] == 0.toByte() && header[1] == 0.toByte() &&
+            header[2] in listOf(1.toByte(), 2.toByte()) && header[3] == 0.toByte() -> "image/x-icon"
+        starts("BM") -> "image/bmp"
         starts("GIF87a") || starts("GIF89a") -> "image/gif"
         starts("RIFF") && starts("WEBPVP8", 8) -> "image/webp"
         starts("%PDF-") -> "application/pdf"
@@ -63,7 +68,7 @@ private fun attachmentType(header: ByteArray): String? {
 
 /** Keep the selected bytes private with the local draft, including after the document provider closes. */
 internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: File, id: String,
-    allowed: List<String>, provider: String?): PickedAttachment = withContext(Dispatchers.IO) {
+    allowed: List<String>, provider: String?, question: Boolean = false): PickedAttachment = withContext(Dispatchers.IO) {
     try {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -73,9 +78,16 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
         val selected = resolver.openInputStream(uri) ?: throw ReviewCallFailure(null, "could not open selected file")
         selected.use { input ->
             val header = input.readNBytes(16)
-            val mediaType = attachmentType(header)?.takeIf { it in allowed }
+            val detected = attachmentType(header)
+            val mediaType = if (question) detected ?: "application/octet-stream" else detected?.takeIf { it in allowed }
                 ?: throw ReviewCallFailure(null, "selected file type is unavailable")
-            val limit = if (provider.equals("Codex", ignoreCase = true)) IMAGE_LIMIT else CLAUDE_LIMIT
+            if (header.isEmpty()) throw ReviewCallFailure(null, "selected file is empty")
+            val image = mediaType.startsWith("image/")
+            val limit = when {
+                question -> if (image) 10 shl 20 else 50 shl 20
+                provider.equals("Codex", ignoreCase = true) -> IMAGE_LIMIT
+                else -> CLAUDE_LIMIT
+            }
             val digest = MessageDigest.getInstance("SHA-256")
             var size = header.size
             path.parentFile!!.mkdirs()
@@ -94,7 +106,11 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
                 }
                 output.fd.sync()
             }
-            val kind = if (mediaType == "application/pdf") "document" else "image"
+            val kind = when {
+                image -> "image"
+                question -> "file"
+                else -> "document"
+            }
             PickedAttachment(id, ReviewAttachment(kind, mediaType, name, size,
                 digest.digest().joinToString("") { "%02x".format(it) }))
         }
@@ -104,7 +120,7 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
 }
 
 internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, action: String, target: JsonObject,
-    epoch: String, index: Int, attachment: ReviewAttachment, path: File) = withContext(Dispatchers.IO) {
+    epoch: String, index: Int, attachment: ReviewAttachment, path: File, interactionId: String? = null) = withContext(Dispatchers.IO) {
     RandomAccessFile(path, "r").use { file ->
         if (file.length() != attachment.length.toLong()) throw ReviewCallFailure(null, "attachment changed · select it again")
         val wire = productJson.encodeToJsonElement(attachment)
@@ -119,6 +135,7 @@ internal suspend fun ReviewGateway.uploadAttachment(machine: MachineHandle, acti
                     put("target", target)
                     put("epoch", epoch)
                     put("attachment", wire)
+                    interactionId?.let { put("interactionId", it) }
                     put("page", Base64.getEncoder().encodeToString(page))
                 }, query = mapOf("offset" to "$offset"))
             val next = offset + page.size

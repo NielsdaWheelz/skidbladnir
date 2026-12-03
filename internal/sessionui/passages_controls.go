@@ -68,7 +68,9 @@ func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 	p.answerTop = 0
 	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
 	p.answerManaged = p.candidatePage()
-	p.answerText, p.answerChoice, p.answerFeedback = "", -1, ""
+	draft := p.questionDraft()
+	p.answerText, p.answerChoice, p.answerFeedback = draft.Text, draft.Choice, ""
+	p.notice = ""
 }
 
 func (p *passageView) showInteraction(work string) {
@@ -164,8 +166,24 @@ func (p *passageView) settleAnswer(result passageAnswerResult) {
 }
 
 func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
+	prompt := p.answer
+	before, choice := p.answerText, p.answerChoice
+	defer func() {
+		if p.answer == prompt && p.answer.AllowsAttachments && p.answerAttempt() == nil && (choice != p.answerChoice || before != p.answerText) {
+			d := p.questionDraft()
+			d.Text, d.Choice = p.answerText, p.answerChoice
+			if !p.saveQuestion(d) {
+				p.answerText, p.answerChoice = before, choice
+			}
+		}
+	}()
 	choices := p.answer.Choices
 	switch key.String() {
+	case "alt+f":
+		if p.questionAllowsFiles() && p.answerBusy == "" {
+			p.attachmentPicker = &passageAttachmentPicker{question: p.answer, choices: []string{"*/*"}}
+			p.notice = ""
+		}
 	case "esc", "alt+i":
 		p.answer = nil
 		p.answerText, p.answerFeedback = "", ""
@@ -236,7 +254,12 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 		} else if p.editingAnswerText() {
 			text = p.answerText
 		}
-		if key.String() == "enter" && strings.TrimSpace(text) == "" {
+		files := p.questionDraft().Files
+		if len(files) != 0 && (key.String() == "alt+s" || !p.questionAllowsFiles() || p.answerChoice >= 0 && p.answerChoice < len(choices)) {
+			p.notice = "select custom answer to send the files, or remove them"
+			return nil
+		}
+		if key.String() == "enter" && strings.TrimSpace(text) == "" && len(files) == 0 {
 			return nil
 		}
 		label, _, _ := strings.Cut(p.answer.Message, "\n")
@@ -245,21 +268,30 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			Answer: api.ReviewInteractionAnswer{ActionID: newUUID(), SessionProtocol: api.ManagedSessionProtocol,
 				Target: p.answerTarget, Epoch: p.answerEpoch, Answer: text, Note: note},
 		}
-		if p.local.AnswerAttempts == nil {
-			p.local.AnswerAttempts = make(map[string]passageAnswerAttempt)
+		if len(files) > 0 {
+			for _, file := range files {
+				attempt.Answer.Attachments = append(attempt.Answer.Attachments, file.Descriptor)
+			}
+			return p.stageQuestion(attempt, p.questionDraft())
 		}
-		p.local.AnswerAttempts[attempt.InteractionID] = attempt
-		if !p.persist() {
-			delete(p.local.AnswerAttempts, attempt.InteractionID)
-			p.answerFeedback = "answer refused · could not save the original action"
-			return nil
-		}
-		p.answerText = ""
-		return p.requestAnswer(attempt, true)
+		return p.sendAnswer(attempt)
 	default:
 		p.insertAnswerText(key.Text)
 	}
 	return nil
+}
+
+func (p *passageView) sendAnswer(attempt passageAnswerAttempt) tea.Cmd {
+	if p.local.AnswerAttempts == nil {
+		p.local.AnswerAttempts = make(map[string]passageAnswerAttempt)
+	}
+	p.local.AnswerAttempts[attempt.InteractionID] = attempt
+	if !p.persist() {
+		delete(p.local.AnswerAttempts, attempt.InteractionID)
+		p.answerFeedback = "answer refused · could not save the original action"
+		return nil
+	}
+	return p.requestAnswer(attempt, true)
 }
 
 func (p *passageView) editingAnswerText() bool {
