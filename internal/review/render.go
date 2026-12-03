@@ -25,7 +25,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 			continue
 		}
 		citation := segment.Citation
-		if !api.ValidUUID(citation.ID) || citation.Text == "" || !validEditorText(citation.Text) || len(citation.Parts) == 0 ||
+		if !api.ValidUUID(citation.ID) || citation.Text == "" || !validDisplayText(citation.Text) || len(citation.Parts) == 0 ||
 			!sessions.ValidSessionRef(citation.Route) || citation.WorkID != "" && !api.ValidReviewWorkID(citation.WorkID) {
 			return ErrInvalid
 		}
@@ -77,7 +77,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 	return nil
 }
 
-func validEditorText(text string) bool {
+func validDisplayText(text string) bool {
 	return utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
 		return unicode.IsControl(r) && !unicode.IsSpace(r)
 	}) < 0
