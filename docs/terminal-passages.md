@@ -44,6 +44,10 @@ and choose the file, then **view file** or **open in editor on host**. the file
 reader shows up to one mib of utf-8 text. a service restart or missing file can
 leave an old edit readable after its working copy is unavailable.
 
+**working html.** press `v` in the file reader, or tap **preview on this device**. the file opens offline. skid asks before it can contact each outside site. check the displayed scheme, host and port. the permission strip lists your choices until you close the preview. a browser that cannot verify the choices shows the original html source.
+
+approving a site reloads the file and can clear unfinished form entries. approve a listed form site before typing. the form shows the response status when the browser can read it. an unreadable response or a redirect leaves the outcome unknown. check the receiving site before sending again. skid keeps the original file and your agent draft.
+
 **host terminal.** in the desktop reader, press `ctrl+g`, then `h`. choose a shell pane on this host or open a new shell in the conversation’s folder. type into the shell while the transcript stays visible. drag across the exact characters to quote, or press `ctrl+g`, then `s`, to choose whole lines with the arrows and space. enter attaches the selection to the draft. sending requires a separate enter in the composer. a terminal citation retains the selected bytes and its original shell session and pane. on android, open the conversation’s terminal, select output, and choose **attach** to return to the draft.
 
 from a selected shell on its host, press `ctrl+g`, then `l` to list local tcp listeners. choose one, press enter to review its process and port, then `y` to send that process one termination signal. refresh if the process or socket has changed. a listener that shares its process or process group needs attention in the shell.

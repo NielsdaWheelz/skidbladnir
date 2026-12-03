@@ -184,20 +184,21 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 			if r.Header.Get("Origin") == "null" {
 				h.Set("Access-Control-Allow-Origin", "null")
 			}
+			allowed := ""
+			if sites != nil {
+				allowed = sites.sources()
+				connections := []string{"response-origin"}
+				for site := range strings.FieldsSeq(allowed) {
+					connections = append(connections, strconv.Quote(site))
+				}
+				// A linked file may itself be opened as a document.
+				h.Set("Connection-Allowlist", "("+strings.Join(connections, " ")+")")
+			}
 			if item.mediaType == "text/html" {
-				allowed := ""
-				if sites != nil {
-					// Direct browser navigation also goes through the trusted viewer first.
-					if r.Header.Get("Sec-Fetch-Dest") == "document" {
-						http.Redirect(w, r, prefix+"?file="+url.QueryEscape(name)+"&siteAccess", http.StatusSeeOther)
-						return
-					}
-					allowed = sites.sources()
-					connections := []string{"response-origin"}
-					for site := range strings.FieldsSeq(allowed) {
-						connections = append(connections, strconv.Quote(site))
-					}
-					h.Set("Connection-Allowlist", "("+strings.Join(connections, " ")+")")
+				// Direct browser navigation also goes through the trusted viewer first.
+				if sites != nil && r.Header.Get("Sec-Fetch-Dest") == "document" {
+					http.Redirect(w, r, prefix+"?file="+url.QueryEscape(name)+"&siteAccess", http.StatusSeeOther)
+					return
 				}
 				h.Set("Content-Security-Policy", strings.NewReplacer("{origin}", origin, "{sites}", allowed).Replace(strings.TrimSpace(documentPolicy)))
 			} else if item.mediaType == "image/svg+xml" {
