@@ -135,9 +135,13 @@ func (m *checkoutDiff) paintMarkdown(lines []string) {
 		if m.markdownPending {
 			copyHint = " r check save receipt · p copy path"
 		}
-		rows := strings.Split(ansi.Hardwrap("recovery copy  "+displaytext.SingleLine(m.markdownRecovery), max(1, m.width-2), true), "\n")
+		rows := strings.Split(ansi.Wrap("recovery copy  "+displaytext.SingleLine(m.markdownRecovery), max(1, m.width-3), "/"), "\n")
 		for i := 0; i < min(len(rows), len(lines)-3); i++ {
-			lines[len(lines)-2-i] = " " + rows[len(rows)-1-i]
+			prefix := "  "
+			if i == len(rows)-1 {
+				prefix = " "
+			}
+			lines[len(lines)-2-i] = prefix + rows[len(rows)-1-i]
 		}
 		lines[len(lines)-1] = copyHint
 	} else if m.markdownPending {
@@ -200,6 +204,7 @@ func (p *passageView) markdownKey(key string) (bool, tea.Cmd) {
 		return true, nil
 	}
 	if (key == "c" || key == "p") && m.markdownRecovery != "" {
+		m.notice = ""
 		text := m.markdownRecovery
 		if key == "c" {
 			raw, err := readMarkdownEditorFile(text)
