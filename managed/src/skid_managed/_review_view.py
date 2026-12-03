@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 from wcwidth import grapheme_boundary_before, iter_graphemes
 
 from ._app_history import AppHistory
+from ._artifact_templates import template_offers
 from ._question_history import QuestionFiles
 from ._review_items import (
     PANE_OUTPUT,
@@ -1484,7 +1485,15 @@ def _remember[K, V](cache: OrderedDict[K, V], key: K, value: V, bound: int) -> N
 
 
 def _scope(block: dict[str, Any], account: str) -> dict[str, Any]:
-    if "originThread" in block["source"]:
+    source = block["source"]
+    if (
+        source.get("kind") == "item"
+        and source.get("itemKind") in {"agentMessage", "assistant", "assistant_message"}
+        and not block.get("startByte") and not block.get("moreInItem")
+        and (templates := template_offers(block["visibleText"]))
+    ):
+        block = {**block, "templates": templates}
+    if "originThread" in source:
         return block
     return {**block, "source": {**block["source"], "account": account}}
 

@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import _sent_message
 from ._worktree_request import HANDOFF, STATUS
 from .errors import AgentRuntimeDefect, AgentRuntimeError
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 NAME = "t3_submit_output"
 SERVER = "skid_workflow"
 CLAUDE_TOOL = f"mcp__{SERVER}__{NAME}"
+CLAUDE_SENT_MESSAGE = f"mcp__{SERVER}__{_sent_message.NAME}"
 CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}")
 MAX_CHARS = 200_000
 _NOT_ASKED = "This turn was not asked for a result. Reply in your message instead."

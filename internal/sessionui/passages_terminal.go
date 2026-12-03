@@ -73,14 +73,10 @@ func (p *passageView) openHostTerminal() tea.Cmd {
 		p.notice = "open a live main conversation to choose its host terminal"
 		return nil
 	}
-	ctx, cancel := context.WithCancel(p.ctx)
-	d := &passageTerminal{ctx: ctx, cancel: cancel, origin: *p.latest.Conversation, epoch: p.latest.Epoch, mode: "loading", anchor: -1}
-	p.terminalDrawer = d
-	p.sendAfterEdit = nil
-	p.notice = ""
+	d := p.newTerminalDrawer()
 	return func() tea.Msg {
 		event := passageTerminalEvent{view: p, drawer: d}
-		result := p.client.InventoryMachine(ctx, p.ref.Machine)
+		result := p.client.InventoryMachine(d.ctx, p.ref.Machine)
 		if !result.OK {
 			event.err = result.Error
 			return event
@@ -96,6 +92,15 @@ func (p *passageView) openHostTerminal() tea.Cmd {
 		}
 		return event
 	}
+}
+
+func (p *passageView) newTerminalDrawer() *passageTerminal {
+	ctx, cancel := context.WithCancel(p.ctx)
+	d := &passageTerminal{ctx: ctx, cancel: cancel, origin: *p.latest.Conversation, epoch: p.latest.Epoch, mode: "loading", anchor: -1}
+	p.terminalDrawer = d
+	p.sendAfterEdit = nil
+	p.notice = ""
+	return d
 }
 
 func (p *passageView) closeHostTerminal() {
@@ -175,7 +180,7 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 		p.closeHostTerminal()
 		return nil
 	}
-	if d.mode == "loading" {
+	if d.mode == "loading" || d.mode == "running-command" {
 		if event.created != nil {
 			return p.visitShell(*event.created)
 		}
@@ -192,7 +197,10 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 	d := p.terminalDrawer
 	k := key.String()
-	if k == "ctrl+]" {
+	if k == "ctrl+]" || k == "esc" && d.mode == "running-command" {
+		if d.mode == "running-command" {
+			p.notice = "command outcome unknown · inspect the host terminals before running again"
+		}
 		p.closeHostTerminal()
 		return nil
 	}
@@ -448,6 +456,8 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 		return
 	}
 	switch d.mode {
+	case "running-command":
+		line(2, "running selected command…")
 	case "loading", "starting":
 		line(2, "opening host terminal…")
 	case "listeners", "listener-confirm", "listener-wait":

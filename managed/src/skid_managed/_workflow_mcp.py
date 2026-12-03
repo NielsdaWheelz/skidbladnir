@@ -9,6 +9,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from . import _sent_message
 from ._workflow_output import HANDOFF, MAX_CHARS, NAME, SERVER, STATUS
 
 
@@ -54,6 +55,24 @@ def run_tool() -> None:
         if "runId" not in reply:
             raise ValueError("The workflow result was not accepted.")
         return {"runId": reply["runId"]}
+
+    @server.tool(
+        _sent_message.NAME,
+        description=(
+            "Show the user a Markdown message in this thread, exactly as written, before your turn ends. "
+            "Use it for content the user must read in full mid-turn. Don't repeat it in your reply."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False
+        ),
+        meta={"anthropic/alwaysLoad": True},
+    )
+    def send_to_user(
+        message: Annotated[
+            str, Field(min_length=1, max_length=_sent_message.LIMIT, description="Markdown, shown verbatim.")
+        ],
+    ) -> dict[str, str]:
+        return _sent_message.publish(message)
 
     @server.tool(
         STATUS,

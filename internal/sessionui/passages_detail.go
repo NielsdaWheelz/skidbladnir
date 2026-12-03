@@ -29,15 +29,19 @@ type passageDetailRead struct {
 	err    error
 }
 
-func (p *passageView) selectedDetailBlock() *api.ReviewBlock {
+func (p *passageView) selectedLiveBlock() *api.ReviewBlock {
 	caret := p.book.caret.block
 	if caret != p.book.anchor.block || caret < 0 || caret >= len(p.book.page.Blocks) ||
 		!p.workCurrent || p.window.Conversation == nil || p.latest.Conversation == nil ||
 		*p.window.Conversation != *p.latest.Conversation || p.window.Epoch != p.latest.Epoch || !api.ValidUUID(p.window.Epoch) {
 		return nil
 	}
-	block := &p.book.page.Blocks[caret]
-	if block.Detail == nil {
+	return &p.book.page.Blocks[caret]
+}
+
+func (p *passageView) selectedDetailBlock() *api.ReviewBlock {
+	block := p.selectedLiveBlock()
+	if block == nil || block.Detail == nil {
 		return nil
 	}
 	return block

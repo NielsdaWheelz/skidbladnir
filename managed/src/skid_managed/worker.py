@@ -31,6 +31,7 @@ from . import (
     _idle_compaction,
     _plan_workspace,
     _prompt_edit,
+    _shell_blocks,
     _usage_recovery,
     _workspace_write,
     _worktrees,
@@ -222,6 +223,7 @@ class Provider(Protocol):
     async def page(
         self, cursor: str, direction: str = "asc", *, work_id: str = ""
     ) -> dict[str, Any]: ...
+    async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None: ...
     def live_blocks(self) -> list[dict[str, Any]]: ...
     async def run(
         self, text: Input, admitted: Callable[[str, str], None], action: str | None = None
@@ -3255,6 +3257,8 @@ class Worker:
                             "environment_id": self.conversation.environment,
                             "threads": self.conversation.catalog(query),
                         }
+                case {"op": "shell-block"}:
+                    response = _shell_blocks.confirm(self, request)
                 case {"op": "prompt-offer", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:
                     history = self.conversation.history
                     response = {"state": "changed"}
@@ -3728,6 +3732,7 @@ class Worker:
                 response["thread"] = app
             if "blocks" in response:
                 rows = await _prompt_edit.describe(self, response["blocks"], native, response.get("epoch"))
+                rows = await _shell_blocks.describe(self, rows, native, response.get("epoch"))
                 response["blocks"] = [
                     {**block, "source": {**block["source"], "thread": app}}
                     if block.get("source", {}).get("thread") == native

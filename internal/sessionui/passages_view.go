@@ -78,6 +78,7 @@ type passageView struct {
 	pasteSequence     int
 	selection         *composerSelection
 	plainPaste        bool
+	outputActions     *passageOutputActions
 	promptEdit        *selectedPrompt
 	shellHit          shellViewport
 	terminalDrawer    *passageTerminal
@@ -750,7 +751,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.save = m.Mod&tea.ModAlt != 0
 		p.book.anchor = p.book.atX(p.rows[m.Y-p.startY], m.X-p.startX-p.speakerWidth())
 		p.book.caret = p.book.anchor
-		if p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" {
+		if p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" || p.selectedOutputBlock() != nil {
 			p.focus, p.follow = passageConversation, false
 			p.book.top = p.rows[0].pos()
 		}
@@ -1096,7 +1097,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.shellPointer(event, p.shellHit)
 			return p, nil
 		}
-		if p.stashPicker != nil {
+		if p.stashPicker != nil || p.outputActions != nil {
 			return p, nil
 		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
@@ -1133,7 +1134,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
-		if p.stashPicker != nil {
+		if p.stashPicker != nil || p.outputActions != nil {
 			return p, nil
 		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
@@ -1195,6 +1196,9 @@ func (p *passageView) takePlainPaste() bool {
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	p.takePlainPaste()
+	if p.outputActions != nil {
+		return p.outputActionKey(key.String())
+	}
 	if p.promptEdit != nil {
 		return p.confirmPromptEdit(key.String())
 	}
@@ -1509,6 +1513,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.editKey(key)
 	case passageConversation:
 		switch key.String() {
+		case "o":
+			if block := p.selectedOutputBlock(); block != nil {
+				p.outputActions = &passageOutputActions{block: *block, target: *p.latest.Target, epoch: p.latest.Epoch}
+			}
 		case "e":
 			return p.openPromptEdit()
 		case "f":

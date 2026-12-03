@@ -361,6 +361,16 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         val actor = live?.target
         if (selectedBlock != null && reader.workCurrent && page != null && page.workId == null &&
             epoch != null && page.epoch == epoch && page.conversation == live.conversation && actor != null) {
+            OutputActionButton(selectedBlock, epoch, !busy && drafts.workPending == null, onTemplate = { template ->
+                act {
+                    drafts.useOutputTemplate(template)
+                    composer = Composer.Main
+                    withFrameNanos { }
+                    composerFocus.requestFocus()
+                }
+            }, onRun = { command ->
+                controller.runOutputCommand(target, ReviewShellRun(actor, epoch, command))
+            })
             val offer = selectedBlock.editFromHere
             val row = selectedBlock.source
             val item = row.word("item")

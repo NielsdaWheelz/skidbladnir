@@ -187,19 +187,26 @@ type ReviewPromptOffer struct {
 	EditFromHere *ReviewPromptEdit `json:"editFromHere,omitempty"`
 }
 
+type ReviewTemplate struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+
 type ReviewBlock struct {
-	EditFromHere *ReviewPromptEdit     `json:"editFromHere,omitempty"`
-	PlanExport   *ReviewPlanExportPage `json:"planExport,omitempty"`
-	EditFiles    []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
-	Warning      bool                  `json:"warning,omitempty"`
-	Detail       *ReviewItemDetail     `json:"detail,omitempty"`
-	StartByte    int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
-	ID           string                `json:"id"`
-	WorkID       string                `json:"workId,omitempty"`
-	Source       ReviewSource          `json:"source"`
-	VisibleText  string                `json:"visibleText"`
-	Sealed       bool                  `json:"sealed,omitempty"`
-	MoreInItem   bool                  `json:"moreInItem,omitempty"`
+	ShellCommands []ReviewShellCommand  `json:"shellCommands,omitempty"`
+	Templates     []ReviewTemplate      `json:"templates,omitempty"`
+	EditFromHere  *ReviewPromptEdit     `json:"editFromHere,omitempty"`
+	PlanExport    *ReviewPlanExportPage `json:"planExport,omitempty"`
+	EditFiles     []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
+	Warning       bool                  `json:"warning,omitempty"`
+	Detail        *ReviewItemDetail     `json:"detail,omitempty"`
+	StartByte     int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
+	ID            string                `json:"id"`
+	WorkID        string                `json:"workId,omitempty"`
+	Source        ReviewSource          `json:"source"`
+	VisibleText   string                `json:"visibleText"`
+	Sealed        bool                  `json:"sealed,omitempty"`
+	MoreInItem    bool                  `json:"moreInItem,omitempty"`
 }
 
 func (b ReviewBlock) IsNativeEdit() bool {

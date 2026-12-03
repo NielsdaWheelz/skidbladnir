@@ -53,6 +53,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		strings.Contains(path, "/managed/editor/") && strings.HasSuffix(path, "/receipt") ||
 		strings.Contains(path, "/managed/interactions/") && strings.HasSuffix(path, "/answer"))
 	route := wireRoute{method: method, path: path, write: !read, status: http.StatusOK}
+	if _, run := in.(api.ReviewShellRun); run {
+		route.status = http.StatusCreated
+	}
 	if out == nil {
 		route.status = http.StatusNoContent
 	}

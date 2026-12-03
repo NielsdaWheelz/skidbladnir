@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from . import _codex_stop, _project_init
+from . import _codex_stop, _project_init, _sent_message
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
@@ -506,6 +506,17 @@ class CodexWorker:
             if not controls.missing_fresh_memory_history(self, thread, cursor, error):
                 raise
             return {"blocks": [], "next_cursor": ""}
+
+    async def shell_source(self, native: str, turn: str, item: str) -> dict[str, Any] | None:
+        try:
+            record = await self._turn_info(native, turn, full=True)
+        except CodexAppServerResponseError:
+            return None
+        if record and record.get("status") == "completed":
+            for entry, cutoff in _legacy_passage_items(record):
+                if entry.get("id") == item and entry.get("type") == "agentMessage":
+                    return _row(native, native, turn, entry, cutoff)
+        return None
 
     def _history_mode(self, thread: str) -> str | None:
         metadata = (
@@ -2701,9 +2712,30 @@ def _row(
     *,
     streaming: bool = False,
 ) -> dict[str, Any] | None:
+    if (
+        item["type"] == "mcpToolCall"
+        and item.get("server") == WORKFLOW_SERVER
+        and item.get("tool") == _sent_message.NAME
+    ):
+        if item.get("status") == "inProgress":
+            return None
+        if item.get("status") == "completed" and not item.get("error"):
+            ident = item["id"]
+            # A legacy item-N is a position, sealed only with the whole snapshot.
+            end = cutoff if _positional_id(ident) else ident
+            row = _sent_message.published_block("codex", thread, turn, ident, end, item.get("result"))
+            if row is not None:
+                row["workId"] = turn if thread == conversation else thread
+                return row
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if item["type"] == "agentMessage" and not streaming:
+        from ._shell_blocks import commands
+
+        if lines := commands(item["text"]):
+            row["shellLines"] = lines
+
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
     row["workId"] = turn if thread == conversation else thread
@@ -2812,6 +2844,10 @@ def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:
     return f"[unrecognized public item · {kind}]"
 
 
+def _positional_id(ident: str) -> bool:
+    return ident.startswith("item-") and ident[5:].isdecimal()
+
+
 def _legacy_passage_items(turn: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
     items = turn.get("items")
     if turn.get("itemsView") != "full" or not isinstance(items, list):
@@ -2826,7 +2862,7 @@ def _legacy_passage_items(turn: dict[str, Any]) -> list[tuple[dict[str, Any], st
     return [
         (
             item,
-            snapshot if item["id"].startswith("item-") and item["id"][5:].isdecimal() else cutoff,
+            snapshot if _positional_id(item["id"]) else cutoff,
         )
         for item in items
     ]
