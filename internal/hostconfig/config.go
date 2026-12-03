@@ -28,6 +28,7 @@ profiles: []
 # shell: /bin/zsh
 # terminal: apple-terminal
 # new_thread_max_permission: supervised  # supervised, auto-accept-edits, auto or full-access
+# auto_settle: {after_days: 7, on_merge: true, keep_pull_requests: false}
 # usage_history_retention_days: 92  # positive number of days, or unlimited
 # default_machine: laptop
 # editor: 'code "$1"'  # runs on the computer showing skid; "$1" is the folder
@@ -82,25 +83,27 @@ func (p AndroidPush) Validate() error {
 
 // Config is config.yaml. Its json form is the fleet's accepted settings.
 type Config struct {
-	NewThreadMaxPermission    string       `yaml:"new_thread_max_permission,omitempty" json:"new_thread_max_permission,omitempty"`
-	UsageHistoryRetentionDays string       `yaml:"usage_history_retention_days,omitempty" json:"usage_history_retention_days,omitempty"`
-	AndroidPush               *AndroidPush `yaml:"android_push,omitempty" json:"android_push,omitempty"`
-	Version                   int          `yaml:"version" json:"version"`
-	Profiles                  []Profile    `yaml:"profiles" json:"profiles"`
-	Shell                     string       `yaml:"shell,omitempty" json:"shell,omitempty"`
-	Terminal                  string       `yaml:"terminal,omitempty" json:"terminal,omitempty"`
-	DefaultMachine            string       `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
-	Editor                    string       `yaml:"editor,omitempty" json:"editor,omitempty"`
+	AutoSettle                *SettlementSettings `yaml:"auto_settle,omitempty" json:"auto_settle,omitempty"`
+	NewThreadMaxPermission    string              `yaml:"new_thread_max_permission,omitempty" json:"new_thread_max_permission,omitempty"`
+	UsageHistoryRetentionDays string              `yaml:"usage_history_retention_days,omitempty" json:"usage_history_retention_days,omitempty"`
+	AndroidPush               *AndroidPush        `yaml:"android_push,omitempty" json:"android_push,omitempty"`
+	Version                   int                 `yaml:"version" json:"version"`
+	Profiles                  []Profile           `yaml:"profiles" json:"profiles"`
+	Shell                     string              `yaml:"shell,omitempty" json:"shell,omitempty"`
+	Terminal                  string              `yaml:"terminal,omitempty" json:"terminal,omitempty"`
+	DefaultMachine            string              `yaml:"default_machine,omitempty" json:"default_machine,omitempty"`
+	Editor                    string              `yaml:"editor,omitempty" json:"editor,omitempty"`
 }
 
 type Settings struct {
-	NewThreadMaxPermission    string    `json:"newThreadMaxPermission,omitempty"`
-	UsageHistoryRetentionDays int       `json:"usageHistoryRetentionDays,omitempty"`
-	Shell                     string    `json:"shell"`
-	Terminal                  string    `json:"terminal"`
-	DefaultMachine            string    `json:"defaultMachine"`
-	Editor                    string    `json:"editor"`
-	Profiles                  []Profile `json:"profiles"`
+	AutoSettle                *SettlementSettings `json:"autoSettle,omitempty"`
+	NewThreadMaxPermission    string              `json:"newThreadMaxPermission,omitempty"`
+	UsageHistoryRetentionDays int                 `json:"usageHistoryRetentionDays,omitempty"`
+	Shell                     string              `json:"shell"`
+	Terminal                  string              `json:"terminal"`
+	DefaultMachine            string              `json:"defaultMachine"`
+	Editor                    string              `json:"editor"`
+	Profiles                  []Profile           `json:"profiles"`
 }
 
 // Parse admits config.yaml: at most 64 KiB, one yaml document decoded strictly
@@ -141,6 +144,9 @@ func validateNewThreadPermission(value string) error {
 }
 
 func validate(c *Config) error {
+	if err := c.AutoSettle.validate(); err != nil {
+		return err
+	}
 	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
 		return err
 	}
@@ -265,7 +271,10 @@ func Resolve(c Config, name, home, loginShell string) (Settings, error) {
 	if err := validateNewThreadPermission(c.NewThreadMaxPermission); err != nil {
 		return Settings{}, err
 	}
-	s := Settings{NewThreadMaxPermission: c.NewThreadMaxPermission, Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
+	if err := c.AutoSettle.validate(); err != nil {
+		return Settings{}, err
+	}
+	s := Settings{AutoSettle: c.AutoSettle, NewThreadMaxPermission: c.NewThreadMaxPermission, Shell: c.Shell, Terminal: c.Terminal, DefaultMachine: c.DefaultMachine, Editor: c.Editor, Profiles: slices.Clone(c.Profiles)}
 	days, err := retentionDays(c.UsageHistoryRetentionDays)
 	if err != nil {
 		return Settings{}, err

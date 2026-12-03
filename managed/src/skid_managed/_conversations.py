@@ -6,13 +6,15 @@ import json
 import os
 import shlex
 import sqlite3
+import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from ._app_history import AppHistory
+from ._app_history import AppHistory, _path, open_history
 from ._worker_review import replace_file
 
 
@@ -30,6 +32,7 @@ def _records(
     *,
     threads: set[str] | None = None,
     include_sides: bool = False,
+    maintenance: bool = False,
 ) -> list[dict[str, Any]]:
     records = []
     contexts = {}
@@ -37,7 +40,14 @@ def _records(
     for path in sorted(
         (*results.glob("managed-*.identity.json"), *results.glob("saved-*.identity.json"))
     ):
-        row = json.loads(path.read_bytes())
+        try:
+            row = json.loads(path.read_bytes())
+            if maintenance and (not isinstance(row, dict) or not {"environment", "thread", "provider", "native", "account", "side", "updated"} <= row.keys()):
+                continue
+        except (ValueError, OSError):
+            if maintenance:
+                continue
+            raise
         if row["environment"] != environment:
             continue
         thread = row["thread"]
@@ -244,6 +254,8 @@ class ConversationBinding:
             self.inherited = {
                 k: prior[k] for k in ("title", "updated", "userAt", "parent", "through", "side")
             }
+            if self.scope["cwd"] == prior["cwd"]:
+                self.inherited["settlementBranch"] = prior.get("settlementBranch")
             self.public, self.expected = self.switch, resume
         elif self.path.exists():
             self.row = json.loads(self.path.read_bytes())
@@ -337,7 +349,14 @@ class ConversationBinding:
         if not _uuid(native_thread) or self.expected and self.expected != native_thread:
             raise ValueError("provider opened a different conversation")
         if not self.row:
+            from ._worktree_layout import optional_git
+
+            try:
+                branch = optional_git(Path(self.scope["cwd"]), "symbolic-ref", "--short", "HEAD") or ""
+            except (OSError, subprocess.TimeoutExpired):
+                branch = None
             self.row = {
+                "settlementBranch": branch,
                 **self.scope,
                 "thread": self.public,
                 "native": native_thread,
@@ -461,12 +480,99 @@ class ConversationBinding:
         )
 
 
+_VISIT_KEYS = ("provider", "profile", "account", "cwd", "thread", "native")
+
+
+def _current_row(
+    results: Path, environment: str, thread: str, rows: list[dict], read_only: bool
+) -> dict:
+    if not rows or any(row.get("closedUnused") for row in rows):
+        raise ValueError("unknown app conversation")
+    transition = handoff(results, environment, thread)
+    if transition:
+        state = transition["phase"]
+        if not read_only:
+            if state in ("closing", "released", "starting"):
+                return {"transition": transition["id"]}
+            if state == "failed" and not any(
+                row.get("recoveredHandoff") == transition["id"] for row in rows
+            ):
+                raise ValueError("provider handoff needs explicit resume")
+        target = dict(transition["destination" if state == "committed" else "source"])
+        replacements, _ = AppHistory.context_visits(results, thread)
+        if native := target.get("native"):
+            target["native"] = replacements.get(native, native)
+        rows = [
+            row
+            for row in rows
+            if all(
+                row[k] == (target[k].lower() if k == "provider" else target[k]) for k in _VISIT_KEYS
+            )
+        ]
+    if not rows or len({tuple(row[k] for k in _VISIT_KEYS) for row in rows}) != 1:
+        raise ValueError("ambiguous current conversation")
+    return max(rows, key=lambda r: r["updated"])
+
+
+def _settlement_candidates(results: Path, environment: str, after: str) -> dict:
+    from . import _app_lifecycle
+    from ._worktrees import attached_record
+
+    threads = sorted(
+        t
+        for path in results.glob("conversation-*.sqlite3")
+        if _uuid(t := path.stem.removeprefix("conversation-")) and t > after
+    )
+    visits: dict[str, list[dict]] = {}
+    for thread in threads[:64]:
+        try:
+            with closing(open_history(_path(results, thread))) as db:
+                if db.execute("SELECT environment,thread FROM app").fetchall() == [
+                    (environment, thread)
+                ]:
+                    visits[thread] = []
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            continue  # One unreadable history cannot prevent maintenance on the others.
+    if visits:
+        for row in _records(results, environment, threads=set(visits), maintenance=True):
+            visits[row["thread"]].append(row)
+    candidates = []
+    now = _app_lifecycle._now()
+    for thread, rows in visits.items():
+        try:
+            row = _current_row(results, environment, thread, rows, False)
+            if "transition" in row:
+                continue
+            with closing(open_history(_path(results, thread))) as db:
+                snap = _app_lifecycle.settlement_snapshot(db, row, _app_lifecycle._state(db), now)
+            if not snap:
+                continue
+            record = attached_record(results, thread, row["cwd"])
+            project = json.loads(record.read_bytes())["project"] if record else row["cwd"]
+            candidates.append(
+                dict(
+                    thread=thread,
+                    cwd=row["cwd"],
+                    project=project,
+                    profile=row["profile"],
+                    account=row["account"],
+                    branch=row.get("settlementBranch"),
+                    snapshot=snap,
+                )
+            )
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            continue
+    return {"candidates": candidates, "next": threads[63] if len(threads) > 64 else ""}
+
+
 def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str, Any] | list[str]:
     from . import _app_lifecycle
     from ._conversation_search import matches
 
     if query["environment"] != environment:
         raise ValueError("different reference host")
+    if "settlementCandidates" in query:
+        return _settlement_candidates(results, environment, query["settlementCandidates"])
     if "adopt" in query:
         native = query["adopt"]
         address = native["conversation"]
@@ -561,6 +667,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                 target["command"],
                 blocked=target.get("blocked", ""),
                 dormant=_app_lifecycle.dormant_ledgers(results, row),
+                auto=target.get("auto"),
                 sides=target.get("archiveSides") or [],
             )
         finally:
@@ -588,33 +695,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not _uuid(thread):
             raise ValueError("invalid conversation")
         rows = _records(results, environment, threads={thread})
-        if not rows or any(row.get("closedUnused") for row in rows):
-            raise ValueError("unknown app conversation")
-        keys = ("provider", "profile", "account", "cwd", "thread", "native")
-        transition = handoff(results, environment, thread)
-        if transition:
-            state = transition["phase"]
-            if not query.get("readOnly"):
-                if state in ("closing", "released", "starting"):
-                    return {"transition": transition["id"]}
-                if state == "failed" and not any(
-                    row.get("recoveredHandoff") == transition["id"] for row in rows
-                ):
-                    raise ValueError("provider handoff needs explicit resume")
-            target = dict(transition["destination" if state == "committed" else "source"])
-            replacements, _ = AppHistory.context_visits(results, thread)
-            if native := target.get("native"):
-                target["native"] = replacements.get(native, native)
-            rows = [
-                row
-                for row in rows
-                if all(
-                    row[k] == (target[k].lower() if k == "provider" else target[k]) for k in keys
-                )
-            ]
-        if not rows or len({tuple(row[k] for k in keys) for row in rows}) != 1:
-            raise ValueError("ambiguous current conversation")
-        return {k: rows[0][k] for k in keys}
+        row = _current_row(results, environment, thread, rows, query.get("readOnly", False))
+        return row if "transition" in row else {k: row[k] for k in _VISIT_KEYS}
     if "visit" in query:
         target = query["visit"]
         visits = {

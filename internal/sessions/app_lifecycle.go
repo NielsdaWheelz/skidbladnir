@@ -53,11 +53,11 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 		}
 		defer m.release()
 	}
-	return m.appLifecycleAction(ctx, thread, id, request, delegating)
+	return m.appLifecycleAction(ctx, thread, id, request, delegating, nil)
 }
 
 // Mutations run under the host gate, including those selected in the saved picker.
-func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool) (api.AppLifecycleReceipt, error) {
+func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange, delegating map[string]bool, auto *api.SettlementSnapshot) (api.AppLifecycleReceipt, error) {
 	var out api.AppLifecycleReceipt
 	owner, err := m.describeConversation(ctx, thread, true)
 	if err != nil && request != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
@@ -108,6 +108,9 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		return out, err
 	}
 	query["command"], query["owner"] = request, owner
+	if auto != nil {
+		query["auto"] = auto
+	}
 	delete(query, "match")
 	selected := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread}
 	var writer *agentWriter
@@ -164,8 +167,23 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 			ctx = m.recovery.owner
 		}
 	}
+	// Existing native pins also protect a saved conversation from automatic settlement.
+	if auto != nil && writer != nil && owner.Provider == agentruntime.ProviderCodex.String() {
+		profile, ok := m.Profile(agentruntime.ProfileKey(owner.Profile))
+		if !ok {
+			return out, ErrRetainedUnavailable
+		}
+		page, err := m.readAgentConversations(ctx, profile, owner.CWD, "", thread)
+		if err != nil || page.Truncated || len(page.Conversations) != 1 {
+			return out, ErrRetainedUnavailable
+		}
+		row := page.Conversations[0]
+		if row.Conversation != selected || row.NativeArchived || row.Pinned != nil && *row.Pinned {
+			return out, errRetainedChanged
+		}
+	}
 	if writer != nil {
-		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, ArchiveSides: sides, ArchiveDelegating: delegating[thread]})
+		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, SettlementSnapshot: auto, ArchiveSides: sides, ArchiveDelegating: delegating[thread]})
 		if err != nil {
 			// A writer may have stopped after durably recording settlement and before its reply.
 			var prior api.AppLifecycleReceipt
@@ -199,6 +217,8 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 		query["requireEmpty"] = true
 	} else if row := page.Conversations[0]; row.Conversation != selected {
 		return out, ErrRetainedUnavailable
+	} else if auto != nil && row.Pinned != nil && *row.Pinned {
+		return out, errRetainedChanged
 	} else if row.NativeArchived {
 		query["blocked"] = "reopen this native archive with restore"
 	}

@@ -79,6 +79,36 @@ def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     return value
 
 
+def settlement_snapshot(
+    db: sqlite3.Connection, row: dict[str, Any], state: dict[str, Any], now: str
+) -> dict[str, str] | None:
+    public = _public(state, now)
+    if (
+        public["state"] != "active"
+        or state.get("autoSettleDisabled")
+        or state.get("manualActive")
+        or state.get("pinnedAt")
+        or state.get("phase") in ("running", "disconnected")
+        or state.get("pendingInteraction")
+        or row.get("closedUnused")
+        or _parent_archive(db, row, state)
+    ):
+        return None
+    # Older visits have no recorded provider completion time. Their last database
+    # write is a conservative floor on inactivity, including the last completion.
+    activity = max(state.get("activityAt", ""), state.get("latestRunCompletedAt", ""))
+    if not activity:
+        path = Path(db.execute("PRAGMA database_list").fetchone()[2])
+        activity = datetime.fromtimestamp(max(row["updated"], path.stat().st_mtime), UTC).isoformat(
+            timespec="microseconds"
+        )
+    user = state.get("resumingAt") or datetime.fromtimestamp(
+        row.get("userAt") or row["updated"], UTC
+    ).isoformat(timespec="microseconds")
+    wake = max(state.get("lastSnoozeWakeAt", ""), public.get("wokeAt", ""))
+    return {"activity": activity, "resuming": user, "idle": max(activity, wake)}
+
+
 def dismissed_resume_compaction(db: sqlite3.Connection) -> bool:
     return _state(db).get("dismissedResumeCompaction") is True
 
@@ -114,6 +144,8 @@ def status(
     result: dict[str, Any] = _public(state, now)
     if _parent_archive(db, owner, state):
         result["state"] = "archived"
+    if state.get("autoSettleDisabled"):
+        result["autoSettleDisabled"] = True
     if saved and state.get("pinnedAt"):
         result["pinnedAt"] = state["pinnedAt"]
     failure = state.get("usageLimit")
@@ -189,8 +221,9 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
     with db:
         state = _state(db)
         requests = sorted([[row.get("request_id") or row["id"], row["kind"]] for row in pending])
-        if requests != state.get("triageRequests", []):
+        if requests != state.get("triageRequests", []) or bool(pending) != bool(state.get("pendingInteraction")):
             state["triageRequests"] = requests
+            state["pendingInteraction"] = bool(pending)
             _save(db, state)
         if "snoozedUntil" not in state:
             return
@@ -230,7 +263,7 @@ def native_run(
             and state.get("phase") == "running"
         ):
             return  # A late completion cannot replace the newer foreground root.
-        state.update(lastNative=native, lastRun=root, phase=phase)
+        state.update(lastNative=native, lastRun=root, phase=phase, activityAt=_now())
         if phase in ("answered", "failed", "interrupted"):
             state["latestRunCompletedAt"] = _now()
         else:
@@ -267,6 +300,10 @@ def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
     with db:
         state = _state(db)
         before = dict(state)
+        state["activityAt"] = _now()
+        if not scheduled:
+            state["resumingAt"] = state["activityAt"]
+        state.pop("manualActive", None)
         if state.pop("settledAt", None):
             state["unsettledAt"] = _now()
             state.get("triageUndo", {}).pop("settle", None)
@@ -583,6 +620,7 @@ def change(
     *,
     blocked: str = "",
     dormant: list[ReviewInputs] | None = None,
+    auto: dict[str, str] | None = None,
     sides: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Called under the host writer gate and, when attached, on its worker event loop."""
@@ -662,6 +700,25 @@ def change(
                 and state.get("phase") in ("running", "disconnected")
             ):
                 blocked = "reopen the conversation to check the unfinished turn"
+        if auto is not None:
+            snapshot = settlement_snapshot(db, owner, state, now)
+            if (
+                operation != "settle"
+                or snapshot is None
+                or any(auto.get(k) != v for k, v in snapshot.items())
+                or auto.get("settledAt") not in (snapshot["activity"], snapshot["idle"])
+            ):
+                blocked = "the conversation changed before automatic settlement"
+            if any(ledger.queued() for ledger in ledgers):
+                blocked = "queued work needs this conversation"
+            if blocked:
+                # A later sweep can reconsider the same thread when the blocker clears.
+                return {
+                    **result,
+                    "state": "refused",
+                    "reason": blocked,
+                    "lifecycle": status(db, owner, saved=True),
+                }
         until = ""
         if operation == "snooze":
             when = datetime.fromisoformat(request["until"])
@@ -674,7 +731,7 @@ def change(
             result.update(state="refused", reason=blocked)
         elif operation == "settle":
             state.pop("pinnedAt", None)
-            state.setdefault("settledAt", now)
+            state.setdefault("settledAt", auto["settledAt"] if auto is not None else now)
             for key in (
                 "unsettledAt",
                 "snoozedAt",
@@ -732,6 +789,7 @@ def change(
             state.setdefault("pinnedAt", now)
             if state.pop("settledAt", None):
                 state["unsettledAt"] = now
+                state["manualActive"] = True
             if state.pop("snoozedUntil", None):
                 state["lastSnoozeWakeAt"] = now
             for key in ("snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
@@ -752,7 +810,12 @@ def change(
                     state.pop(key, None)
         elif operation == "unpin":
             state.pop("pinnedAt", None)
+        elif operation == "auto-settle-never":
+            state["autoSettleDisabled"] = True
+        elif operation == "auto-settle-follow":
+            state.pop("autoSettleDisabled", None)
         elif operation == "unsettle":
+            state["manualActive"] = True
             state.pop("settledAt", None)
             state.setdefault("unsettledAt", now)
         elif operation == "snooze":

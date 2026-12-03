@@ -3103,7 +3103,7 @@ class Worker:
                     "id": str(ident),
                     "lifecycle": dict(command),
                 } if (
-                    request.keys() - {"archive_sides", "archive_delegating"}
+                    request.keys() - {"archive_sides", "archive_delegating", "settlement_snapshot"}
                     == {"op", "session_protocol", "thread", "account", "id", "lifecycle"}
                     and protocol == _SESSION_PROTOCOL
                     and _valid_uuid(ident)
@@ -3119,6 +3119,7 @@ class Worker:
                             command,
                             self,
                             sides=request.get("archive_sides"),
+                            auto=request.get("settlement_snapshot"),
                             blocked="this conversation has running delegated tasks" if request.get("archive_delegating") else "",
                         )
                         end_writer = bool(

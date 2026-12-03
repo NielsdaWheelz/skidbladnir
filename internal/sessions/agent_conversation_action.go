@@ -85,7 +85,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 			}
 		}
 		scope := &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}
-		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope}, delegating)
+		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope}, delegating, nil)
 		if err != nil {
 			return record.Receipt, err
 		}

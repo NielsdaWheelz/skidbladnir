@@ -121,6 +121,11 @@ func (l *lifecycleMenu) lines() []string {
 		}
 		lines = append(lines, "m   "+label)
 	}
+	auto := "never auto-settle this conversation"
+	if l.current.AutoSettleDisabled {
+		auto = "follow auto-settle settings"
+	}
+	lines = append(lines, "t   "+auto)
 	pin := "pin"
 	if l.current.PinnedAt != "" {
 		pin = "unpin"
@@ -183,6 +188,11 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch key {
+	case "t":
+		q.Operation = "auto-settle-never"
+		if l.current.AutoSettleDisabled {
+			q.Operation = "auto-settle-follow"
+		}
 	case "a":
 		q.Operation = "archive"
 		if l.current.State == "archived" {

@@ -27,6 +27,7 @@ import kotlinx.serialization.json.put
 @Serializable
 internal data class ConversationVisibility(
     val state: String,
+    val autoSettleDisabled: Boolean = false,
     val pinnedAt: String? = null,
     val snoozedUntil: String? = null,
     val observedAt: String? = null,
@@ -178,6 +179,9 @@ internal fun ConversationVisibilityButton(
                     }
                     TextButton(onClick = { check(if (selected.pinnedAt == null) "pin" else "unpin") }) {
                         Text(if (selected.pinnedAt == null) "Pin" else "Unpin")
+                    }
+                    TextButton(onClick = { check(if (selected.autoSettleDisabled) "auto-settle-follow" else "auto-settle-never") }) {
+                        Text(if (selected.autoSettleDisabled) "Follow auto-settle settings" else "Never auto-settle this conversation")
                     }
                     TextButton(onClick = { check("archive") }) { Text("Archive conversation") }
                 }

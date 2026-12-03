@@ -199,6 +199,59 @@ func (service *Service) readPullRequest(ctx context.Context, report *Report, can
 	return true, true
 }
 
+// Settlement inspects the captured branch even after the folder changes branch.
+// An open replacement PR takes precedence over every earlier terminal PR.
+func (service *Service) SettlementPullRequest(ctx context.Context, cwd, branch string) (*SettlementPR, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	origin, known := service.githubOrigin(ctx, cwd)
+	if origin == "" {
+		return nil, known
+	}
+	var encoded capped
+	cmd := service.forgeCommand(ctx, cwd, "pr", "list", "--repo", origin, "--head", branch, "--state", "all",
+		"--limit", strconv.Itoa(maxForgePullRequests), "--json", "number,url,state,closedAt,mergedAt,isCrossRepository")
+	cmd.Stdout = &encoded
+	if err := runCommand(ctx, cmd); err != nil {
+		return nil, false
+	}
+	var rows []SettlementPR
+	if json.Unmarshal(encoded.buffer.Bytes(), &rows) != nil || rows == nil {
+		return nil, false
+	}
+	var latest *SettlementPR
+	for i := range rows {
+		row := &rows[i]
+		if row.IsCrossRepository {
+			continue
+		}
+		if row.Number <= 0 || PullRequestNumber(row.URL) != row.Number {
+			return nil, false
+		}
+		switch row.State {
+		case "OPEN":
+			return row, true
+		case "MERGED", "CLOSED":
+			if latest == nil || row.Number > latest.Number {
+				latest = row
+			}
+		default:
+			return nil, false
+		}
+	}
+	if len(rows) >= maxForgePullRequests {
+		return nil, false
+	}
+	return latest, true
+}
+
+type SettlementPR struct {
+	Number             int
+	URL, State         string
+	ClosedAt, MergedAt *time.Time
+	IsCrossRepository  bool
+}
+
 func (service *Service) ancestor(ctx context.Context, folder, ancestor, descendant string) bool {
 	if ancestor == descendant {
 		return true

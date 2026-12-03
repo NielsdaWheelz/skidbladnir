@@ -24,6 +24,7 @@ type ArchiveSide struct {
 type Request struct {
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
+	SettlementSnapshot       *api.SettlementSnapshot     `json:"settlement_snapshot,omitempty"`
 	ArchiveDelegating        bool                        `json:"archive_delegating,omitempty"`
 	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`

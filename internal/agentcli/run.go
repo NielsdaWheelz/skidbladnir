@@ -297,7 +297,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation pin|unpin|archive|restore|settle|unsettle|snooze|unsnooze [--until RFC3339] [--turn ID] | --id UUID --observe] --json
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation pin|unpin|archive|restore|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never [--until RFC3339] [--turn ID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]

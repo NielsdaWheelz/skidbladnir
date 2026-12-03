@@ -16,28 +16,37 @@ type UsageLimitFailure struct {
 }
 
 type AppLifecycle struct {
-	TriageStamp       string             `json:"triageStamp,omitempty"`
-	CanQueueSettle    bool               `json:"canQueueSettle,omitempty"`
-	CanQueueSnooze    bool               `json:"canQueueSnooze,omitempty"`
-	Read              *bool              `json:"read,omitempty"`
-	CompletedRevision string             `json:"completedRevision,omitempty"`
-	PinnedAt          string             `json:"pinnedAt,omitempty"`
-	UsageLimit        *UsageLimitFailure `json:"usageLimit,omitempty"`
-	ObservedAt        string             `json:"observedAt,omitempty"`
-	LatestRunID       string             `json:"latestRunId,omitempty"`
-	State             string             `json:"state"`
-	SettledAt         string             `json:"settledAt,omitempty"`
-	UnsettledAt       string             `json:"unsettledAt,omitempty"`
-	SnoozedAt         string             `json:"snoozedAt,omitempty"`
-	SnoozedUntil      string             `json:"snoozedUntil,omitempty"`
-	LastSnoozeWakeAt  string             `json:"lastSnoozeWakeAt,omitempty"`
-	WokeAt            string             `json:"wokeAt,omitempty"`
+	AutoSettleDisabled bool               `json:"autoSettleDisabled,omitempty"`
+	TriageStamp        string             `json:"triageStamp,omitempty"`
+	CanQueueSettle     bool               `json:"canQueueSettle,omitempty"`
+	CanQueueSnooze     bool               `json:"canQueueSnooze,omitempty"`
+	Read               *bool              `json:"read,omitempty"`
+	CompletedRevision  string             `json:"completedRevision,omitempty"`
+	PinnedAt           string             `json:"pinnedAt,omitempty"`
+	UsageLimit         *UsageLimitFailure `json:"usageLimit,omitempty"`
+	ObservedAt         string             `json:"observedAt,omitempty"`
+	LatestRunID        string             `json:"latestRunId,omitempty"`
+	State              string             `json:"state"`
+	SettledAt          string             `json:"settledAt,omitempty"`
+	UnsettledAt        string             `json:"unsettledAt,omitempty"`
+	SnoozedAt          string             `json:"snoozedAt,omitempty"`
+	SnoozedUntil       string             `json:"snoozedUntil,omitempty"`
+	LastSnoozeWakeAt   string             `json:"lastSnoozeWakeAt,omitempty"`
+	WokeAt             string             `json:"wokeAt,omitempty"`
 }
 
 type SavedConversationScope struct {
 	Profile string `json:"profile"`
 	Account string `json:"account"`
 	CWD     string `json:"cwd"`
+}
+
+// The gateway passes its checked inactivity observation only on the internal writer route.
+type SettlementSnapshot struct {
+	Activity  string `json:"activity"`
+	Resuming  string `json:"resuming"`
+	Idle      string `json:"idle"`
+	SettledAt string `json:"settledAt,omitempty"`
 }
 
 type AppLifecycleChange struct {
@@ -67,6 +76,8 @@ func (q AppLifecycleChange) Valid() bool {
 		return false
 	}
 	switch q.Operation {
+	case "auto-settle-follow", "auto-settle-never":
+		return q.Until == ""
 	case "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":

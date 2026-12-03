@@ -60,6 +60,7 @@ func Serve(ctx context.Context, listener net.Listener, gateway *Gateway) (result
 	gateway.quota = quota.NewObserver(ctx, gateway.sessions, gateway.logger)
 	var maintenance sync.WaitGroup
 	maintenance.Go(func() { gateway.RunQuota(ctx) })
+	maintenance.Go(func() { gateway.runSettlements(ctx) })
 	maintenance.Go(func() { gateway.runWorktreeMoves(ctx) })
 	maintenance.Go(func() { gateway.runDelegations(ctx) })
 	pendingSchedules, err := gateway.schedules.Running()
