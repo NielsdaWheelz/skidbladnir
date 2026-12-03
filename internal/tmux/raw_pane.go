@@ -212,11 +212,15 @@ func (client Client) CaptureShellGrid(ctx context.Context, owner RawOwner) (api.
 	if err := cmd.Run(); err != nil {
 		return api.TerminalGrid{}, ErrUnavailable
 	}
+	output := strings.TrimSuffix(out.String(), "\n")
+	if output == identityMismatchMarker {
+		return api.TerminalGrid{}, ErrTargetChanged
+	}
 	grid := api.TerminalGrid{Generation: owner.Generation}
-	for row := range strings.SplitSeq(strings.TrimSuffix(out.String(), "\n"), "\n") {
+	for row := range strings.SplitSeq(output, "\n") {
 		flags, words, ok := strings.Cut(row, " ")
 		if !ok {
-			return api.TerminalGrid{}, ErrTargetChanged
+			return api.TerminalGrid{}, ErrUnavailable
 		}
 		grid.Rows = append(grid.Rows, words)
 		grid.Wrapped = append(grid.Wrapped, strings.Contains(flags, "W"))

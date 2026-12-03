@@ -384,8 +384,9 @@ func (p *passageView) shellPointer(msg tea.MouseMsg, shown shellViewport) {
 	default:
 		return
 	}
-	row := min(len(d.frozen)-1, max(0, shown.top+y))
-	pos := d.selection.atX(blockSpan{row, 0, len(d.frozen[row])}, max(0, mouse.X-shown.x))
+	row := min(len(d.frozen)-1, shown.top+min(shown.room-1, max(0, y)))
+	column := min(shown.width, max(0, mouse.X-shown.x))
+	pos := d.selection.atX(blockSpan{row, 0, len(d.frozen[row])}, column)
 	if _, ok := msg.(tea.MouseClickMsg); ok {
 		d.selection.anchor = pos
 	}

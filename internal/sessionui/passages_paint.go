@@ -79,7 +79,8 @@ func (p *passageView) paint() string {
 		p.shelfX = max(4, p.width-compositor.SideColumns)
 	}
 	if p.terminalDrawer != nil {
-		rail = max(20, p.width/2)
+		p.terminalDrawer.painted = shellViewport{}
+		rail = min(max(20, p.width/2), p.width-3)
 		p.startX = 1
 		p.shelfX = -1
 	}
