@@ -546,6 +546,8 @@ class CodexWorker:
         turn_id = native["id"]
         if native["status"] == "inProgress" and turn_id not in self._active:
             self._event("turn/started", {"threadId": child, "turn": native})
+            if recovered := self._active.get(turn_id):
+                recovered.scope.partial_history = True
         final = native["status"] in ("completed", "interrupted", "failed")
 
         def observe(item: dict[str, Any], cutoff: str | None) -> None:

@@ -210,8 +210,12 @@ async def _recover_spawn(worker: CodexWorker, parent: StopTurn, child: str) -> N
         "thread/turns/list",
         {"threadId": child, "itemsView": "notLoaded", "sortDirection": "asc", "limit": 2},
     )
-    turns = page.get("data") if isinstance(page, dict) else None
-    if not isinstance(turns, list) or len(turns) != 1 or page.get("nextCursor") is not None:
+    if (
+        not isinstance(page, dict)
+        or not isinstance(turns := page.get("data"), list)
+        or len(turns) != 1
+        or page.get("nextCursor") is not None
+    ):
         raise ProtocolDefect("Codex did not identify one turn for the new child")
     native = turns[0]
     if (
