@@ -130,6 +130,7 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
 	mutation("PUT "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
+	gateway.routes.HandleFunc("POST "+api.AppConversationsPath+"{thread}/mcp-apps/{id}", gateway.mcpApp)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/project-actions", gateway.projectActions)
 	mutation("PUT "+api.AppConversationsPath+"{thread}/project-actions/{verb}", gateway.projectActions)
 	gateway.routes.Handle("GET "+api.WorktreeLayoutPath, endpoint{HandlerFunc: gateway.worktreeLayout, query: true})

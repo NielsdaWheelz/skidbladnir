@@ -630,6 +630,14 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         history.db.close()
         replace_file(results / f"saved-{thread}.identity.json", json.dumps(row).encode())
         return row
+    if "mcpApp" in query:
+        from . import _mcp_apps
+        target = query["mcpApp"]
+        thread = target["thread"]
+        rows = _records(results, environment, threads={thread})
+        if not rows or any(row.get("closedReason") for row in rows):
+            return {"state": "missing"}
+        return _mcp_apps.saved(results, environment, thread, target["id"], target["request"])
     if "pullRequests" in query:
         from ._thread_pulls import thread_pulls
 

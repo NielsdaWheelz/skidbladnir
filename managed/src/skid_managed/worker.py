@@ -3196,6 +3196,14 @@ class Worker:
                 ):
                     response = dict(_app_lifecycle.park_side(self, ident), thread=app, id=ident)
                     end_writer = response["state"] == "parked"
+                case {"op": "mcp-app", "session_protocol": protocol, "thread": str(target),
+                      "account": str(account), "id": str(ident), "mcp_app": dict(command)} if (
+                    protocol == _SESSION_PROTOCOL and target == native
+                    and account == self.input_account
+                ):
+                    from . import _mcp_apps
+
+                    response = await _mcp_apps.live(self, app, ident, command)
                 case {"op": "workflow-output"} if self.outputs is not None:
                     response = await self.outputs.submit(request)
                 case {

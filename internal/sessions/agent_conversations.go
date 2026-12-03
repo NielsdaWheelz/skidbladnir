@@ -235,11 +235,15 @@ func (manager *Manager) conversationIDs(ctx context.Context, provider, account, 
 }
 
 func (manager *Manager) readConversationCatalog(ctx context.Context, data []byte, result any) error {
+	return manager.readBoundedConversationCatalog(ctx, data, result, 256<<10)
+}
+
+func (manager *Manager) readBoundedConversationCatalog(ctx context.Context, data []byte, result any, limit int) error {
 	command := exec.CommandContext(ctx, manager.workerExecutable, "--reference-catalog", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), manager.recovery.machine.String())
 	command.Stdin = bytes.NewReader(data)
 	command.WaitDelay = time.Second
 	output, err := command.Output()
-	if err != nil || len(output) > 256<<10 || json.Unmarshal(output, result) != nil {
+	if err != nil || len(output) > limit || json.Unmarshal(output, result) != nil {
 		return ErrRetainedUnavailable
 	}
 	return nil
