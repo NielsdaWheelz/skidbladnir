@@ -122,7 +122,7 @@ func readClaude(line []byte) ([]event, bool) {
 	var row struct {
 		Type, SessionID, RequestID, RequestSessionID string
 		Timestamp                                    time.Time
-		CostUSD                                      *float64
+		CostUSD                                      json.RawMessage
 		Message                                      struct {
 			ID, Model string
 			Usage     *struct {
@@ -150,8 +150,9 @@ func readClaude(line []byte) ([]event, bool) {
 	if thread == "" {
 		thread = row.SessionID
 	}
-	if row.CostUSD != nil && *row.CostUSD < 0 {
-		row.CostUSD = nil
+	var reported *float64
+	if err := json.Unmarshal(row.CostUSD, &reported); err != nil || (reported != nil && *reported < 0) {
+		reported = nil
 	}
 	var records []event
 	add := func(model string, usage claudeUsage, cost *float64, iteration string) {
@@ -168,7 +169,7 @@ func readClaude(line []byte) ([]event, bool) {
 			Key: key, Speed: u.Speed, HourWrite: max(0, usage.CacheCreation.Hour),
 		})
 	}
-	add(row.Message.Model, u.claudeUsage, row.CostUSD, "")
+	add(row.Message.Model, u.claudeUsage, reported, "")
 	for i, it := range u.Iterations {
 		if it.Type == "advisor_message" {
 			add(it.Model, it.claudeUsage, nil, strconv.Itoa(i))
