@@ -53,6 +53,7 @@ internal sealed interface SkidbladnirUiState {
         val rename: SessionEdit? = null,
         val stop: TerminalStop? = null,
         val shellPending: Boolean = false,
+        val excerptDestination: TerminalDraftTarget? = null,
     ) : SkidbladnirUiState {
         val target: SessionTarget get() = attempt.target
     }
@@ -335,6 +336,26 @@ internal class SkidbladnirController(
     }
 
     fun showConversation(shown: Boolean) {
+        val current = state as? SkidbladnirUiState.Terminal
+        val destination = current?.excerptDestination
+        if (!shown && current != null && current.target.session.managed && current.attempt.rawPane == null) {
+            val origin = excerptDestination(current)
+            if (origin == null) {
+                notificationFailure("Wait for the conversation to load")
+                return
+            }
+            state = current.copy(excerptDestination = origin)
+        }
+        if (shown && destination != null && current.attempt.rawPane != null) {
+            val session = sessionAt(destination.pane.lifetime.machine, destination.pane.lifetime)
+            if (session == null || session.activePaneId != destination.pane.paneId || !session.managed) {
+                notificationFailure("Original conversation unavailable")
+                return
+            }
+            claimNavigation()
+            enterTerminal(destination.pane.lifetime.machine, session, null)
+            return
+        }
         conversationShown = shown
     }
 
@@ -1503,13 +1524,70 @@ internal class SkidbladnirController(
         openSessionReference(NotificationKey(lifetime.machine.encoded, lifetime.tmuxId, lifetime.identityToken, pane.paneId), managed = false)
     }
 
-    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession) {
+    private fun excerptDestination(source: SkidbladnirUiState.Terminal): TerminalDraftTarget? {
+        source.excerptDestination?.let { return it }
+        if (!source.target.session.managed || !conversationShown || source.attempt.rawPane != null) return null
+        val reader = reader(source.target)
+        val page = reader.latest?.takeIf { reader.workCurrent } ?: return null
+        val editor = page.editor ?: return null
+        return TerminalDraftTarget(source.target.pane, page.conversation ?: return null, page.epoch ?: return null,
+            editor.id, editor.revision)
+    }
+
+    fun attachTerminalSelection(attempt: TerminalAttachment, capture: ScreenCapture) {
+        val source = state as? SkidbladnirUiState.Terminal ?: return
+        val destination = source.excerptDestination ?: return
+        val pane = attempt.rawPane ?: return
+        if (source.attempt !== attempt || !attempt.rawInputAllowed || !terminalPageLive(attempt.status)) return
+        val text = capture.selected
+        if (text.isBlank() || text.length > 64_000) {
+            notificationFailure("Select 1–64,000 characters of terminal output")
+            return
+        }
+        val citation = capture.citation(attempt.target.lifetime, pane)
+        app.launch {
+            try {
+                val reader = reader(destination.pane)
+                reader.poll(destination.conversation, fullPage = true)
+                val active = state as? SkidbladnirUiState.Terminal ?: return@launch
+                if (active.attempt !== attempt || active.excerptDestination != destination) return@launch
+                val boundPane = active.machine.inventory.observedSessionAt(attempt.target.lifetime)?.rawPanes?.any(pane::sameBinding) == true
+                if (!boundPane || !active.machine.canMutate || !attempt.rawInputAllowed || !terminalPageLive(attempt.status)) {
+                    throw ReviewCallFailure(null, "Shell pane changed · select the excerpt again")
+                }
+                val latest = reader.latest
+                val owner = sessionAt(destination.pane.lifetime.machine, destination.pane.lifetime)
+                if (!reader.workCurrent || latest == null || latest.conversation != destination.conversation || latest.epoch != destination.epoch ||
+                    latest.editor?.id != destination.editor || latest.editor.revision != destination.revision ||
+                    owner?.activePaneId != destination.pane.paneId || !owner.managed) {
+                    throw ReviewCallFailure(null, "Original conversation changed · select the excerpt again")
+                }
+                val draft = drafts(destination.pane)
+                draft.observe(latest)
+                draft.attachTerminal(citation)
+                reader.composer = Composer.Main
+                reader.composerFocused = true
+                claimNavigation()
+                enterTerminal(destination.pane.lifetime.machine, owner, null)
+            } catch (failure: ReviewCallFailure) {
+                notificationFailure(failure.message ?: "Could not attach terminal selection")
+            } catch (_: IOException) {
+                notificationFailure("Could not save terminal selection")
+            }
+        }
+    }
+
+    fun newTerminalFrom(attempt: TerminalAttachment, shown: TmuxSession, fromConversation: Boolean = false) {
         val source = state as? SkidbladnirUiState.Terminal ?: return
         val remote = shown.connection != null
         if (source.attempt != attempt || source.target.session.activePaneId != shown.activePaneId ||
             remote != (source.target.session.connection != null) ||
-            source.shellPending || source.close != null || source.rename != null ||
-            !terminalActionAdmissible(source.machine.canMutate, source.attempt.status)) return
+            source.shellPending || source.close != null || source.rename != null || source.stop != null) return
+        if (fromConversation) {
+            val destination = source.excerptDestination ?: return
+            if (conversationShown || attempt.rawPane != null || !source.target.session.managed || remote ||
+                destination.pane != source.target.pane || !source.machine.canMutate) return
+        } else if (!terminalActionAdmissible(source.machine.canMutate, attempt.status)) return
         val handle = source.target.machineHandle
         if (!machines.canMutate(handle)) return
         claimNavigation()
@@ -1534,7 +1612,7 @@ internal class SkidbladnirController(
             val current = state as? SkidbladnirUiState.Terminal ?: return@mutate
             if (current.attempt != source.attempt || !current.shellPending) return@mutate
             when (result) {
-                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value))
+                is GatewayResult.Success -> enterCreatedTerminal(SessionTarget(handle, result.value), excerptDestination(source))
                 is GatewayResult.Failure -> {
                     val definite = gatewayRefusedBeforeDispatch(result.failure)
                     if (definite) machines.settle(handle) else machines.fail(handle, result.failure)
@@ -1718,6 +1796,7 @@ internal class SkidbladnirController(
         session: TmuxSession,
         rawPane: RawPane? = rawSelections[SessionLifetime(handle, session.tmuxId, session.identityToken)]
             ?: session.rawPanes.singleOrNull().takeUnless { session.agent != null },
+        excerptDestination: TerminalDraftTarget? = null,
     ) {
         val machine = machines[handle] ?: return
         if (rawPane == null && session.agent != null && !session.managed) {
@@ -1737,15 +1816,16 @@ internal class SkidbladnirController(
             },
             textSize = textSize.state,
             close = null,
+            excerptDestination = excerptDestination,
         )
         publish()
         // The saved size is loaded before the page exists; the page is created only once it is Ready.
         if (textSize.state == TerminalTextSizeState.Unavailable) textSize.read()
     }
 
-    private fun enterCreatedTerminal(target: SessionTarget) {
+    private fun enterCreatedTerminal(target: SessionTarget, destination: TerminalDraftTarget? = null) {
         dashboardEntry.followCreatedMembership(target.session.group)
-        enterTerminal(target.machineHandle, target.session)
+        enterTerminal(target.machineHandle, target.session, excerptDestination = destination)
     }
 
     fun openTextSize() {
@@ -1841,16 +1921,16 @@ internal class SkidbladnirController(
         }
     }
 
-    fun selectRawPane(pane: RawPane) {
+    fun selectRawPane(pane: RawPane, session: TmuxSession? = null) {
         val current = state as? SkidbladnirUiState.Terminal ?: return
         if (!current.machine.canMutate || current.close != null || current.rename != null ||
             current.stop != null || current.shellPending
         ) return
-        val session = current.machine.inventory.observedSession(current.target.session) ?: return
-        val selected = session.rawPanes.singleOrNull(pane::sameBinding) ?: return
+        val observed = current.machine.inventory.observedSession(session ?: current.target.session) ?: return
+        val selected = observed.rawPanes.singleOrNull(pane::sameBinding) ?: return
         if (current.attempt.rawPane?.sameBinding(selected) == true && current.attempt.status is TerminalUiStatus.Connected) return
         claimNavigation()
-        enterTerminal(current.target.machineHandle, session, selected)
+        enterTerminal(current.target.machineHandle, observed, selected, excerptDestination(current))
     }
 
     fun refreshRawPanes() {
@@ -1868,6 +1948,7 @@ internal class SkidbladnirController(
             current.target.machineHandle,
             current.machine.inventory.observedSession(current.target.session) ?: current.target.session,
             current.attempt.rawPane,
+            current.excerptDestination,
         )
     }
 

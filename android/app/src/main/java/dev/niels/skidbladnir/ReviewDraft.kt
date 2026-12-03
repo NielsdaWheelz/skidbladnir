@@ -131,7 +131,11 @@ private fun List<ReviewSegment>.deliveryText() = buildString {
     for (segment in this@deliveryText) {
         if (segment.text != null) append(segment.text) else {
             if (isNotEmpty()) append('\n')
-            append("[${++number}]\n> ").append(requireNotNull(segment.citation).text.replace("\n", "\n> ")).append('\n')
+            val citation = requireNotNull(segment.citation)
+            append("[${++number}]")
+            val source = citation.parts.firstOrNull()?.source
+            if (source?.word("kind") == "terminal") append(" terminal ${citation.route.reviewHandle} pane ${source.word("paneId")}")
+            append("\n> ").append(citation.text.replace("\n", "\n> ")).append('\n')
         }
     }
 }
@@ -265,6 +269,8 @@ internal data class FreshThreadState(val arm: String? = null, val recalledFrom: 
  * This device's view of one managed session's shared main draft and its private note.
  * The worker owns the main draft; edits travel one at a time as compare-and-set replacements.
  */
+internal data class TerminalDraftTarget(val pane: PaneRef, val conversation: ReviewConversation, val epoch: String, val editor: String, val revision: Long)
+
 internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, private val file: File,
     private val freshContexts: MutableMap<Pair<String, String>, FreshThreadState>,
     private val keepFullHistory: MutableMap<Pair<String, String>, Boolean>,
@@ -464,6 +470,22 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             remaining.isNotEmpty() || draft.target != composerPage?.target || draft.epoch != composerPage?.epoch
         }) }
     }
+    fun attachTerminal(citation: ReviewCitation) {
+        val editor = page?.editor
+        if (editor == null || base != editor || flushing || journal.edit != null || mainPending || editor.pending != null ||
+            editor.unknownAction != null || editor.pendingClaimed || main.composition != null) {
+            throw ReviewCallFailure(null, "Finish the pending draft edit before attaching the selection")
+        }
+        val caret = main.selection.end
+        checkReviewPayload(main.segments.replaced(caret, caret, listOf(ReviewSegment(citation = citation))).deliveryText())
+        val old = main.saved()
+        main.selection = TextRange(caret)
+        try { quoteMain(citation) } catch (failure: IOException) {
+            main.restore(old, null)
+            throw failure
+        }
+    }
+
     fun quoteMain(citation: ReviewCitation) { main.insert(listOf(ReviewSegment(citation = citation))); persist() }
     fun quoteNote(citation: ReviewCitation) { note.insert(listOf(ReviewSegment(citation = citation))); persist() }
     fun reapply(index: Int) {

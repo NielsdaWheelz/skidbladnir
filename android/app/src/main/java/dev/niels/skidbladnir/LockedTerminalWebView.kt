@@ -61,6 +61,7 @@ internal class LockedTerminalWebView(
     context: Context,
     nominalTextSizeSp: Int,
     private val attempt: TerminalAttachment,
+    private val onAttachSelection: ((ScreenCapture) -> Unit)?,
     private val onModifiersChanged: (TerminalModifiers) -> Unit,
 ) : WebView(context), TerminalPage {
     private val assetLoader = WebViewAssetLoader.Builder()
@@ -362,7 +363,8 @@ internal class LockedTerminalWebView(
                             val clearRelease = {
                                 postCommand(JSONObject().put("kind", "ClearSelection").put("releaseId", releaseId))
                             }
-                            if (isEnabled && hasWindowFocus()) selectionToolbar.show(capture, anchorX, anchorY, clearRelease)
+                            if (isEnabled && hasWindowFocus()) selectionToolbar.show(capture, anchorX, anchorY,
+                                onAttachSelection?.let { attach -> { attach(capture) } }, clearRelease)
                             else clearRelease()
                         }
                         "SelectionCleared" -> selectionToolbar.hide()

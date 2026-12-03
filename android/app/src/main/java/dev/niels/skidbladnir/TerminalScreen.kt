@@ -126,7 +126,7 @@ internal fun TerminalScreen(
             presence = presence,
             presenceColor = terminalPresenceColor(state.attempt.status),
             onDetach = onDetach,
-            conversation = if (managed) controller.conversationShown else null,
+            conversation = if (managed) controller.conversationShown else if (state.excerptDestination != null) false else null,
             onConversation = controller::showConversation,
             parentName = target.session.parent?.let { controller.sessionAt(it.machine, it)?.tmuxName },
             onParent = { controller.openParent(target) },
@@ -157,6 +157,9 @@ internal fun TerminalScreen(
                                         context = context,
                                         nominalTextSizeSp = textSize.nominalSp,
                                         attempt = state.attempt,
+                                        onAttachSelection = if (state.excerptDestination != null) { capture ->
+                                            controller.attachTerminalSelection(state.attempt, capture)
+                                        } else null,
                                         onModifiersChanged = { modifiers = it },
                                     )
                                 },
@@ -172,7 +175,17 @@ internal fun TerminalScreen(
                     if (!conversation && !unqualifiedAgent && !paneAvailable) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                             if (pane != null) Text("Selected pane is no longer available.", color = Muted)
-                            RawPaneRows(state, controller)
+                            if (managed && state.excerptDestination != null) {
+                                val shells = state.machine.inventory.lastSnapshot()?.sessions.orEmpty()
+                                Text("Host terminal", color = Muted)
+                                for (session in shells) {
+                                    for (shell in session.rawPanes) ActionRow(
+                                        session.tmuxName + " · " + shell.label, {}, state.machine.canMutate && !state.shellPending,
+                                    ) { controller.selectRawPane(shell, session) }
+                                }
+                                TextButton(onClick = { controller.newTerminalFrom(state.attempt, target.session, fromConversation = true) },
+                                    enabled = state.machine.canMutate && !state.shellPending) { Text("New terminal in project") }
+                            } else RawPaneRows(state, controller)
                             TextButton(onClick = controller::refreshRawPanes) { Text("Refresh panes") }
                         }
                     } else if (paneAvailable && textSize == TerminalTextSizeState.Unavailable &&

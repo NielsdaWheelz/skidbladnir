@@ -13,6 +13,8 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
 @Serializable
@@ -24,6 +26,16 @@ internal data class ScreenCapture(
     val clippedAfter: Boolean,
 ) {
     val selected: String get() = window.encodeToByteArray().decodeToString(startByte, endByte, throwOnInvalidSequence = true)
+
+    fun citation(shell: SessionLifetime, pane: RawPane): ReviewCitation {
+        val source = buildJsonObject {
+            put("kind", "terminal")
+            put("paneId", pane.paneId)
+            put("scope", pane.generation)
+        }
+        val anchor = ReviewAnchor(source, startByte, endByte, sha256(window.encodeToByteArray().copyOf(endByte)), selected)
+        return ReviewCitation(reviewId(), selected, listOf(anchor), shell)
+    }
 
     init {
         require(startByte >= 0 && endByte > startByte && endByte <= window.encodeToByteArray().size)
@@ -43,7 +55,7 @@ internal class TerminalSelectionToolbar(
     private var unregisterBack: (() -> Unit)? = null
 
     // The anchors are the release point as fractions of the view, in 0..1.
-    fun show(capture: ScreenCapture, anchorX: Double, anchorY: Double, clearRelease: () -> Unit) {
+    fun show(capture: ScreenCapture, anchorX: Double, anchorY: Double, attach: (() -> Unit)?, clearRelease: () -> Unit) {
         fun dismiss(shown: ActionMode) {
             if (shown !== mode) return
             hide()
@@ -60,14 +72,23 @@ internal class TerminalSelectionToolbar(
                 }
                 menu.add(Menu.NONE, R.id.terminal_selection_copy_action, Menu.NONE, R.string.terminal_selection_copy)
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                if (attach != null) menu.add(Menu.NONE, R.id.terminal_selection_attach_action, Menu.NONE, R.string.terminal_selection_attach)
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
                 return true
             }
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (mode !== this@TerminalSelectionToolbar.mode || item.itemId != R.id.terminal_selection_copy_action) return false
-                if (copy(capture.selected)) dismiss(mode)
+                if (mode !== this@TerminalSelectionToolbar.mode) return false
+                when (item.itemId) {
+                    R.id.terminal_selection_copy_action -> if (copy(capture.selected)) dismiss(mode)
+                    R.id.terminal_selection_attach_action -> {
+                        dismiss(mode)
+                        attach?.invoke()
+                    }
+                    else -> return false
+                }
                 return true
             }
 

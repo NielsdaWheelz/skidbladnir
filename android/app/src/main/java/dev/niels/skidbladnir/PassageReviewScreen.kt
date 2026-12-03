@@ -181,9 +181,21 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
     }
 
+    var terminalExcerpt by remember(reader) { mutableStateOf<ReviewCitation?>(null) }
     fun jump(citation: ReviewCitation) = act {
-        if (citation.route == target.lifetime) reader.jump(citation, Caller(scroll.value, composer))
+        if (citation.parts.singleOrNull()?.source?.word("kind") == "terminal") terminalExcerpt = citation
+        else if (citation.route == target.lifetime) reader.jump(citation, Caller(scroll.value, composer))
         else controller.jumpAcross(citation, target)
+    }
+    terminalExcerpt?.let { citation ->
+        val part = citation.parts.single()
+        val pane = part.source.word("paneId")
+        AlertDialog(onDismissRequest = { terminalExcerpt = null }, title = { Text("Terminal excerpt") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("${citation.route.machine.encoded} · ${citation.route.reviewHandle} · pane $pane", color = Muted)
+                Text(citation.text)
+            }
+        }, confirmButton = { TextButton(onClick = { terminalExcerpt = null }) { Text("Close") } })
     }
     fun back() {
         when (val caller = reader.back()) {
