@@ -43,9 +43,13 @@ def _saved_state(results: Path, environment: str, thread: str) -> dict[str, Any]
 def _parent_archive(
     db: sqlite3.Connection, owner: dict[str, Any] | None, state: dict[str, Any]
 ) -> str:
+    results = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+    return parent_archive(results, owner, state)
+
+
+def parent_archive(results: Path, owner: dict[str, Any] | None, state: dict[str, Any]) -> str:
     if not owner or not owner.get("side") or not owner.get("parent"):
         return ""
-    results = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
     parent = _saved_state(results, owner["environment"], owner["parent"])
     return inherited_archive(owner["thread"], state, parent)
 

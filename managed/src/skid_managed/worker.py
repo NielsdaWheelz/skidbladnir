@@ -2322,7 +2322,8 @@ class Worker:
                     from . import _pull_watch
 
                     if not history or not _pull_watch.admit(
-                        history.db, action, self.editor.epoch, brief, lambda: self.inputs.admit_queue(action, text)
+                        history.db, self.results, self.conversation.row, action, self.editor.epoch, brief,
+                        lambda: self.inputs.admit_queue(action, text),
                     ):
                         self._record(action, "refused", reason="watch_notice_inactive")
                         return self.inputs.receipt(entry)

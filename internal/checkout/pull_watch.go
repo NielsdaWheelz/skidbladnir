@@ -200,10 +200,15 @@ func cursorVars(after string) []string {
 
 // GitHub can omit the pull request association on fork runs. The selected
 // number owns such a run only if the complete branch lookup identifies it uniquely.
-func (s *Service) uniqueWatchHead(ctx context.Context, r watchRef, head watchHead, branch, viewer string) error {
-	const query = `query($owner:String!,$name:String!,$head:String!,$after:String){
+func (s *Service) uniqueWatchHead(ctx context.Context, r watchRef, head watchHead, branch, viewer string, unassociated, ownerUnknown bool) error {
+	states := "states:[OPEN],"
+	if unassociated {
+		// A still-pending run can belong to an older PR on the same commit.
+		states = ""
+	}
+	query := `query($owner:String!,$name:String!,$head:String!,$after:String){
 	  viewer{login} repository(owner:$owner,name:$name){nameWithOwner
-	  pullRequests(first:100,after:$after,states:[OPEN],headRefName:$head){
+	  pullRequests(first:100,after:$after,` + states + `headRefName:$head){
 	    pageInfo{hasNextPage endCursor} nodes{number headRefOid isCrossRepository headRepositoryOwner{login}}}}}`
 	matches, seen := 0, 0
 	for cursor := ""; ; {
@@ -227,12 +232,17 @@ func (s *Service) uniqueWatchHead(ctx context.Context, r watchRef, head watchHea
 			return errWatchChanged
 		}
 		for _, pr := range rows.Nodes {
-			if pr.HeadRefOid == head.HeadRefOid && pr.IsCrossRepository == head.IsCrossRepository && strings.EqualFold(pr.HeadRepositoryOwner.Login, head.HeadRepositoryOwner.Login) {
-				if pr.Number != r.number {
-					return errWatchChanged
-				}
-				matches++
+			if pr.HeadRefOid != head.HeadRefOid {
+				continue
 			}
+			sameOwner := pr.IsCrossRepository == head.IsCrossRepository && strings.EqualFold(pr.HeadRepositoryOwner.Login, head.HeadRepositoryOwner.Login)
+			if !sameOwner && !ownerUnknown {
+				continue
+			}
+			if !sameOwner || pr.Number != r.number {
+				return errWatchChanged
+			}
+			matches++
 		}
 		if !rows.PageInfo.HasNextPage {
 			if matches != 1 {
@@ -262,6 +272,7 @@ func (s *Service) watchApprovals(ctx context.Context, r watchRef, head watchHead
 	}
 	decoder := json.NewDecoder(&out.buffer)
 	runs := []watchApproval{}
+	unassociated, ownerUnknown := false, false
 	seen := 0
 	for {
 		var page struct {
@@ -272,7 +283,8 @@ func (s *Service) watchApprovals(ctx context.Context, r watchRef, head watchHead
 				Head                      string `json:"head_sha"`
 				Branch                    string `json:"head_branch"`
 				Status, Conclusion, Event string
-				Pulls                     []struct{ Number int } `json:"pull_requests"`
+				Pulls                     []struct{ Number int }                 `json:"pull_requests"`
+				Repository                struct{ Owner struct{ Login string } } `json:"head_repository"`
 			} `json:"workflow_runs"`
 		}
 		err := decoder.Decode(&page)
@@ -295,6 +307,12 @@ func (s *Service) watchApprovals(ctx context.Context, r watchRef, head watchHead
 				if !head.IsCrossRepository {
 					return nil, errors.New("GitHub omitted the workflow run pull request association")
 				}
+				runOwner := run.Repository.Owner.Login
+				if runOwner != "" && !strings.EqualFold(runOwner, head.HeadRepositoryOwner.Login) {
+					continue
+				}
+				unassociated = true
+				ownerUnknown = ownerUnknown || runOwner == ""
 				matches = true
 			}
 			if matches {
@@ -307,7 +325,7 @@ func (s *Service) watchApprovals(ctx context.Context, r watchRef, head watchHead
 		}
 	}
 	if len(runs) > 0 {
-		if err := s.uniqueWatchHead(ctx, r, head, branch, viewer); err != nil {
+		if err := s.uniqueWatchHead(ctx, r, head, branch, viewer, unassociated, ownerUnknown); err != nil {
 			return nil, err
 		}
 	}

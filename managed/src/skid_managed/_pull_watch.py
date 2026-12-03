@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ._app_history import _path, open_history
-from ._app_lifecycle import _parent_archive, _save, _state, mark_sent
+from ._app_lifecycle import _save, _state, mark_sent, parent_archive
 from ._thread_pulls import observe_snapshot
 
 
@@ -20,18 +20,27 @@ def holding(state: dict[str, Any]) -> bool:
     )
 
 
-def admit(db: sqlite3.Connection, ident: str, epoch: str, text: str, enqueue: Callable[[], None]) -> bool:
+def stopped(results: Path, owner: dict, state: dict) -> bool:
+    return bool(
+        state.get("settledAt") or state.get("archivedAt") or state.get("deletedAt")
+        or (results / f"delegation-{owner['thread']}.json").is_file()
+        or parent_archive(results, owner, state)
+    )
+
+
+def admit(db: sqlite3.Connection, results: Path, owner: dict, ident: str, epoch: str,
+          text: str, enqueue: Callable[[], None]) -> bool:
     """Serialize the first queue admission with manual settlement. Replays use the input receipt."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         pending = state.get("pullWatchPending", {}).get(ident)
         if (not pending or pending.get("text") != text or pending.get("delivery", {}).get("epoch") != epoch
-                or any(state.get(k) for k in ("settledAt", "archivedAt", "deletedAt"))):
+                or stopped(results, owner, state)):
             return False
-        enqueue()
         mark_sent(state, scheduled=True)
         _save(db, state)
+        enqueue()
         return True
 
 
@@ -48,7 +57,7 @@ def watches(results: Path, environment: str, after: str) -> dict:
 
     threads = sorted(t for path in results.glob("conversation-*.sqlite3")
                      if _uuid(t := path.stem.removeprefix("conversation-")) and t > after)
-    selected: dict[str, dict] = {}
+    selected: dict[str, tuple[dict, dict]] = {}
     for thread in threads[:64]:
         try:
             with closing(open_history(_path(results, thread))) as db:
@@ -57,17 +66,17 @@ def watches(results: Path, environment: str, after: str) -> dict:
                 state = _state(db)
                 links, pending = targets(state), list(state.get("pullWatchPending", {}).values())
                 if (links or pending) and not state.get("deletedAt"):
-                    selected[thread] = {"thread": thread, "links": links, "pending": pending,
-                                        "settled": bool(state.get("settledAt") or state.get("archivedAt") or (results / f"delegation-{thread}.json").is_file())}
+                    selected[thread] = (state, {"thread": thread, "links": links, "pending": pending})
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             continue
     if selected:
         for owner in sorted(_records(results, environment, threads=set(selected), maintenance=True),
                             key=lambda row: row["updated"]):
-            item = selected[owner["thread"]]
+            state, item = selected[owner["thread"]]
             if not owner.get("closedReason"):
                 item["cwd"] = owner["cwd"]
-    return {"candidates": [row for row in selected.values() if row.get("cwd")],
+                item["settled"] = stopped(results, owner, state)
+    return {"candidates": [row for _, row in selected.values() if row.get("cwd")],
             "next": threads[63] if len(threads) > 64 else ""}
 
 
@@ -81,7 +90,7 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
         if db.execute("SELECT environment,thread FROM app").fetchall() != [identity]:
             raise ValueError("pull request watch owner changed")
         state = _state(db)
-        if state.get("deletedAt") or _parent_archive(db, owner, state) == "deleted":
+        if state.get("deletedAt") or parent_archive(results, owner, state) == "deleted":
             raise ValueError("app conversation deleted")
         links = state.get("pullRequests", {})
         pending = state.get("pullWatchPending", {})
@@ -91,10 +100,14 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
             if value is None:
                 return {"pending": []}
             operation = cmd["operation"]
-            stopped = bool(state.get("settledAt") or state.get("archivedAt") or _parent_archive(db, owner, state))
+            prior_target = (cmd.get("previous") or {}).get("target")
+            receiver_changed = prior_target and (
+                owner["account"] != prior_target["account"] or owner["profile"] != prior_target["profile"]
+                or owner["provider"].lower() != prior_target["foreground"]["provider"].lower()
+            )
             if operation != "finish" and value.get("delivery") != cmd.get("previous"):
                 raise ValueError("the pending watch delivery changed")
-            if operation == "finish" or stopped:
+            if operation == "finish" or receiver_changed or stopped(results, owner, state):
                 saved = db.execute("SELECT result FROM lifecycle_receipts WHERE request='pullWatchEvent' AND id=?", (ident,)).fetchone()
                 if not saved:
                     raise ValueError("pull request watch event is unavailable")
@@ -122,7 +135,7 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                 for u in updates
             ):
                 return {"pending": []}
-            quiet = bool(state.get("settledAt") or state.get("archivedAt") or _parent_archive(db, owner, state))
+            quiet = stopped(results, owner, state)
             sources = []
             for u in updates:
                 link = links[u["url"].lower()]

@@ -91,10 +91,10 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 		if _, number := api.GitHubPullRequest(link.URL); number == 0 || !api.ValidUUID(link.Generation) {
 			return nil, review.ErrStale
 		}
-		update := sessions.PullWatchAdvance{PullWatchTarget: link, Next: link.Before}
+		update := sessions.PullWatchAdvance{PullWatchTarget: link}
 		key := pullWatchKey{owner.CWD, strings.ToLower(link.URL)}
 		if owner.Settled {
-			update.Ended = true
+			update.Ended, update.Next = true, link.Before
 		} else {
 			item, found := reads[key]
 			if !found {
@@ -112,7 +112,7 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 				if failures[key] < 8 {
 					continue
 				}
-				update.Ended, update.Kinds = true, []string{"unreadable"}
+				update.Ended, update.Kinds, update.Next = true, []string{"unreadable"}, link.Before
 			} else {
 				update.Snapshot = &item.pr.Snapshot
 				if err := g.workflows.EvaluatePullWatch(ctx, map[string]any{"before": link.Before, "observation": item.pr, "now": now.UnixMilli()}, &update); err != nil {
@@ -215,7 +215,7 @@ func (g *Gateway) dispatchPullNotice(ctx context.Context, thread string, notice 
 func (g *Gateway) bindPullNotice(ctx context.Context, thread string, notice sessions.PullWatchNotice) (*api.ReviewDeliveryRequest, error) {
 	cmd := sessions.PullWatchCommand{Operation: "prepare", Thread: thread, ID: notice.ID, Previous: notice.Delivery}
 	page, err := g.sessions.PullWatch(ctx, cmd)
-	if err != nil || len(page.Pending) == 0 {
+	if err != nil || !slices.ContainsFunc(page.Pending, func(p sessions.PullWatchNotice) bool { return p.ID == notice.ID }) {
 		return nil, err
 	}
 	visit := notice.ID
