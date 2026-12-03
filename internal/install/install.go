@@ -523,6 +523,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = i.startGateway(ctx, manifest.Version); err != nil {
 		return fmt.Errorf("release installed; service startup failed: %w", err)
 	}
+	if err := i.clearRetainedHost(); err != nil {
+		return fmt.Errorf("release installed; retained installation metadata cleanup failed: %w", err)
+	}
 	// Only a ready gateway supersedes unoccupied releases. An unidentified live
 	// worker can still need any of them. A later update collects them after exit.
 	entries, err := os.ReadDir(releases)

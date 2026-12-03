@@ -1,12 +1,11 @@
 package install
 
 import (
+	"crypto/rand"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
@@ -16,13 +15,25 @@ import (
 const retainedHost = ".uninstalled-managed-host"
 
 func (i *installer) retainedHostIdentity() (string, error) {
-	path := filepath.Join(i.dirs.State, "fleet.json")
-	info, err := os.Stat(path)
+	if _, err := os.Stat(filepath.Join(i.dirs.State, "fleet.json")); err != nil {
+		return "", err
+	}
+	token, err := privatefile.Read(filepath.Join(i.dirs.State, retainedHost), 128)
 	if err != nil {
 		return "", err
 	}
-	id := info.Sys().(*syscall.Stat_t)
-	return fmt.Sprintf("%d:%d:%s", id.Dev, id.Ino, path), nil
+	return i.dirs.State + "\n" + string(token), nil
+}
+
+// Once the new release owns the state, its next uninstall must issue a new
+// pair. Do this even if a running worker requires retention of all payloads.
+func (i *installer) clearRetainedHost() error {
+	for _, dir := range []string{filepath.Join(i.dirs.Data, "releases"), i.dirs.State} {
+		if err := os.Remove(filepath.Join(dir, retainedHost)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (i *installer) needsPredecessorCheck(installed releaseManifest) (bool, error) {
@@ -63,7 +74,7 @@ func (i *installer) needsPredecessorCheck(installed releaseManifest) (bool, erro
 	return false, nil
 }
 
-// Only certify the fleet file selected by this release's installed gateway.
+// Only certify the state directory selected by this release's installed gateway.
 // XDG_DATA_HOME and XDG_STATE_HOME may change independently between invocations.
 func (i *installer) recordUninstalledHost() error {
 	path := filepath.Join(i.dirs.Data, "releases", retainedHost)
@@ -78,15 +89,18 @@ func (i *installer) recordUninstalledHost() error {
 	if err != nil {
 		return err
 	}
-	identity, err := i.retainedHostIdentity()
+	_, err = os.Stat(filepath.Join(i.dirs.State, "fleet.json"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if manifest.predecessor() || identity == "" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+	if manifest.predecessor() || err != nil {
+		return i.clearRetainedHost()
 	}
-	return privatefile.WriteFile(path, []byte(identity))
+	// A coherent copy of either store preserves its witness. Restoring an old
+	// state directory at exactly the same path cannot inherit this uninstall.
+	token := rand.Text()
+	if err := privatefile.WriteFile(filepath.Join(i.dirs.State, retainedHost), []byte(token)); err != nil {
+		return err
+	}
+	return privatefile.WriteFile(path, []byte(i.dirs.State+"\n"+token))
 }

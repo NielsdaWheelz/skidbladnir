@@ -361,10 +361,13 @@ configuration. uninstall kept the jobs and passages even though it removed the
 release. the new installer examines that retained state. if it finds an
 unacknowledged record, restore the verified original v0.37.0 installation on
 those paths, keep callers paused, and recover it by its original id.
-a compatible uninstall keeps a small record under
-`$XDG_DATA_HOME/skidbladnir/releases/.uninstalled-managed-host` identifying
-the retained fleet file. a later install can recognize that same compatible
-state. install and uninstall check the gateway service’s home and xdg paths
+a compatible uninstall writes matching private records under
+`$XDG_DATA_HOME/skidbladnir/releases` and `$XDG_STATE_HOME/skidbladnir`.
+restore the complete directories together at their original paths. the installer
+can recognize a compatible backup even when copied files receive new inodes.
+a file-by-file overlay can mix admissions from different releases. reconcile
+those records with their original hosts before using such a restore.
+install and uninstall check the gateway service’s home and xdg paths
 before stopping it. use the paths printed in a mismatch refusal.
 
 the stopped gateway fences requests to that gateway. a local worker can drain a
