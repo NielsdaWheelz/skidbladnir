@@ -69,7 +69,7 @@ internal data class SavedConversationAction(
 )
 
 @Serializable
-internal data class SavedConversationReceipt(val actionId: String, val state: String, val nativeId: String? = null)
+internal data class SavedConversationReceipt(val actionId: String, val state: String, val nativeId: String? = null, val conversation: ReviewConversation? = null)
 
 internal data class PendingSavedConversationAction(val id: String, val action: SavedConversationAction, val running: Boolean)
 internal data class ForgeConversationScope(
@@ -82,7 +82,7 @@ internal data class ForgeConversationScope(
         row.conversation.provider == provider.name && row.conversation.account == account &&
             row.conversation.thread.isNotBlank() && row.cwd.startsWith('/') &&
             WorkingDirectoryPath.parse(row.cwd) != null &&
-            (!row.archived || provider == AgentProvider.Codex)
+            (!row.archived || provider == AgentProvider.Codex || row.lifecycle?.state == "archived")
 }
 
 internal fun ForgeForm.conversationScope(machine: MachineState?): ForgeConversationScope? {
@@ -103,6 +103,7 @@ internal class ForgeConversationRequest(
     val query: String,
     val pickerLease: Any = Any(),
     val worktrees: Boolean = false,
+    val shelf: String = "active",
 )
 
 internal fun ForgeState.completeConversations(

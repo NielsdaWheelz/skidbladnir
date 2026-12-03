@@ -31,11 +31,14 @@ type conversationActionRecord struct {
 // can send a change, including after a process restart or a later manual edit.
 func (manager *Manager) ConversationAction(ctx context.Context, id string, input api.AgentConversationAction) (api.AgentConversationActionReceipt, error) {
 	result := api.AgentConversationActionReceipt{ActionID: id, State: "refused"}
+	appOp, appAction := strings.CutPrefix(input.Operation, "app.")
 	read := input.Operation == "thread.read"
 	deleteArchived := input.Operation == "thread.delete_archived"
 	if !api.ValidUUID(id) || !api.ValidUUID(input.Conversation.Thread) || !api.ValidSHA256(input.Conversation.Account) ||
-		input.Conversation.Provider != "Codex" || input.Profile == "" ||
-		(!read && !deleteArchived && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
+		input.Profile == "" ||
+		(appAction && (appOp != "pin" && appOp != "unpin" && appOp != "archive")) ||
+		(!appAction && input.Conversation.Provider != "Codex") ||
+		(!appAction && !read && !deleteArchived && input.Operation != "thread.pin" && input.Operation != "thread.unpin") ||
 		input.Confirm != deleteArchived ||
 		read != (input.Revision != "") || len(input.Revision) > 256 || strings.ContainsFunc(input.Revision, displaytext.IsControl) ||
 		!filepath.IsAbs(input.CWD) || filepath.Clean(input.CWD) != input.CWD || len(input.CWD) > 4096 || strings.ContainsFunc(input.CWD, displaytext.IsControl) {
@@ -71,6 +74,25 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 		return privatefile.WriteFile(path, data)
 	}
 	profile, found := manager.Profile(agentruntime.ProfileKey(input.Profile))
+	if appAction {
+		if !found || profile.Provider.String() != input.Conversation.Provider {
+			return result, ErrConversationActionInvalid
+		}
+		if first {
+			record.Receipt.State = "unknown"
+			if err := store(); err != nil {
+				return result, err
+			}
+		}
+		scope := &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}
+		receipt, err := manager.appLifecycleAction(ctx, input.Conversation.Thread, id, &api.AppLifecycleChange{Operation: appOp, Selection: scope})
+		if err != nil {
+			return record.Receipt, err
+		}
+		record.Receipt.State, record.Receipt.Conversation = receipt.State, &input.Conversation
+		record.Receipt.SideChats = receipt.SideChats
+		return record.Receipt, store()
+	}
 	if !found || profile.Provider != agentruntime.ProviderCodex {
 		if first && deleteArchived {
 			return result, store()
@@ -88,7 +110,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 		}
 		return record.Receipt, nil
 	}
-	app, native, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, input.Conversation.Thread)
+	app, native, err := manager.conversationIDs(ctx, input.Conversation.Provider, scope, input.CWD, input.Conversation.Thread, false)
 	if err != nil || !first && record.NativeThread != native {
 		return record.Receipt, nil
 	}
@@ -143,6 +165,7 @@ func (manager *Manager) ConversationAction(ctx context.Context, id string, input
 	default:
 		return record.Receipt, nil
 	}
+	record.Receipt.Conversation = &selected
 	record.Receipt.State, record.Receipt.NativeID = effect.State, effect.NativeID
 	return record.Receipt, store()
 }

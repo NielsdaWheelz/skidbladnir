@@ -232,7 +232,7 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   repeat --add-dir for absolute directories on the selected machine.
   --trust-additional-dirs consents to these Claude directories for this launch only.
   --expected-account pins a managed start to the inspected account id.
-  --restore-archive selects an archived codex conversation by --conversation.
+  --restore-archive selects an archived conversation by --conversation.
   supply its saved directory with --cwd.
   the directory defaults to home; quote ~ so this shell leaves it.
   skid runs each configured command once after normal shell startup.
@@ -288,8 +288,8 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation settle|unsettle|snooze|unsnooze [--until RFC3339] [--turn ID] | --id UUID --observe] --json
-  read a saved conversation's visibility, settle it when its work has finished, or snooze it until the chosen time.
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation pin|unpin|archive|restore|settle|unsettle|snooze|unsnooze [--until RFC3339] [--turn ID] | --id UUID --observe] --json
+  change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]
   list this machine's enabled workflow hook paths. anyone with a path can trigger its workflow.
@@ -904,7 +904,7 @@ func parse(args []string) (command, error) {
 		return result, invalid
 	}
 	if request.RestoreArchive && (operation != "start" || request.Conversation == nil ||
-		request.Conversation.Provider != "Codex" || request.CWD == "" || result.stdin || values.has("--terminal")) {
+		request.CWD == "" || result.stdin || values.has("--terminal")) {
 		return result, invalid
 	}
 	if scope := values["--history-scope"]; values.has("--history-scope") {

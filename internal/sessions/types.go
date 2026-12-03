@@ -44,7 +44,7 @@ type workerLaunch struct {
 	ForkNative, ForkTurn                   string
 	Key                                    []byte
 	LaunchID, ResumeThread, ProfileCommand string
-	RestoreArchive                         bool
+	RestoreArchive                         string
 	RetainedAccount                        string
 	CheckpointDeadline                     time.Time
 }

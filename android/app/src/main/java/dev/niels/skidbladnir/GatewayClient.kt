@@ -153,7 +153,7 @@ internal fun encodeAgentLaunchRequest(draft: ForgeDraft, admission: String?): St
 }
 @Serializable private data class WorkspaceTrustInspect(val profile: String, val cwd: String, val launchId: String, val scratch: Boolean = false)
 
-@Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?)
+@Serializable private data class AgentConversationsRequest(val profile: String, val cwd: String?, val query: String?, val shelf: String)
 @Serializable internal data class AgentLaunchReceipt(
     val launchId: String, val state: String, val target: BranchTarget? = null, val reason: String? = null,
     val terminal: BranchTarget? = null,
@@ -271,7 +271,7 @@ internal object GatewayClient {
         if (request.worktrees) return agentWorktrees(credential, request)
         return call(
             credential, "POST", listOf("v1", "agent-conversations"),
-            productJson.encodeToString(AgentConversationsRequest(request.scope.profile.encoded, request.cwd, request.query.trim().ifEmpty { null })),
+            productJson.encodeToString(AgentConversationsRequest(request.scope.profile.encoded, request.cwd, request.query.trim().ifEmpty { null }, request.shelf)),
             200, { productJson.decodeFromString<RetainedConversations>(it) }, maximumResponseBytes = 1024 * 1024,
         )
     }

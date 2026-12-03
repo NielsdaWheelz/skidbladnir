@@ -4,12 +4,14 @@ const AgentConversationsPath = "/v1/agent-conversations"
 const AgentConversationActionsPath = AgentConversationsPath + "/actions/"
 
 type AgentConversationsRequest struct {
+	Shelf   string `json:"shelf,omitempty"`
 	Profile string `json:"profile"`
 	CWD     string `json:"cwd,omitempty"`
 	Query   string `json:"query,omitempty"`
 }
 
 type AgentConversationRow struct {
+	NativeArchived bool              `json:"nativeArchived,omitempty"`
 	AppOnly        bool              `json:"appOnly,omitempty"`
 	Lifecycle      *AppLifecycle     `json:"lifecycle,omitempty"`
 	Conversation   AgentConversation `json:"conversation"`
@@ -36,9 +38,11 @@ type AgentConversationAction struct {
 }
 
 type AgentConversationActionReceipt struct {
-	ActionID string `json:"actionId"`
-	State    string `json:"state"`
-	NativeID string `json:"nativeId,omitempty"`
+	SideChats    []SideChatVisibility `json:"sideChats,omitempty"`
+	Conversation *AgentConversation   `json:"conversation,omitempty"`
+	ActionID     string               `json:"actionId"`
+	State        string               `json:"state"`
+	NativeID     string               `json:"nativeId,omitempty"`
 }
 
 type AgentConversationPage struct {

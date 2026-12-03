@@ -16,7 +16,7 @@ func (client *Client) ConversationLifecycle(ctx context.Context, machine, thread
 		if err != nil {
 			return out, err
 		}
-		if state.State != "active" && state.State != "snoozed" && state.State != "settled" {
+		if state.State != "active" && state.State != "snoozed" && state.State != "settled" && state.State != "archived" {
 			return out, Failed("protocol_error", "not_sent").Error
 		}
 		out.Lifecycle = &state

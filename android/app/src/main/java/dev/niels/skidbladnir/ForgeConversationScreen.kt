@@ -39,7 +39,7 @@ internal fun ForgeConversationScreen(
         ForgeWorktreeScreen(picker, enabled, controller)
         return
     }
-    var shelf by remember(request.scope) { mutableStateOf("active") }
+    val shelf = request.shelf
     val directoryMatched = request.cwd != null
     var deleteSelection by remember(request) { mutableStateOf<RetainedConversation?>(null) }
     deleteSelection?.takeIf { enabled }?.let { row ->
@@ -82,8 +82,8 @@ internal fun ForgeConversationScreen(
             )
         }
         Row {
-            for (value in listOf("active", "snoozed", "settled")) FilterChip(
-                selected=shelf==value, onClick={shelf=value}, label={Text(value.replaceFirstChar(Char::uppercase))},
+            for (value in listOf("active", "snoozed", "settled", "archived")) FilterChip(
+                selected=shelf==value, onClick={controller.refineForgeConversations(request, shelf=value)}, label={Text(value.replaceFirstChar(Char::uppercase))},
             )
         }
         picker.notice?.let { Text(it, color = Muted) }
@@ -104,7 +104,7 @@ internal fun ForgeConversationScreen(
                     }
                 }
                 is GatewayResult.Success -> {
-                    val rows = result.value.conversations.filter { (it.lifecycle?.state ?: "active") == shelf }
+                    val rows = result.value.conversations
                     if (rows.isEmpty()) item { Text("No matching $shelf conversations.", color = Muted) }
                     if (result.value.truncated) item { Text("More conversations match. Refine the search.", color = Muted) }
                     items(rows, key = { it.conversation.thread }) { row ->
@@ -119,10 +119,14 @@ internal fun ForgeConversationScreen(
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (row.lifecycle != null && !row.archived) ConversationVisibilityButton(
-                                controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, enabled,
+                            if (row.lifecycle != null && (!row.archived || row.lifecycle.state == "archived")) ConversationVisibilityButton(
+                                controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, enabled, selection = SavedVisibilityScope(request.scope.profile.encoded, row.conversation.account, row.cwd),
                             ) { controller.refineForgeConversations(request) }
-                            if (row.pinOperation in setOf("thread.pin", "thread.unpin")) TextButton(
+                            if (row.lifecycle == null && !row.archived) TextButton(
+                                enabled = picker.pendingAction?.running != true,
+                                onClick = { controller.changeForgeConversation(request, row, archive = true) },
+                            ) { Text("Archive") }
+                            if (row.pinOperation in setOf("thread.pin", "thread.unpin", "app.pin", "app.unpin")) TextButton(
                                 enabled = picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row) },
                             ) { Text(if (row.pinned == true) "Unpin" else "Pin") }

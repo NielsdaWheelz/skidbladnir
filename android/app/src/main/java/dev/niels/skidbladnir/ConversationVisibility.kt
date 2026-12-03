@@ -27,6 +27,7 @@ import kotlinx.serialization.json.put
 @Serializable
 internal data class ConversationVisibility(
     val state: String,
+    val pinnedAt: String? = null,
     val snoozedUntil: String? = null,
     val observedAt: String? = null,
     val latestRunId: String? = null,
@@ -48,6 +49,8 @@ private data class VisibilityReceipt(
     val reason: String? = null,
 )
 
+internal data class SavedVisibilityScope(val profile: String, val account: String, val cwd: String)
+
 @Composable
 internal fun ConversationVisibilityButton(
     gateway: ReviewGateway,
@@ -55,6 +58,7 @@ internal fun ConversationVisibilityButton(
     thread: String,
     initial: ConversationVisibility,
     enabled: Boolean = true,
+    selection: SavedVisibilityScope? = null,
     onOpenChanged: (Boolean) -> Unit = {},
     onChanged: () -> Unit = {},
 ) {
@@ -99,6 +103,11 @@ internal fun ConversationVisibilityButton(
                 } else {
                     val body = if (observe) null else buildJsonObject {
                         put("operation", pending)
+                        if (selection != null) put("selection", buildJsonObject {
+                            put("profile", selection.profile)
+                            put("account", selection.account)
+                            put("cwd", selection.cwd)
+                        })
                         if (wake.isNotEmpty()) put("until", wake)
                         if (expected.isNotEmpty()) put("expectedLatestRunId", expected)
                     }
@@ -149,14 +158,22 @@ internal fun ConversationVisibilityButton(
                 Text(selected.label)
                 Text(when (selected.state) {
                     "snoozed" -> "Work keeps running. Find this chat in Saved conversations → Snoozed. Wake now returns it to Active."
+                    "archived" -> "Restore before reopening or sending."
                     "settled" -> "The session is closed. Find this chat in Saved conversations → Settled. Return it to Active, then reopen it to continue."
                     else -> "Snooze keeps work running. Settle closes the idle session. Find both lists in Saved conversations."
                 })
                 if (notice.isNotBlank()) Text(notice)
+                if (!busy && id.isEmpty() && selected.state != "archived") {
+                    TextButton(onClick = { check(if (selected.pinnedAt == null) "pin" else "unpin") }) {
+                        Text(if (selected.pinnedAt == null) "Pin" else "Unpin")
+                    }
+                    TextButton(onClick = { check("archive") }) { Text("Archive conversation") }
+                }
                 when {
                     busy -> Text("Checking…")
                     missing -> TextButton(onClick = { check() }) { Text("Retry the same change") }
                     id.isNotEmpty() -> TextButton(onClick = { check(observe = true) }) { Text("Check saved action") }
+                    selected.state == "archived" -> TextButton(onClick = { check("restore") }) { Text("Restore conversation") }
                     selected.state == "settled" -> TextButton(onClick = { check("unsettle") }) { Text("Return to active") }
                     else -> {
                         TextButton(onClick = { check("settle") }) { Text("Settle when idle") }

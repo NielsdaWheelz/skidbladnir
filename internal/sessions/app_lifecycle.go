@@ -51,7 +51,34 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 		}
 		defer m.release()
 	}
+	return m.appLifecycleAction(ctx, thread, id, request)
+}
+
+// Mutations run under the host gate, including those selected in the saved picker.
+func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+	var out api.AppLifecycleReceipt
 	owner, err := m.describeConversation(ctx, thread, true)
+	if err != nil && request != nil && request.Selection != nil && (request.Operation == "pin" || request.Operation == "archive") {
+		// A native-only picker selection first acquires an app record. Nothing opens the journal for writing.
+		s := request.Selection
+		p, ok := m.Profile(agentruntime.ProfileKey(s.Profile))
+		if !ok {
+			return out, ErrRetainedUnavailable
+		}
+		page, e := m.readAgentConversations(ctx, p, s.CWD, "", thread)
+		if e != nil || page.Truncated || len(page.Conversations) != 1 {
+			return out, ErrRetainedUnavailable
+		}
+		row := page.Conversations[0]
+		if row.CWD != s.CWD || row.Conversation.Account != s.Account || row.Lifecycle != nil || row.Archived || !m.dormantConversation(ctx, row.Conversation) {
+			return out, errRetainedChanged
+		}
+		input, _ := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "adopt": row, "profile": s.Profile})
+		err = m.readConversationCatalog(ctx, input, &owner)
+		if err == nil {
+			owner, err = m.CurrentConversation(ctx, thread)
+		}
+	}
 	if err != nil {
 		return out, err
 	}
@@ -92,8 +119,37 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 			return out, err
 		}
 	}
+	var sides []managedworker.ArchiveSide
+	if request.Operation == "archive" {
+		var children []string
+		if err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "sideChats": true}, &children); err != nil {
+			return out, err
+		}
+		for _, child := range children {
+			bound, err := m.CurrentConversation(ctx, child)
+			if err != nil {
+				return out, err
+			}
+			target := api.AgentConversation{Provider: bound.Provider, Account: bound.Account, Thread: child}
+			side := managedworker.ArchiveSide{Thread: child, Native: bound.Native, Account: bound.Account}
+			if present {
+				live, err := m.liveConversation(ctx, target, nil, "")
+				if err != nil {
+					return out, err
+				}
+				if live != nil {
+					side.Socket = live.Socket
+				}
+			}
+			if side.Socket == "" && !m.dormantConversation(ctx, target) {
+				return out, errors.New("an attached side chat has an unresolved writer")
+			}
+			sides = append(sides, side)
+		}
+		query["archiveSides"] = sides
+	}
 	if writer != nil {
-		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request})
+		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, ArchiveSides: sides})
 		if err != nil {
 			// A writer may have stopped after durably recording settlement and before its reply.
 			var prior api.AppLifecycleReceipt
@@ -108,7 +164,7 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 		if reply.ID != id || reply.Thread != thread || reply.Lifecycle == nil {
 			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
 		}
-		return api.AppLifecycleReceipt{ID: id, Thread: thread, State: reply.State, Reason: reply.Reason, Lifecycle: reply.Lifecycle}, nil
+		return api.AppLifecycleReceipt{ID: id, Thread: thread, State: reply.State, Reason: reply.Reason, Lifecycle: reply.Lifecycle, SideChats: reply.SideChats}, nil
 	}
 	if !m.dormantConversation(ctx, selected) {
 		return out, errors.New("the previous conversation writer has not exited")
@@ -127,8 +183,8 @@ func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, req
 		query["requireEmpty"] = true
 	} else if row := page.Conversations[0]; row.Conversation != selected {
 		return out, ErrRetainedUnavailable
-	} else if row.Archived {
-		query["blocked"] = "restore the archived conversation first"
+	} else if row.NativeArchived {
+		query["blocked"] = "reopen this native archive with restore"
 	}
 	if err = m.lifecycleCatalog(ctx, query, &out); err != nil {
 		return out, err

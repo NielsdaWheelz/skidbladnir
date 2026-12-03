@@ -17,7 +17,7 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Profile == "" || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
+	if input.Profile == "" || (input.Shelf != "" && input.Shelf != "active" && input.Shelf != "settled" && input.Shelf != "snoozed" && input.Shelf != "archived") || len(input.Query) > 256 || strings.ContainsFunc(input.Query, displaytext.IsControl) {
 		writeError(w, errorInvalidRequest)
 		return
 	}

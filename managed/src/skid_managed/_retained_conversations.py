@@ -13,7 +13,7 @@ import sys
 import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
-from itertools import product
+from itertools import batched, product
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -129,6 +129,8 @@ async def codex_rows(
     *,
     included_threads: set[str] | None = None,
     task_reference: bool = False,
+    accept: Callable[[str, bool], bool] | None = None,
+    app_pins: set[str] | None = None,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -142,7 +144,18 @@ async def codex_rows(
     queries: list[tuple[str, list[str]]] = list(product(memberships, ([], ["exec", "appServer"])))
     if not task_reference:
         queries.append(("archived", _RESUME_SOURCES))
-    for membership, sources in queries:
+    if app_pins and included is None:
+        # Native updated-at pagination can omit an old app pin. Verify these ids
+        # in bounded native batches before cutting the combined picker page.
+        batches = list(batched(sorted(app_pins), _PAGE_SIZE))
+    else:
+        batches = []
+    lookups = [
+        ("app-pinned", sources, list(batch))
+        for batch, sources in product(batches, ([], ["exec", "appServer"]))
+    ]
+    lookups.extend((membership, sources, included) for membership, sources in queries)
+    for membership, sources, ids in lookups:
         archived = membership == "archived"
         pins = membership == "pinned"
         cursor: str | None = None
@@ -159,7 +172,7 @@ async def codex_rows(
                 "limit": 1 if thread else _PAGE_SIZE + 1,
                 **({"cursor": cursor} if cursor else {}),
                 **({"cwd": cwd} if cwd else {}),
-                **({"includedThreadIds": included} if included is not None else {}),
+                **({"includedThreadIds": ids} if ids is not None else {}),
             }
             try:
                 page = object_value(await client.request("thread/list", params))
@@ -185,6 +198,15 @@ async def codex_rows(
                 ):
                     continue
                 if not uuid(item.native_id) or path is None or not Path(path).is_absolute():
+                    continue
+                if accept and not accept(item.native_id, archived):
+                    continue
+                if (
+                    membership in ("active", "pinned")
+                    and app_pins
+                    and item.native_id in app_pins
+                    and item.native_id in seen
+                ):
                     continue
                 if membership == "active" and item.native_id in pin_order:
                     continue
@@ -258,8 +280,11 @@ async def codex_rows(
     rows.sort(key=lambda row: (row["updatedAt"], row["conversation"]["thread"]), reverse=True)
     if pin_order:
         rows.sort(key=lambda row: pin_order.get(row["conversation"]["thread"], len(pin_order)))
+    if app_pins:
+        rows.sort(key=lambda r: r["conversation"]["thread"] not in app_pins)
     truncated = truncated or len(rows) > _PAGE_SIZE
-    rows = rows[:_PAGE_SIZE]
+    if not app_pins:
+        rows = rows[:_PAGE_SIZE]
     if not thread and included_threads is None:
         headings: dict[str, str] = {}
         for row in rows:
@@ -418,6 +443,8 @@ def claude_rows(
     thread: str,
     *,
     included_threads: set[str] | None = None,
+    accept: Callable[[str, bool], bool] | None = None,
+    app_pins: set[str] | None = None,
 ) -> dict[str, Any]:
     from ._claude_history import saved_workspace
     from .claude_sdk import ClaudeSdkAdapter
@@ -442,10 +469,14 @@ def claude_rows(
         items = sdk.list_sessions()
     marker = home / ".provider-runtime" / "archive-internal"
     rows = []
+    if app_pins:
+        items = sorted(items, key=lambda item: item.session_id not in app_pins)
     for item in items:
         if not uuid(item.session_id) or (marker / item.session_id).is_file():
             continue
         if included_threads is not None and item.session_id not in included_threads:
+            continue
+        if accept and not accept(item.session_id, False):
             continue
         name = _display(item.custom_title)
         if query and query.casefold() not in name.casefold():
@@ -464,9 +495,12 @@ def claude_rows(
         if tag := _display(item.tag):
             row["tag"] = tag
         rows.append(row)
-        if len(rows) > _PAGE_SIZE:
+        if len(rows) > _PAGE_SIZE and (not app_pins or item.session_id not in app_pins):
             break
-    return {"conversations": rows[:_PAGE_SIZE], "truncated": len(rows) > _PAGE_SIZE}
+    return {
+        "conversations": rows if app_pins else rows[:_PAGE_SIZE],
+        "truncated": len(rows) > _PAGE_SIZE,
+    }
 
 
 async def native_absent(
@@ -578,8 +612,36 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     query, thread = options.query.strip(), options.thread
     if not thread and uuid(query):
         query, thread = "", query
+    from . import _app_lifecycle
     from ._app_history import AppHistory
     from ._conversations import _records, find_conversation
+
+    retired: set[tuple[str, str, str]] = set()
+    records = _records(options.results, options.environment, retired)
+    states = {}
+    for record in records:
+        if (
+            record["provider"] != provider.lower()
+            or record["account"] != account
+            or options.cwd
+            and record["cwd"] != options.cwd
+        ):
+            continue
+        if thread and thread not in (record["native"], record["thread"]):
+            continue
+        native = record["native"]
+        if native not in states:
+            states[native] = _app_lifecycle.read(options.results, record)
+
+    def accepts(native: str, archived: bool) -> bool:
+        state = "archived" if archived else states.get(native, {}).get("state", "active")
+        return not options.shelf or options.shelf == state
+
+    app_pins = {
+        native
+        for native, state in states.items()
+        if state.get("pinnedAt") and accepts(native, False)
+    }
 
     def binding(ident: str, *, native: bool = False) -> dict[str, Any] | None:
         return find_conversation(
@@ -591,6 +653,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             cwd=options.cwd or None,
             by_native=native,
             include_closed=True,
+            snapshot=(records, retired),
         )
 
     selected = (binding(thread) or binding(thread, native=True)) if thread else None
@@ -610,10 +673,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     continue
                 if known["cwd"] != row["cwd"]:
                     raise ArchiveError("source_conflict")
-                from . import _app_lifecycle
-
                 identity["thread"] = known["thread"]
-                row["lifecycle"] = _app_lifecycle.read(options.results, known)
+                row["lifecycle"] = states[known["native"]]
                 if not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)
@@ -621,7 +682,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
         # its parked editor and lifecycle. Native archive actions require a native row.
         present = {r["conversation"]["thread"] for r in visible}
         if included is None and not options.operation and not options.reference_page:
-            candidates = [selected] if thread else _records(options.results, options.environment)
+            candidates = [selected] if thread else records
             for known in sorted(
                 (k for k in candidates if k), key=lambda k: k["updated"], reverse=True
             ):
@@ -635,11 +696,10 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     and known["cwd"] != options.cwd
                     or query
                     and query.casefold() not in known["title"].casefold()
+                    or not accepts(known["native"], False)
                     or not AppHistory.empty_visit(options.results, known)
                 ):
                     continue
-                from . import _app_lifecycle
-
                 extra = _row(
                     provider,
                     account,
@@ -648,9 +708,25 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     known["title"],
                     datetime.fromtimestamp(known["updated"], UTC),
                 )
-                extra.update(appOnly=True, lifecycle=_app_lifecycle.read(options.results, known))
+                extra.update(appOnly=True, lifecycle=states[known["native"]])
                 visible.append(extra)
                 present.add(app)
+        for row in visible:
+            if row["archived"]:
+                row["nativeArchived"] = True
+            if lifecycle := row.get("lifecycle"):
+                # Keep a pre-existing native pin and its native unpin action.
+                if lifecycle.get("pinnedAt") or not row.get("pinned"):
+                    row.pop("pinOperation", None)
+                    row["pinned"] = bool(lifecycle.get("pinnedAt"))
+                if lifecycle["state"] == "archived":
+                    row["archived"] = True
+                    row.pop("pinOperation", None)
+            if not row["archived"] and (
+                not row.get("pinned") or row.get("lifecycle", {}).get("pinnedAt")
+            ):
+                row.setdefault("pinned", False)
+                row["pinOperation"] = "app.unpin" if row["pinned"] else "app.pin"
         # Keep the provider's pin order. App-only sessions participate by their app time.
         if any(row.get("appOnly") for row in visible):
             pins = [r for r in visible if r.get("pinned")]
@@ -659,6 +735,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 key=lambda r: r["updatedAt"],
                 reverse=True,
             )
+        visible.sort(key=lambda r: (r.get("lifecycle") or {}).get("pinnedAt", ""), reverse=True)
         for row in visible[:_PAGE_SIZE]:
             if marker := registration(options.results, Path(row["cwd"])):
                 row["project"] = (
@@ -691,7 +768,16 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         else:
             os.environ["CLAUDE_CONFIG_DIR"] = str(home)
-        page = claude_rows(home, account, options.cwd, query, thread, included_threads=included)
+        page = claude_rows(
+            home,
+            account,
+            options.cwd,
+            query,
+            thread,
+            included_threads=included,
+            accept=accepts,
+            app_pins=app_pins if not thread and included is None else None,
+        )
         if options.reference_page:
             return await _reference_page(
                 ArchiveHome("claude", home), thread, options.after, page, options.results, selected
@@ -735,7 +821,15 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 QuestionFiles(options.results, account).cut(thread, lambda _: True)
             return effect
         page = await codex_rows(
-            client, account, options.cwd, query, thread, grants, included_threads=included
+            client,
+            account,
+            options.cwd,
+            query,
+            thread,
+            grants,
+            included_threads=included,
+            accept=accepts,
+            app_pins=app_pins if not thread and included is None else None,
         )
         if options.reference_page:
             return await _reference_page(
@@ -758,6 +852,9 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--cwd", default="")
     parser.add_argument("--query", default="")
     parser.add_argument("--thread", default="")
+    parser.add_argument(
+        "--shelf", choices=("", "active", "snoozed", "settled", "archived"), default=""
+    )
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--environment", required=True)
     parser.add_argument("--reference-page", action="store_true")

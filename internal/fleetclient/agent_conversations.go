@@ -9,11 +9,11 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (client *Client) SearchConversations(ctx context.Context, machine, profile, cwd, query string) Result {
+func (client *Client) SearchConversations(ctx context.Context, machine, profile, cwd, query, shelf string) Result {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var page api.AgentConversationPage
-	in := api.AgentConversationsRequest{Profile: profile, CWD: cwd, Query: query}
+	in := api.AgentConversationsRequest{Profile: profile, CWD: cwd, Query: query, Shelf: shelf}
 	if err := client.Review(ctx, machine, http.MethodPost, api.AgentConversationsPath, in, &page); err != nil {
 		return reviewFailure(err)
 	}

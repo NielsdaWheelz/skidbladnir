@@ -25,7 +25,6 @@ type retainedSelection struct {
 type conversationPicker struct {
 	lifecycle      *lifecycleMenu
 	shelf          string
-	all            []api.AgentConversationRow
 	draft          fold
 	scope          retainedScope
 	cwd, query     string
@@ -96,7 +95,7 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		return nil
 	}
 	p.pendingAction = nil
-	if (msg.receipt.State != "applied" && msg.receipt.State != "observed") || msg.receipt.ActionID != msg.attempt.id || msg.receipt.NativeID != msg.attempt.input.Conversation.Thread {
+	if (msg.receipt.State != "applied" && msg.receipt.State != "observed") || msg.receipt.ActionID != msg.attempt.id || (msg.receipt.Conversation == nil || *msg.receipt.Conversation != msg.attempt.input.Conversation) && msg.receipt.NativeID != msg.attempt.input.Conversation.Thread {
 		m.inform("saved conversation changed or unavailable")
 	} else if selected := m.form.retained; msg.attempt.input.Confirm && selected != nil &&
 		selected.row.Conversation == msg.attempt.input.Conversation {
@@ -167,7 +166,6 @@ func (m *model) searchConversations(query string) tea.Cmd {
 	p.stop()
 	p.confirmDelete, p.confirmRemoval = nil, nil
 	p.query, p.page, p.cursor, p.problem = query, api.AgentConversationPage{}, 0, ""
-	p.all = nil
 	if m.conversationScopeProblem() != "" {
 		return nil
 	}
@@ -181,7 +179,10 @@ func (m *model) searchConversations(query string) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	search := &conversationSearch{cancel: cancel}
 	p.search = search
-	client, scope, cwd := m.client, p.scope, p.cwd
+	client, scope, cwd, shelf := m.client, p.scope, p.cwd, p.shelf
+	if shelf == "" {
+		shelf = "active"
+	}
 	if p.worktrees != nil {
 		return func() tea.Msg {
 			defer cancel()
@@ -200,7 +201,7 @@ func (m *model) searchConversations(query string) tea.Cmd {
 			case <-timer.C:
 			}
 		}
-		return conversationSearchMsg{search, client.SearchConversations(ctx, scope.machine, scope.profile, cwd, query)}
+		return conversationSearchMsg{search, client.SearchConversations(ctx, scope.machine, scope.profile, cwd, query, shelf)}
 	}
 }
 
@@ -235,10 +236,9 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 	for _, row := range page.Conversations {
 		cwd, _, _ := parseDirectoryDraft(row.CWD)
 		if row.Conversation.MatchesAccount(p.scope.provider, p.scope.account) && api.ValidAgentThread(row.Conversation.Thread) && strings.HasPrefix(cwd, "/") {
-			p.all = append(p.all, row)
+			p.page.Conversations = append(p.page.Conversations, row)
 		}
 	}
-	p.filtered()
 	for i, row := range p.page.Conversations {
 		if row.Conversation.Thread == p.keepThread {
 			p.cursor = i
@@ -304,7 +304,7 @@ func (m *model) conversationKeys() []key {
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true,
 			act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
 	}
-	keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "active / snoozed / settled", rank: 2, act: func(*model) tea.Cmd { p.nextShelf(); return nil }})
+	keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "active / snoozed / settled / archived", rank: 2, act: func(m *model) tea.Cmd { p.nextShelf(); return m.searchConversations(p.query) }})
 	if p.cwd != "" {
 		keys = append(keys, key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "all directories", rank: 3,
 			act: func(m *model) tea.Cmd {
@@ -314,9 +314,9 @@ func (m *model) conversationKeys() []key {
 	}
 	if len(p.page.Conversations) > 0 {
 		row := p.page.Conversations[p.cursor]
-		if row.Lifecycle != nil && !row.Archived {
+		if row.Lifecycle != nil && (!row.Archived || row.Lifecycle.State == "archived") {
 			keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "conversation visibility", rank: 2, can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd {
-				p.lifecycle = &lifecycleMenu{ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle}
+				p.lifecycle = &lifecycleMenu{ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
 				return p.lifecycle.send(nil, true)
 			}})
 		}
@@ -329,8 +329,11 @@ func (m *model) conversationKeys() []key {
 					return m.conversationScopeProblem()
 				}, act: func(*model) tea.Cmd { p.confirmDelete = &row; return nil }})
 		}
-		if row.PinOperation == "thread.pin" || row.PinOperation == "thread.unpin" {
-			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: strings.TrimPrefix(row.PinOperation, "thread."), rank: 2,
+		if !row.Archived && row.Lifecycle == nil {
+			keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "archive conversation", can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.changeSavedConversation(row, "app.archive", false) }})
+		}
+		if row.PinOperation != "" {
+			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: strings.TrimPrefix(strings.TrimPrefix(row.PinOperation, "thread."), "app."), rank: 2,
 				can: func(m *model) string {
 					if p.pendingAction != nil && p.pendingAction.running {
 						return "updating pin"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -35,6 +36,32 @@ def _save(db: sqlite3.Connection, state: dict[str, Any]) -> None:
     db.execute("INSERT OR REPLACE INTO lifecycle VALUES (1,?)", (json.dumps(state),))
 
 
+def _saved_state(results: Path, environment: str, thread: str) -> dict[str, Any]:
+    with closing(sqlite3.connect(_path(results, thread).as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("SELECT environment,thread FROM app").fetchall() != [(environment, thread)]:
+            raise ValueError("different app archive owner")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'"
+        ).fetchone():
+            return {}
+        return _state(db)
+
+
+def _parent_archive(
+    db: sqlite3.Connection, owner: dict[str, Any] | None, state: dict[str, Any]
+) -> str:
+    if not owner or not owner.get("side") or not owner.get("parent"):
+        return ""
+    results = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+    parent = _saved_state(results, owner["environment"], owner["parent"])
+    archive_id = parent.get("archiveId", "")
+    if archive_id != state.get("restoredParent") and owner["thread"] in parent.get(
+        "followingSides", ()
+    ):
+        return archive_id
+    return ""
+
+
 def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     value = {
         key: state[key]
@@ -54,6 +81,8 @@ def _public(state: dict[str, Any], now: str) -> dict[str, str]:
         if until > now and not awake
         else "active"
     )
+    if state.get("archivedAt"):
+        value["state"] = "archived"
     return value
 
 
@@ -76,10 +105,16 @@ def _latest(db: sqlite3.Connection) -> str:
     return row[0] if row else ""
 
 
-def status(db: sqlite3.Connection, owner: dict[str, Any] | None = None) -> dict[str, Any]:
+def status(
+    db: sqlite3.Connection, owner: dict[str, Any] | None = None, *, saved: bool = False
+) -> dict[str, Any]:
     now = _now()
     state = _state(db)
     result: dict[str, Any] = _public(state, now)
+    if _parent_archive(db, owner, state):
+        result["state"] = "archived"
+    if saved and state.get("pinnedAt"):
+        result["pinnedAt"] = state["pinnedAt"]
     failure = state.get("usageLimit")
     if (
         owner
@@ -115,7 +150,10 @@ def read(
         ).fetchone():
             if cancelled:
                 return {"cancelled": False}
-            return {"state": "missing"} if ident else {"state": "active", "observedAt": _now()}
+            if ident:
+                return {"state": "missing"}
+            state = "archived" if _parent_archive(db, row, {}) else "active"
+            return {"state": state, "observedAt": _now()}
         if cancelled:
             ledger, action = cancelled
             return {"cancelled": action in _state(db).get("cancelledInputs", {}).get(ledger, ())}
@@ -128,7 +166,7 @@ def read(
             if match is not None and json.loads(r[0]) != match:
                 return {"state": "conflict"}
             return json.loads(r[1])
-        return status(db, row)
+        return status(db, row, saved=True)
 
 
 def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
@@ -290,7 +328,13 @@ def _queue_blocks(ledger: ReviewInputs, operation: str, held: bool) -> bool:
     # still counts as a queued message when the user asks to snooze.
     return any(
         e["state"] == "queued"
-        and (operation == "snooze" and not held or operation == "settle" and not e.get("automatic"))
+        and (
+            operation == "archive"
+            or operation == "snooze"
+            and not held
+            or operation == "settle"
+            and not e.get("automatic")
+        )
         for _, e in ledger.queued()
     )
 
@@ -298,13 +342,13 @@ def _queue_blocks(ledger: ReviewInputs, operation: str, held: bool) -> bool:
 def _blocker(worker: Worker, operation: str) -> str:
     if worker.retiring or worker.closed.is_set() or not worker.provider.connected:
         return "the conversation is closing or disconnected"
-    if operation not in ("settle", "snooze"):
+    if operation not in ("settle", "archive", "snooze"):
         return ""
     pending = worker.terminal.pending_interactions
     if any(row["kind"] != "question" for row in pending):
         return "answer the pending approval first"
     if pending and (
-        operation == "settle"
+        operation in ("settle", "archive")
         or any(row.get("work_id") and row["work_id"] != worker.provider.root_id for row in pending)
     ):
         return "answer the pending question first"
@@ -340,6 +384,98 @@ def _blocker(worker: Worker, operation: str) -> str:
     return ""
 
 
+def _park(worker: Worker, state: dict[str, Any], ident: str) -> None:
+    state["editor"] = {
+        "id": ident + ":" + worker.editor.epoch,
+        "draft": {
+            key: worker.editor.editor[key]
+            for key in ("segments", "caret", "threadReferences")
+            if key in worker.editor.editor
+        },
+    }
+
+
+def park_side(worker: Worker, ident: str) -> dict[str, Any]:
+    history = worker.conversation.history
+    state = _state(history.db)
+    reason = _blocker(worker, "archive")
+    if reason:
+        return {"state": "kept", "reason": reason}
+    # The parent owns visibility. Closing this writer before the parent's commit
+    # leaves a recoverable draft even if the host exits between the two.
+    with history.db:
+        _park(worker, state, ident)
+        _save(history.db, state)
+    history.mark_empty()
+    worker.retiring = ident
+    return {"state": "parked"}
+
+
+def _archive_sides(
+    results: Path, owner: dict[str, Any], ident: str, sides: list[dict]
+) -> tuple[list[str], list[dict]]:
+    from ._conversations import _records
+
+    following, outcomes = [], []
+    records = _records(results, owner["environment"]) if sides else []
+    for side in sides:
+        child = side["thread"]
+        row = next(
+            (
+                r
+                for r in records
+                if r["thread"] == child
+                and r["parent"] == owner["thread"]
+                and r["side"]
+                and r["account"] == side["account"]
+                and r["native"] == side["native"]
+                and not r.get("closedUnused")
+            ),
+            None,
+        )
+        if row is None:
+            raise ValueError("attached side chat changed")
+        state = _saved_state(results, owner["environment"], child)
+        outcome = {"thread": child, "state": _public(state, _now())["state"]}
+        if state.get("archivedAt"):
+            outcome["reason"] = "already archived"
+        elif path := side.get("socket"):
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(3)
+                sock.connect(path)
+                req = dict(
+                    op="park-side",
+                    parent=owner["thread"],
+                    thread=child,
+                    account=side["account"],
+                    native=side["native"],
+                    id=ident,
+                )
+                sock.sendall(json.dumps(req).encode() + b"\n")
+                with sock.makefile("rb") as stream:
+                    reply = json.loads(stream.readline(8192))
+            if (
+                reply.get("thread") != child
+                or reply.get("id") != ident
+                or reply.get("state") not in ("kept", "parked")
+            ):
+                raise ValueError("side chat parking unconfirmed")
+            if reply["state"] == "kept":
+                outcome["reason"] = reply["reason"]
+        elif state.get("phase") in ("running", "disconnected") or any(
+            _queue_blocks(ledger, "archive", False)
+            or ledger.editor.get("pending")
+            or any(e["state"] in ("unknown", "claimed") for e in ledger.entries.values())
+            for ledger in dormant_ledgers(results, row)
+        ):
+            outcome["reason"] = "the side chat has unfinished work"
+        if "reason" not in outcome:
+            following.append(child)
+            outcome["state"] = "archived"
+        outcomes.append(outcome)
+    return following, outcomes
+
+
 def change(
     db: sqlite3.Connection,
     owner: dict[str, Any],
@@ -349,6 +485,7 @@ def change(
     *,
     blocked: str = "",
     dormant: list[ReviewInputs] | None = None,
+    sides: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Called under the host writer gate and, when attached, on its worker event loop."""
     encoded = json.dumps(request, sort_keys=True)
@@ -368,9 +505,21 @@ def change(
             state.get("lastRun") or _latest(db)
         ):
             blocked = "the latest turn changed"
+        if selection := request.get("selection"):
+            if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
+                blocked = "the selected provider visit changed"
+        parent_archive = _parent_archive(db, owner, state)
+        archived = bool(state.get("archivedAt") or parent_archive)
+        if not blocked:
+            if archived and operation == "archive":
+                blocked = "the conversation is already archived"
+            elif not archived and operation == "restore":
+                blocked = "the conversation is already active"
+            elif archived and operation != "restore":
+                blocked = "restore the archived conversation first"
         if not blocked and worker is not None:
             blocked = _blocker(worker, operation)
-        elif not blocked and operation in ("settle", "snooze"):
+        elif not blocked and operation in ("settle", "archive", "snooze"):
             _cancel_recorded(state, ledgers)
             for ledger in ledgers:
                 held = (
@@ -388,7 +537,7 @@ def change(
                     break
             if (
                 not blocked
-                and operation == "settle"
+                and operation in ("settle", "archive")
                 and state.get("phase") in ("running", "disconnected")
             ):
                 blocked = "reopen the conversation to check the unfinished turn"
@@ -403,6 +552,7 @@ def change(
         if blocked:
             result.update(state="refused", reason=blocked)
         elif operation == "settle":
+            state.pop("pinnedAt", None)
             state.setdefault("settledAt", now)
             for key in (
                 "unsettledAt",
@@ -425,15 +575,43 @@ def change(
                     recorded[ledger.path.name] = list(
                         dict.fromkeys([*recorded.get(ledger.path.name, ()), *discard])
                     )
-            if worker is not None:
-                state["editor"] = {
-                    "id": ident,
-                    "draft": {
-                        k: worker.editor.editor[k]
-                        for k in ("segments", "caret", "threadReferences")
-                        if k in worker.editor.editor
-                    },
-                }
+        elif operation == "archive":
+            if not state.get("archivedAt"):
+                directory = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+                following, outcomes = _archive_sides(directory, owner, ident, sides or [])
+                state.update(archivedAt=now, archiveId=ident)
+                if outcomes:
+                    state.update(
+                        followingSides=following, archiveSides=[r["thread"] for r in outcomes]
+                    )
+                    result["sideChats"] = outcomes
+        elif operation == "restore":
+            state.pop("archivedAt", None)
+            state.pop("archiveId", None)
+            state.pop("followingSides", None)
+            if children := state.pop("archiveSides", []):
+                directory = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+                result["sideChats"] = [
+                    {
+                        "thread": child,
+                        "state": _public(_saved_state(directory, owner["environment"], child), now)[
+                            "state"
+                        ],
+                    }
+                    for child in children
+                ]
+            if parent_archive:
+                state["restoredParent"] = parent_archive
+        elif operation == "pin":
+            state.setdefault("pinnedAt", now)
+            if state.pop("settledAt", None):
+                state["unsettledAt"] = now
+            if state.pop("snoozedUntil", None):
+                state["lastSnoozeWakeAt"] = now
+            for key in ("snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
+                state.pop(key, None)
+        elif operation == "unpin":
+            state.pop("pinnedAt", None)
         elif operation == "unsettle":
             state.pop("settledAt", None)
             state.setdefault("unsettledAt", now)
@@ -464,15 +642,18 @@ def change(
                 state.pop(key, None)
         else:
             raise ValueError("unknown app lifecycle operation")
+        closing_writer = not blocked and operation in ("archive", "settle") and worker is not None
+        if closing_writer:
+            _park(worker, state, ident)
         _save(db, state)
-        result["lifecycle"] = status(db, owner)
+        result["lifecycle"] = status(db, owner, saved=True)
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )
+    if closing_writer:
+        worker.retiring = ident
+        if history := worker.conversation.history:
+            history.mark_empty()
     if not blocked and operation == "settle":
-        if worker is not None:
-            worker.retiring = ident
-            if history := worker.conversation.history:
-                history.mark_empty()
         _cancel_recorded(state, ledgers)
     return result

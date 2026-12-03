@@ -309,8 +309,8 @@ func (launch *workerLaunch) command(stateDir, environment string, profile agentr
 		"SKID_RETAINED_ACCOUNT=" + quoteLaunchArgument(launch.RetainedAccount),
 		"SKID_RESTORE_ARCHIVE=''",
 	}
-	if launch.RestoreArchive {
-		assignments[len(assignments)-1] = "SKID_RESTORE_ARCHIVE=1"
+	if launch.RestoreArchive != "" {
+		assignments[len(assignments)-1] = "SKID_RESTORE_ARCHIVE=" + quoteLaunchArgument(launch.RestoreArchive)
 	}
 	var parent, mode string
 	if from := launch.SideChatFrom; from != nil {

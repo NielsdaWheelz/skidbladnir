@@ -912,7 +912,7 @@ internal class SkidbladnirController(
         requestForgeConversations(ForgeConversationRequest(scope, directory, "", worktrees = worktrees))
     }
 
-    fun refineForgeConversations(request: ForgeConversationRequest, query: String? = null, matchDirectory: Boolean? = null) {
+    fun refineForgeConversations(request: ForgeConversationRequest, query: String? = null, matchDirectory: Boolean? = null, shelf: String? = null) {
         val forge = activeForge() ?: return
         val current = (forge.surface as? ForgeSurface.Conversations)?.request ?: return
         if (current.pickerLease !== request.pickerLease ||
@@ -924,7 +924,7 @@ internal class SkidbladnirController(
             false -> null
             null -> current.cwd
         }
-        requestForgeConversations(ForgeConversationRequest(request.scope, directory, nextQuery, request.pickerLease))
+        requestForgeConversations(ForgeConversationRequest(request.scope, directory, nextQuery, request.pickerLease, shelf = shelf ?: current.shelf))
     }
 
     private fun requestForgeConversations(request: ForgeConversationRequest) {
@@ -950,16 +950,21 @@ internal class SkidbladnirController(
         }
     }
 
-    fun changeForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, confirmedDelete: Boolean = false) {
+    fun changeForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, confirmedDelete: Boolean = false, archive: Boolean = false) {
         val span = foreground ?: return
         val forge = activeForge() ?: return
         val picker = forge.surface as? ForgeSurface.Conversations ?: return
-        val op = if (confirmedDelete) "thread.delete_archived" else row.pinOperation ?: return
+        val op = if (confirmedDelete) "thread.delete_archived" else if (archive) "app.archive" else row.pinOperation ?: return
         if (picker.request !== request || picker.pendingAction?.running == true || forge.form.conversationScope(machines[request.scope.machine]) != request.scope ||
             (picker.result as? GatewayResult.Success)?.value?.conversations?.contains(row) != true) return
         if (confirmedDelete) {
             if (!row.archived || !row.deleteArchived || request.scope.provider != AgentProvider.Codex) return
-        } else if (row.archived || op != (if (row.pinned == true) "thread.unpin" else "thread.pin")) return
+        } else if (archive) {
+            if (row.archived || row.lifecycle != null) return
+        } else {
+            val pin = if (row.pinned == true) "unpin" else "pin"
+            if (row.archived || op !in setOf("thread.$pin", "app.$pin")) return
+        }
         val credential = machines.credential(request.scope.machine) ?: return
         val action = SavedConversationAction(request.scope.profile.encoded, row.cwd, row.conversation, op, confirm = confirmedDelete)
         val id = picker.pendingAction?.takeIf { it.action == action }?.id ?: UUID.randomUUID().toString()
@@ -972,7 +977,7 @@ internal class SkidbladnirController(
             when {
                 receipt?.actionId != id || receipt.state == "unknown" ->
                     updateForge { it.copy(surface = current.copy(pendingAction = pending.copy(running = false), notice = "Change unconfirmed. Choose the same action to check.")) }
-                receipt.state in setOf("applied", "observed") && receipt.nativeId == row.conversation.thread -> {
+                receipt.state in setOf("applied", "observed") && (receipt.conversation == row.conversation || receipt.nativeId == row.conversation.thread) -> {
                     if (confirmedDelete) updateForge { currentForge ->
                         if (currentForge.form.retained?.conversation == row.conversation)
                             currentForge.withForm(currentForge.form.copy(retained = null))

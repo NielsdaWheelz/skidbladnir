@@ -29,7 +29,9 @@ def _records(
     records = []
     contexts = {}
     sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
-    for path in sorted(results.glob("managed-*.identity.json")):
+    for path in sorted(
+        (*results.glob("managed-*.identity.json"), *results.glob("saved-*.identity.json"))
+    ):
         row = json.loads(path.read_bytes())
         if row["environment"] != environment:
             continue
@@ -108,14 +110,15 @@ def find_conversation(
     cwd: str | None = None,
     by_native: bool = False,
     include_closed: bool = False,
+    snapshot: tuple[list[dict[str, Any]], set[tuple[str, str, str]]] | None = None,
 ) -> dict[str, Any] | None:
     key = "native" if by_native else "thread"
     retired: set[tuple[str, str, str]] = set()
-    matches = [
-        row
-        for row in _records(results, environment, retired if by_native else None)
-        if row[key] == thread
-    ]
+    if snapshot is None:
+        records = _records(results, environment, retired if by_native else None)
+    else:
+        records, retired = snapshot
+    matches = [row for row in records if row[key] == thread]
     matches = [
         row for row in matches if row["provider"] == provider.lower() and row["account"] == account
     ]
@@ -191,7 +194,8 @@ class ConversationBinding:
         ):
             raise ValueError("invalid saved fork identity")
 
-    def resolve(self, resume: str | None) -> str | None:
+    def resolve(self, resume: str | None, *, restore_app: bool = False) -> str | None:
+        owner = None
         if self.switch and not self.path.exists():
             transition = handoff(self.results, self.environment, self.switch)
             if (
@@ -221,6 +225,7 @@ class ConversationBinding:
                 raise ValueError("previous native conversation changed")
             if transition.get("request", {}).get("worktree"):
                 self.worktree_source = Path(start["cwd"])
+            owner = prior
             self.inherited = {
                 k: prior[k] for k in ("title", "updated", "userAt", "parent", "through", "side")
             }
@@ -288,6 +293,17 @@ class ConversationBinding:
                     self.recovery_id = transfer["id"]
             else:
                 self.public = self.expected = resume
+        from . import _app_lifecycle
+
+        # Covers recovery, raw native-id resume and returning provider visits before opening a writer.
+        owner = self.row or owner
+        if (
+            owner
+            and (_app_lifecycle.read(self.results, owner)["state"] == "archived") != restore_app
+        ):
+            raise ValueError("saved archive selection changed")
+        if restore_app and not owner:
+            raise ValueError("no app archive for this native selection")
         return self.expected
 
     def bind(self, native_thread: str, *, replace_empty: bool = False) -> str:
@@ -423,10 +439,42 @@ class ConversationBinding:
 
 
 def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str, Any]:
+    from . import _app_lifecycle
     from ._conversation_search import matches
 
     if query["environment"] != environment:
         raise ValueError("different reference host")
+    if "adopt" in query:
+        native = query["adopt"]
+        address = native["conversation"]
+        thread = address["thread"]
+        if not _uuid(thread) or any(
+            r["thread"] == thread or (r["native"] == thread and r["account"] == address["account"])
+            for r in _records(results, environment)
+        ):
+            raise ValueError("saved conversation changed before adoption")
+        from datetime import datetime
+
+        row = dict(
+            environment=environment,
+            thread=thread,
+            native=thread,
+            provider=address["provider"].lower(),
+            account=address["account"],
+            profile=query["profile"],
+            cwd=native["cwd"],
+            title=native.get("name", ""),
+            updated=datetime.fromisoformat(native["updatedAt"]).timestamp(),
+            parent="",
+            through="",
+            side=False,
+            userAt=None,
+        )
+        results.mkdir(mode=0o700, parents=True, exist_ok=True)
+        history = AppHistory(results, row)
+        history.db.close()
+        replace_file(results / f"saved-{thread}.identity.json", json.dumps(row).encode())
+        return row
     if "linkIssue" in query:
         target = query["linkIssue"]
         rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
@@ -438,16 +486,27 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         finally:
             history.db.close()
     if "lifecycle" in query:
-        from . import _app_lifecycle
-
         target = query["lifecycle"]
-        rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
+        records = _records(results, environment)
+        if target.get("sideChats"):
+            return sorted(
+                {
+                    r["thread"]
+                    for r in records
+                    if r["side"] and r["parent"] == target["thread"] and not r.get("closedUnused")
+                }
+            )
+        rows = [r for r in records if r["thread"] == target["thread"]]
         if not rows or any(r.get("closedUnused") for r in rows):
             raise ValueError("unknown app conversation")
         if owner := target.get("owner"):
             selected = next(
-                (r for r in rows if r["provider"] == owner["provider"].lower()
-                 and all(r[k] == owner[k] for k in ("native", "account", "cwd"))),
+                (
+                    r
+                    for r in rows
+                    if r["provider"] == owner["provider"].lower()
+                    and all(r[k] == owner[k] for k in ("native", "account", "cwd"))
+                ),
                 None,
             )
             if selected is None:
@@ -456,7 +515,9 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         else:
             row = max(rows, key=lambda x: x["updated"])
         if "cancelled" in target:
-            return _app_lifecycle.read(results, row, cancelled=(target["ledger"], target["cancelled"]))
+            return _app_lifecycle.read(
+                results, row, cancelled=(target["ledger"], target["cancelled"])
+            )
         if "command" not in target:
             return _app_lifecycle.read(results, row, target.get("id", ""), target.get("match"))
         if not owner:
@@ -477,6 +538,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                 target["command"],
                 blocked=target.get("blocked", ""),
                 dormant=_app_lifecycle.dormant_ledgers(results, row),
+                sides=target.get("archiveSides") or [],
             )
         finally:
             history.db.close()
@@ -533,9 +595,12 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
     if "visit" in query:
         target = query["visit"]
         visits = {
-            row["native"] for row in _records(results, environment)
-            if row["thread"] == target["thread"] and row["provider"] == target["provider"].lower()
-            and row["account"] == target["account"] and row["cwd"] == target["cwd"]
+            row["native"]
+            for row in _records(results, environment)
+            if row["thread"] == target["thread"]
+            and row["provider"] == target["provider"].lower()
+            and row["account"] == target["account"]
+            and row["cwd"] == target["cwd"]
         }
         if len(visits) > 1:
             raise ValueError("ambiguous native visit in this workspace")
@@ -553,6 +618,12 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if app and native and app["thread"] != native["thread"]:
             raise ValueError("ambiguous conversation identifier")
         bound = app or native
+        if (
+            bound
+            and query.get("requireOpen")
+            and _app_lifecycle.read(results, bound)["state"] == "archived"
+        ):
+            raise ValueError("restore the archived conversation first")
         return {
             "app": bound["thread"] if bound else thread,
             "native": bound["native"] if bound else thread,
@@ -591,6 +662,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not row.get("archived")
         and not row.get("closedUnused")
         and (not row["side"] or source and row["parent"] == source and row["userAt"] is not None)
+        and _app_lifecycle.read(results, row)["state"] != "archived"
     ]
     if query.get("inventory"):
         return {

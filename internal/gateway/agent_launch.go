@@ -54,7 +54,7 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 		input.ExpectedAccount != "" && !api.ValidSHA256(input.ExpectedAccount) ||
 		input.SelectedRetained && (input.Conversation == nil || input.ExpectedAccount != input.Conversation.Account ||
 			!api.ValidUUID(input.Conversation.Thread)) ||
-		input.RestoreArchive && (input.Conversation == nil || input.Conversation.Provider != "Codex" || !api.ValidUUID(input.Conversation.Thread)) {
+		input.RestoreArchive && (input.Conversation == nil || !api.ValidUUID(input.Conversation.Thread)) {
 		writeError(w, errorInvalidRequest)
 		return
 	}

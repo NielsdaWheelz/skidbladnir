@@ -16,6 +16,7 @@ type UsageLimitFailure struct {
 }
 
 type AppLifecycle struct {
+	PinnedAt         string             `json:"pinnedAt,omitempty"`
 	UsageLimit       *UsageLimitFailure `json:"usageLimit,omitempty"`
 	ObservedAt       string             `json:"observedAt,omitempty"`
 	LatestRunID      string             `json:"latestRunId,omitempty"`
@@ -28,18 +29,28 @@ type AppLifecycle struct {
 	WokeAt           string             `json:"wokeAt,omitempty"`
 }
 
+type SavedConversationScope struct {
+	Profile string `json:"profile"`
+	Account string `json:"account"`
+	CWD     string `json:"cwd"`
+}
+
 type AppLifecycleChange struct {
-	Operation           string `json:"operation"`
-	Until               string `json:"until,omitempty"`
-	ExpectedLatestRunID string `json:"expectedLatestRunId,omitempty"`
+	Selection           *SavedConversationScope `json:"selection,omitempty"`
+	Operation           string                  `json:"operation"`
+	Until               string                  `json:"until,omitempty"`
+	ExpectedLatestRunID string                  `json:"expectedLatestRunId,omitempty"`
 }
 
 func (q AppLifecycleChange) Valid() bool {
+	if s := q.Selection; s != nil && (s.Profile == "" || !ValidSHA256(s.Account) || s.CWD == "") {
+		return false
+	}
 	if q.ExpectedLatestRunID != "" && (q.Operation != "settle" || !ValidReviewWorkID(q.ExpectedLatestRunID)) {
 		return false
 	}
 	switch q.Operation {
-	case "settle", "unsettle", "unsnooze":
+	case "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":
 		_, err := time.Parse(time.RFC3339Nano, q.Until)
@@ -48,10 +59,17 @@ func (q AppLifecycleChange) Valid() bool {
 	return false
 }
 
+type SideChatVisibility struct {
+	Thread string `json:"thread"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type AppLifecycleReceipt struct {
-	ID        string        `json:"id"`
-	Thread    string        `json:"thread"`
-	State     string        `json:"state"`
-	Reason    string        `json:"reason,omitempty"`
-	Lifecycle *AppLifecycle `json:"lifecycle,omitempty"`
+	SideChats []SideChatVisibility `json:"sideChats,omitempty"`
+	ID        string               `json:"id"`
+	Thread    string               `json:"thread"`
+	State     string               `json:"state"`
+	Reason    string               `json:"reason,omitempty"`
+	Lifecycle *AppLifecycle        `json:"lifecycle,omitempty"`
 }

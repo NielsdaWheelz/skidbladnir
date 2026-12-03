@@ -429,7 +429,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if !request.ValidExactResume(id) {
 			return api.AgentLaunchReceipt{}, errors.New("invalid exact resume")
 		}
-		request.Conversation, err = manager.publicConversation(ctx, *request.Conversation, "")
+		request.Conversation, err = manager.publicConversation(ctx, *request.Conversation, "", true)
 		if err == nil {
 			birth.Conversation = request.Conversation
 			original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
@@ -506,14 +506,14 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if err == nil && request.NewWorktree && c != nil {
 		err = errors.New("a new worktree requires a fresh conversation")
 	}
-	if err == nil && request.RestoreArchive && (c == nil || c.Provider != "Codex" || !api.ValidUUID(c.Thread)) {
-		err = errors.New("restore requires the exact archived Codex conversation")
+	if err == nil && request.RestoreArchive && (c == nil || !api.ValidUUID(c.Thread)) {
+		err = errors.New("restore requires the exact archived conversation")
 	}
 	if err == nil && c != nil && !c.MatchesAccount(birth.Provider, birth.Account) {
 		err = errors.New("the conversation belongs to a different profile account")
 	}
 	if err == nil && c != nil && original == nil && (transfer == nil || transfer.Request.Worktree == nil) {
-		c, err = manager.publicConversation(ctx, *c, cwd)
+		c, err = manager.publicConversation(ctx, *c, cwd, !request.RestoreArchive)
 		if err == nil {
 			request.Conversation, birth.Conversation = c, c
 		}
@@ -526,7 +526,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			// Look up the saved source without claiming it as a resumed writer.
 			selection := request
 			selection.Conversation, selection.ExpectedAccount = fork, fork.Account
-			selection.Conversation, err = manager.publicConversation(ctx, *fork, cwd)
+			selection.Conversation, err = manager.publicConversation(ctx, *fork, cwd, true)
 			if err == nil {
 				request.ForkFrom = selection.Conversation
 				err = manager.checkRetainedSelection(ctx, profile, cwd, selection)
@@ -534,10 +534,24 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			}
 		}
 	}
-	if err == nil && request.SelectedRetained {
-		err = manager.checkRetainedSelection(ctx, profile, cwd, request)
+	if err == nil && (request.SelectedRetained || request.RestoreArchive) {
+		selection := request
+		if request.RestoreArchive && selection.ExpectedAccount == "" {
+			selection.ExpectedAccount = c.Account
+		}
+		row, selectErr := manager.retainedSelection(ctx, profile, cwd, selection)
+		err = selectErr
 		if err == nil {
-			input.Worker.RetainedAccount = request.ExpectedAccount
+			input.Worker.RetainedAccount = selection.ExpectedAccount
+			if request.RestoreArchive {
+				input.Worker.RestoreArchive = "1"
+				if row.Lifecycle != nil && row.Lifecycle.State == "archived" {
+					input.Worker.RestoreArchive = "app"
+					if row.NativeArchived {
+						input.Worker.RestoreArchive = "both"
+					}
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -647,7 +661,6 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			if transfer != nil {
 				input.Worker.ResumeThread = transfer.Destination.Native
 			}
-			input.Worker.RestoreArchive = request.RestoreArchive
 		}
 	} else if birth.Receipt.State == "unknown" {
 		if err := prepare(); err != nil {

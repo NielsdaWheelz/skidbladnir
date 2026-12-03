@@ -44,14 +44,17 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		}
 		request.CWD = cwd
 	}
-	return manager.readAgentConversations(ctx, profile, request.CWD, request.Query, "")
+	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf)
 }
 
 // The router checks the enrolled profile/executable pair. The read then runs
 // that worker with one account home and no inherited authorization variables.
 func (manager *Manager) readAgentConversations(ctx context.Context, profile agentruntime.Profile, cwd, query, thread string) (api.AgentConversationPage, error) {
+	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "")
+}
+func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string) (api.AgentConversationPage, error) {
 	var page api.AgentConversationPage
-	if err := manager.retainedCommand(ctx, profile, "", "", []string{"--cwd", cwd, "--query=" + query, "--thread", thread}, &page); err != nil ||
+	if err := manager.retainedCommand(ctx, profile, "", "", []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}, &page); err != nil ||
 		page.Conversations == nil || len(page.Conversations) > 60 {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
@@ -78,7 +81,8 @@ func (manager *Manager) readAgentConversations(ctx context.Context, profile agen
 func validRetainedRow(row api.AgentConversationRow, provider agentruntime.Provider, scope string) bool {
 	if !row.Conversation.MatchesAccount(provider.String(), scope) || !api.ValidUUID(row.Conversation.Thread) ||
 		!validWorkspacePath(row.CWD) || !validPinOperation(row, provider) ||
-		row.Archived && provider != agentruntime.ProviderCodex || row.DeleteArchived && !row.Archived ||
+		row.Archived && provider != agentruntime.ProviderCodex && (row.Lifecycle == nil || row.Lifecycle.State != "archived") ||
+		row.NativeArchived && (!row.Archived || provider != agentruntime.ProviderCodex) || row.DeleteArchived && !row.NativeArchived ||
 		len(row.ReadRevision) > 256 || strings.ContainsFunc(row.ReadRevision, displaytext.IsControl) {
 		return false
 	}
@@ -95,8 +99,14 @@ func validPinOperation(row api.AgentConversationRow, provider agentruntime.Provi
 	if row.PinOperation == "" {
 		return true
 	}
-	return provider == agentruntime.ProviderCodex && !row.Archived && row.Pinned != nil &&
-		((*row.Pinned && row.PinOperation == "thread.unpin") || (!*row.Pinned && row.PinOperation == "thread.pin"))
+	if row.Archived || row.Pinned == nil {
+		return false
+	}
+	requested := "pin"
+	if *row.Pinned {
+		requested = "unpin"
+	}
+	return row.PinOperation == "app."+requested || provider == agentruntime.ProviderCodex && row.PinOperation == "thread."+requested
 }
 
 // The profile router resolves the enrolled pair. Only the named account and
@@ -180,27 +190,32 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 }
 
 func (manager *Manager) checkRetainedSelection(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest) error {
+	_, err := manager.retainedSelection(ctx, profile, cwd, request)
+	return err
+}
+
+func (manager *Manager) retainedSelection(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest) (api.AgentConversationRow, error) {
 	if request.Conversation == nil || !api.ValidUUID(request.Conversation.Thread) ||
 		request.ExpectedAccount != request.Conversation.Account || cwd != request.CWD {
-		return errRetainedChanged
+		return api.AgentConversationRow{}, errRetainedChanged
 	}
 	page, err := manager.readAgentConversations(ctx, profile, cwd, "", request.Conversation.Thread)
 	if err != nil || len(page.Conversations) != 1 || page.Truncated {
-		return errRetainedChanged
+		return api.AgentConversationRow{}, errRetainedChanged
 	}
 	row := page.Conversations[0]
 	if row.Conversation != *request.Conversation || row.Archived != request.RestoreArchive || row.AppOnly && request.ForkFrom != nil {
-		return errRetainedChanged
+		return api.AgentConversationRow{}, errRetainedChanged
 	}
-	return nil
+	return row, nil
 }
 
 // conversationIDs resolves either spelling in the selected native account without starting a writer.
-func (manager *Manager) conversationIDs(ctx context.Context, provider, account, cwd, thread string) (app, native string, err error) {
+func (manager *Manager) conversationIDs(ctx context.Context, provider, account, cwd, thread string, requireOpen bool) (app, native string, err error) {
 	if !api.ValidUUID(thread) || !api.ValidSHA256(account) {
 		return "", "", ErrRetainedUnavailable
 	}
-	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "resolve": map[string]string{"provider": provider, "account": account, "cwd": cwd, "thread": thread}})
+	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "requireOpen": requireOpen, "resolve": map[string]string{"provider": provider, "account": account, "cwd": cwd, "thread": thread}})
 	if err != nil {
 		return "", "", err
 	}

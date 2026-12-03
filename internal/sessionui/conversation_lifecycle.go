@@ -17,6 +17,7 @@ type lifecycleMenu struct {
 	client                *fleetclient.Client
 	machine, thread       string
 	current               *api.AppLifecycle
+	selection             *api.SavedConversationScope
 	id                    string
 	change                *api.AppLifecycleChange
 	busy, custom, missing bool
@@ -35,6 +36,7 @@ func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.C
 	}
 	l.busy, l.missing = true, false
 	if change != nil {
+		change.Selection = l.selection
 		l.change, l.id = change, newUUID()
 	}
 	id, q := l.id, l.change
@@ -84,6 +86,8 @@ func (l *lifecycleMenu) lines() []string {
 	if l.current != nil {
 		lines = append(lines, lifecycleLabel(l.current))
 		switch l.current.State {
+		case "archived":
+			lines = append(lines, "restore before reopening or sending.")
 		case "snoozed":
 			lines = append(lines, "work keeps running.", "saved conversations → snoozed", "wake now returns it to active.")
 		case "settled":
@@ -107,6 +111,14 @@ func (l *lifecycleMenu) lines() []string {
 	if l.custom {
 		return append(lines, "wake at · local date and time", l.text, "yyyy-mm-dd hh:mm · enter to snooze · esc back")
 	}
+	if l.current.State == "archived" {
+		return append(lines, "a   restore conversation", "esc back")
+	}
+	pin := "pin"
+	if l.current.PinnedAt != "" {
+		pin = "unpin"
+	}
+	lines = append(lines, "p   "+pin, "a   archive conversation")
 	if l.current.State == "settled" {
 		lines = append(lines, "s   return to active")
 	} else {
@@ -160,7 +172,20 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	q := api.AppLifecycleChange{}
+	if l.current.State == "archived" && key != "a" {
+		return nil, false
+	}
 	switch key {
+	case "a":
+		q.Operation = "archive"
+		if l.current.State == "archived" {
+			q.Operation = "restore"
+		}
+	case "p":
+		q.Operation = "pin"
+		if l.current.PinnedAt != "" {
+			q.Operation = "unpin"
+		}
 	case "s":
 		q.Operation = "settle"
 		q.ExpectedLatestRunID = l.current.LatestRunID
@@ -199,29 +224,17 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	return l.send(&q, false), false
 }
 
-func (p *conversationPicker) filtered() {
-	p.page.Conversations = nil
-	for _, row := range p.all {
-		state := "active"
-		if row.Lifecycle != nil {
-			state = row.Lifecycle.State
-		}
-		if state == p.shelf || p.shelf == "" && state == "active" {
-			p.page.Conversations = append(p.page.Conversations, row)
-		}
-	}
-	p.cursor = 0
-}
 func (p *conversationPicker) nextShelf() {
 	switch p.shelf {
 	case "", "active":
 		p.shelf = "snoozed"
 	case "snoozed":
 		p.shelf = "settled"
+	case "settled":
+		p.shelf = "archived"
 	default:
 		p.shelf = "active"
 	}
-	p.filtered()
 }
 func (p *conversationPicker) shelfLabel() string {
 	s := p.shelf

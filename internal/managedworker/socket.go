@@ -13,7 +13,15 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+type ArchiveSide struct {
+	Thread  string `json:"thread"`
+	Native  string `json:"native"`
+	Account string `json:"account"`
+	Socket  string `json:"socket,omitempty"`
+}
+
 type Request struct {
+	ArchiveSides             []ArchiveSide               `json:"archive_sides,omitempty"`
 	OutputSchema             json.RawMessage             `json:"output_schema,omitempty"`
 	Automatic                string                      `json:"automatic,omitempty"`
 	Lifecycle                *api.AppLifecycleChange     `json:"lifecycle,omitempty"`
@@ -58,17 +66,18 @@ type Request struct {
 }
 
 type Response struct {
-	DelegationModes         api.DelegationModes   `json:"delegation_modes"`
-	ID                      string                `json:"id"`
-	ForkPoint               string                `json:"fork_point"`
-	ForkEmpty               bool                  `json:"fork_empty"`
-	UnavailableEnvironments []string              `json:"unavailable_environments"`
-	LinkedEnvironments      []string              `json:"linked_environments"`
-	EnvironmentID           string                `json:"environment_id"`
-	Threads                 []api.ReviewThreadRef `json:"threads"`
-	AdditionalDirectories   []string              `json:"additional_directories"`
-	Workspace               string                `json:"workspace"`
-	Effort                  string                `json:"effort"`
+	SideChats               []api.SideChatVisibility `json:"sideChats,omitempty"`
+	DelegationModes         api.DelegationModes      `json:"delegation_modes"`
+	ID                      string                   `json:"id"`
+	ForkPoint               string                   `json:"fork_point"`
+	ForkEmpty               bool                     `json:"fork_empty"`
+	UnavailableEnvironments []string                 `json:"unavailable_environments"`
+	LinkedEnvironments      []string                 `json:"linked_environments"`
+	EnvironmentID           string                   `json:"environment_id"`
+	Threads                 []api.ReviewThreadRef    `json:"threads"`
+	AdditionalDirectories   []string                 `json:"additional_directories"`
+	Workspace               string                   `json:"workspace"`
+	Effort                  string                   `json:"effort"`
 
 	InteractionID string `json:"interaction_id"`
 	WorkView

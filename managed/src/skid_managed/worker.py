@@ -2653,6 +2653,23 @@ class Worker:
                         and self.outputs.petitions.get(ident) == digest
                     )
                     response = {"state": "confirmed" if confirmed else "changed"}
+                case {
+                    "op": "park-side",
+                    "parent": str(parent),
+                    "thread": str(target),
+                    "native": str(expected),
+                    "account": str(account),
+                    "id": str(ident),
+                } if (
+                    request.keys() == {"op", "parent", "thread", "native", "account", "id"}
+                    and _valid_uuid(ident)
+                    and self.conversation.row.get("side")
+                    and self.conversation.row.get("parent") == parent
+                    and target == native == expected
+                    and self.input_account == account
+                ):
+                    response = dict(_app_lifecycle.park_side(self, ident), thread=app, id=ident)
+                    end_writer = response["state"] == "parked"
                 case {"op": "workflow-output"} if self.outputs is not None:
                     response = await self.outputs.submit(request)
                 case {
@@ -2663,7 +2680,7 @@ class Worker:
                     "id": str(ident),
                     "lifecycle": dict(command),
                 } if (
-                    request.keys()
+                    request.keys() - {"archive_sides"}
                     == {"op", "session_protocol", "thread", "account", "id", "lifecycle"}
                     and protocol == _SESSION_PROTOCOL
                     and _valid_uuid(ident)
@@ -2672,9 +2689,17 @@ class Worker:
                     if thread != native or self.input_account != account or history is None:
                         response = {"state": "changed"}
                     else:
-                        response = _app_lifecycle.change(history.db, self.conversation.row, ident, command, self)
+                        response = _app_lifecycle.change(
+                            history.db,
+                            self.conversation.row,
+                            ident,
+                            command,
+                            self,
+                            sides=request.get("archive_sides"),
+                        )
                         end_writer = bool(
-                            self.retiring == ident and command.get("operation") == "settle"
+                            self.retiring == ident
+                            and command.get("operation") in ("archive", "settle")
                         )
                 case {
                     "op": "session-handoff-stop",
@@ -3440,6 +3465,16 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             _worktrees.discard(options.results, options.socket.name, generation)
             raise
         os.chdir(cwd)
+    archive = os.environ.get("SKID_RESTORE_ARCHIVE", "")
+    restore_app = archive in ("app", "both")
+    restore_native = archive in ("1", "both")
+    if archive and (
+        archive not in ("1", "app", "both")
+        or not requested
+        or restore_native
+        and (options.provider != "codex" or "thread.restore" not in qualified)
+    ):
+        raise LaunchRefused("restore_unverified")
     try:
         binding = worker.conversation = ConversationBinding(
             options.results,
@@ -3451,7 +3486,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             str(cwd),
             generation,
         )
-        resume = binding.resolve(requested or saved or None) or ""
+        resume = binding.resolve(requested or saved or None, restore_app=restore_app) or ""
         if saved and resume != saved:
             replacements, _ = AppHistory.context_visits(options.results, binding.public)
             if replacements.get(saved) != resume:
@@ -3483,7 +3518,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     replace_empty = False
     if (
         resume and binding.row and not options.fork_from
-        and not binding.switch and not os.environ.get("SKID_RESTORE_ARCHIVE")
+        and not binding.switch and not restore_native
     ):
         from ._retained_conversations import native_absent
 
@@ -3515,15 +3550,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGHUP, signal.SIGTERM):
         loop.add_signal_handler(signum, worker.closed.set)
-    restore = os.environ.get("SKID_RESTORE_ARCHIVE", "")
-    if restore and (
-        restore != "1"
-        or not requested
-        or options.provider != "codex"
-        or "thread.restore" not in qualified
-    ):
-        raise LaunchRefused("restore_unverified")
-
     initial_delegation = False
     delegated_modes = {}
     if options.results and binding.public == binding.launch_id:
@@ -3560,6 +3586,12 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         await binding.history.import_native(
             provider.page, adopted=bool(resume or options.fork_from or binding.parent)
         )
+        if restore_app:
+            restored = _app_lifecycle.change(
+                binding.history.db, binding.row, generation, {"operation": "restore"}
+            )
+            if restored["state"] != "applied":
+                raise SessionMismatch("app archive restore changed")
         worker.view.history = binding.history
         if options.worktree or binding.worktree_source is not None:
             _worktrees.bind(
@@ -3621,7 +3653,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     moving=bool(binding.worktree_source and resume and initial),
                     fork_from=initial_fork,
                     fork_cwd=source_cwd,
-                    restore_archive=bool(restore) and initial,
+                    restore_archive=restore_native and initial,
                     retained_account=retained if initial else "",
                     saved_modes=saved_modes,
                     qualification=check_operations,
