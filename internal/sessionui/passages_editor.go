@@ -546,6 +546,13 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
+	if msg.edit.StashID != "" && result.State == "absent" && result.Editor.ID == msg.edit.Request.Editor &&
+		result.Editor.Revision == msg.edit.Request.ExpectedRevision && p.latest.Epoch == msg.edit.Request.Epoch {
+		// The original request can still arrive while its compare-and-swap
+		// precondition holds. Another writer's edit will fence it.
+		p.notice = "no restore receipt yet · edit this draft in a second reader to release the stash"
+		return nil
+	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
 		// The receipt settles this transfer even if someone edited the draft
 		// afterwards. Keep the newer editor and do not pair it with our files.

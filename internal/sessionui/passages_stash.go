@@ -272,7 +272,7 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	}
 	sameWorkspace := sameEnvironment && entry.Origin.Directory == dest.Directory && (dest.Directory != "" || sameConversation)
 	picker := p.stashPicker
-	if !sameWorkspace && (picker.confirmation != "review" || picker.destination != dest) {
+	if (!sameWorkspace || entry.Restoring != "" && entry.RestoreEdit == "") && (picker.confirmation != "review" || picker.destination != dest) {
 		picker.confirmation, picker.destination, picker.top = "review", dest, 0
 		p.notice = ""
 		return nil
@@ -502,7 +502,11 @@ func (p *passageView) paintStash(stage func(int, string)) {
 	stage(2, fmt.Sprintf("prompt stash · %d/%d", len(picker.entries), promptStashLimit))
 	if picker.confirmation == "review" {
 		entry := picker.entries[picker.row]
-		stage(3, "review draft for a different workspace")
+		if entry.Restoring != "" && entry.RestoreEdit == "" {
+			stage(3, "earlier restore has no saved receipt · check the receiving draft before restoring again")
+		} else {
+			stage(3, "review draft for a different workspace")
+		}
 		stage(4, "from "+displaytext.SingleLine(entry.Origin.Environment+" "+entry.Origin.Directory))
 		stage(5, "to   "+displaytext.SingleLine(picker.destination.Environment+" "+picker.destination.Directory))
 		lines := wrapped(entry.text(), max(1, p.textW-2))
