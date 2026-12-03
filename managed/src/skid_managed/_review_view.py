@@ -631,13 +631,14 @@ class ReviewView:
         self,
         removed: Callable[[tuple[str, ...]], bool],
         *,
+        thread_deleted: bool = False,
         kept_children: tuple[str, set[str]] | None = None,
         recap_cut: tuple[str, list[str]] | None = None,
     ) -> None:
         """Forget every address derived from before a confirmed provider cut."""
         if self.question_owner is not None:
             files, provider, native = self.question_owner
-            files.cut(native, lambda turn: removed((provider, native, turn, "")))
+            files.cut(native, None if thread_deleted else lambda turn: removed((provider, native, turn, "")))
             if self.history is not None:
                 self.history.sync_question_files()
         self.generation += 1

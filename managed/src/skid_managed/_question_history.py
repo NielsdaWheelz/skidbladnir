@@ -201,22 +201,32 @@ class QuestionFiles:
                     FROM pending_files WHERE account=? AND native=? AND turn IN ('',?)""",
                     (child, original, copied, self.account, pin, original),
                 )
-            db.execute("DELETE FROM pending_files WHERE account=? AND native=?", (self.account, pin))
+            pending = db.execute(
+                "DELETE FROM pending_files WHERE account=? AND native=? RETURNING origin,action",
+                (self.account, pin),
+            ).fetchall()
             db.execute("DELETE FROM forks WHERE id=? AND account=?", (pin, self.account))
             self._drop(db, pin, lambda _: True)
+            for origin, action in set(pending):
+                self._prune(db, origin, action)
 
-    def cut(self, native: str, removed: Callable[[str], bool]) -> None:
+    def cut(self, native: str, removed: Callable[[str], bool] | None) -> None:
+        """A confirmed thread deletion also releases inputs whose turn is still unknown."""
         if self.path.exists():
             with self._write() as db:
-                turns = db.execute(
-                    "SELECT DISTINCT turn FROM pending_files WHERE account=? AND native=? AND turn!=''",
+                pending = db.execute(
+                    "SELECT turn,origin,action FROM pending_files WHERE account=? AND native=?",
                     (self.account, native),
                 ).fetchall()
+                released = [(turn, origin, action) for turn, origin, action in pending
+                            if removed is None or turn and removed(turn)]
                 db.executemany(
-                    "DELETE FROM pending_files WHERE account=? AND native=? AND turn=?",
-                    [(self.account, native, turn) for (turn,) in turns if removed(turn)],
+                    "DELETE FROM pending_files WHERE account=? AND native=? AND turn=? AND origin=? AND action=?",
+                    [(self.account, native, *row) for row in released],
                 )
-                self._drop(db, native, removed)
+                self._drop(db, native, removed or (lambda _: True))
+                for origin, action in {(origin, action) for _, origin, action in released}:
+                    self._prune(db, origin, action)
 
     def _drop(self, db: sqlite3.Connection, native: str, removed: Callable[[str], bool]) -> None:
         rows = db.execute(

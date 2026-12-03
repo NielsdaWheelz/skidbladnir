@@ -818,7 +818,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             ):
                 from ._question_history import QuestionFiles
 
-                QuestionFiles(options.results, account).cut(thread, lambda _: True)
+                QuestionFiles(options.results, account).cut(thread, None)
             return effect
         page = await codex_rows(
             client,

@@ -2766,7 +2766,7 @@ async def _thread_lifecycle(
                     raise
             else:
                 raise ProtocolDefect("Codex can still read the deleted conversation")
-            worker.view.invalidate(lambda _: True)
+            worker.view.invalidate(lambda _: True, thread_deleted=True)
     return f"codex-rpc/{ids[0]}"
 
 

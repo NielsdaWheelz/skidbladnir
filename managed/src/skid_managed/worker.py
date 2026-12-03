@@ -666,7 +666,7 @@ class Worker:
             files = [(i, part["name"]) for i, part in prompt_files(staged)]
             if files:
                 self.terminal.question_files.submitted(
-                    self.provider.thread_id, root, staged["thread"], action, "", files
+                    entry.get("files_native", self.provider.thread_id), root, staged["thread"], action, "", files
                 )
                 if history := self.conversation.history:
                     history.sync_question_files()
@@ -921,7 +921,8 @@ class Worker:
         staged = entry.get("attachment_input", {})
         if any(prompt_files(staged)):
             try:
-                self.terminal.question_files.prepare(self.provider.thread_id, staged["thread"], action)
+                entry["files_native"] = self.provider.thread_id
+                self.terminal.question_files.prepare(entry["files_native"], staged["thread"], action)
                 retain_prompt_files(self.results, self.socket_name, staged)
             except (ValueError, OSError):
                 self._record(action, "refused", reason="sealed_attachments_invalid")
@@ -1715,6 +1716,14 @@ class Worker:
             read.result()
 
     async def _read_binding(self, action: str, entry: dict[str, Any]) -> None:
+        provider, view = self.provider, self.view
+        salt = view.cursor_salt
+
+        def current() -> bool:
+            return self.provider is provider and self.view is view and view.cursor_salt == salt and not view.cut_pending
+
+        if view.cut_pending or entry.get("files_native", provider.thread_id) != provider.thread_id:
+            return
         try:
             staged = entry.get("attachment_input")
             if staged:
@@ -1728,13 +1737,14 @@ class Worker:
             if entry.get("queued") and entry.get("payload_sha256") and not entry.get("native_id"):
                 # Check live custody before scanning the retained conversation.
                 try:
-                    pending = await self.provider.queued_item(
+                    pending = await provider.queued_item(
                         action, entry["payload_sha256"], expected
                     )
                 except CodexAppServerResponseError:
                     pending = None
                 if (
                     pending
+                    and current()
                     and entry["state"] in ("claimed", "unknown")
                     and not entry.get("accepted_item")
                 ):
@@ -1742,7 +1752,7 @@ class Worker:
                     self.inputs.save()
                     return
             hint = entry.get("actual_root") or entry.get("steer_root") or ""
-            position = await self.provider.delivery_position(action, expected, hint)
+            position = await provider.delivery_position(action, expected, hint)
             if not position or not all(position):
                 return
             root, item = position
@@ -1753,7 +1763,7 @@ class Worker:
             elif entry.get("queued") and not entry.get("sent_now"):
                 state = "accepted"
             else:
-                state = await self.provider.delivery_status(action, root)
+                state = await provider.delivery_status(action, root)
         except (
             AgentRuntimeError,
             AgentRuntimeDefect,
@@ -1764,7 +1774,8 @@ class Worker:
         ):
             return
         if (
-            state in ("accepted", "steered")
+            current()
+            and state in ("accepted", "steered")
             and entry["state"] in ("claimed", "unknown", "accepted", "steered")
             and not entry.get("accepted_item")
         ):
