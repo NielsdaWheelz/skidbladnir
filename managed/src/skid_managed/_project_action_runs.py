@@ -205,7 +205,7 @@ def settlement_selection(results: Path, owner: dict) -> dict:
     if record := _worktrees.attached_record(results, thread, cwd):
         row = json.loads(record.read_bytes())
         if not cwd.is_dir() or not Path(row["project"]).is_dir():
-            return plan
+            return {"stop": stop}
         action = next(
             (a for a in saved.definitions(results, Path(row["project"])) if a["runOnSettle"]),
             None,
