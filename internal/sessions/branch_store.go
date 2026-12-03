@@ -405,3 +405,40 @@ func (manager *Manager) restoreBranches(ctx context.Context, source checkpoint, 
 	}
 	return manager.saveBranches(store)
 }
+
+// CheckPredecessorAdmissions reads the installed host's checkpoint and parent
+// ledger. An ordinary shell can remain live throughout a gateway-only cutover.
+func (manager *Manager) CheckPredecessorAdmissions() error {
+	recipe, failure := manager.readCheckpoint()
+	if failure != nil || recipe != nil && (recipe.Attempted || len(recipe.Agents) != 0) {
+		return errors.New("let the original gateway save a valid workspace checkpoint with its agent work settled and agent panes closed")
+	}
+	if _, err := os.Stat(manager.branchFormatFile()); errors.Is(err, os.ErrNotExist) && recipe == nil {
+		// Before the first startup a new host can have neither file. Once
+		// either part exists, only the old host can repair its publication.
+		for _, path := range []string{manager.branchFile(), manager.branchFile() + ".cutover"} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("original parent admission store is incomplete or unreadable")
+			}
+		}
+		return nil
+	}
+	store, err := manager.readBranches()
+	if err != nil {
+		return fmt.Errorf("inspect original parent admissions: %w", err)
+	}
+	for _, node := range store.Nodes {
+		for _, reservation := range node.Reservations {
+			if reservation.Disposition == api.BranchReserved {
+				return fmt.Errorf("settle parent reservation %s on its original host", reservation.ID)
+			}
+		}
+		if node.Fence != nil {
+			return fmt.Errorf("settle parent close %s on its original host", node.Fence.ID)
+		}
+		if node.Unresolved || len(node.Retiring) != 0 {
+			return errors.New("settle unresolved parent relationships on their original host")
+		}
+	}
+	return nil
+}
