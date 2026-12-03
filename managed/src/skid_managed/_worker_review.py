@@ -413,6 +413,7 @@ class ReviewInputs:
             )
         ):
             return {"state": "invalid"}
+        image_bytes = sum(p["length"] for p in parts if p["kind"] == "image")
         if parts:
             request_id = prompt.get("request_id")
             if not request_id or file_source is None:
@@ -423,7 +424,6 @@ class ReviewInputs:
                 and entry["state"] != "refused"
             ]
             count = len(parts) + sum(e.get("question_file_count", 0) for e in previous)
-            image_bytes = sum(p["length"] for p in parts if p["kind"] == "image")
             if (
                 count > 100
                 or image_bytes + sum(e.get("question_image_bytes", 0) for e in previous) > 80 << 20
