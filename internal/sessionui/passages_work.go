@@ -142,7 +142,7 @@ func workInspectionLines(inspection *api.ReviewWorkInspection, width int) []stri
 func passageWorkOffers(page api.ReviewPage, id string) []api.ReviewAvailableAction {
 	var offers []api.ReviewAvailableAction
 	for _, offer := range page.AvailableActions {
-		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" {
+		if offer.Target != id || offer.Operation == "direct" || offer.Operation == "queue" || offer.Operation == "plan.save" || offer.Operation == api.WorkspaceMarkdownSave {
 			continue
 		}
 		if offer.Reason == "" && !actionFormSupported(offer) {

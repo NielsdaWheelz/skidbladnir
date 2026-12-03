@@ -106,7 +106,7 @@ private fun List<ReviewWork>.tree(): List<WorkRow> {
     }
 }
 
-private fun ReviewAvailableAction.isWorkControl() = operation != "direct" && operation != "queue" && operation != "plan.save"
+private fun ReviewAvailableAction.isWorkControl() = operation != "direct" && operation != "queue" && operation != "plan.save" && operation != "workspace.markdown.save"
 
 private fun ConversationPage?.offers(id: String?) = this?.availableActions.orEmpty().filter {
     it.target == id && it.isWorkControl()
