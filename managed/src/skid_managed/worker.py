@@ -32,6 +32,7 @@ from . import (
     _plan_workspace,
     _prompt_edit,
     _usage_recovery,
+    _workspace_write,
     _worktrees,
 )
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
@@ -82,7 +83,7 @@ from .errors import (
 )
 
 _BRIEF_BYTES = 32 * 1024
-_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WIRE_LIMIT)
+_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WIRE_LIMIT, _workspace_write.MARKDOWN_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
@@ -1424,8 +1425,10 @@ class Worker:
                     )
         history = self.conversation.history
         lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
-        if _plan_workspace.workspace(self) is not None:
-            offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
+        if _workspace_write.workspace(self) is not None:
+            offers.append({"operation": _workspace_write.MARKDOWN_SAVE, "label": "Save workspace markdown"})
+            if self.view.history is not None:
+                offers.append({"operation": _plan_workspace.OPERATION, "label": "Save plan to workspace"})
         sample = self._context_sample
         resume_compaction = (
             sample.offer() if sample and sample.stale() and "queue" in verified and self.compaction_idle()
@@ -1539,6 +1542,8 @@ class Worker:
                     self.inputs.settle(action, "unknown", reason="restart_unconfirmed")
                 finally:
                     self.terminal.changed()
+        elif operation == _workspace_write.MARKDOWN_SAVE:
+            _workspace_write.save_markdown(self, request, entry)
         elif operation == _plan_workspace.OPERATION:
             _plan_workspace.save(self, request, entry)
         elif operation == _idle_compaction.OPERATION:

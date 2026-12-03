@@ -68,12 +68,15 @@ func validateInput(input api.ReviewInput) error {
 			return ErrInvalid
 		}
 		limit := api.RequestBodyLimit
-		if action.Operation == "queue.edit" {
+		switch action.Operation {
+		case "queue.edit":
 			var text string
 			if err := json.Unmarshal(action.Arguments["text"], &text); err == nil && !api.ValidPromptText(text) {
 				return ErrOversize
 			}
 			limit = api.PromptWireLimit
+		case api.WorkspaceMarkdownSave:
+			limit = api.WorkspaceMarkdownWireLimit
 		}
 		if len(encoded) > limit {
 			return ErrOversize

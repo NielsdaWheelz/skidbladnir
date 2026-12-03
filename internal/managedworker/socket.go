@@ -447,13 +447,15 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
 	defer stop()
 	// Marshal once, checking the encoded bound before the worker receives any bytes.
-	encoded, err := json.Marshal(request)
+	encoded, err := api.EncodeJSON(request)
 	if err != nil {
 		return err
 	}
 	maximum := 6*api.ReviewPageSize + 1024
 	if cmd, ok := request.(Request); ok {
 		switch {
+		case cmd.Op == "review-action" && cmd.Operation == api.WorkspaceMarkdownSave:
+			maximum = api.WorkspaceMarkdownWireLimit
 		case cmd.Op == "interaction-answer" || cmd.Op == "interaction-answer-observe":
 			maximum = api.QuestionAnswerWireLimit
 		case cmd.Op == "managed-editor" || cmd.Op == "managed-editor-receipt" || cmd.Op == "review-action" && cmd.Operation == "queue.edit" ||

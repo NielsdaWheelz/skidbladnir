@@ -37,7 +37,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		case api.AgentDelegationRequest, api.ReviewDeliveryRequest, api.ReviewEditorEdit:
 			limit = api.PromptWireLimit
 		default:
-			if strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
+			if method == http.MethodPut && api.ValidUUID(strings.TrimPrefix(path, "/v1/review-input/")) {
+				limit = api.WorkspaceMarkdownWireLimit
+			} else if strings.HasPrefix(path, "/v1/review-input/") || strings.Contains(path, "/deliveries/") {
 				limit = api.PromptWireLimit
 			}
 		}

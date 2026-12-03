@@ -1195,7 +1195,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = api.QuestionAnswerWireLimit
 		case "send", "reply", "start":
 			limit = api.PromptWireLimit
-		case "draft-edit", "action":
+		case "action":
+			limit = api.WorkspaceMarkdownWireLimit
+		case "draft-edit":
 			limit = api.PromptWireLimit
 		case "workspace-reference", "worktree-remove", "worktree-layout":
 			limit = fleetclient.MaximumInputBytes
@@ -1214,7 +1216,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch parsed.request.Operation {
 		case "action":
 			var action api.ReviewAction
-			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid || action.Operation == "queue.edit")
+			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid ||
+				action.Operation == "queue.edit" && len(text) <= api.PromptWireLimit || action.Operation == api.WorkspaceMarkdownSave)
 		case "send", "reply", "start":
 			if !api.ValidPromptString(parsed.request.Text) {
 				return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
