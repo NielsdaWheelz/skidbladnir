@@ -103,6 +103,8 @@ at `b5e9e87a`, both signed providers received a 37,986-byte terminal paste uncha
 
 provider tools retain sign-in and renewal. with disposable accounts, signed codex finished an in-flight request after cli logout. a fresh process had no credential and the second account kept working. the owner kept this native behavior. see `managed-account-custody/signed/behavior-native/native.json`.
 
+both signed providers received 100 path-backed attachments and an intact 50 mib file. the 101st item and oversized native inputs were refused before inference. the terminal, android and registered jarvis checks are recorded in `ordinary-generic-files/ceilings/closeout.md`. each native route retains its own encoded request limit.
+
 both providers recovered a confirmed embedded-app message under its original id after a lost reply. the mac, linux and android clients exercised local copy and save. the linux gtk and kde choosers both preserved an existing file on cancel and replaced it after confirmation. the system clipboard check used x11. see `reference-live-mcp/local-actions/joined-status.md` and `reference-live-mcp/linux-local-actions/kdialog/status.md`.
 
 | remaining work | what closes it |
