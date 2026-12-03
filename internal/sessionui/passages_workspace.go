@@ -200,11 +200,11 @@ func (p *passageView) paintWorkspace(stage func(int, string)) {
 		}
 		stage(4+index, prefix+displaytext.SingleLine(name))
 	}
-	keys := "↑↓ select · ← parent · enter opens or inserts · tab inserts"
+	keys := "↑↓ select"
 	if p.canInspectWorkspaceFile() {
 		keys += " · ctrl+o view file"
 	}
-	stage(p.height-2, keys+" · esc closes")
+	stage(p.height-2, keys+" · enter open/insert · tab insert · ← parent · esc close")
 	if picker.loading {
 		stage(p.height-1, "reading workspace…")
 	} else {
