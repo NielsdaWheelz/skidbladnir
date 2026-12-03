@@ -522,6 +522,7 @@ class ClaudeWorker:
         try:
             native_settings = await worker._load_settings(pin_endpoint=True)
             await worker._model_choices()
+            await worker.claude_controls.sign_ins.discover(worker)
             await _claude_controls.apply_permission_limits(worker)
             if new_thread_permission:
                 state = worker.claude_controls
@@ -888,6 +889,7 @@ class ClaudeWorker:
         settings["manual_compaction"] = self.commands.get("compact", {}).get("builtin") is True
         settings["session_policy_protocol"] = self.claude_controls.permission_limits is not None
         settings["interrupt_receipts"] = self.interrupt_receipts
+        settings["mcp_oauth"] = self.claude_controls.sign_ins.observed
         return settings
 
     async def _model_choices(self) -> dict[str, str]:
@@ -1734,6 +1736,11 @@ class ClaudeWorker:
                     for name in message.get("terminal_slash_commands", ())
                     if isinstance(name, str)
                 }
+                if any(
+                    isinstance(server, dict) and server.get("status") in ("needs-auth", "pending")
+                    for server in message.get("mcp_servers") or ()
+                ):
+                    self.claude_controls.sign_ins.pending = True
                 self.interrupt_receipts = "interrupt_receipt_v1" in (
                     message.get("capabilities") or ()
                 )
@@ -1892,6 +1899,9 @@ class ClaudeWorker:
                     self._root_observer = None
                 self.unowned.difference_update(echoes)
                 await self._observe_goal_result(message, error_item)
+                sign_ins = self.claude_controls.sign_ins
+                if not nested and (sign_ins.pending or sign_ins.servers):
+                    await sign_ins.discover(self, announce=True)
                 error_item = ""
             if (steering := self.steering) and (
                 command == steering.action

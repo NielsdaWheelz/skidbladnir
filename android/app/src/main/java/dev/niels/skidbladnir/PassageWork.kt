@@ -5,6 +5,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -118,7 +119,11 @@ private fun ConversationPage?.workWithTargets(): List<ReviewWork> {
     val ids = work.mapTo(mutableSetOf()) { it.id }
     return work + availableActions.mapNotNull { action ->
         val id = action.target?.takeIf { action.isWorkControl() && ids.add(it) } ?: return@mapNotNull null
-        val label = if (id == target?.word("thread")) "Conversation" else "Control target"
+        val label = when {
+            id == target?.word("thread") -> "Conversation"
+            action.operation.startsWith("claude.mcp.oauth.") -> action.title
+            else -> "Control target"
+        }
         ReviewWork(id = id, kind = "control", state = "", label = label)
     }
 }
@@ -169,10 +174,10 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
     val rows = page.workWithTargets().tree()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var showCommands by rememberSaveable { mutableStateOf(false) }
-    var confirmingWire by rememberSaveable(reader.pane) { mutableStateOf<String?>(null) }
-    val confirming = remember(confirmingWire) {
-        confirmingWire?.let { productJson.decodeFromString(WorkControl.serializer(), it) }
-    }
+    var confirming by rememberSaveable(reader.pane, stateSaver = Saver<WorkControl?, String>(
+        save = { control -> control?.takeUnless { it.offer.isMcpCallback }?.let { productJson.encodeToString(WorkControl.serializer(), it) } },
+        restore = { productJson.decodeFromString(WorkControl.serializer(), it) },
+    )) { mutableStateOf<WorkControl?>(null) }
     val form = confirming?.let { action ->
         rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer, action.queuedMessage?.let { mapOf("text" to it.text) }.orEmpty()) }
     }
@@ -191,11 +196,11 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
             act {
                 val row = reader.queuedMessage(offer.target, page)
                 if (control.stillOffered(reader.latest, reader.pane)) {
-                    confirmingWire = productJson.encodeToString(WorkControl.serializer(), control.copy(queuedMessage = row))
+                    confirming = control.copy(queuedMessage = row)
                 }
             }
         } else {
-            confirmingWire = productJson.encodeToString(WorkControl.serializer(), control)
+            confirming = control
         }
     }
 
@@ -235,7 +240,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                         TextButton(onClick = { showCommands = true }) { Text("Native commands and skills") }
                     }
                     if (rows.isNotEmpty() && page.offers(null).isNotEmpty()) {
-                        TextButton(onClick = { selected = null; confirmingWire = null }) {
+                        TextButton(onClick = { selected = null; confirming = null }) {
                             Text(if (selected == null) "› Session controls" else "Session controls")
                         }
                     }
@@ -244,7 +249,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                         val label = listOfNotNull(work.state, name, work.id.takeUnless { work.kind == "queued input" }).filter(String::isNotEmpty).joinToString(" · ")
                         TextButton(modifier = Modifier.padding(start = (depth.coerceAtMost(5) * 12).dp), onClick = {
                             selected = work.id
-                            confirmingWire = null
+                            confirming = null
                         }) {
                             Text(if (active?.id == work.id) "› $label" else label)
                         }
@@ -312,7 +317,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
                                 return@act
                             }
                         }
-                        confirmingWire = null
+                        confirming = null
                         if (!action.stillOffered(reader.latest, reader.pane)) {
                             drafts.workNotice = "Control changed · review work again"
                         } else {
@@ -323,7 +328,7 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
             }
         },
         dismissButton = {
-            if (confirming != null) TextButton(enabled = !busy, onClick = { confirmingWire = null }) { Text("Cancel") }
+            if (confirming != null) TextButton(enabled = !busy, onClick = { confirming = null }) { Text("Cancel") }
         },
     )
 }

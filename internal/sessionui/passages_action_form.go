@@ -3,6 +3,7 @@ package sessionui
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,18 @@ func actionOfferLabel(offer api.ReviewAvailableAction) string {
 		return offer.Label
 	}
 	return offer.Operation
+}
+
+const claudeMCPCallback = "claude.mcp.oauth.complete"
+
+func signInURL(offer api.ReviewAvailableAction) string {
+	if offer.Operation == claudeMCPCallback {
+		u, err := url.Parse(offer.Current)
+		if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" {
+			return offer.Current
+		}
+	}
+	return ""
 }
 
 func actionFormSupported(offer api.ReviewAvailableAction) bool {
@@ -267,6 +280,9 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 		stage(end-1, displaytext.SingleLine(f.problem))
 	}
 	help := "enter confirms · esc cancels"
+	if signInURL(offer) != "" {
+		help = "ctrl+y copies sign-in link · " + help
+	}
 	if len(form.Fields) > 0 {
 		field := form.Fields[f.field]
 		if field.Kind == "choice" || field.Kind == "boolean" {

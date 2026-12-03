@@ -41,12 +41,13 @@ class RecallNotSent(AgentRuntimeError):
 class IncompleteNativeAction(AgentRuntimeError):
     """Native reported exactly which parts of a reviewed action took effect."""
 
-    def __init__(self, native_id: str, *, partial: bool) -> None:
+    def __init__(self, native_id: str, *, partial: bool, reason: str = "") -> None:
         self.native_id = native_id
         super().__init__(
             "See the native report for each reviewed item",
             code="native_action_partial" if partial else "native_action_incomplete",
         )
+        self.reason = reason or self.code
 
 
 class CredentialUnavailable(AgentRuntimeError):

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.*
     val current: String? = null,
     val forms: List<ReviewActionForm> = emptyList(),
 ) {
+    val isMcpCallback: Boolean get() = operation == "claude.mcp.oauth.complete"
     val title: String get() = if (operation == "session.interrupt") "Interrupt current turn" else label ?: operation
     val supported: Boolean get() = forms.isNotEmpty() && forms.all { form ->
         form.fields.all { it.kind in listOf("text", "choice", "integer", "boolean", "json") }
@@ -61,7 +62,7 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
 
     companion object {
         fun saver(offer: ReviewAvailableAction) = Saver<ActionFormState, String>(
-            save = { productJson.encodeToString(SavedActionForm.serializer(),
+            save = { if (offer.isMcpCallback) null else productJson.encodeToString(SavedActionForm.serializer(),
                 SavedActionForm(it.variant, it.values.toMap(), it.cleared.toMap())) },
             restore = { ActionFormState(offer, productJson.decodeFromString(SavedActionForm.serializer(), it)) },
         )
@@ -157,7 +158,20 @@ private fun validJsonValue(value: JsonElement): Boolean {
 internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormState) {
     Text(listOfNotNull(offer.title, offer.target).joinToString(" · "), color = Gold)
     offer.scope?.let { Text(it) }
-    offer.current?.takeIf(String::isNotEmpty)?.let { Text("Current · $it") }
+    if (offer.isMcpCallback) {
+        val url = offer.current?.takeIf { link ->
+            val uri = android.net.Uri.parse(link)
+            uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()
+        }
+        if (url != null) {
+            val browser = androidx.compose.ui.platform.LocalUriHandler.current
+            var unavailable by remember(url) { mutableStateOf(false) }
+            TextButton(onClick = {
+                try { browser.openUri(url) } catch (_: IllegalArgumentException) { unavailable = true }
+            }) { Text("Open sign-in page") }
+            if (unavailable) androidx.compose.foundation.text.selection.SelectionContainer { Text(url) }
+        }
+    } else offer.current?.takeIf(String::isNotEmpty)?.let { Text("Current · $it") }
     if (offer.forms.size > 1) {
         val labels = offer.forms.mapIndexed { i, form -> form.label ?: "Option ${i + 1}" }
         ActionChoices("Form", labels, labels[state.variant]) { state.chooseVariant(labels.indexOf(it)) }

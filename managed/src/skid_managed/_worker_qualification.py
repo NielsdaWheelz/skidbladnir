@@ -353,6 +353,8 @@ def qualification_checker(
             else:
                 if settings.get("goal_builtin") is True:
                     operations |= {"goal.set", "goal.inspect", "goal.clear"}
+                if settings.get("mcp_oauth") is True:
+                    operations |= {"claude.mcp.oauth.start", "claude.mcp.oauth.complete"}
                 if settings.get("interrupt_receipts") is True:
                     operations |= {"session.interrupt"}
                 operations |= {

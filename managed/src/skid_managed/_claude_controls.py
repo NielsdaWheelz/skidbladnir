@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from uuid import UUID, uuid4
 
-from . import _claude_background, _claude_daemon, _claude_import, _claude_memory
+from . import _claude_background, _claude_daemon, _claude_import, _claude_mcp_oauth, _claude_memory
 from . import _claude_diagnostics as diagnostics
 from ._action_forms import field as action_field
 from ._action_forms import form
@@ -207,6 +207,7 @@ class ControlState:
     rewind_enabled: bool = False
     file_checkpointing: bool = False
     project_mcp: dict[str, str] = field(default_factory=dict)
+    sign_ins: _claude_mcp_oauth.SignIns = field(default_factory=_claude_mcp_oauth.SignIns)
     user_plugins: dict[str, bool] = field(default_factory=dict)
     plugin_review: tuple[str, _PluginSelection] | None = None
     sandbox_override: str | None = None
@@ -353,14 +354,15 @@ def _plugin_scopes(worker: ClaudeWorker, operation: str) -> tuple[str, ...]:
 
 def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
     info = _info(worker)
-    if not worker.connected or info.get("claude_code_version") != _VERSION:
-        return []
     state = worker.claude_controls
-    target = worker.thread_id
-    if state.lock.locked():
+    if not worker.connected or state.lock.locked():
         return []
+    target = worker.thread_id
+    sign_ins = state.sign_ins.offers(target)
+    if info.get("claude_code_version") != _VERSION:
+        return sign_ins
     models, effort = _choices(worker)
-    actions: list[dict[str, Any]] = [{"operation": "side_question", "target": target}]
+    actions: list[dict[str, Any]] = [*sign_ins, {"operation": "side_question", "target": target}]
     actions.append({"operation": "fork_conversation", "target": target})
     if _idle(worker):
         actions.extend(_claude_memory.available(worker))
@@ -1189,6 +1191,14 @@ async def _request(worker: ClaudeWorker, subtype: str, **inputs: Any) -> tuple[s
                 )
             ):
                 raise UnsupportedCapability("Claude refused this mode under its current settings") from None
+            if subtype == "mcp_oauth_callback_url" and type(reply) is Exception:
+                error = str(reply)
+                if error == f"No active OAuth flow for server: {inputs['serverName']}":
+                    raise UnsupportedCapability("No active MCP sign-in", reason="mcp_sign_in_inactive")
+                if error == "invalid_grant":
+                    raise UnsupportedCapability("Start MCP sign-in again", reason="mcp_sign_in_expired")
+                if error.startswith("OAuth error: access_denied -"):
+                    raise UnsupportedCapability("MCP sign-in was denied", reason="mcp_sign_in_cancelled")
             if subtype == "rewind_files" and not inputs.get("dry_run") and type(reply) is Exception:
                 message = str(reply).removeprefix("Error: ")
                 if _FILE_REWIND_NO_CHANGES.fullmatch(message):
@@ -2758,6 +2768,8 @@ async def apply(
             if not arguments and not _idle(worker):
                 raise UnsupportedCapability("A busy conversation needs an exact fork point")
             return await _fork(worker, arguments.get("lastTurnId", ""))
+        if operation in (_claude_mcp_oauth.START, _claude_mcp_oauth.COMPLETE):
+            return await state.sign_ins.apply(worker, operation, target, arguments)
         if not _idle(worker):
             raise UnsupportedCapability("Claude has active work")
         if operation in (_claude_memory.INSPECT, _claude_memory.SET, _claude_memory.OPEN):

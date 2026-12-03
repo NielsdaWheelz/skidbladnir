@@ -1671,7 +1671,7 @@ class Worker:
                             SESSION_DIAGNOSTIC_STARTED if operation in SESSION_DIAGNOSTICS else ""
                         )
                 except IncompleteNativeAction as error:
-                    native, state, reason = error.native_id, "failed", error.code
+                    native, state, reason = error.native_id, "failed", error.reason
                 if native or not initializes_project or state != "unknown":
                     bind_native_id(native)
             except asyncio.CancelledError:

@@ -1240,8 +1240,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     suspend fun workControl(control: WorkControl, submit: Boolean, cwd: String) {
         if (submit) {
             if (workPending != null) return
-            persist { copy(work = control) }
-            workPending = control
+            val receipt = if (control.offer.isMcpCallback) {
+                control.copy(offer = control.offer.copy(current = null), arguments = null)
+            } else control
+            persist { copy(work = receipt) }
+            workPending = receipt
         } else if (workPending != control) return
         val machine = pane.lifetime.machine
         val path = listOf("review-input", control.id)

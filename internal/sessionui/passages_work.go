@@ -183,6 +183,8 @@ func (p *passageView) workRows() []passageWorkRow {
 		label := "control target"
 		if p.latest.Target != nil && offer.Target == p.latest.Target.Thread {
 			label = "conversation"
+		} else if strings.HasPrefix(offer.Operation, "claude.mcp.oauth.") {
+			label = actionOfferLabel(offer)
 		}
 		rows = append(rows, passageWorkRow{work: api.ReviewWork{ID: offer.Target, Label: label}})
 	}
@@ -227,6 +229,11 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 	}
 	if panel.confirm != nil {
 		confirm := panel.confirm
+		if key == "ctrl+y" {
+			if link := signInURL(confirm.offer); link != "" {
+				return tea.SetClipboard(link)
+			}
+		}
 		if confirm.offer.Operation == "queue.edit" {
 			if confirm.queueBase == "" {
 				return nil
@@ -370,6 +377,12 @@ func (p *passageView) startWorkControl(target api.ReviewTarget, epoch string, ac
 	}
 	pending := &passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action}
 	p.local.WorkReceipt = pending
+	if action.Operation == claudeMCPCallback {
+		// Recovery reads the receipt by id. Only the live submission needs the code.
+		saved := *pending
+		saved.Action.Arguments = nil
+		p.local.WorkReceipt = &saved
+	}
 	if !p.persist() {
 		p.local.WorkReceipt = nil
 		p.workNotice = p.notice

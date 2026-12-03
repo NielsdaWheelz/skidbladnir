@@ -62,6 +62,7 @@ class WorkerTerminal:
         reply: Callable[[str, str, str], Coroutine[Any, Any, None]],
     ) -> None:
         self.review_view = ReviewView()
+        self.mcp_sign_in_notices: set[tuple[str, str]] = set()
         self.question_files: QuestionFiles
         self.answers_enabled: Callable[[str], bool] = lambda _: False
         self._prompts: list[_Prompt] = []
