@@ -913,6 +913,13 @@ func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request 
 		return errors.New("the checkpoint writer generation changed")
 	}
 	if !manager.matchesCheckpointBirth(held, target.Profile, target.AdditionalDirectories) {
+		// Earlier automatic Codex restores created a generation without a birth
+		// record. Its verified thread can resume, but no exact birth is attested.
+		if request.Conversation.Provider == agentruntime.ProviderCodex.String() {
+			if _, err := os.Lstat(manager.birthPath(held.birthID())); errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
 		return errors.New("the original launch is unverified")
 	}
 	if request.Conversation.Provider == agentruntime.ProviderClaude.String() {
