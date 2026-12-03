@@ -1,0 +1,320 @@
+package dev.niels.skidbladnir
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.ImageView
+import android.widget.VideoView
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+@Serializable
+internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String) {
+    val rendered: Boolean get() = kind !in setOf("image", "audio", "video", "pdf")
+}
+
+private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHandle, request: JsonObject,
+    preview: WorkspaceFilePreview, file: File): Unit = suspendCancellableCoroutine { continuation ->
+    val req = GatewayClient.authorizedRequest(gateway.paired(machine), listOf("v1", "review-pages"))
+        .header("Accept", "*/*").post(request.toString().oneShotJsonBody()).build()
+    val call = GatewayClient.reviewHttp.newCall(req)
+    continuation.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+        override fun onResponse(call: Call, response: Response) {
+            try {
+                response.use {
+                    val digest = it.header("Skid-Preview-Digest")
+                    val body = it.body ?: throw IOException("Empty file preview")
+                    val size = body.contentLength()
+                    val mime = it.header("Content-Type")?.substringBefore(';')
+                    if (it.code != 200 || it.header("Skid-Preview-Source") != preview.revision || digest == null ||
+                        !digest.matches(Regex("[a-f0-9]{64}")) || size < 0 ||
+                        mime != (if (preview.rendered) "text/html" else preview.mediaType) ||
+                        (if (preview.rendered) size > 64L * 1024 * 1024 else digest != preview.revision || size != preview.length)) {
+                        throw IOException(when (it.code) {
+                            409 -> "File changed. Reopen its current version."
+                            413 -> "File exceeds the preview limit"
+                            422 -> "This file could not be previewed"
+                            else -> "Could not read the selected file"
+                        })
+                    }
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    var count = 0L
+                    Files.newOutputStream(file.toPath(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
+                        val input = body.byteStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            count += n
+                            if (count > size) throw IOException("File changed during transfer")
+                            hash.update(buffer, 0, n)
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                    if (count != size || hash.digest().toHexString() != digest) throw IOException("File changed during transfer")
+                }
+                if (continuation.isActive) continuation.resume(Unit)
+            } catch (e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+        }
+    })
+}
+
+@Composable
+internal fun WorkspaceVisualDialog(gateway: ReviewGateway, machine: MachineHandle, request: JsonObject,
+    name: String, preview: WorkspaceFilePreview, close: () -> Unit) {
+    val context = LocalContext.current
+    var file by remember(request) { mutableStateOf<File?>(null) }
+    var failure by remember(request) { mutableStateOf<String?>(null) }
+    LaunchedEffect(request) {
+        try {
+            withContext(Dispatchers.IO) {
+                val copy = File.createTempFile("skid-preview-", ".bin", context.cacheDir)
+                try {
+                    downloadPreview(gateway, machine, request, preview, copy)
+                    withContext(Dispatchers.Main) { file = copy }
+                    awaitCancellation()
+                } finally { copy.delete() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = e.message ?: "Could not open preview"
+        }
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text(name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("Working copy at open", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                    TextButton(onClick = close) { Text("Close") }
+                }
+                val opened = file
+                val issue = failure
+                when {
+                    issue != null -> Text(issue, Modifier.padding(16.dp))
+                    opened == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    preview.kind == "image" -> LocalImagePreview(opened, name) { failure = it }
+                    preview.kind == "pdf" -> LocalPdfPreview(opened) { failure = it }
+                    preview.kind == "video" || preview.kind == "audio" ->
+                        LocalMediaPreview(opened, name, video = preview.kind == "video") { failure = it }
+                    else -> LocalWebPreview(opened, name)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalImagePreview(file: File, name: String, failed: (String) -> Unit) {
+    var picture by remember(file) { mutableStateOf<Drawable?>(null) }
+    LaunchedEffect(file) {
+        try {
+            picture = withContext(Dispatchers.IO) {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    val longest = maxOf(info.size.width, info.size.height)
+                    if (longest > 3072) {
+                        decoder.setTargetSize(maxOf(1, (info.size.width * 3072L / longest).toInt()),
+                            maxOf(1, (info.size.height * 3072L / longest).toInt()))
+                    }
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed("This device could not display the image") }
+    }
+    val drawable = picture
+    if (drawable == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        var zoom by remember(file) { mutableFloatStateOf(1f) }
+        var pan by remember(file) { mutableStateOf(Offset.Zero) }
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        val imageWidth = drawable.intrinsicWidth.coerceAtLeast(1)
+        val imageHeight = drawable.intrinsicHeight.coerceAtLeast(1)
+        val fit = minOf(width / imageWidth, height / imageHeight)
+        val transform = rememberTransformableState { delta, move, _ ->
+            zoom = (zoom * delta).coerceIn(1f, 8f)
+            val x = ((imageWidth * fit * zoom - width) / 2).coerceAtLeast(0f)
+            val y = ((imageHeight * fit * zoom - height) / 2).coerceAtLeast(0f)
+            pan = Offset((pan.x + move.x).coerceIn(-x, x), (pan.y + move.y).coerceIn(-y, y))
+        }
+        Box(Modifier.fillMaxSize().transformable(transform)) {
+            AndroidView(modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
+            }, factory = { ctx -> ImageView(ctx).apply {
+                contentDescription = name
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(drawable)
+                (drawable as? Animatable)?.start()
+            } }, onRelease = { (drawable as? Animatable)?.stop(); it.setImageDrawable(null) })
+        }
+    }
+}
+
+@Composable
+private fun LocalMediaPreview(file: File, name: String, video: Boolean, failed: (String) -> Unit) {
+    var player by remember(file) { mutableStateOf<VideoView?>(null) }
+    var duration by remember(file) { mutableIntStateOf(0) }
+    var position by remember(file) { mutableIntStateOf(0) }
+    var playing by remember(file) { mutableStateOf(false) }
+    LaunchedEffect(player, playing) {
+        val active = player ?: return@LaunchedEffect
+        if (playing) while (isActive) {
+            position = active.currentPosition
+            delay(250)
+        }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+        AndroidView(
+            modifier = if (video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(1.dp),
+            factory = { ctx -> VideoView(ctx).apply {
+                contentDescription = name
+                setOnPreparedListener {
+                    duration = it.duration
+                    seekTo(1)
+                    player = this
+                }
+                setOnCompletionListener { playing = false; position = duration }
+                setOnErrorListener { _, _, _ -> failed("This device could not play the file"); true }
+                setVideoURI(Uri.fromFile(file))
+            } }, onRelease = { it.stopPlayback() })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            TextButton(enabled = player != null, onClick = {
+                player?.let { p ->
+                    if (p.isPlaying) { p.pause(); playing = false }
+                    else { if (position >= duration) p.seekTo(0); p.start(); playing = true }
+                }
+            }) { Text(if (playing) "Pause" else "Play") }
+            Slider(value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+                onValueChange = { position = it.toInt(); player?.seekTo(position) },
+                enabled = duration > 0, valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Playback position" })
+            val seconds = position / 1000
+            val end = duration / 1000
+            Text("%d:%02d / %d:%02d".format(seconds / 60, seconds % 60, end / 60, end % 60), Modifier.padding(start = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun LocalWebPreview(file: File, name: String) {
+    val home = "https://skid-preview.invalid/"
+    AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
+        WebView(ctx).apply {
+            contentDescription = name
+            settings.javaScriptEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                    val url = request.url.toString()
+                    if (url != home || !request.isForMainFrame) {
+                        return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(byteArrayOf()))
+                    }
+                    return WebResourceResponse("text/html", "utf-8", 200, "OK",
+                        mapOf("Cache-Control" to "no-store", "Content-Security-Policy" to "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"), file.inputStream())
+                }
+            }
+            loadUrl(home)
+        }
+    }, onRelease = { it.stopLoading(); it.destroy() })
+}
+
+@Composable
+private fun LocalPdfPreview(file: File, failed: (String) -> Unit) {
+    var index by remember(file) { mutableIntStateOf(0) }
+    var pages by remember(file) { mutableIntStateOf(0) }
+    var image by remember(file, index) { mutableStateOf<Bitmap?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val pixels = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.roundToPx().coerceIn(1, 2048) }
+        LaunchedEffect(file, index, pixels) {
+            try {
+                val (count, bitmap) = withContext(Dispatchers.IO) {
+                    PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
+                        pdf.openPage(index).use { page ->
+                            val scale = minOf(pixels.toFloat() / page.width, 3072f / page.height)
+                            val b = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1),
+                                (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                            b.eraseColor(Color.WHITE)
+                            page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            pdf.pageCount to b
+                        }
+                    }
+                }
+                pages = count
+                image = bitmap
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed("Could not render this PDF") }
+        }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                TextButton(enabled = index > 0, onClick = { index-- }) { Text("Previous") }
+                if (pages > 0) Text("${index + 1} of $pages")
+                TextButton(enabled = index + 1 < pages, onClick = { index++ }) { Text("Next") }
+            }
+            image?.let { Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize()) }
+        }
+    }
+}

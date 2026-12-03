@@ -2,11 +2,21 @@ package workdir
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 // WorkspaceFile resolves the physical target once against the currently verified host root.
@@ -30,29 +40,43 @@ func WorkspaceFile(root, relative string) (string, error) {
 	return target, nil
 }
 
-// PreviewFile reads the first MiB of the selected physical file inside the workspace.
-func PreviewFile(workspace, path string) (string, bool, error) {
+// OpenWorkspaceFile holds the checked regular file below the live provider root.
+func OpenWorkspaceFile(workspace, path string) (*os.File, error) {
 	root, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
-		return "", false, Unavailable
+		return nil, Unavailable
 	}
 	relative, err := filepath.Rel(root, path)
 	if err != nil || !filepath.IsLocal(relative) {
-		return "", false, Unavailable
+		return nil, Unavailable
 	}
 	f, err := os.OpenInRoot(root, relative)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
-	defer f.Close()
-	const limit = 1 << 20 // the reference file preview displays the first MiB
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, Unavailable
+	}
+	return f, nil
+}
+
+const TextPreviewLimit = 1 << 20
+
+// InspectFile preserves the source reader, and pins the bytes for an explicit visual read.
+func InspectFile(f *os.File, name string) (string, bool, *api.WorkspaceFilePreview, error) {
+	info, err := f.Stat()
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
-	clipped := len(data) > limit
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, TextPreviewLimit+1))
+	if err != nil {
+		return "", false, nil, err
+	}
+	clipped := len(data) > TextPreviewLimit
 	if clipped {
-		data = data[:limit]
+		data = data[:TextPreviewLimit]
 		i := len(data) - 1
 		for i > 0 && !utf8.RuneStart(data[i]) {
 			i--
@@ -61,8 +85,71 @@ func PreviewFile(workspace, path string) (string, bool, error) {
 			data = data[:i]
 		}
 	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return "Binary file · text preview unavailable", false, nil
+	binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+	kind, mime := visualFormat(name)
+	if kind == "" && !binary && clipped {
+		kind, mime = "text", "text/plain"
 	}
-	return string(data), clipped, nil
+	var preview *api.WorkspaceFilePreview
+	if kind != "" {
+		h := sha256.New()
+		if n, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size())); err != nil || n != info.Size() {
+			return "", false, nil, Unavailable
+		}
+		preview = &api.WorkspaceFilePreview{Kind: kind, MediaType: mime, Length: info.Size(), Revision: hex.EncodeToString(h.Sum(nil))}
+	}
+	if binary {
+		if preview != nil {
+			format := strings.ToUpper(strings.TrimPrefix(filepath.Ext(name), "."))
+			label := format + " " + preview.Kind
+			if preview.Kind == "image" {
+				if size, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+					label += fmt.Sprintf(" · %d × %d", size.Width, size.Height)
+				}
+			}
+			return label, false, preview, nil
+		}
+		return "Binary file · text preview unavailable", false, nil, nil
+	}
+	return string(data), clipped, preview, nil
+}
+
+// These are display formats, never a choice of an executable for the host to run.
+var visualMedia = map[string]map[string]string{
+	"image": {".avif": "image/avif", ".bmp": "image/bmp", ".gif": "image/gif", ".ico": "image/x-icon", ".heic": "image/heic", ".heif": "image/heif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".png": "image/png", ".tif": "image/tiff", ".tiff": "image/tiff", ".webp": "image/webp"},
+	"audio": {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac", ".opus": "audio/ogg", ".aif": "audio/aiff", ".aiff": "audio/aiff", ".weba": "audio/webm"},
+	"video": {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"},
+	"font":  {".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2"},
+}
+
+func visualFormat(path string) (kind, mediaType string) {
+	ext := strings.ToLower(filepath.Ext(path))
+	for kind, types := range visualMedia {
+		if mime := types[ext]; mime != "" {
+			return kind, mime
+		}
+	}
+	switch ext {
+	case ".mmd", ".mermaid":
+		return "mermaid", "text/plain"
+	case ".svg":
+		return "svg", "image/svg+xml"
+	case ".pdf":
+		return "pdf", "application/pdf"
+	case ".htm", ".html":
+		return "html", "text/html"
+	case ".md", ".mdx", ".markdown", ".mdown", ".mkd":
+		return "markdown", "text/markdown"
+	case ".csv", ".tsv":
+		return "table", "text/plain"
+	case ".ipynb":
+		return "notebook", "application/x-ipynb+json"
+	case ".rtf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub":
+		return "document", "application/octet-stream"
+	case ".zip", ".jar", ".tar", ".gz", ".tgz":
+		return "archive", "application/octet-stream"
+	case ".sqlite", ".sqlite3", ".db":
+		return "sqlite", "application/vnd.sqlite3"
+	}
+	return "", ""
 }

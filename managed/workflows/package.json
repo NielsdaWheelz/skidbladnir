@@ -8,6 +8,7 @@
     "character-entities": "2.0.2",
     "effect": "4.1.5",
     "get-east-asian-width": "1.6.0",
+    "pele": "1.8.0",
     "saxes": "6.0.0",
     "yauzl": "3.4.0"
   },

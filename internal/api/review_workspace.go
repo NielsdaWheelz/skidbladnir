@@ -4,7 +4,39 @@ const ReviewWorkspaceCapability = "review-workspace/1"
 const ReviewWorkspaceFileCapability = "review-workspace-file/1"
 const ReviewWorkspaceEditorCapability = "review-workspace-editor/1"
 const ReviewWorkspaceEditorOperation = "workspace.open"
+const WorkspaceRenderedLimit = 64 << 20
+const WorkspaceDocumentLimit = 50 << 20
+const WorkspaceLargeTextLimit = 256 << 20
 const ReviewWorkspacePath = "/v1/review-workspace"
+
+// Selecting a visual preview reads this exact revision from the same working file.
+type WorkspaceFilePreview struct {
+	Kind      string `json:"kind"`
+	MediaType string `json:"mediaType"`
+	Length    int64  `json:"length"`
+	Revision  string `json:"revision"`
+}
+
+func (p WorkspaceFilePreview) Rendered() bool {
+	switch p.Kind {
+	case "image", "audio", "video", "pdf":
+		return false
+	default:
+		return true
+	}
+}
+
+// Local inspectors read one verified snapshot, including when the working copy subsequently changes.
+func (p WorkspaceFilePreview) OriginalLimit() int64 {
+	switch p.Kind {
+	case "archive", "sqlite", "document":
+		return WorkspaceDocumentLimit
+	case "table", "markdown", "text":
+		return WorkspaceLargeTextLimit
+	default:
+		return 0
+	}
+}
 
 type ReviewWorkspaceRequest struct {
 	SessionProtocol string       `json:"sessionProtocol"`

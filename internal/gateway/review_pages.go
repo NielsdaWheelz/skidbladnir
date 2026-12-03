@@ -27,7 +27,7 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
-	if in.Detail != nil && in.Kind != "conversation" {
+	if in.Detail != nil && in.Kind != "conversation" || in.FileRevision != "" && (in.Kind != "workspace-file" || !api.ValidSHA256(in.FileRevision) || in.Cursor != "") {
 		return false
 	}
 	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" || in.Kind == "edits" {

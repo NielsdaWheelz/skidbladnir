@@ -30,6 +30,7 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	FileRevision string              `json:"fileRevision,omitempty"`
 	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
 	Epoch        string              `json:"epoch,omitempty"`
 	WorkID       string              `json:"workId,omitempty"`
@@ -289,6 +290,7 @@ type ReviewResumeCompaction struct {
 
 type ReviewPage struct {
 	WorktreeHandoff     *WorktreeHandoffOrigin  `json:"worktreeHandoff,omitempty"`
+	FilePreview         *WorkspaceFilePreview   `json:"filePreview,omitempty"`
 	ResumeCompaction    *ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
 	Issues              []WorkflowIssueLink     `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle           `json:"lifecycle,omitempty"`

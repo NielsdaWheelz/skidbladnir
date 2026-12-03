@@ -1,11 +1,17 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -45,7 +51,11 @@ func validDiffRequest(in api.ReviewPageRequest) bool {
 }
 
 func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest, target sessions.TerminalTarget) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	timeout := 5 * time.Second
+	if in.Kind == "workspace-file" {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	session, actor, err := g.reviewActor(ctx, target)
 	if err != nil || session.Agent == nil || !in.Conversation.MatchesAccount(actor.Foreground.Provider, actor.Account) {
@@ -65,11 +75,17 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	}
 	var blocks []api.ReviewBlock
 	var clipped bool
+	var selected *os.File
+	var preview *api.WorkspaceFilePreview
 	if in.Kind == "workspace-file" {
 		var path, content string
 		path, err = g.selectedWorkspaceFile(ctx, socket, actor, in.Epoch, binding.Workspace, in.Worktree, in.File.Path)
 		if err == nil {
-			content, clipped, err = workdir.PreviewFile(binding.Workspace, path)
+			selected, err = workdir.OpenWorkspaceFile(binding.Workspace, path)
+			if err == nil {
+				defer selected.Close()
+				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path)
+			}
 		}
 		if err != nil {
 			if errors.Is(err, workdir.Unavailable) || errors.Is(err, fs.ErrNotExist) {
@@ -92,6 +108,34 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		writeError(w, checkoutFailure(err))
 		return
 	}
+	var data io.Reader
+	var size int64
+	var mime, digest string
+	if in.FileRevision != "" {
+		if preview == nil || preview.Revision != in.FileRevision {
+			reviewError(w, review.ErrStale)
+			return
+		}
+		original := preview.OriginalLimit() > 0 && r.Header.Get("Accept") == "application/octet-stream"
+		if original && preview.Length > preview.OriginalLimit() {
+			reviewError(w, review.ErrOversize)
+			return
+		}
+		data = io.NewSectionReader(selected, 0, preview.Length)
+		size, mime, digest = preview.Length, preview.MediaType, preview.Revision
+		if preview.Rendered() && !original {
+			rendered, err := g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path)
+			if err != nil {
+				reviewError(w, err)
+				return
+			}
+			h := sha256.Sum256(rendered)
+			digest = hex.EncodeToString(h[:])
+			size = int64(len(rendered))
+			mime = "text/html"
+			data = bytes.NewReader(rendered)
+		}
+	}
 	current, err := g.managedActor(ctx, actor)
 	if err != nil || current != socket {
 		reviewError(w, review.ErrStale)
@@ -102,6 +146,17 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		reviewError(w, review.ErrStale)
 		return
 	}
+	if data != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", "attachment")
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.Header().Set("Skid-Preview-Source", preview.Revision)
+		w.Header().Set("Skid-Preview-Digest", digest)
+		_, _ = io.Copy(w, data)
+		return
+	}
 	capabilities := []string{"copy", api.ReviewWorkspaceFileCapability}
 	if g.hostEditor() != "" {
 		capabilities = append(capabilities, api.ReviewWorkspaceEditorCapability)
@@ -109,7 +164,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	page, err := review.DiffPage(api.ReviewPage{
 		Session: actor.Session, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Conversation: in.Conversation, Epoch: in.Epoch, WorkspaceCWD: binding.Workspace,
-		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks,
+		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks, FilePreview: preview,
 	}, in)
 	reviewResult(w, page, err)
 }

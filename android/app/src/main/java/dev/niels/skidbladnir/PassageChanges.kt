@@ -58,6 +58,7 @@ private data class ChangesPage(
     val workspaceCwd: String? = null, val workId: String? = null, val turn: String? = null,
     val olderCursor: String? = null, val newerCursor: String? = null,
     val clippedBefore: Boolean = false, val clippedAfter: Boolean = false, val omittedBefore: Boolean = false,
+    val filePreview: WorkspaceFilePreview? = null,
     val gaps: List<String> = emptyList(), val blocks: List<ReviewBlock>, val capabilities: List<String> = emptyList(),
 )
 
@@ -83,9 +84,10 @@ private fun ReviewBlock.nativeFiles(workspace: String?): List<ChangedPath> {
 }
 
 private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null, val file: ChangedPath? = null) {
-    suspend fun fetch(gateway: ReviewGateway, pick: PassageChanges): ChangesPage {
+    fun request(pick: PassageChanges, revision: String? = null): JsonObject {
         val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
-        val body = buildJsonObject {
+        return buildJsonObject {
+            revision?.let { put("fileRevision", it) }
             put("target", pick.pane.wire())
             put("conversation", productJson.encodeToJsonElement(ReviewConversation.serializer(), pick.conversation))
             put("epoch", pick.epoch)
@@ -109,7 +111,11 @@ private data class ChangesRead(val checkout: Boolean, val turn: String? = null, 
             }
             cursor?.let { put("cursor", it) }
         }
-        val page = gateway.read<ChangesPage>(pick.pane.lifetime.machine, "POST", listOf("review-pages"), body)
+    }
+
+    suspend fun fetch(gateway: ReviewGateway, pick: PassageChanges): ChangesPage {
+        val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
+        val page = gateway.read<ChangesPage>(pick.pane.lifetime.machine, "POST", listOf("review-pages"), request(pick))
         val provider = pick.conversation.provider.lowercase()
         val itemKind = when (provider) {
             "codex" -> "fileChange"
@@ -158,6 +164,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
             failure = "Could not read Changes"
         }
     }
+    var visual by remember(pick, read, retry) { mutableStateOf(false) }
     val shown = page
     val rows = shown?.blocks.orEmpty()
     val currentBlock = if (read.checkout && read.file == null)
@@ -180,11 +187,17 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
             block.visibleText.lineSequence().chunked(48).map { it.joinToString("\n") }.toList()
         }
     }
+    val visualFile = read.file
+    if (visual && current && shown?.filePreview != null && visualFile != null) {
+        WorkspaceVisualDialog(gateway, pick.pane.lifetime.machine, read.request(pick, shown.filePreview.revision),
+            visualFile.path.substringAfterLast('/'), shown.filePreview) { visual = false }
+        return
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = {
             Text(when {
-                read.file != null -> "Working file"
+                read.file != null -> "Current working copy"
                 pick.workId != null -> "Provider edits · ${pick.workId}"
                 pick.checkoutCwd == null -> "Provider edits"
                 !pick.edits -> "Checkout diff"
@@ -284,7 +297,10 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         }
                         FlowRow {
                             if (read.file != null) {
-                                TextButton(onClick = { read = parentPage ?: ChangesRead(true); parentPage = null }) { Text("Back to changes") }
+                                if (shown.filePreview != null) {
+                                    TextButton(onClick = { visual = true }, contentPadding = PaddingValues(end = 12.dp)) { Text("Preview on this device") }
+                                }
+                                if (hasEditor) TextButton(onClick = { openEditor(null) }) { Text("Open folder on host") }
                             } else if (currentFile != null && pick.liveWorkspace != null && currentFile.inside(pick.liveWorkspace)) {
                                 TextButton(onClick = { parentPage = read; read = ChangesRead(true, file = currentFile) }) { Text("View file") }
                             }
@@ -307,9 +323,11 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                 }
             }
         },
-        dismissButton = if (hasEditor) {
-            { TextButton(onClick = { openEditor(null) }) { Text("Open folder on host") } }
-        } else null,
+        dismissButton = when {
+            read.file != null -> { { TextButton(onClick = { read = parentPage ?: ChangesRead(true); parentPage = null }) { Text("Back to changes") } } }
+            hasEditor -> { { TextButton(onClick = { openEditor(null) }) { Text("Open folder on host") } } }
+            else -> null
+        },
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
 }

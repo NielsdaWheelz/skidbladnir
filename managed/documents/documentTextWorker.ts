@@ -880,8 +880,8 @@ function* rtf(source: string): Generator<string, void> {
   yield* flushBytes();
 }
 
-async function* document(path: string, extension: string): AsyncGenerator<TextPart, void> {
-  if ((await NodeFSP.stat(path)).size > MAX_INPUT) throw new Truncation("Input byte limit");
+async function* document(path: string, extension: string, inputLimit: number): AsyncGenerator<TextPart, void> {
+  if ((await NodeFSP.stat(path)).size > inputLimit) throw new Truncation("Input byte limit");
   if (extension === ".ipynb") yield* notebook(await NodeFSP.readFile(path, "utf8"));
   else if (extension === ".rtf") yield* rtf((await NodeFSP.readFile(path)).toString("latin1"));
   else {
@@ -1144,7 +1144,7 @@ function endsMidLine(text: string) {
   return index < 0 ? undefined : text[index] !== "\n";
 }
 
-export async function extractDocumentText(path: string, extension: string): Promise<string> {
+export async function extractDocumentText(path: string, extension: string, inputLimit = MAX_INPUT): Promise<string> {
   let result = "";
   let remaining = MAX_OUTPUT;
   let cellDepth = 0;
@@ -1157,7 +1157,7 @@ export async function extractDocumentText(path: string, extension: string): Prom
   let truncated = false;
   try {
     // Charge raw text before normalization so repeated whitespace also exhausts the budget.
-    for await (let part of document(path, extension)) {
+    for await (let part of document(path, extension, inputLimit)) {
       if (part === CELL_START) {
         if (cellDepth++ === 0) {
           started = false;
