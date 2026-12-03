@@ -23,12 +23,31 @@ func (i *installer) checkGatewayBinding(ctx context.Context) error {
 	registered := false
 	if runtime.GOOS == "darwin" {
 		target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + service.name
-		err := exec.CommandContext(ctx, "launchctl", "print", target).Run()
+		out, err := exec.CommandContext(ctx, "launchctl", "print", target).Output()
 		var exit *exec.ExitError
 		if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 113) {
 			return fmt.Errorf("inspect installed gateway service: %w", err)
 		}
 		registered = err == nil
+		if registered {
+			// print has no stable schema. An unfamiliar job or origin must hold
+			// installation; the caller's HOME cannot identify a registered job.
+			first, rest, _ := strings.Cut(string(out), "\n")
+			path = ""
+			if first == target+" = {" {
+				for line := range strings.SplitSeq(rest, "\n") {
+					if origin, ok := strings.CutPrefix(line, "\tpath = "); ok {
+						if path != "" || !filepath.IsAbs(origin) {
+							return &ActionRequired{errors.New("cannot verify the registered launchd gateway plist path")}
+						}
+						path = origin
+					}
+				}
+			}
+			if path == "" {
+				return &ActionRequired{errors.New("cannot verify the registered launchd gateway plist path")}
+			}
+		}
 	} else {
 		out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=LoadState", "--property=FragmentPath", service.name).Output()
 		properties := make(map[string]string)
@@ -50,7 +69,7 @@ func (i *installer) checkGatewayBinding(ctx context.Context) error {
 			return errors.New("cannot verify the installed gateway unit with systemctl --user show")
 		}
 	}
-	_, err := os.Stat(path)
+	definition, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		_, currentErr := os.Lstat(filepath.Join(i.dirs.Data, "current"))
 		if !registered && errors.Is(currentErr, os.ErrNotExist) {
@@ -65,7 +84,8 @@ func (i *installer) checkGatewayBinding(ctx context.Context) error {
 	if err != nil {
 		return &ActionRequired{fmt.Errorf("cannot verify the installed gateway directories in %s: %w", path, err)}
 	}
-	same := path == service.path
+	selected, _ := os.Stat(service.path)
+	same := selected != nil && os.SameFile(definition, selected)
 	var exports []string
 	for _, entry := range i.environment() {
 		switch entry[0] {
