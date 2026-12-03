@@ -1,0 +1,171 @@
+package gateway
+
+import (
+	"cmp"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/usagehistory"
+)
+
+func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	for k, v := range q {
+		if len(v) != 1 || (k != "days" && k != "provider" && k != "account" && k != "timeZone") {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+	}
+	days := 30
+	if q.Has("days") {
+		days, err = strconv.Atoi(q.Get("days"))
+	}
+	provider, account := q.Get("provider"), q.Get("account")
+	if err != nil || (days != 1 && days != 7 && days != 30 && days != 90) || (provider != "" && provider != "Claude" && provider != "Codex") {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	zone := time.Local
+	if name := q.Get("timeZone"); name != "" {
+		zone, err = time.LoadLocation(name)
+		if err != nil {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+	}
+	profiles := g.sessions.Profiles()
+	accounts := []api.UsageHistoryAccount{}
+	known := map[string]bool{}
+	for _, p := range profiles {
+		if p.Provider == "" {
+			continue
+		}
+		id := agentruntime.ConfiguredAccountScope(p)
+		if known[id] {
+			continue
+		}
+		known[id] = true
+		label := string(p.Key)
+		if p.Label != "" && p.Label != label {
+			label = p.Label + " (" + label + ")"
+		}
+		accounts = append(accounts, api.UsageHistoryAccount{ID: id, Provider: p.Provider.String(), Label: displaytext.SingleLine(label)})
+	}
+	if account != "" && !known[account] {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+
+	now := time.Now().In(zone)
+	records, incomplete, err := g.history.Read(r.Context(), g.stateDir, profiles, now)
+	if err != nil || !slices.Equal(profiles, g.sessions.Profiles()) {
+		writeError(w, apiError{api.Error{Code: "UsageHistoryUnavailable", Message: "could not read local usage history."}, http.StatusServiceUnavailable})
+		return
+	}
+	page := summarizeUsageHistory(records, now, days, provider, account)
+	page.Accounts = accounts
+	for _, a := range accounts {
+		if (account == "" || a.ID == account) && (provider == "" || a.Provider == provider) && slices.Contains(incomplete, a.ID) {
+			page.Incomplete = append(page.Incomplete, a.ID)
+		}
+	}
+	writeJSONWithin(w, http.StatusOK, page, api.ReviewResponseLimit, &errorInternal)
+}
+
+type historyBucket struct {
+	totals  api.UsageHistoryTotals
+	threads map[[3]string]struct{}
+}
+
+func (b *historyBucket) add(r usagehistory.Record) {
+	t := &b.totals
+	t.Records++
+	t.Input += r.Input
+	t.Output += r.Output
+	t.CacheRead += r.CacheRead
+	t.CacheWrite += r.CacheWrite
+	t.Reasoning += r.Reasoning
+	t.Tokens += r.Input + r.Output + r.CacheRead + r.CacheWrite
+	if r.CostUSD == nil {
+		t.Unpriced++
+	} else {
+		if t.CostUSD == nil {
+			t.CostUSD = new(float64)
+		}
+		*t.CostUSD += *r.CostUSD
+		t.PremiumUSD += r.PremiumUSD
+	}
+	if r.Thread != "" {
+		if b.threads == nil {
+			b.threads = make(map[[3]string]struct{})
+		}
+		b.threads[[3]string{r.Provider, r.Account, r.Thread}] = struct{}{}
+		t.Sessions = len(b.threads)
+	}
+}
+
+// Stable's 24 hourly buckets start at the same minute as the upper bound.
+// Longer windows use local calendar days, including DST changes.
+func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days int, provider, account string) api.UsageHistory {
+	y, m, d := now.Date()
+	until := time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+	from := until.AddDate(0, 0, -days)
+	count := days
+	if days == 1 {
+		until = now.Truncate(time.Minute)
+		from = until.Add(-24 * time.Hour)
+		count = 24
+	}
+	page := api.UsageHistory{Days: days, From: from, Until: until, TimeZone: now.Location().String(), Incomplete: []string{}, Models: []api.UsageHistoryRow{}, Periods: make([]api.UsageHistoryRow, count)}
+	var all historyBucket
+	models := map[[2]string]*historyBucket{}
+	periods := make([]historyBucket, count)
+	dayIndex := map[string]int{}
+	for i := 0; i < count; i++ {
+		label := from.AddDate(0, 0, i).Format(time.DateOnly)
+		dayIndex[label] = i
+		if days == 1 {
+			label = from.Add(time.Duration(i) * time.Hour).Format("2006-01-02 15:04 -07:00")
+		}
+		page.Periods[count-1-i].Label = label
+	}
+	for _, r := range records {
+		if r.At.Before(from) || !r.At.Before(until) || provider != "" && provider != r.Provider || account != "" && account != r.Account {
+			continue
+		}
+		at := r.At.In(now.Location())
+		i := dayIndex[at.Format(time.DateOnly)]
+		if days == 1 {
+			i = int(at.Sub(from) / time.Hour)
+		}
+		periods[i].add(r)
+		all.add(r)
+		key := [2]string{r.Provider, r.Model}
+		if models[key] == nil {
+			models[key] = &historyBucket{}
+		}
+		models[key].add(r)
+	}
+	page.Totals = all.totals
+	for i := range periods {
+		page.Periods[count-1-i].Totals = periods[i].totals
+	}
+	for key, b := range models {
+		page.Models = append(page.Models, api.UsageHistoryRow{Provider: key[0], Label: displaytext.SingleLine(key[1]), Totals: b.totals})
+	}
+	slices.SortFunc(page.Models, func(a, b api.UsageHistoryRow) int {
+		return cmp.Or(cmp.Compare(b.Totals.Tokens, a.Totals.Tokens), strings.Compare(a.Provider, b.Provider), strings.Compare(a.Label, b.Label))
+	})
+	return page
+}

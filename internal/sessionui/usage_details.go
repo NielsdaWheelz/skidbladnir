@@ -278,6 +278,7 @@ func (m *model) quotaDetailKeys() []key {
 		{keys: []string{"down"}, act: func(m *model) tea.Cmd { m.scrollQuotaDetails(1); return nil }},
 		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "refresh", rank: 3, act: (*model).refreshManually},
 	}
+	keys = append(keys, key{keys: []string{"h"}, show: "h", label: "usage history", rank: 1, act: (*model).openUsageHistory})
 	grants := m.selectableQuotaGrants()
 	if len(grants) > 0 {
 		selected := slices.IndexFunc(grants, func(grant api.QuotaGrant) bool { return d.grant != nil && grant.Equal(*d.grant) })

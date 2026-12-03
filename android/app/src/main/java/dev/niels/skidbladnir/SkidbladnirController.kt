@@ -1036,6 +1036,28 @@ internal class SkidbladnirController(
 
     private fun activeForge() = (state as? SkidbladnirUiState.Dashboard)?.forge
 
+    fun openUsageHistory() {
+        val forge = activeForge() ?: return
+        if (forge.surface != ForgeSurface.Form || forge.pending || forge.launchId != null ||
+            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt || forge.form.machineHandle == null) return
+        cancelDirectorySearch()
+        updateForge(userEdit = true) { it.copy(surface = ForgeSurface.UsageHistory, directorySearch = DirectorySearchState.Idle) }
+    }
+
+    fun closeUsageHistory() {
+        if (activeForge()?.surface == ForgeSurface.UsageHistory) updateForge(userEdit = true) { it.copy(surface = ForgeSurface.Form) }
+    }
+
+    suspend fun readUsageHistory(machine: MachineHandle, filter: UsageHistoryFilter): GatewayResult<UsageHistoryReport> {
+        val unavailable = GatewayResult.Failure(GatewayFailure.Transport)
+        val credential = machines.credential(machine) ?: return unavailable
+        if (!machines.polled(machine)) return unavailable
+        val result = GatewayClient.usageHistory(credential, filter)
+        if (!sameAuthority(credential, machines.credential(machine))) return unavailable
+        if (result is GatewayResult.Failure) machines.accessFailure(machine, result.failure)
+        return result
+    }
+
     private var quotaFleet: String? = null
     private var quotaRevision = 0L
     private val quotaViews = mutableMapOf<ProfileKey, ProfileQuota>()

@@ -317,6 +317,15 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case usageMsg:
 		m.acceptUsage(message)
+	case usageHistoryMsg:
+		if v := m.fold.usageHistory; v == message.view && v.generation == message.generation {
+			if message.err != nil {
+				v.failure = "usage history unavailable · " + reviewError(message.err)
+			} else {
+				v.page = &message.page
+				v.accounts = message.page.Accounts
+			}
+		}
 	case quotaPrepareMsg:
 		m.acceptQuotaPreparation(message)
 	case quotaRedeemMsg:

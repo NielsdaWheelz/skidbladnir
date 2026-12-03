@@ -62,6 +62,7 @@ internal fun ForgeSheet(
     ModalBottomSheet(
         onDismissRequest = when (forge.surface) {
             ForgeSurface.Quota -> controller::closeForgeQuota
+            ForgeSurface.UsageHistory -> controller::closeUsageHistory
             is ForgeSurface.Conversations -> controller::closeForgeConversations
             else -> controller::dismissForge
         },
@@ -91,6 +92,10 @@ internal fun ForgeSheet(
             ForgeSurface.Quota -> {
                 val quota = checkNotNull(forge.quota)
                 ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
+            }
+            ForgeSurface.UsageHistory -> {
+                val machine = machines.singleOrNull { it.machine.handle == forge.form.machineHandle }
+                UsageHistoryScreen(machine?.machine, controller)
             }
         }
     }
@@ -201,6 +206,11 @@ private fun ForgeFormContent(
             machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), editable && it.canMutate) },
             forge.form.machineHandle,
         ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
+        if (selected != null && editable) {
+            TextButton(onClick = controller::openUsageHistory, enabled = selected.access == MachineAccess.Ready) {
+                Text("Usage history")
+            }
+        }
         val quota = forge.quota
         if (forge.launchId == null && quota != null && quota.declared != false &&
             (quota.view != null || profile?.provider != null)) {

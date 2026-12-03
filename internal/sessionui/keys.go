@@ -164,6 +164,8 @@ func (m *model) keys() []key {
 		entries = m.lostKeys()
 	case m.fold.kind == foldDetails:
 		entries = m.detailKeys()
+	case m.fold.kind == foldUsageHistory:
+		entries = m.usageHistoryKeys()
 	case m.fold.kind == foldQuota:
 		entries = m.quotaDetailKeys()
 	case m.fold.kind == foldBranch:
@@ -360,6 +362,7 @@ func (m *model) tableKeys() []key {
 		{keys: []string{"d"}, show: "d", label: "read checkout changes", group: "session",
 			can: (*model).checkoutShortcutRefusal, act: func(m *model) tea.Cmd { return m.sideShortcut(sideDiff) }},
 		m.usageKey(11),
+		{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "usage history", group: "browser", rank: 13, act: (*model).openUsageHistory},
 		{keys: []string{"U"}, show: "U", label: "usage details", group: "browser", rank: 12, act: (*model).openQuotaDetails},
 		{keys: []string{"?"}, show: "?", label: "keys", group: "browser", keep: true,
 			act: func(m *model) tea.Cmd { m.fold = fold{kind: foldKeys}; return nil }},

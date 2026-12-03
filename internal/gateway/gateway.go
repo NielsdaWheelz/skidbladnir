@@ -29,6 +29,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+	"github.com/NielsdaWheelz/skidbladnir/internal/usagehistory"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
@@ -64,6 +65,7 @@ type Gateway struct {
 	stateDir        string
 	quota           *quota.Observer
 	usage           quotaState
+	history         usagehistory.Store
 	peers           *fleetclient.Client
 	routes          *http.ServeMux
 
@@ -151,6 +153,7 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
 	gateway.routes.HandleFunc("PUT "+api.AgentConversationActionsPath+"{id}", gateway.agentConversationAction)
 	gateway.routes.HandleFunc("GET /v1/terminal-contexts/{connectionId}", gateway.readTerminalContext)
+	gateway.routes.Handle("GET "+api.UsageHistoryPath, endpoint{HandlerFunc: gateway.readUsageHistory, query: true})
 	gateway.routes.Handle("GET "+api.QuotaProfilesPath, endpoint{HandlerFunc: gateway.readProfileUsage, query: true})
 	gateway.routes.HandleFunc("GET "+api.QuotaProfilesPath+"/{key}/prepare", gateway.prepareReset)
 	gateway.routes.HandleFunc("GET "+api.QuotaObservationPath, gateway.readHostQuota)

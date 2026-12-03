@@ -29,6 +29,7 @@ const (
 	foldKeys
 	foldDetails
 	foldQuota
+	foldUsageHistory
 )
 
 type fold struct {
@@ -37,6 +38,7 @@ type fold struct {
 	name, machine string
 	seeded        bool
 	branch        *branchDialog
+	usageHistory  *usageHistoryView
 	conversations *conversationPicker
 	rawPanes      []api.RawPane
 	rawIndex      int
@@ -81,7 +83,7 @@ func (f fold) confirmationText() (question, effect string) {
 }
 
 func (f fold) capacity(body int) int {
-	if f.kind == foldQuota {
+	if f.kind == foldQuota || f.kind == foldUsageHistory {
 		return body
 	}
 	if f.foot() {
@@ -180,7 +182,7 @@ func (f *frame) composeInline(cursor int, lines []line) {
 }
 
 func (f fold) foot() bool {
-	return f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldRawPane || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
+	return f.kind == foldUsageHistory || f.kind == foldQuota || f.kind == foldBranch || f.kind == foldDetails || f.kind == foldTerminal || f.kind == foldRawPane || f.kind == foldKeys || f.kind == foldConversations || f.kind == foldDraft && !f.seeded
 }
 
 func (f *frame) composeFoot(lines []line) {
@@ -230,6 +232,10 @@ func (m *model) foldLines(capacity, columns int) []line {
 		}
 	case m.fold.kind == foldDetails:
 		lines = m.historyWindow(capacity, width).appendTo(nil, m.detailOffset)
+	case m.fold.kind == foldUsageHistory:
+		v := m.fold.usageHistory
+		header, window := v.window(capacity, width)
+		lines = window.appendTo(header, v.offset)
 	case m.fold.kind == foldQuota:
 		header, window := m.quotaWindow(capacity, width)
 		lines = window.appendTo(header, m.quotaDetails.offset)
