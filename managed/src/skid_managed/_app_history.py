@@ -340,9 +340,8 @@ class AppHistory:
                ON CONFLICT(slot) DO UPDATE SET sequence=max(sequence,excluded.sequence)"""
         )
         scope = self.session, _json(sorted(removed))
-        self.db.execute(
-            "DELETE FROM published_html WHERE session=? AND turn IN (SELECT value FROM json_each(?))", scope,
-        )
+        for table in ("messages", "published_html", "mcp_apps"):
+            self.db.execute(f"DELETE FROM {table} WHERE session=? AND turn IN (SELECT value FROM json_each(?))", scope)
         self.db.execute(
             """DELETE FROM details WHERE session=?
                AND json_extract(block,'$.source.turn') IN (SELECT value FROM json_each(?))""", scope,
@@ -352,7 +351,6 @@ class AppHistory:
                    SELECT 1 FROM details d WHERE d.session=figure_bytes.session
                    AND d.item=figure_bytes.item AND d.revision=figure_bytes.revision)""", (self.session,),
         )
-        self.db.execute("DELETE FROM messages WHERE session=? AND turn IN (SELECT value FROM json_each(?))", scope)
 
     def admit(
         self,
