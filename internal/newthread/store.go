@@ -89,6 +89,9 @@ func (s *Store) Set(cwd string, p api.NewThreadPreferences) error {
 	return s.change(func(d *document) error {
 		switch {
 		case cwd == "":
+			if p.PromptSuggestionsEnabled == nil {
+				p.PromptSuggestionsEnabled = d.NewThreads.Environment.PromptSuggestionsEnabled
+			}
 			d.NewThreads.Environment = p
 		case p == (api.NewThreadPreferences{}):
 			delete(d.NewThreads.Projects, cwd)

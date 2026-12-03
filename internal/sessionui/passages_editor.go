@@ -1165,6 +1165,9 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		return p.submit("direct")
 	case "tab":
+		if cmd, handled := p.takePrompt(false); handled {
+			return cmd
+		}
 		return p.submit("queue")
 	case "ctrl+r":
 		if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {

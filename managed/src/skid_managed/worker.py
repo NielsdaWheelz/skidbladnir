@@ -31,6 +31,7 @@ from . import (
     _idle_compaction,
     _plan_workspace,
     _prompt_edit,
+    _prompt_suggestions,
     _queue_edit,
     _reply_figures,
     _shell_blocks,
@@ -245,6 +246,7 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
 
 class Provider(Protocol):
     permits: Callable[[str], bool]
+    prompt_suggestion: tuple[str, str] | None
     attachment_provider: str
     attention: Attention | None
 
@@ -387,7 +389,9 @@ class Worker:
         self.view = self.terminal.review_view
         self.compaction_changed = asyncio.Event()
         self.compaction_changed.set()
-        self.last_compaction_run: tuple[str, str, str] | None = None
+        self.latest_native_run: tuple[str, str, str] | None = None
+        self.suggestion_run = ""
+        self.prompt_sample: asyncio.Task[None] | None = None
         self._context_sample: _idle_compaction.ClaudeContextSample | None = None
         self._compacting_input = ""
         self.work_views: OrderedDict[str, ReviewView] = OrderedDict()
@@ -397,7 +401,13 @@ class Worker:
         return self.check_operations(self.provider.qualification_settings())
 
     def _native_run_changed(self, native: str, turn: str, phase: str) -> None:
-        self.last_compaction_run = native, turn, "completed" if phase == "answered" else phase
+        edge = native, turn, "completed" if phase == "answered" else phase
+        if self.latest_native_run != edge:
+            self.suggestion_run = ""
+            if self.prompt_sample is not None:
+                self.prompt_sample.cancel()
+                self.prompt_sample = None
+        self.latest_native_run = edge
         self._context_sample = None
         self.compaction_changed.set()
 
@@ -510,7 +520,11 @@ class Worker:
         self.queue_held_for_restart = False
         self.restart_target = "session/" + str(uuid4())
         self.view.run_changed = self._native_run_changed
-        self.last_compaction_run = None
+        self.latest_native_run = None
+        self.suggestion_run = ""
+        if self.prompt_sample is not None:
+            self.prompt_sample.cancel()
+            self.prompt_sample = None
         self._context_sample = None
         self.compaction_changed.set()
         provider.permits = lambda op: (
@@ -617,6 +631,8 @@ class Worker:
                             all_tasks.append(self.queue_task)
                         if self.tty_submission is not None:
                             all_tasks.append(self.tty_submission)
+                        if self.prompt_sample is not None:
+                            all_tasks.append(self.prompt_sample)
                         if self.turn is not None:
                             all_tasks.append(self.turn)
                         for task in all_tasks:
@@ -1156,6 +1172,17 @@ class Worker:
             return
         self.inputs.finish_attachments(action, root)
         entry = self.inputs.entries[action]
+        if (
+            outcome.state == "answered"
+            and not any(key in entry for key in ("operation", "compact_thread", "goal_control"))
+            and self.latest_native_run == (self.provider.thread_id, root, "completed")
+            and self.suggestion_run != root and _prompt_suggestions.enabled(self.results, self.conversation.public)
+        ):
+            self.suggestion_run = root
+            from ._worker_codex import CodexWorker
+
+            if isinstance(self.provider, CodexWorker):
+                self.prompt_sample = asyncio.create_task(_prompt_suggestions.sample_codex(self, self.provider, root))
         if "output_schema" in entry and (history := self.conversation.history):
             ending = (
                 "completed"
@@ -1530,6 +1557,13 @@ class Worker:
         if limit:
             work.append(limit)
             offers.extend(recovery)
+        suggestion = self.provider.prompt_suggestion
+        offer_prompt = (
+            suggestion and state == "idle" and not self.parked and not self.retiring
+            and suggestion[0] == self.suggestion_run
+            and self.latest_native_run == (self.provider.thread_id, self.suggestion_run, "completed")
+            and _prompt_suggestions.enabled(self.results, self.conversation.public)
+        )
         return {
             "state": state,
             "draft": self.terminal.draft,
@@ -1546,6 +1580,8 @@ class Worker:
             "work": work,
             "commands": self.provider.commands_catalog(),
             "available_actions": offers,
+            **({"prompt_suggestion": {"runId": suggestion[0], "text": suggestion[1]}}
+               if offer_prompt and suggestion else {}),
             **({"resume_compaction": resume_compaction} if resume_compaction else {}),
             **(
                 {"lifecycle": lifecycle, "issues": history.issues(history.db)} if history else {}
@@ -4169,6 +4205,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 stopping=worker.closed,
                 checkpoint_restore=initial and os.environ.get("SKID_CHECKPOINT_RESTORE") == "true",
                 resume_dialogs=worker.claude_dialogs,
+                prompt_suggestions=_prompt_suggestions.enabled(options.results, binding.public),
                 additional_dirs=tuple(options.add_dir),
                 qualification=check_operations,
                 saved_modes=saved_modes,
