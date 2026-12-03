@@ -75,6 +75,8 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	}
 	var blocks []api.ReviewBlock
 	var clipped bool
+	var diffBase string
+	var diffRefs []string
 	var selected *os.File
 	var preview *api.WorkspaceFilePreview
 	var markdown []byte
@@ -123,8 +125,10 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 			return
 		}
 		blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "workspace-file", Worktree: in.Worktree, NewPath: in.File.Path}, VisibleText: content}}
+	} else if in.DiffBase == "list" {
+		diffRefs, err = g.checkout.DiffRefs(ctx, binding.Workspace)
 	} else {
-		blocks, clipped, err = g.checkout.CurrentDiff(ctx, binding.Workspace)
+		blocks, clipped, diffBase, err = g.checkout.CurrentDiff(ctx, binding.Workspace, in.DiffBase)
 	}
 	if err != nil {
 		if errors.Is(err, checkout.ErrNotRepository) {
@@ -189,13 +193,16 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		return
 	}
 	capabilities := []string{"copy", api.ReviewWorkspaceFileCapability}
+	if in.Kind == "workspace-diff" {
+		capabilities = append(capabilities, api.ReviewDiffBaseCapability)
+	}
 	if g.hostEditor() != "" {
 		capabilities = append(capabilities, api.ReviewWorkspaceEditorCapability)
 	}
 	page, err := review.DiffPage(api.ReviewPage{
 		Session: actor.Session, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Conversation: in.Conversation, Epoch: in.Epoch, WorkspaceCWD: binding.Workspace,
-		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks, FilePreview: preview,
+		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks, FilePreview: preview, DiffBase: diffBase, DiffRefs: diffRefs,
 	}, in)
 	reviewResult(w, page, err)
 }

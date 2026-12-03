@@ -1,12 +1,16 @@
 package sessionui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
 func (p *passageView) canReadDiff(kind string) bool {
@@ -47,6 +51,13 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 	p.diff = &checkoutDiff{
 		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD, editor: slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability),
 		book: capturedPage(api.ReviewPage{TabLabel: p.latest.TabLabel}),
+	}
+	if kind == "workspace-diff" && p.stateDir != "" {
+		id := sha256.Sum256([]byte(strings.Join([]string{p.ref.Machine, req.Conversation.Provider, req.Conversation.Account, req.Conversation.Thread, req.WorkspaceCWD}, "\x00")))
+		p.diff.basePref = filepath.Join(p.stateDir, "checkout-comparison", hex.EncodeToString(id[:]))
+		if saved, err := privatefile.ReadAll(p.diff.basePref); err == nil && api.ValidDiffBase(string(saved)) && string(saved) != "list" {
+			p.diff.request.DiffBase = string(saved)
+		}
 	}
 	return p.diff.fetch("")
 }
@@ -90,6 +101,15 @@ func (m *checkoutDiff) selectedFile() (api.ReviewSource, bool) {
 		return api.ReviewSource{NewPath: path}, filepath.IsLocal(path) && path != "."
 	}
 	s := b.Source
+	// A committed change can already be clean against HEAD. Open its current
+	// working file under the verified workspace instead of the dirty-file route.
+	if s.Scope == "branch" && s.NewPath != "" {
+		rel, err := filepath.Rel(m.workspace, filepath.Join(s.Worktree, s.NewPath))
+		if err != nil || !filepath.IsLocal(rel) {
+			return api.ReviewSource{}, false
+		}
+		s.Worktree, s.NewPath = "", rel
+	}
 	return s, (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
 }
 

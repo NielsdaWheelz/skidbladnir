@@ -44,6 +44,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.FileAssets != "" && (in.FileRevision == "" || !api.ValidSHA256(in.FileAssets)) {
 		return false
 	}
+	if in.DiffBase != "" && (in.Kind != "workspace-diff" || !api.ValidDiffBase(in.DiffBase) || in.DiffBase == "list" && in.Cursor != "") {
+		return false
+	}
 	if in.CompleteSource && in.Kind != "workspace-file" {
 		return false
 	}

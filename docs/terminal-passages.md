@@ -19,7 +19,10 @@ desktop and android · implementation spec
 
 **file changes.** in the terminal, open the actions menu with `ctrl+g`. choose
 `d` for checkout changes or `e` for agent edits. the checkout includes other
-people’s uncommitted and untracked files. agent edits show what the selected
+people’s uncommitted and untracked files. press `b` to search local and remote-tracking
+branches or choose an automatic base. the diff shows changes since the shared
+commit, including current edits. the reader remembers the choice for this
+conversation and checkout. agent edits show what the selected
 conversation or work item actually changed. use `[` and `]` to move between
 checkout files, or `tab` between files in one native patch. when the checkout
 diff is truncated, the file list comes first. later pages show the retained patch.

@@ -794,6 +794,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
+			if p.diff.basePicker != nil {
+				return p, p.diff.basePicker.key(p.diff, value)
+			}
 			if handled, cmd := p.markdownKey(value.String()); handled {
 				return p, cmd
 			}
@@ -819,6 +822,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			_, command := p.diff.Update(msg)
 			return p, command
 		case tea.MouseMsg:
+			if picker := p.diff.basePicker; picker != nil {
+				click, ok := value.(tea.MouseClickMsg)
+				if ok && click.Button == tea.MouseLeft && !p.diff.loading && click.Y >= 2 && click.Y < p.diff.height-1 {
+					matches := picker.matches()
+					at := max(0, picker.at-p.diff.height+4) + click.Y - 2
+					if at < len(matches) {
+						return p, p.diff.fetchBase(matches[at], "")
+					}
+				}
+				return p, nil
+			}
 			if p.diff.markdown != nil {
 				if click, ok := value.(tea.MouseClickMsg); ok {
 					return p, p.markdownClick(click)

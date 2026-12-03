@@ -26,7 +26,11 @@ func (client *Client) ReviewDiff(ctx context.Context, ref Reference, in api.Revi
 				continue
 			}
 		case "workspace-diff":
-			if block.Source.Kind == "checkout" && block.Source.Scope == "uncommitted" && block.Source.Worktree != "" {
+			scope := "uncommitted"
+			if in.DiffBase != "" {
+				scope = "branch"
+			}
+			if block.Source.Kind == "checkout" && block.Source.Scope == scope && block.Source.Worktree != "" {
 				continue
 			}
 		case "edits":

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -15,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -81,6 +83,8 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
+	basePicker       *diffBasePicker
+	basePref         string
 	markdown         *workspaceMarkdownEdit
 	markdownStatus   string
 	markdownWriter   bool
@@ -106,9 +110,11 @@ type checkoutDiff struct {
 }
 
 type checkoutMore struct {
-	view *checkoutDiff
-	page api.ReviewPage
-	err  error
+	base  string
+	first bool
+	view  *checkoutDiff
+	page  api.ReviewPage
+	err   error
 }
 
 func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
@@ -132,10 +138,14 @@ func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
 func (*checkoutDiff) Init() tea.Cmd { return nil }
 
 func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
+	return m.fetchBase(m.request.DiffBase, cursor)
+}
+
+func (m *checkoutDiff) fetchBase(base, cursor string) tea.Cmd {
 	m.loading = true
 	m.notice = "reading diff…"
 	request := m.request
-	request.Cursor = cursor
+	request.Cursor, request.DiffBase = cursor, base
 	if request.Kind == "edits" {
 		request.Latest = cursor == ""
 	}
@@ -147,7 +157,7 @@ func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
 		} else {
 			err = m.client.Review(m.ctx, m.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
 		}
-		return checkoutMore{m, page, err}
+		return checkoutMore{view: m, page: page, err: err, base: base, first: cursor == ""}
 	}
 }
 
@@ -174,9 +184,22 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = reviewError(msg.err)
 			return m, nil
 		}
-		if m.request.Kind == "edits" || (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && m.book.page.Epoch == "" {
-			m.book = capturedPage(msg.page)
+		if msg.base == "list" {
+			m.basePicker = &diffBasePicker{refs: append([]string{"", "automatic"}, msg.page.DiffRefs...)}
+			m.basePicker.at = max(0, slices.Index(m.basePicker.refs, m.request.DiffBase))
+			m.notice = ""
+			return m, nil
+		}
+		if m.request.Kind == "edits" || (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && msg.first {
+			m.basePicker = nil
 			m.notice, m.copied, m.drag = "", "", false
+			if msg.base != m.request.DiffBase {
+				m.request.DiffBase = msg.base
+				if m.basePref != "" && privatefile.WriteFile(m.basePref, []byte(msg.base)) != nil {
+					m.notice = "could not remember this comparison"
+				}
+			}
+			m.book = capturedPage(msg.page)
 			return m, nil
 		}
 		top, anchor, caret := m.book.top, m.book.anchor, m.book.caret
@@ -191,6 +214,11 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		switch msg.String() {
+		case "b":
+			if m.request.Kind == "workspace-diff" && !m.loading &&
+				(slices.Contains(m.book.page.Capabilities, api.ReviewDiffBaseCapability) || m.request.DiffBase != "" && m.notice != "") {
+				return m, m.fetchBase("list", "")
+			}
 		case "q", "esc", "ctrl+c":
 			return m, tea.Quit
 		case "tab":
@@ -299,6 +327,19 @@ func (m *checkoutDiff) View() tea.View {
 	lines[0] = " " + displaytext.SingleLine(m.book.page.TabLabel) + " · git diff"
 	if m.request.Kind == "workspace-diff" {
 		lines[0] = " checkout changes · esc back"
+		if m.basePicker != nil {
+			return m.basePicker.view(m.width, m.height, m.notice)
+		}
+		if slices.Contains(m.book.page.Capabilities, api.ReviewDiffBaseCapability) || m.request.DiffBase != "" {
+			base := diffBaseLabel(m.request.DiffBase)
+			if m.request.DiffBase == "automatic" {
+				base += " · HEAD"
+				if m.book.page.DiffBase != "" {
+					base = "automatic · " + diffBaseLabel(m.book.page.DiffBase)
+				}
+			}
+			lines[0] = " checkout changes · " + displaytext.SingleLine(base) + " · b compare against · esc back"
+		}
 		lines[1] = " " + displaytext.SingleLine(m.request.WorkspaceCWD)
 		if len(m.book.page.Blocks) > 0 {
 			at := m.book.top.block

@@ -30,6 +30,7 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	DiffBase     string              `json:"diffBase,omitempty"`
 	UsageLimits  bool                `json:"usageLimits,omitempty"`
 	Prompt       *ReviewBindingItem  `json:"prompt,omitempty"`
 	PlanOffset   *int                `json:"planOffset,omitempty"`
@@ -311,6 +312,8 @@ type ReviewResumeCompaction struct {
 }
 
 type ReviewPage struct {
+	DiffBase            string                   `json:"diffBase,omitempty"`
+	DiffRefs            []string                 `json:"diffRefs,omitempty"`
 	UsageLimits         *QuotaProfileView        `json:"usageLimits,omitempty"`
 	WorktreeHandoff     *WorktreeHandoffOrigin   `json:"worktreeHandoff,omitempty"`
 	FilePreview         *WorkspaceFilePreview    `json:"filePreview,omitempty"`
