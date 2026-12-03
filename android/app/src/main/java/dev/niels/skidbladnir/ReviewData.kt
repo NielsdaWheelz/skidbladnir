@@ -108,7 +108,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val startByte: Int = 0, val sealed: Boolean = false, val workId: String? = null, val moreInItem: Boolean = false,
     val figures: List<ReviewFigure> = emptyList(), val figure: ReviewFigurePage? = null,
     val shellCommands: List<ReviewShellCommand> = emptyList(),
-    val templates: List<ReviewTemplate> = emptyList(),
+    val templates: List<ReviewTemplate> = emptyList(), val mcpApp: ReviewMCPApp? = null,
     val editFromHere: ReviewPromptEdit? = null, val detail: ReviewItemDetail? = null, val editFiles: List<String> = emptyList(), val planExport: ReviewPlanExportPage? = null)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
 

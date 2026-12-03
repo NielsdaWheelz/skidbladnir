@@ -681,11 +681,16 @@ async def apply(
 
     ids = []
     if operation == "mcp.reload":
+        def reload_connections() -> None:
+            worker.require_permits(operation)
+            # A lost reply can still have replaced this worker's stdio connections.
+            worker.app_connections.clear()
+
         reply = await worker.client.request(
             "config/mcpServer/reload",
             {},
             on_result_id=ids.append,
-            on_write=lambda: worker.require_permits(operation),
+            on_write=reload_connections,
         )
         if reply != {}:
             raise ProtocolDefect("Codex returned an invalid MCP reload receipt")

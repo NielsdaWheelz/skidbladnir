@@ -37,6 +37,10 @@ type localHTMLResource struct{ path, mediaType string }
 // The caller keeps file immutable and removes its private directory after closing the view.
 // A nil readDependency serves only that snapshot.
 func Open(ctx context.Context, name, file string, readDependency func(context.Context, string, io.Writer) (string, error)) (string, func(), error) {
+	return open(ctx, name, file, readDependency, nil)
+}
+
+func open(ctx context.Context, name, file string, readDependency func(context.Context, string, io.Writer) (string, error), app AppRequest) (string, func(), error) {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
 		return "", nil, fs.ErrInvalid
 	}
@@ -82,9 +86,12 @@ func Open(ctx context.Context, name, file string, readDependency func(context.Co
 		return result.(localHTMLResource), nil
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second}
+	if app != nil {
+		server.BaseContext = func(net.Listener) context.Context { return ctx }
+	}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, ok := strings.CutPrefix(r.URL.Path, prefix)
-		if !ok || r.Host != authority || r.Method != "GET" && r.Method != "HEAD" {
+		if !ok || r.Host != authority {
 			http.NotFound(w, r)
 			return
 		}
@@ -94,10 +101,23 @@ func Open(ctx context.Context, name, file string, readDependency func(context.Co
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		if app != nil && path == "rpc" {
+			serveAppRPC(r.Context(), w, r, origin, app)
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			http.NotFound(w, r)
+			return
+		}
 		if path == "" {
 			h.Set("Content-Type", "text/html; charset=utf-8")
 			h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'")
-			_, _ = w.Write(viewer)
+			if app != nil {
+				h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; base-uri 'none'")
+				_, _ = w.Write(appShell())
+			} else {
+				_, _ = w.Write(viewer)
+			}
 			return
 		}
 		item := localHTMLResource{file, "text/plain; charset=utf-8"}
@@ -132,6 +152,18 @@ func Open(ctx context.Context, name, file string, readDependency func(context.Co
 		defer output.Close()
 		h.Set("Content-Type", item.mediaType)
 		if item.mediaType == "text/html" {
+			if app != nil {
+				h.Set("Content-Security-Policy", strings.TrimSpace(appPolicy))
+				if r.Method == http.MethodGet {
+					raw, err := io.ReadAll(output)
+					if err != nil {
+						http.Error(w, "app document unavailable", 500)
+						return
+					}
+					_, _ = w.Write(appDocument(raw))
+				}
+				return
+			}
 			info, err := output.Stat()
 			if err != nil {
 				http.NotFound(w, r)

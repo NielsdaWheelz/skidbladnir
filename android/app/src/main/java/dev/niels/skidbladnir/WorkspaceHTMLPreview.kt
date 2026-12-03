@@ -43,8 +43,8 @@ private data class HTMLResource(val file: File, val mediaType: String)
 
 @SuppressLint("SetJavaScriptEnabled") // Only the sandboxed working document runs authored scripts.
 @Composable
-internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boolean = false,
-    readDependency: (suspend (relative: String, destination: File) -> String)? = null): Unit = key(file, name) {
+internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boolean = false, app: MCPAppCall? = null,
+    readDependency: (suspend (relative: String, destination: File) -> String)? = null): Unit = key(file, name, app) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val origin = remember { "https://${UUID.randomUUID()}.skid-preview.invalid" }
@@ -56,11 +56,23 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
         catch (_: ActivityNotFoundException) { openFailed = true }
     }
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
-        val shell = ctx.assets.open("working-file.html").use { it.readBytes() }
+        fun asset(name: String) = ctx.assets.open(name).bufferedReader().use { it.readText() }
+        val template = asset("working-file.html")
+        val shell = if (app == null) template.encodeToByteArray() else template.replace("<!-- app-host -->",
+            "<script>" + asset("mcp-app-host.js") + "</script>").encodeToByteArray()
+        val appDocument = if (app == null) null else {
+            val html = file.readText()
+            val prefix = Regex("""(?is)^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?""").find(html)!!.value
+            (prefix + asset("mcp-app-bootstrap.html") + html.substring(prefix.length)).encodeToByteArray()
+        }
         val linkActions = ctx.assets.open("working-file-links.html").use { it.readBytes() }
-        val policy = ctx.assets.open("working-file-policy.txt").bufferedReader().use { it.readText() }.trim().replace("{origin}", origin)
+        val policy = if (app != null) asset("mcp-app-policy.txt").trim() else ctx.assets.open("working-file-policy.txt").bufferedReader().use { it.readText() }.trim().replace("{origin}", origin)
         WebView(ctx).apply {
-            contentDescription = name
+            contentDescription = app?.offer?.title ?: name
+            if (app != null && !installAppBridge(origin, app, scope)) {
+                loadData("App bridge unavailable on this WebView", "text/plain", "utf-8")
+                return@apply
+            }
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
@@ -74,7 +86,7 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (local(request.url) || request.url.toString() == "about:blank") return false
-                    if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
+                    if (app == null && request.hasGesture() && request.url.scheme in setOf("http", "https")) {
                         if (request.isForMainFrame) openBrowser(request.url) else outside = request.url
                     }
                     return true
@@ -139,6 +151,7 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
                     return try {
                         val stream = when {
                             resource.method == "HEAD" -> null
+                            item.mediaType == "text/html" && appDocument != null -> appDocument.inputStream()
                             item.mediaType == "text/html" -> SequenceInputStream(item.file.inputStream(), linkActions.inputStream())
                             else -> item.file.inputStream()
                         }

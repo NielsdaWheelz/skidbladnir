@@ -25,8 +25,8 @@ from . import (
     _claude_background,
     _claude_controls,
     _claude_daemon,
+    _claude_mcp_apps,
     _project_init,
-    _tool_images,
     claude_control,
 )
 from ._action_forms import WORKFLOW_LOCATIONS
@@ -39,6 +39,8 @@ from ._claude_history import (
     content_blocks,
     saved_workspace,
     sent_message_calls,
+    tool_figure,
+    tool_outputs,
 )
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -148,7 +150,9 @@ class ClaudeWorker:
         self.terminal = terminal
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.sent_calls: set[str] = set()
-        self.image_calls: dict[tuple[str, str], dict[str, Any]] = {}
+        self.figure_calls: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+        self.mcp_app_capabilities: set[str] = set()
+        self.mcp_app_calls: dict[str, tuple[str, str, dict]] = {}
         self.root: _Root | None = None
         self.context_request: tuple[str, str, int] | None = None
         self._root_observer: asyncio.Task[None] | None = None
@@ -290,6 +294,10 @@ class ClaudeWorker:
             command: dict[str, Any],
             context: Any,
         ) -> Any:
+            # Checked mcp_call asks use this reserved native ID. They have no
+            # conversation turn to own a prompt, so the app gets a refusal.
+            if re.fullmatch(r"toolu_mcp_call_[0-9a-f]{32}", context.tool_use_id or ""):
+                return sdk.PermissionResultDeny(message="This app tool requires interactive approval")
             work_id = ""
             request_id = permissions.for_tool(context.tool_use_id)
             if child := context.agent_id:
@@ -1275,7 +1283,7 @@ class ClaudeWorker:
             and all(root is self.root or root.result.done() for root in self.pending.values())
         )
 
-    async def rewind_prompt(self, turn: str, item: str) -> str:
+    async def rewind_prompt(self, turn: str, item: str) -> tuple[str, set[str]]:
         async with self.claude_controls.lock:
             base = await asyncio.to_thread(self.history.rewind_base, turn)
             if base is None or item != f"{turn}/0":
@@ -1832,9 +1840,8 @@ class ClaudeWorker:
                     for server in message.get("mcp_servers") or ()
                 ):
                     self.claude_controls.sign_ins.pending = True
-                self.interrupt_receipts = "interrupt_receipt_v1" in (
-                    message.get("capabilities") or ()
-                )
+                self.mcp_app_capabilities = set(message.get("capabilities") or ())
+                self.interrupt_receipts = "interrupt_receipt_v1" in self.mcp_app_capabilities
                 self.native_command_names = {
                     name
                     for field in ("slash_commands", "terminal_slash_commands", "skills")
@@ -1938,7 +1945,7 @@ class ClaudeWorker:
                     turn = await asyncio.to_thread(self.history.turn_for_item, item)
                     if turn:
                         display_roots = [turn]
-            self._display(message, display_roots, key or self.tasks.owner(message))
+            await self._display(message, display_roots, key or self.tasks.owner(message))
             self.changed.set()
             self.changed = asyncio.Event()
             if nested:
@@ -2185,7 +2192,10 @@ class ClaudeWorker:
         self.terminal.review_view.observe(row, retain=True, rendered=True)
         return identifier, row["visibleText"]
 
-    def _display(self, message: dict[str, Any], echoes: list[str], owner: str) -> None:
+    async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
+        return await _claude_mcp_apps.request(self, source, method, params)
+
+    async def _display(self, message: dict[str, Any], echoes: list[str], owner: str) -> None:
         kind, item = message.get("type"), message.get("uuid")
         agent = message.get("agent_id")
         if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
@@ -2234,6 +2244,7 @@ class ClaudeWorker:
                     return
             if kind == "assistant":
                 self.sent_calls.update(sent_message_calls(content))
+            await _claude_mcp_apps.observe(self, message, turn, item, content)
             texts = []
             for row in content_blocks(
                 self.thread_id,
@@ -2250,7 +2261,7 @@ class ClaudeWorker:
                 if kind == "assistant" and item_kind == "tool_use" and isinstance(content, list):
                     part = content[int(row["id"].rsplit("/", 1)[1])]
                     if isinstance(call := part.get("id"), str):
-                        self.image_calls[scope, call] = row
+                        self.figure_calls[scope, call] = part["name"], row
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if rendered:
                     self.terminal.show(row["visibleText"])
@@ -2259,14 +2270,16 @@ class ClaudeWorker:
                 if view:
                     view.observe(row, retain=bool(owner), rendered=rendered)
             if kind == "user" and isinstance(content, list):
-                outputs = _tool_images.claude_outputs(content, message.get("tool_use_result"))
+                outputs = tool_outputs(content, message.get("tool_use_result"))
                 for part in content:
                     if not isinstance(part, dict) or not isinstance(call := part.get("tool_use_id"), str):
                         continue
-                    original = self.image_calls.pop((scope, call), None)
-                    if original and original["source"]["turn"] == turn and view:
-                        if media := _tool_images.images(outputs.get(call)):
-                            view.observe(_tool_images.ToolImages(original, media), retain=bool(owner))
+                    pending = self.figure_calls.pop((scope, call), None)
+                    if pending and view and call in outputs:
+                        name, original = pending
+                        if original["source"]["turn"] == turn:
+                            if figure := tool_figure(original, name, call, outputs[call]):
+                                view.observe(figure, retain=bool(owner))
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
                 )
@@ -2276,8 +2289,9 @@ class ClaudeWorker:
         if kind == "result":
             if message.get("isReplay"):
                 return
-            self.image_calls = {key: row for key, row in self.image_calls.items() if key[0] != scope}
+            self.figure_calls = {key: row for key, row in self.figure_calls.items() if key[0] != scope}
             work_id = owner or turn or ""
+            self.mcp_app_calls = {call: pending for call, pending in self.mcp_app_calls.items() if pending[0] != turn}
             self.streams.pop(scope, None)
             index = message.get("result_index")
             if type(index) is int and not owner:

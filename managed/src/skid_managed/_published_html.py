@@ -19,11 +19,40 @@ if TYPE_CHECKING:
 
 
 class PublishedCall(dict[str, Any]):
-    """A provider tool item whose output may have committed while it was displayed."""
+    """The original tool item and the attachment id returned to its provider."""
 
-    def __init__(self, row: dict[str, Any], call: str):
+    def __init__(self, row: dict[str, Any], call: str, attachment: str):
         super().__init__(row)
         self.call = call
+        self.attachment = attachment
+
+
+def returned_attachment(content: object) -> str | None:
+    """Read the reference from a successful render reply in native MCP content."""
+    if isinstance(content, list) and len(content) == 1:
+        block = content[0]
+        if isinstance(block, dict) and block.get("type") == "text":
+            content = block.get("text")
+    if isinstance(content, str) and '"htmlRender"' in content:
+        try:
+            content = json.loads(content)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(content, dict) or (
+        content.get("error") is not None or content.get("isError") is True
+        or content.get("is_error") is True or content.get("_tag") == "OrchestratorMcpFailure"
+    ):
+        return None
+    ref = content.get("htmlRender")
+    if isinstance(ref, dict) and isinstance(ref.get("title"), str):
+        attachment, height = ref.get("attachmentId"), ref.get("height")
+        if (
+            isinstance(attachment, str) and 0 < len(attachment) <= 256
+            and isinstance(height, (int, float)) and not isinstance(height, bool)
+            and -sys.float_info.max <= height <= sys.float_info.max
+        ):
+            return attachment
+    return None
 
 
 def retain(history: AppHistory, row: PublishedCall) -> None:
@@ -38,7 +67,9 @@ def retain(history: AppHistory, row: PublishedCall) -> None:
     if item is not None and item != row["id"]:
         return
     ref = json.loads(reply)["htmlRender"]
-    revision = hashlib.sha256((ref["attachmentId"] + sha).encode()).hexdigest()
+    if row.attachment != ref["attachmentId"]:
+        return
+    revision = hashlib.sha256((row.attachment + sha).encode()).hexdigest()
     if item is None:
         # Transfer byte custody in the host's existing observation transaction.
         history.db.execute(
@@ -82,7 +113,7 @@ async def render(
     else:
         if (not isinstance(title, str) or not 1 <= len(title.encode("utf-16-le")) // 2 <= 200
                 or type(height) is not int):
-            return {"error": "Choose a title of 1 to 200 characters and a height in CSS pixels."}
+            return {"error": "Choose a title of 1 to 200 UTF-16 units and an integer height in CSS pixels."}
         previous = history.db.execute(
             "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?",
             identity,
@@ -137,7 +168,11 @@ async def render(
         return capture if current() else changed
 
     document = page["html"].encode()
-    title = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in title).strip() or "HTML"
+    # Keep joiners used by writing systems and emoji. Bidi controls can reorder adjacent UI text.
+    title = "".join(
+        " " if unicodedata.category(c) in {"Cc", "Zl", "Zp"} or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" else c
+        for c in title
+    ).strip() or "HTML"
     ref: dict[str, Any] = {
         "attachmentId": str(uuid4()), "title": title, "height": min(2000, max(80, height)),
     }

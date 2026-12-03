@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from . import _codex_stop, _project_init, _sent_message, _tool_images
+from . import _codex_mcp_apps, _codex_stop, _project_init, _sent_message, _tool_images
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
@@ -207,6 +207,8 @@ class CodexWorker:
         self.portable_used: int | None = None
         self._native_controls: controls._Controls | None = None
         self._requests: dict[CodexRequestId, asyncio.Task[None]] = {}
+        self.app_captures: dict[asyncio.Task[None], str] = {}
+        self.app_connections: dict[tuple[str | None, str], str] = {}
         self._waiting: dict[str, _Admission] = {}
         self._threads: dict[str, dict[str, Any]] = {}
         self._hooks: dict[tuple[str, str], dict[str, str]] = {}
@@ -411,6 +413,9 @@ class CodexWorker:
                 for task in worker._stop_lineage.late_tasks:
                     task.cancel()
                 await asyncio.gather(*worker._stop_lineage.late_tasks, return_exceptions=True)
+                for capture in worker.app_captures:
+                    capture.cancel()
+                await asyncio.gather(*worker.app_captures, return_exceptions=True)
                 await controls.close(worker)
                 for task in worker._requests.values():
                     task.cancel()
@@ -419,6 +424,14 @@ class CodexWorker:
     @property
     def thread_id(self) -> str:
         return self.thread.id
+
+    async def mcp_app_request(
+        self, source: dict[str, Any], method: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            return await _codex_mcp_apps.request(self, source, method, params)
+        except (CodexAppServerResponseError, AgentRuntimeDefect) as error:
+            raise UnsupportedCapability("Codex could not complete the MCP App request") from error
 
     async def fork_point(self) -> dict[str, object]:
         if not self.connected or not self.permits("thread.fork"):
@@ -1513,6 +1526,13 @@ class CodexWorker:
                         lambda result, id_=message.request_id: self._request_done(id_, result)
                     )
                     continue
+                completed = params.get("turn")
+                if message.method == "turn/completed" and params.get("threadId") == self.thread_id and isinstance(completed, dict):
+                    turn = completed.get("id")
+                    await asyncio.gather(
+                        *(task for task, owner in self.app_captures.items() if owner == turn),
+                        return_exceptions=True,
+                    )
                 self._observe_settings(message)
                 self._event(message.method, params)
                 if message.method == "item/completed" and isinstance(
@@ -1605,6 +1625,9 @@ class CodexWorker:
         self.terminal.changed()
 
     def _event(self, method: str, params: dict[str, Any], *, archival: bool = False) -> None:
+        if method == "mcpServer/startupStatus/updated" and params.get("threadId") == self.thread_id:
+            if params.get("status") in ("starting", "failed", "cancelled"):
+                self.app_connections.pop((params.get("environmentId"), params["name"]), None)
         controls.observe(self, method, params)
         if method == "account/rateLimits/updated":
             quota = params.get("rateLimits")
@@ -1854,7 +1877,12 @@ class CodexWorker:
                         pending.changed.set()
                 if item.get("type") == "agentMessage" and item.get("phase") == "final_answer":
                     turn.answer = item["text"]
-            self._publish(turn, item, live=method == "item/started")
+            row = self._publish(turn, item, live=method == "item/started")
+            if (
+                row is not None and method == "item/completed" and not archival
+                and thread == self.thread_id and turn_id == self.root_id
+            ):
+                _codex_mcp_apps.completed(self, row, item)
         elif method.startswith("item/"):
             current = turn.items.get(params.get("itemId") or "")
             if current is not None and _delta(method, params, current):
@@ -1899,7 +1927,7 @@ class CodexWorker:
             scope = turn.scope
         self._stop_lineage.item(self, scope, item, legacy=legacy)
 
-    def _publish(self, turn: _Turn, item: dict[str, Any], *, live: bool) -> None:
+    def _publish(self, turn: _Turn, item: dict[str, Any], *, live: bool) -> dict[str, Any] | None:
         row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live)
         if row is not None:
             rendered = not live and item["type"] != "userMessage"
@@ -1915,11 +1943,12 @@ class CodexWorker:
             )
         if item["type"] not in _PUBLIC_ITEMS:
             self.view.note_gap("provider_projection_unverified")
+        return row
 
     def _goal_key(self) -> list[Any]:
         return [self._goal["createdAt"], self._goal["objective"]] if self._goal else ["", ""]
 
-    async def rewind_prompt(self, turn: str, item: str) -> str:
+    async def rewind_prompt(self, turn: str, item: str) -> tuple[str, set[str]]:
         state = controls._state(self)
         if state is None:
             raise UnsupportedCapability("Codex has not loaded this thread")
@@ -2752,9 +2781,6 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
-    if item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER and item.get("tool") == "html_render":
-        from ._published_html import PublishedCall
-        row = PublishedCall(row, item["id"])
     if item["type"] == "agentMessage" and not streaming:
         from . import _reply_figures
         from ._shell_blocks import commands
@@ -2765,7 +2791,21 @@ def _row(
 
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
-    if item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
+    if (
+        item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER
+        and item.get("tool") == "html_render"
+    ):
+        from ._published_html import PublishedCall, returned_attachment
+
+        result = item.get("result")
+        if (
+            item.get("status") == "completed" and item.get("error") is None
+            and isinstance(result, dict) and not result.get("isError")
+        ):
+            content = result.get("structuredContent")
+            if attachment := returned_attachment(content if content is not None else result.get("content")):
+                row = PublishedCall(row, item["id"], attachment)
+    elif item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
         result = item.get("result")
         media = []
         if item["type"] == "mcpToolCall" and isinstance(result, dict) and not item.get("error"):

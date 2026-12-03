@@ -1,0 +1,10 @@
+<script>
+(() => {
+  const host = parent, channel = new MessageChannel();
+  channel.port1.onmessage = ({data}) => {
+    if ("alive" in data) channel.port1.postMessage({alive:data.alive});
+    else dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));
+  };
+  host.postMessage({skid:"mcp-document"}, "*", [channel.port2]);
+})();
+</script>

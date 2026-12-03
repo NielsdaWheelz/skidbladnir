@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-from . import _published_html, _reply_figures
+from . import _mcp_apps, _published_html, _reply_figures
 from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import ProposedPlan, block, item_position
 from ._worker_review import replace_file
@@ -75,6 +75,10 @@ CREATE VIEW IF NOT EXISTS turnless_visits AS SELECT s.* FROM sessions s
     AND NOT EXISTS(SELECT 1 FROM authored WHERE session=s.id)
     AND NOT EXISTS(SELECT 1 FROM messages WHERE session=s.id AND NOT (origin='fresh' AND kind='sessionBoundary'))
     AND NOT EXISTS(SELECT 1 FROM visit_contact WHERE session=s.id AND dispatched=1);
+CREATE TABLE IF NOT EXISTS mcp_apps(
+  id TEXT PRIMARY KEY, session INTEGER NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, item TEXT NOT NULL,
+  call TEXT NOT NULL, environment TEXT, registration TEXT, metadata TEXT NOT NULL, document BLOB NOT NULL,
+  UNIQUE(session,turn,item));
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
   editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
@@ -169,7 +173,7 @@ class AppHistory:
             self.db.execute(
                 "INSERT OR IGNORE INTO sessions(provider,account,native) VALUES (?,?,?)", address
             )
-            self.session = self.db.execute(
+            self.session: int = self.db.execute(
                 "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
             ).fetchone()[0]
 
@@ -326,29 +330,27 @@ class AppHistory:
             source.update(thread=self.native, originThread=native, account=account)
         return row
 
-    def discard_from(self, sequence: int) -> None:
-        """Discard one visit's native rewind inside the caller's draft and receipt transaction."""
+    def discard_turns(self, removed: set[str]) -> None:
+        """Drop the native cut in the caller's transaction, regardless of local observation order."""
+        if not removed:
+            return
         # Pagination and handoff watermarks must never address future messages.
         self.db.execute(
-            """INSERT INTO message_floor VALUES(1,(SELECT max(sequence) FROM messages))
+            """INSERT INTO message_floor VALUES(1,(SELECT coalesce(max(sequence),0) FROM messages))
                ON CONFLICT(slot) DO UPDATE SET sequence=max(sequence,excluded.sequence)"""
         )
-        scope = self.session, self.session, sequence
-        self.db.execute(
-            """DELETE FROM published_html WHERE session=? AND turn IN (
-                   SELECT turn FROM messages WHERE session=? AND sequence>=?)""", scope,
-        )
+        scope = self.session, _json(sorted(removed))
+        for table in ("messages", "published_html", "mcp_apps"):
+            self.db.execute(f"DELETE FROM {table} WHERE session=? AND turn IN (SELECT value FROM json_each(?))", scope)
         self.db.execute(
             """DELETE FROM details WHERE session=?
-               AND (json_extract(block,'$.source.turn'),item,json_extract(block,'$.source.itemKind')) IN (
-                   SELECT turn,item,kind FROM messages WHERE session=? AND sequence>=?)""", scope,
+               AND json_extract(block,'$.source.turn') IN (SELECT value FROM json_each(?))""", scope,
         )
         self.db.execute(
             """DELETE FROM figure_bytes WHERE session=? AND NOT EXISTS (
                    SELECT 1 FROM details d WHERE d.session=figure_bytes.session
                    AND d.item=figure_bytes.item AND d.revision=figure_bytes.revision)""", (self.session,),
         )
-        self.db.execute("DELETE FROM messages WHERE session=? AND sequence>=?", (self.session, sequence))
 
     def admit(
         self,
@@ -616,9 +618,9 @@ class AppHistory:
                 "SELECT provider,account FROM sessions WHERE id=?", (previous,)
             ).fetchone()
             destination = self.db.execute(
-                "INSERT INTO sessions(provider,account,native,imported,omitted) VALUES (?,?,?,0,0)",
+                "INSERT INTO sessions(provider,account,native,imported,omitted) VALUES (?,?,?,0,0) RETURNING id",
                 (*address, native),
-            ).lastrowid
+            ).fetchone()[0]
             self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES ((SELECT sequence FROM next_message),?,?,?,'sessionBoundary','activity','New session',?,'fresh')""",
@@ -737,6 +739,9 @@ class AppHistory:
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
             }
+            if source.get("itemKind") in {"mcpToolCall", "tool_result"}:
+                if app := _mcp_apps.offer(self.db, self.thread, session, source["turn"], source["item"]):
+                    row["mcpApp"] = app
             if figures:
                 row["figures"] = figures
             if shell_lines:
@@ -782,6 +787,10 @@ class AppHistory:
             # Retain that occurrence along with its revision so an inclusive fork can inherit it.
             self.observe(row, origin="native")
         source = row["source"]
+        if source.get("itemKind") in {"mcpToolCall", "tool_result"} and self._root(row):
+            app = _mcp_apps.offer(self.db, self.thread, self.session, source["turn"], source["item"])
+            if app:
+                return {**row, "mcpApp": app}
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
         match = self.db.execute(
@@ -923,8 +932,9 @@ def reference_page(
                 raise ValueError("invalid app history cursor")
         messages = db.execute(
             """SELECT m.sequence,m.role,coalesce(a.body,m.body),a.action,s.provider,s.account,
-                      s.native,m.turn,m.item,m.origin,f.public_id,f.action
+                      s.native,m.turn,m.item,m.origin,f.public_id,f.action,mc.id,json_extract(mc.metadata,'$.title')
                FROM messages m JOIN sessions s ON s.id=m.session
+               LEFT JOIN mcp_apps mc ON mc.session=m.session AND mc.turn=m.turn AND mc.item=m.item
                LEFT JOIN fork_items f ON f.sequence=m.sequence
                LEFT JOIN authored a ON m.role='user' AND a.session=m.session AND a.turn=m.turn AND a.item=m.item
                WHERE m.sequence>=? AND (? OR m.role IN ('user','assistant')) ORDER BY m.sequence""",
@@ -946,6 +956,8 @@ def reference_page(
             origin,
             inherited_id,
             inherited_action,
+            mcp_id,
+            mcp_title,
         ) in messages:
             if origin == "question":
                 scope = account, native
@@ -980,6 +992,7 @@ def reference_page(
                     "account": account,
                     "nativeThreadId": native,
                     "nativeTurnId": turn,
+                    **({"mcpApp": {"id": mcp_id, "thread": app, "title": mcp_title}} if with_activity and mcp_id else {}),
                     **({"nativeItemId": item} if origin != "question" else {}),
                     "origin": "app" if action else origin,
                     **({"actionId": action} if action else {}),

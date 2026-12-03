@@ -640,6 +640,14 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not owners or any(row.get("closedReason") for row in owners):
             raise ValueError("unknown pull request watch owner")
         return update(results, max(owners, key=lambda row: row["updated"]), command)
+    if "mcpApp" in query:
+        from . import _mcp_apps
+        target = query["mcpApp"]
+        thread = target["thread"]
+        rows = _records(results, environment, threads={thread})
+        if not rows or any(row.get("closedReason") for row in rows):
+            return {"state": "missing"}
+        return _mcp_apps.saved(results, environment, thread, target["id"], target["request"])
     if "pullRequests" in query:
         from ._thread_pulls import thread_pulls
 
@@ -662,6 +670,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         target = query["lifecycle"]
         sides = bool(target.get("sideChats"))
         rows = _records(results, environment, threads={target["thread"]}, include_sides=sides)
+        if "archivedDraft" in target:
+            from ._archived_draft import archived_draft, visit
+
+            request, selected = target["archivedDraft"], target.get("owner", {})
+            matched = [r for r in rows if r.get("provider") == selected.get("provider", "").lower()
+                       and all(r[k] == selected.get(k) for k in ("native", "account", "profile", "cwd"))]
+            if not matched or any(r.get("closedReason") for r in rows):
+                return {"state": "conflict" if request else "missing"}
+            row = max(matched, key=lambda r: r["updated"])
+            return archived_draft(results, row, all(visit(r) == visit(row) for r in rows), request)
         if sides:
             return sorted(
                 {
@@ -747,6 +765,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not _uuid(thread):
             raise ValueError("invalid conversation")
         rows = _records(results, environment, threads={thread})
+        if not rows:
+            return {"missing": thread}
         if any(row.get("closedReason") == "deleted" for row in rows):
             return {"deleted": thread}
         row = _current_row(results, environment, thread, rows, query.get("readOnly", False))

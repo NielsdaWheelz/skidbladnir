@@ -22,6 +22,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`
 	PlanOffset               *int                        `json:"plan_offset,omitempty"`
@@ -75,6 +76,7 @@ type Request struct {
 }
 
 type Response struct {
+	MCPAppResult            json.RawMessage          `json:"mcp_app_result"`
 	ShellBlock              *api.ReviewShellCommand  `json:"shell_block,omitempty"`
 	Prompt                  *api.ReviewBindingItem   `json:"prompt,omitempty"`
 	PromptEdit              *api.ReviewPromptEdit    `json:"prompt_edit,omitempty"`
@@ -196,7 +198,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	switch request.Op {
 	case "managed-editor", "managed-editor-receipt", "managed-pending", "review-controls", "review-input-history":
 		limit = api.PromptResponseLimit
-	case "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
+	case "mcp-app", "app-lifecycle", "delegation-parent", "delegation-parent-worktree", "review-thread-references", "prompt-offer", "shell-block":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)

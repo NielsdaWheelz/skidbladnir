@@ -24,6 +24,7 @@ import (
 var (
 	ErrConversationTransition   = errors.New("the conversation is changing providers")
 	ErrRetainedUnavailable      = errors.New("the selected profile's retained conversations are unavailable")
+	errConversationMissing      = fmt.Errorf("%w: unknown app conversation", ErrRetainedUnavailable)
 	errAccountCommandNotStarted = fmt.Errorf("%w: account control did not start", ErrRetainedUnavailable)
 	errRetainedChanged          = errors.New("the saved conversation changed or is unavailable. choose it again")
 )
@@ -235,11 +236,15 @@ func (manager *Manager) conversationIDs(ctx context.Context, provider, account, 
 }
 
 func (manager *Manager) readConversationCatalog(ctx context.Context, data []byte, result any) error {
+	return manager.readBoundedConversationCatalog(ctx, data, result, 256<<10)
+}
+
+func (manager *Manager) readBoundedConversationCatalog(ctx context.Context, data []byte, result any, limit int) error {
 	command := exec.CommandContext(ctx, manager.workerExecutable, "--reference-catalog", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), manager.recovery.machine.String())
 	command.Stdin = bytes.NewReader(data)
 	command.WaitDelay = time.Second
 	output, err := command.Output()
-	if err != nil || len(output) > 256<<10 || json.Unmarshal(output, result) != nil {
+	if err != nil || len(output) > limit || json.Unmarshal(output, result) != nil {
 		return ErrRetainedUnavailable
 	}
 	return nil
@@ -284,10 +289,14 @@ func (manager *Manager) describeConversation(ctx context.Context, thread string,
 		ConversationDescriptor
 		Transition string `json:"transition"`
 		Deleted    string `json:"deleted"`
+		Missing    string `json:"missing"`
 	}
 	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "current": thread, "readOnly": readOnly})
 	if err != nil || manager.readConversationCatalog(ctx, data, &response) != nil {
 		return result, ErrRetainedUnavailable
+	}
+	if response.Missing == thread {
+		return result, errConversationMissing
 	}
 	if response.Deleted == thread {
 		return result, ErrConversationDeleted

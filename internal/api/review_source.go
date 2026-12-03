@@ -197,6 +197,7 @@ type ReviewTemplate struct {
 }
 
 type ReviewBlock struct {
+	MCPApp        *ReviewMCPApp         `json:"mcpApp,omitempty"`
 	Figures       []ReviewFigure        `json:"figures,omitempty"`
 	Figure        *ReviewFigurePage     `json:"figure,omitempty"`
 	ShellCommands []ReviewShellCommand  `json:"shellCommands,omitempty"`

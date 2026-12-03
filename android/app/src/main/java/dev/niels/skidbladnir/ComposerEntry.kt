@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @Serializable private data class ConversationLocation(val conversation: ReviewConversation, val pane: BranchTarget, val launchId: String)
 internal data class PromptReplacement(val target: SessionTarget, val pick: MainEditorPick, val text: String, val removed: Int)
@@ -23,6 +25,8 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     var notice by mutableStateOf<String?>(null)
     var replacement by mutableStateOf<PromptReplacement?>(null)
         private set
+    var archived by mutableStateOf<ArchivedPrompt?>(null)
+        private set
     var showMain by mutableStateOf<PaneRef?>(null)
     private var linkJob: Job? = null
     private var link: ThreadPromptLink? = null
@@ -31,6 +35,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     init { showInbox() }
 
     fun showInbox() {
+        cancelLink()
         try {
             inbox = files.pending()
             offer = inbox.firstOrNull()?.id
@@ -106,6 +111,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
         linkJob = null
         link = null
         replacement = null
+        archived = null
     }
 
     fun takeLink(uri: Uri?) {
@@ -120,6 +126,23 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
         if (!controller.entryReady || linkJob?.isActive == true) return
         linkJob = scope.launch {
             try {
+                val saved = try { archivedDraft(pending) } catch (failure: ReviewCallFailure) {
+                    // Older paired gateways answer an unregistered route with 400 InvalidRequest.
+                    if (!(failure.status == 404 && failure.wireCode == "ArchivedDraftUnavailable" ||
+                            failure.status == 400 && failure.wireCode == "InvalidRequest")) throw failure
+                    null
+                }
+                if (link !== pending) return@launch
+                if (saved != null) {
+                    val shown = ArchivedPrompt(pending, saved)
+                    archived = shown
+                    when {
+                        pending.text == null -> Unit
+                        pending.text == saved.text -> archived = shown.copy(link = pending.copy(text = null), notice = promptNotice(pending.removed))
+                        !saved.hasContent -> writeArchived(shown)
+                    }
+                    return@launch
+                }
                 val route = locate(pending.machine, pending.thread)
                 val ref = SessionLifetime(pending.machine, route.pane.tmuxId, route.pane.identityToken)
                 val session = controller.awaitSession(ref) { it.managed && it.activePaneId == route.pane.paneId }
@@ -155,6 +178,56 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
         }
     }
 
+    private suspend fun archivedDraft(link: ThreadPromptLink, previous: ArchivedThreadDraft? = null): ArchivedThreadDraft {
+        val body = previous?.let { buildJsonObject {
+            put("version", it.version)
+            put("text", requireNotNull(link.text))
+        } }
+        val result = controller.reviewGateway.read<ArchivedThreadDraft>(link.machine, if (body == null) "GET" else "PUT",
+            listOf("app-conversations", link.thread, "archived-draft"), body)
+        if (result.conversation.thread != link.thread || result.conversation.account.isBlank() || result.conversation.provider.isBlank() ||
+            !result.version.matches(Regex("[0-9a-f]{64}")) || !result.hasContent && result.text.any { !it.isPromptSpace() } ||
+            previous != null && (result.conversation != previous.conversation || result.text != link.text)) {
+            throw ReviewCallFailure(null, "Could not verify the archived draft")
+        }
+        return result
+    }
+
+    fun closeArchived(shown: ArchivedPrompt) {
+        if (archived === shown) cancelLink()
+    }
+
+    fun keepArchived(shown: ArchivedPrompt) {
+        if (archived === shown && shown.asksReplace) archived = shown.copy(link = shown.link.copy(text = null))
+    }
+
+    fun replaceArchived(shown: ArchivedPrompt) {
+        if (archived === shown && shown.asksReplace) linkJob = scope.launch { writeArchived(shown) }
+    }
+
+    private suspend fun writeArchived(shown: ArchivedPrompt) {
+        if (archived !== shown) return
+        val busy = shown.copy(saving = true)
+        archived = busy
+        try {
+            val (current, message) = try {
+                archivedDraft(shown.link, shown.draft) to promptNotice(shown.link.removed)
+            } catch (failure: ReviewCallFailure) {
+                if (failure.status != 409 || failure.wireCode != "ArchivedDraftChanged") throw failure
+                // A conflict retires the proposal. Read the saved draft again without retrying the edit.
+                archivedDraft(shown.link) to "The saved draft changed. Your linked prompt was not applied."
+            }
+            if (current.conversation != shown.draft.conversation) throw ReviewCallFailure(null, "The archived conversation changed")
+            if (archived === busy) archived = ArchivedPrompt(shown.link.copy(text = null), current, notice = message)
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (archived === busy) {
+                archived = null
+                notice = if (failure is ReviewCallFailure || failure is IOException) failure.message else "Could not verify the archived draft"
+            }
+        }
+    }
+
     fun keepMine() { replacement = null }
 
     fun replace(shown: PromptReplacement) {
@@ -177,7 +250,7 @@ internal class ComposerEntry(context: Context, private val controller: Skidbladn
     }
 }
 
-private fun promptNotice(removed: Int) = if (removed == 0) "Prompt from a link · ready to review"
+internal fun promptNotice(removed: Int) = if (removed == 0) "Prompt from a link · ready to review"
     else "Prompt from a link · removed $removed hidden characters"
 
 @Composable
@@ -186,6 +259,10 @@ internal fun ComposerEntryDialogs(controller: SkidbladnirController) {
     entry.notice?.let {
         AlertDialog(onDismissRequest = { entry.notice = null }, text = { Text(it) },
             confirmButton = { TextButton(onClick = { entry.notice = null }) { Text("Close") } })
+        return
+    }
+    entry.archived?.let { shown ->
+        ArchivedDraftDialog(entry, shown, controller.machineLabel(shown.link.machine))
         return
     }
     entry.replacement?.let { shown ->

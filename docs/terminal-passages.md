@@ -21,6 +21,8 @@ desktop and android · implementation spec
 
 **android.** a compact tray, labeled 48 dp targets and a full-width editor keep controls reachable above gboard. preserve caret, draft and reading position across rotation and child visits.
 
+**generated pages and figures.** select a published page and open its title to read the saved copy. local images stay with that copy after the original files move. select a reply diagram or tool image and open **item details** to choose a figure. **view source** shows the text that produced a diagram.
+
 **file changes.** in the terminal, open the actions menu with `ctrl+g`. choose
 `d` for checkout changes or `e` for agent edits. the checkout includes other
 people’s uncommitted and untracked files. press `b` to search local and remote-tracking

@@ -47,10 +47,14 @@ def _parent_archive(
         return ""
     results = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
     parent = _saved_state(results, owner["environment"], owner["parent"])
-    if owner["thread"] in parent.get("deletedSides", ()):
+    return inherited_archive(owner["thread"], state, parent)
+
+
+def inherited_archive(thread: str, state: dict[str, Any], parent: dict[str, Any]) -> str:
+    if thread in parent.get("deletedSides", ()):
         return "deleted"
     archive_id = parent.get("archiveId", "")
-    if archive_id != state.get("restoredParent") and owner["thread"] in parent.get(
+    if archive_id != state.get("restoredParent") and thread in parent.get(
         "followingSides", ()
     ):
         return archive_id
@@ -196,7 +200,7 @@ def status(
 
 def _purge_content(db: sqlite3.Connection) -> None:
     # Native journals, fork copies, durable action/result bindings and file owners remain independent.
-    for table in ("messages", "details", "figure_bytes", "published_html", "prompt_sources", "fork_items", "issue_links",
+    for table in ("messages", "details", "figure_bytes", "published_html", "mcp_apps", "prompt_sources", "fork_items", "issue_links",
                   "conversation_modes", "pending_modes", "empty_visit_settings"):
         db.execute(f"DELETE FROM {table}")
     db.execute("UPDATE authored SET body='' WHERE body!=''")
@@ -521,11 +525,17 @@ def restore(db: sqlite3.Connection, worker: Worker) -> None:
         parked = state.get("editor")
         if parked is None:
             return
-        if worker.inputs.data.get("restored_settlement") != parked["id"]:
+        if parked.get("editRevision"):
+            from ._archived_draft import visit
+
+            if parked["owner"] != visit(worker.conversation.row):
+                return
+        restore_id = parked.get("editRevision", parked["id"])
+        if worker.inputs.data.get("restored_settlement") != restore_id:
             worker.editor.editor.update(
                 parked["draft"], revision=worker.editor.editor["revision"] + 1
             )
-            worker.inputs.data["restored_settlement"] = parked["id"]
+            worker.inputs.data["restored_settlement"] = restore_id
             worker.inputs.save()
         del state["editor"]
         _save(db, state)
@@ -592,13 +602,12 @@ def _blocker(worker: Worker, operation: str) -> str:
 
 
 def _park(worker: Worker, state: dict[str, Any], ident: str) -> None:
+    from ._archived_draft import saved_content, visit
+
     state["editor"] = {
         "id": ident + ":" + worker.editor.epoch,
-        "draft": {
-            key: worker.editor.editor[key]
-            for key in ("segments", "caret", "threadReferences")
-            if key in worker.editor.editor
-        },
+        "owner": visit(worker.conversation.row),
+        "draft": saved_content(worker.editor.editor),
     }
 
 
