@@ -44,7 +44,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         } else if mode != "document" {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            configuration.defaultWebpagePreferences.allowsContentJavaScript = documentURL != nil
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = documentURL != nil || mode == "office"
             let web = WKWebView(frame: rect, configuration: configuration)
             let indicator = NSProgressIndicator()
             indicator.style = .spinning
@@ -62,7 +62,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             present(web)
             if let documentURL {
                 web.load(URLRequest(url: documentURL.appending(queryItems: [URLQueryItem(name: "nativeLinks", value: "1")])))
-            } else if mode == "rendered" {
+            } else if mode == "rendered" || mode == "office" {
                 web.loadFileURL(file, allowingReadAccessTo: file)
             } else {
                 inspect(web, query: "")
@@ -211,6 +211,14 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             }
             return
         }
+        if mode == "office" {
+            let url = action.request.url
+            let localWindow = action.targetFrame?.isMainFrame == true && url == file
+            let passivePage = action.targetFrame?.isMainFrame == false && action.navigationType == .other
+                && ["about:srcdoc", "about:blank"].contains(url?.absoluteString ?? "")
+            decisionHandler(localWindow || passivePage ? .allow : .cancel)
+            return
+        }
         guard action.targetFrame?.isMainFrame == true, let url = action.request.url else {
             decisionHandler(.cancel)
             return
@@ -237,7 +245,7 @@ private struct FilePreviewApp {
     @MainActor static func main() {
         let args = CommandLine.arguments
         guard args.count == 4 || args.count == 5,
-              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
+              ["document", "office", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
               args[3].hasPrefix("/") else { exit(2) }
         let browserDocument = args[1] == "html" || args[1] == "html-output" || args[1] == "mcp-app"
         let documentURL = browserDocument && args.count == 5 ? URL(string: args[4]) : nil

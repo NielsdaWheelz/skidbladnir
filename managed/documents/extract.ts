@@ -12,6 +12,10 @@ async function main() {
       return JSON.stringify({ error: error instanceof Error ? error.message : "Could not prepare the page." });
     }
   }
+  if (purpose === "desktop-office") {
+    const { desktopOfficePreview } = await import("./office/reader.ts");
+    return desktopOfficePreview(path, extension);
+  }
   if (purpose === "source-preview") {
     const bytes = readFileSync(0);
     const prefix = bytes.subarray(0, 1024 * 1024);

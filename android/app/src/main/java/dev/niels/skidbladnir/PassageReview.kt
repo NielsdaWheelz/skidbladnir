@@ -109,6 +109,15 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
     private var expanded by mutableStateOf<ItemDetail?>(null)
     val itemDetail get() = expanded?.takeIf { latest?.conversation == it.conversation && latest?.epoch == it.epoch }
 
+    // History windows and publications from earlier turns open on demand.
+    val livePublication: ItemDetail? get() {
+        val page = window ?: return null
+        if (page !== latest || page.workId != null) return null
+        val turn = page.blocks.lastOrNull()?.source?.word("turn") ?: return null
+        val block = page.blocks.lastOrNull { it.source.word("turn") == turn && it.detail != null && it.singlePublication != null } ?: return null
+        return ItemDetail(page.conversation ?: return null, page.epoch ?: return null, block, block.singlePublication)
+    }
+
     private val pollLock = Mutex()
     private var refreshWindow = false
     var notificationPrompt by mutableStateOf<ReviewInteraction?>(null)
@@ -338,13 +347,14 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         expanded = ItemDetail(conversation, epoch, block, publication)
     }
 
-    suspend fun readFigure(selected: ItemDetail, figure: ReviewFigure, source: Boolean, output: java.io.OutputStream): Boolean {
+    suspend fun readFigure(selected: ItemDetail, figure: ReviewFigure, source: Boolean, output: java.io.OutputStream, inline: Boolean = false): Boolean {
         val detail = selected.block.detail ?: throw ReviewCallFailure(409, "Selected item changed")
         if (figure.kind == "html" && (figure.ordinal != 0 || source)) throw ReviewCallFailure(409, "Invalid published document")
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         var first: ReviewFigurePage? = null
         var at = 0
-        fun current() = workCurrent && itemDetail === selected && figure in selected.block.figures
+        fun current() = workCurrent && figure in selected.block.figures &&
+            (if (inline) livePublication == selected else itemDetail === selected)
         while (current()) {
             val reply = read(request(selected.conversation, epoch = selected.epoch) {
                 put("detail", productJson.encodeToJsonElement(detail))
@@ -356,7 +366,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             val block = reply.blocks.singleOrNull()
             val chunk = block?.figure
             if (!current() || reply.session != pane.lifetime || reply.conversation != selected.conversation ||
-                reply.epoch != selected.epoch || block?.detail != detail || chunk == null ||
+                reply.epoch != selected.epoch || block?.detail != detail || inline && block.singlePublication != figure || chunk == null ||
                 chunk.kind != figure.kind || chunk.ordinal != figure.ordinal || chunk.offset != at) {
                 throw ReviewCallFailure(409, "Selected figure changed")
             }

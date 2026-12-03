@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 const [source,output]=process.argv.slice(2);
-const inputs=["inputs.json","document-inputs.json","preview-inputs.json"].flatMap(file=>Object.keys(JSON.parse(fs.readFileSync(file,"utf8")).inputs));
+const inputs=["inputs.json","document-inputs.json","office-controls-inputs.json","preview-inputs.json"].flatMap(file=>Object.keys(JSON.parse(fs.readFileSync(file,"utf8")).inputs));
 const dirs=new Set();
 for(const name of inputs){
   if(!name.startsWith("node_modules/"))continue;
@@ -10,13 +10,23 @@ for(const name of inputs){
   while(dir!=="."&&!fs.existsSync(path.join(dir,"package.json")))dir=path.dirname(dir);
   if(dir!==".")dirs.add(dir);
 }
-let notes="Skid workflow engine\nIncludes T3 Tools workflow, document extraction, and HTML preview sources from v0.1.13, commit bc0f04da94f64b5e487c598761a43b4cf06b2ac9.\n\n"+fs.readFileSync(path.join(source,"../src/skid_managed/LICENSE.t3"),"utf8");
+let notes="Skid workflow engine\nIncludes T3 Tools workflow, document extraction and preview, and HTML preview sources from v0.1.13, commit bc0f04da94f64b5e487c598761a43b4cf06b2ac9.\n\n"+fs.readFileSync(path.join(source,"../src/skid_managed/LICENSE.t3"),"utf8");
 for(const dir of [...dirs].sort()){
   const pkg=JSON.parse(fs.readFileSync(path.join(dir,"package.json"),"utf8"));
   const files=fs.readdirSync(dir).filter(f=>/^(licen[sc]e|copying|notice)([. -]|$)/i.test(f));
-  if(pkg.name==="saxes" && pkg.version==="6.0.0") {
-    // The published 6.0.0 tarball omits its tagged source license.
-    notes+="\nsaxes 6.0.0\n"+fs.readFileSync(path.join(source,"../documents/LICENSE.saxes"),"utf8");
+  // These exact published tarballs declare their license but omit its file.
+  const upstream = {
+    "saxes@6.0.0": "saxes", "@nodable/entities@2.1.1": "nodable-entities", "xml-naming@0.1.0": "xml-naming",
+  }[pkg.name+"@"+pkg.version];
+  if (upstream) {
+    notes+="\n"+pkg.name+" "+pkg.version+"\n"+fs.readFileSync(path.join(source,"../documents/LICENSE."+upstream),"utf8");
+    continue;
+  }
+  if(pkg.name==="isarray" && pkg.version==="1.0.0") {
+    const readme=fs.readFileSync(path.join(dir,"README.md"), "utf8");
+    const license=readme.slice(readme.indexOf("## License")).trim();
+    if(!license.includes("Permission is hereby granted") || !license.endsWith("SOFTWARE.")) throw Error("Incomplete isarray notice");
+    notes+="\nisarray 1.0.0\n"+license+"\n";
     continue;
   }
   if(!files.length)throw Error("No license file for "+pkg.name);
