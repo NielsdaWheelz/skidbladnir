@@ -27,6 +27,8 @@ use `ctrl+w` or **watch** to receive changes on this conversation. choose **unti
 
 **generated pages and figures.** select a published page and open its title to read the saved copy. local images stay with that copy after the original files move. select a reply diagram or tool image and open **item details** to choose a figure. **view source** shows the text that produced a diagram.
 
+**embedded tools.** select the original tool result and press `v` in a graphical terminal, or tap **open app** on android. the viewer names the tool and conversation before asking you to send a message, change context, copy text or save a file. a confirmed message enters the ordinary queue. a context change applies to later inputs in that conversation. clearing it leaves previously delivered messages in the provider’s history.
+
 **file changes.** in the terminal, open the actions menu with `ctrl+g`. choose
 `d` for checkout changes or `e` for agent edits. the checkout includes other
 people’s uncommitted and untracked files. press `b` to search local and remote-tracking
