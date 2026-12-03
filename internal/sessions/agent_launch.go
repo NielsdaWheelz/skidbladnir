@@ -337,6 +337,19 @@ type checkoutProgress struct {
 	Registration    string               `json:"registration,omitempty"`
 }
 
+func (p checkoutProgress) hasLayout() bool {
+	if p.Repositories == nil || p.Project == "" || p.ProjectPath == "" || p.Branch == "" {
+		return false
+	}
+	for _, repo := range p.Repositories {
+		if repo.Source == "" || repo.Root == "" || repo.Common == "" || repo.Base == "" ||
+			(p.State == "allocated" || p.State == "bound") && !api.ValidWorktreeRegistration(repo.Registration) {
+			return false
+		}
+	}
+	return true
+}
+
 func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	var p checkoutProgress
 	data, err := privatefile.Read(path, 4<<20)
@@ -345,9 +358,9 @@ func readCheckoutProgress(path, id string) (checkoutProgress, error) {
 	}
 	if strictjson.Decode(data, &p) == nil && p.LaunchID == id && validWorkspacePath(p.Source) &&
 		validWorkspacePath(p.Root) && validWorkspacePath(p.CWD) && (p.CWD == p.Root || strings.HasPrefix(p.CWD, p.Root+"/")) {
-		if p.Repositories == nil {
+		if !p.hasLayout() {
 			// The holder scan can exclude a different root. This record proves no ownership.
-			return checkoutProgress{Root: p.Root, Socket: p.Socket}, errors.New("checkout repository list unavailable")
+			return checkoutProgress{Root: p.Root, Socket: p.Socket}, errors.New("checkout layout unavailable")
 		}
 		switch p.State {
 		case "allocating":

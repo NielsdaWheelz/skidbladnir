@@ -393,12 +393,14 @@ class CheckoutMember(TypedDict):
     root: str
     common: str
     base: str
-    registration: NotRequired[str | None]
+    registration: NotRequired[str]
 
 
 def members(row: dict[str, Any]) -> list[CheckoutMember]:
     repositories = row.get("repositories")
-    if not isinstance(repositories, list):
+    if not isinstance(repositories, list) or not all(
+        isinstance(row.get(key), str) and row[key] for key in ("project", "projectPath", "branch")
+    ):
         raise LaunchRefused("worktree_selection_changed")
     fields = ["source", "root", "common", "base"]
     if row["state"] in ("allocated", "bound"):
