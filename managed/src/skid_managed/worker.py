@@ -3119,15 +3119,16 @@ class Worker:
                             "environment_id": self.conversation.environment,
                             "threads": self.conversation.catalog(query),
                         }
-                case {"op": "prompt-checkout", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:
-                    history = self.conversation.history
-                    selected = (
-                        _prompt_edit._source(history, turn, item)
-                        if history and thread == native and epoch == self.editor.epoch and _prompt_edit.ready(self) else None
-                    )
-                    checkpoint = selected[2].get("checkpoint") if selected else None
-                    response = ({"state": "ready", "thread": native, "epoch": epoch, "prompt_checkout": checkpoint["root"]}
-                                if checkpoint else {"state": "changed"})
+                case {"op": "prompt-offer", "thread": str(thread), "epoch": str(epoch), "work_id": str(turn), "target_id": str(item)}:
+                    if thread != native or epoch != self.editor.epoch:
+                        response = {"state": "changed"}
+                    else:
+                        selected = await _prompt_edit.offer(self, turn, item, {})
+                        response = {
+                            "state": "ready", "thread": native, "epoch": epoch, "prompt": {"turn": turn, "item": item},
+                            "prompt_edit": selected[0] if selected else None,
+                            "prompt_checkout": selected[1] if selected else "",
+                        }
                 case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
                     response = await self._delegation_parent(worktree=request["op"] == "delegation-parent-worktree")
                 case {"op": "review-controls"} if request.keys() == {"op"}:

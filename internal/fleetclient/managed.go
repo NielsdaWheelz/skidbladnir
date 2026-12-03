@@ -364,6 +364,19 @@ func (client *Client) managedPage(ctx context.Context, ref Reference, expected *
 	return out, nil
 }
 
+func (client *Client) managedPrompt(ctx context.Context, ref Reference, request Request) Result {
+	in := api.ReviewPageRequest{Kind: "conversation", Conversation: request.Conversation, Epoch: request.Epoch, Prompt: request.Prompt,
+		Target: api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}}
+	var out api.ReviewPromptOffer
+	if err := client.Review(ctx, ref.Machine, http.MethodPost, "/v1/review-pages", in, &out); err != nil {
+		return reviewFailure(err)
+	}
+	if !managedTargetMatches(ref, out.Target) || !sameConversation(out.Target, request.Conversation) || out.Epoch != request.Epoch || out.Prompt != *request.Prompt {
+		return Failed("ReviewStale", "not_sent")
+	}
+	return success(out)
+}
+
 func (client *Client) managedWorkPage(ctx context.Context, ref Reference, request Request) Result {
 	in := api.ReviewPageRequest{
 		Kind: "conversation", Latest: true, Conversation: request.Conversation, WorkID: request.WorkID, Epoch: request.Epoch,

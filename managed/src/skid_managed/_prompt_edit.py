@@ -120,42 +120,55 @@ def ready(worker: Worker) -> bool:
     )
 
 
+async def offer(
+    worker: Worker, turn: str, item: str, checkouts: dict[str, bool]
+) -> tuple[dict[str, Any], str] | None:
+    history = worker.conversation.history
+    if not history or not ready(worker):
+        return None
+    selected = _source(history, turn, item)
+    if not selected:
+        return None
+    data = selected[2]
+    checkout = ""
+    if (snapshot := data.get("checkpoint")) and any(
+        member["tree"] for member in snapshot["members"]
+    ):
+        root = snapshot["root"]
+        if root not in checkouts:
+            try:
+                checkouts[root] = await asyncio.to_thread(
+                    _prompt_checkpoint.available,
+                    worker.results,
+                    history.thread,
+                    worker.conversation.scope["account"],
+                    worker.provider.review_workspace,
+                    snapshot,
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                checkouts[root] = False
+        if checkouts[root]:
+            checkout = root
+    if not ready(worker) or worker.conversation.history is not history:
+        return None
+    return {"attachmentCount": len(data["files"]), "restoreFiles": bool(checkout)}, checkout
+
+
 async def describe(worker: Worker, rows: list[dict[str, Any]]) -> None:
     history = worker.conversation.history
     if not history or not ready(worker):
         return
-    available: dict[str, bool] = {}
+    checkouts: dict[str, bool] = {}
     for row in rows:
         source = row["source"]
         if (
-            source.get("thread") != history.native
-            or source.get("originThread")
-            or source.get("itemKind") not in ("user", "userMessage")
+            source.get("thread") == history.native
+            and not source.get("originThread")
+            and source.get("itemKind") in ("user", "userMessage")
         ):
-            continue
-        selected = _source(history, source["turn"], source["item"])
-        if selected:
-            snapshot = selected[2].get("checkpoint")
-            can_restore = False
-            if snapshot and any(m["tree"] for m in snapshot["members"]):
-                root = snapshot["root"]
-                if root not in available:
-                    try:
-                        available[root] = await asyncio.to_thread(
-                            _prompt_checkpoint.available,
-                            worker.results,
-                            history.thread,
-                            worker.conversation.scope["account"],
-                            worker.provider.review_workspace,
-                            snapshot,
-                        )
-                    except (OSError, ValueError, KeyError, TypeError):
-                        available[root] = False
-                can_restore = available[root]
-            row["editFromHere"] = {
-                "attachmentCount": len(selected[2]["files"]),
-                "restoreFiles": can_restore,
-            }
+            selected = await offer(worker, source["turn"], source["item"], checkouts)
+            if selected:
+                row["editFromHere"] = selected[0]
 
 
 def _check_files(directory: Path, files: list[dict[str, Any]]) -> None:

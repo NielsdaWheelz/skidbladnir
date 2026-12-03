@@ -163,6 +163,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return Result{Error: failure}
 	}
 	if request.Operation == "info" {
+		if request.Prompt != nil {
+			return client.managedPrompt(ctx, resolved.ref, request)
+		}
 		if request.WorkID != "" {
 			return client.managedWorkPage(ctx, resolved.ref, request)
 		}

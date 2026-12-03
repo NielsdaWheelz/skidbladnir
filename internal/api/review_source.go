@@ -30,6 +30,7 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	Prompt       *ReviewBindingItem  `json:"prompt,omitempty"`
 	PlanOffset   *int                `json:"planOffset,omitempty"`
 	FileRevision string              `json:"fileRevision,omitempty"`
 	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
@@ -170,6 +171,14 @@ func (d ReviewItemDetail) Valid() bool {
 type ReviewPromptEdit struct {
 	AttachmentCount int  `json:"attachmentCount"`
 	RestoreFiles    bool `json:"restoreFiles"`
+}
+
+// ReviewPromptOffer describes one immutable user item in its current session.
+type ReviewPromptOffer struct {
+	Target       ReviewTarget      `json:"target"`
+	Epoch        string            `json:"epoch"`
+	Prompt       ReviewBindingItem `json:"prompt"`
+	EditFromHere *ReviewPromptEdit `json:"editFromHere,omitempty"`
 }
 
 type ReviewBlock struct {

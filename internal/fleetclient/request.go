@@ -48,6 +48,7 @@ type Request struct {
 	ExpectedAccount  string
 	HistoryScope     string
 	WorkID           string
+	Prompt           *api.ReviewBindingItem
 	ReviewForeground *api.PeerForeground
 	ReviewTarget     *api.ReviewTarget
 	EnvironmentID    string

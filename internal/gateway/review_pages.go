@@ -27,6 +27,11 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
+	if in.Prompt != nil {
+		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Prompt: in.Prompt}) &&
+			in.Conversation != nil && in.Conversation.Provider != "" && in.Conversation.Account != "" && in.Conversation.Thread != "" &&
+			api.ValidUUID(in.Epoch) && api.ValidReviewWorkID(in.Prompt.Turn) && api.ValidReviewWorkID(in.Prompt.Item)
+	}
 	if in.PlanOffset != nil && (in.Detail == nil || *in.PlanOffset < 0 || *in.PlanOffset%api.ReviewPageSize != 0) {
 		return false
 	}
@@ -137,7 +142,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		return
 	}
 	if session.Agent == nil || session.Agent.WorkerSocket == "" || actor.Account == "" {
-		if in.Detail != nil {
+		if in.Detail != nil || in.Prompt != nil {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -150,6 +155,20 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	}
 	if expected := in.Conversation; expected != nil && !expected.MatchesAccount(actor.Foreground.Provider, actor.Account) {
 		writeError(w, errorTerminalTargetChanged)
+		return
+	}
+	if in.Prompt != nil {
+		actor.Thread = in.Conversation.Thread
+		selected, e := readPromptOffer(ctx, session.Agent.WorkerSocket, actor.Thread, in.Epoch, *in.Prompt)
+		if e != nil {
+			reviewError(w, e)
+			return
+		}
+		if current, e := g.managedActor(ctx, actor); e != nil || current != session.Agent.WorkerSocket {
+			reviewError(w, review.ErrStale)
+			return
+		}
+		reviewResult(w, api.ReviewPromptOffer{Target: actor, Epoch: in.Epoch, Prompt: *in.Prompt, EditFromHere: selected.PromptEdit}, nil)
 		return
 	}
 	view, automationWork, err := g.managedViewWithAutomation(ctx, session.Agent.WorkerSocket, actor, in)

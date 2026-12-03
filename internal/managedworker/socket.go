@@ -72,6 +72,8 @@ type Request struct {
 }
 
 type Response struct {
+	Prompt                  *api.ReviewBindingItem   `json:"prompt,omitempty"`
+	PromptEdit              *api.ReviewPromptEdit    `json:"prompt_edit,omitempty"`
 	PromptCheckout          string                   `json:"prompt_checkout,omitempty"`
 	SideChats               []api.SideChatVisibility `json:"sideChats,omitempty"`
 	DelegatedWorktree       *api.DelegatedWorktree   `json:"delegated_worktree"`

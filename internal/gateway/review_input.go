@@ -28,6 +28,17 @@ func (g *Gateway) reviewActor(ctx context.Context, t sessions.TerminalTarget) (s
 	return session, target, err
 }
 
+func readPromptOffer(ctx context.Context, socket, thread, epoch string, item api.ReviewBindingItem) (managedworker.Response, error) {
+	selected, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "prompt-offer", Thread: thread, Epoch: epoch, WorkID: item.Turn, TargetID: item.Item})
+	if err != nil {
+		return selected, err
+	}
+	if selected.State != "ready" || selected.Thread != thread || selected.Epoch != epoch || selected.Prompt == nil || *selected.Prompt != item {
+		return selected, review.ErrStale
+	}
+	return selected, nil
+}
+
 func (g *Gateway) reviewInput(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("a")
 	if r.Method == http.MethodGet {
@@ -199,8 +210,8 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 			receipt.State, receipt.Reason = "invalid", "invalid_arguments"
 			return g.reviews.FinishInput(receipt)
 		}
-		selected, e := managedworker.Call(ctx, socket, managedworker.Request{Op: "prompt-checkout", Thread: thread, Epoch: input.Epoch, WorkID: turn, TargetID: action.TargetID})
-		if e != nil || selected.State != "ready" || selected.Thread != thread || selected.Epoch != input.Epoch {
+		selected, e := readPromptOffer(ctx, socket, thread, input.Epoch, api.ReviewBindingItem{Turn: turn, Item: action.TargetID})
+		if e != nil || selected.PromptEdit == nil || !selected.PromptEdit.RestoreFiles || selected.PromptCheckout == "" {
 			receipt.State, receipt.Reason = "refused", "this prompt has no verified private worktree"
 			return g.reviews.FinishInput(receipt)
 		}

@@ -159,6 +159,8 @@ var commandHelp = [...]struct{ name, text string }{
 `},
 	{"info", `skid info HANDLE [--explain]
 skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
+skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
+  the selected prompt reports whether it can be returned to the current draft.
   terminal metadata and status: session, group, directory, provider, profile
   and state. --explain samples the status once more and prints that sample's
   status evidence. --json includes the managed session's work, actions,
@@ -499,7 +501,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -800,7 +802,13 @@ func parse(args []string) (command, error) {
 	if operation != "history" && (values.has("--thread-id") || values.has("--message-id")) {
 		return result, invalid
 	}
-	if operation == "side-chat" {
+	if values.has("--item") {
+		turn, item := values["--turn"], values["--item"]
+		if operation != "info" || !result.json || request.Explain || values.has("--work-id") || !values.has("--conversation") || !values.has("--epoch") || !api.ValidReviewWorkID(turn) || !api.ValidReviewWorkID(item) {
+			return result, invalid
+		}
+		request.Prompt = &api.ReviewBindingItem{Turn: turn, Item: item}
+	} else if operation == "side-chat" {
 		request.ThroughTurn = values["--turn"]
 		if request.ThroughTurn != "" && !api.ValidReviewWorkID(request.ThroughTurn) {
 			return result, invalid
@@ -834,7 +842,7 @@ func parse(args []string) (command, error) {
 	}
 	if epoch := values["--epoch"]; epoch != "" {
 		if !api.ValidUUID(epoch) || operation != "export" && operation != "feedback" && operation != "diff" &&
-			!(operation == "info" && values["--work-id"] != "") &&
+			!(operation == "info" && (values.has("--work-id") || request.Prompt != nil)) &&
 			(request.ID == "" || operation != "send" && operation != "action" && operation != "answer" && operation != "side-chat" && operation != "switch") {
 			return result, invalid
 		}
@@ -881,7 +889,7 @@ func parse(args []string) (command, error) {
 	if argument := values["--conversation"]; argument != "" {
 		var conversation api.ReviewConversation
 		managedWrite := values.has("--id") && (operation == "start" || operation == "send" || operation == "action" || operation == "answer")
-		scopedRead := operation == "export" || operation == "feedback" || operation == "diff" || operation == "info" && values.has("--work-id")
+		scopedRead := operation == "export" || operation == "feedback" || operation == "diff" || operation == "info" && (values.has("--work-id") || request.Prompt != nil)
 		if !managedWrite && !scopedRead ||
 			operation == "start" && request.Observe || len(argument) > 4096 ||
 			strictjson.Decode([]byte(argument), &conversation) != nil ||
