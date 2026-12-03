@@ -299,7 +299,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 				return picked
 			}
 			defer file.Close()
-			if picker.question != nil {
+			if picker.question != nil || kind == "file" {
 				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
 				picked.files = []passageAttachment{part}
 				sealed, err := file.Snapshot(p.attachmentPath(part))
@@ -354,6 +354,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 			return
 		}
 	} else if !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
+		discard()
 		p.notice = "attachment type became unavailable"
 		return
 	}
