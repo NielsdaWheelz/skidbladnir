@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS conversation_modes(
   kind TEXT PRIMARY KEY, choice TEXT NOT NULL, visit INTEGER NOT NULL REFERENCES sessions(id),
   prior TEXT);
 CREATE TABLE IF NOT EXISTS pending_modes(action TEXT PRIMARY KEY, kind TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mode_confirmations(action TEXT PRIMARY KEY, digest TEXT NOT NULL, native TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS details(
   session INTEGER NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, block TEXT NOT NULL,
   PRIMARY KEY(session,item,revision));
@@ -119,14 +120,23 @@ class AppHistory:
         with self.db:
             self.db.execute("DELETE FROM pending_modes WHERE action=?", (action,))
 
-    def remember_mode(self, action: str, operation: str, arguments: dict[str, Any], prior: object) -> None:
-        """Save the human's selection only after the provider confirms its effect."""
+    def confirmed_mode(self, action: str, digest: str) -> str | None:
+        row = self.db.execute(
+            "SELECT native FROM mode_confirmations WHERE action=? AND digest=?", (action, digest)
+        ).fetchone()
+        return row[0] if row else None
+
+    def remember_mode(
+        self, action: str, digest: str, native: str, operation: str, arguments: dict[str, Any], prior: object
+    ) -> None:
+        """Commit the choice and its provider acknowledgment together."""
         interaction = operation == "settings.mode"
         kind = "interaction" if interaction else "permission"
         choice = arguments["preset" if operation == "settings.permissions" else "mode"]
         if choice == "Full access" and arguments.get("confirm") is not True:
             raise ValueError("full access needs scoped confirmation")
         with self.db:
+            self.db.execute("INSERT INTO mode_confirmations VALUES (?,?,?)", (action, digest, native))
             self.db.execute(
                 "INSERT OR REPLACE INTO conversation_modes VALUES (?,?,?,?)",
                 (

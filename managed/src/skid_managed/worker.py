@@ -396,6 +396,12 @@ class Worker:
                 self.inputs.data["received_switch"] = switch_id
                 self.inputs.save()
         if history := self.conversation.history:
+            for action, entry in self.inputs.entries.items():
+                if entry["state"] == "unknown" and entry["thread"] == self.conversation.public:
+                    native = history.confirmed_mode(action, entry["digest"])
+                    if native and entry.get("native_id", native) == native:
+                        entry["native_id"] = native
+                        self.inputs.settle(action, "applied")
             _app_lifecycle.restore(history.db, self)
             def requests_changed() -> None:
                 _app_lifecycle.prompts(history.db, self.terminal.pending_interactions, self.provider.root_id)
@@ -1529,8 +1535,11 @@ class Worker:
                                 operation, target, arguments, record_native_reply
                             )
                         if policy_history is not None:
+                            bind_native_id(native)
                             policy_history.remember_mode(
                                 action,
+                                entry["digest"],
+                                native,
                                 policy_operation,
                                 {**arguments, "preset": preset_permission}
                                 if preset_permission is not None
