@@ -72,7 +72,7 @@ _FIXED_FORMS: dict[str, tuple[str, list[dict[str, Any]]]] = {
             form(
                 field("reason", "Describe the problem (optional)"),
                 field(
-                    "includeLogs", "Send this conversation, related agent history and diagnostic logs to OpenAI",
+                    "includeLogs", "Share conversation, subagent history and diagnostic logs",
                     "boolean", required=True, mustBeTrue=True,
                 ),
             )
