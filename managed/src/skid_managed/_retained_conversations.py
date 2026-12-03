@@ -247,6 +247,7 @@ async def codex_rows(
                     item.updated_at,
                     archived=archived,
                 )
+                row["createdAt"] = item.created_at.isoformat()
                 if "section" in native:
                     section = native["section"]
                     row["pinned"] = (
@@ -492,6 +493,8 @@ def claude_rows(
             continue
         updated = datetime.fromtimestamp(item.last_modified / 1000, UTC)
         row = _row("Claude", account, item.session_id, current, name, updated)
+        if created := getattr(item, "created_at", None):
+            row["createdAt"] = datetime.fromtimestamp(created / 1000, UTC).isoformat()
         if tag := _display(item.tag):
             row["tag"] = tag
         rows.append(row)
@@ -612,7 +615,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     query, thread = options.query.strip(), options.thread
     if not thread and uuid(query):
         query, thread = "", query
-    from . import _app_lifecycle
+    from . import _app_lifecycle, _thread_order
     from ._app_history import AppHistory
     from ._conversations import _records, find_conversation
 
@@ -642,7 +645,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     app_pins = {
         native
         for native, state in states.items()
-        if state.get("pinnedAt") and accepts(native, False)
+        if (state.get("pinnedAt") or options.shelf == "active") and accepts(native, False)
     }
 
     def binding(ident: str, *, native: bool = False) -> dict[str, Any] | None:
@@ -679,6 +682,9 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     raise ArchiveError("source_conflict")
                 identity["thread"] = known["thread"]
                 row["lifecycle"] = states[known["native"]]
+                if created := known.get("created"):
+                    row["createdAt"] = datetime.fromtimestamp(created, UTC).isoformat()
+
                 if not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)
@@ -712,10 +718,11 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     known["title"],
                     datetime.fromtimestamp(known["updated"], UTC),
                 )
-                extra.update(appOnly=True, lifecycle=states[known["native"]])
+                extra.update(appOnly=True, lifecycle=states[known["native"]], createdAt=datetime.fromtimestamp(known.get("created", known["updated"]), UTC).isoformat())
                 visible.append(extra)
                 present.add(app)
         for row in visible:
+            row.setdefault("createdAt", row["updatedAt"])
             if row["archived"]:
                 row["nativeArchived"] = True
             if lifecycle := row.get("lifecycle"):
@@ -742,6 +749,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 reverse=True,
             )
         visible.sort(key=lambda r: (r.get("lifecycle") or {}).get("pinnedAt", ""), reverse=True)
+        if options.shelf == "active":
+            _thread_order.sort_rows(visible)
         for row in visible[:_PAGE_SIZE]:
             if marker := registration(options.results, Path(row["cwd"])):
                 row["project"] = (
@@ -749,6 +758,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 )
         return {
             "conversations": visible[:_PAGE_SIZE],
+            **({"orderPlan": _thread_order.plan(visible[:_PAGE_SIZE], json.loads(options.move), options.results, options.environment)} if options.move else {}),
             "truncated": page["truncated"] or len(visible) > _PAGE_SIZE,
         }
 
@@ -858,6 +868,7 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--cwd", default="")
     parser.add_argument("--query", default="")
     parser.add_argument("--thread", default="")
+    parser.add_argument("--move", default="")
     parser.add_argument(
         "--shelf", choices=("", "active", "snoozed", "settled", "archived"), default=""
     )

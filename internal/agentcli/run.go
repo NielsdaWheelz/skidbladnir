@@ -53,6 +53,7 @@ sessions
   conversations    find threads to reference in the selected managed session
   worktrees        list this repository's skid worktrees and their saved owners
   project-action   manage and run a thread’s named project actions
+  saved-conversations  list or plan an adjacent move in the active saved picker
   worktree-layout  inspect, approve or revoke exact project commands
   worktree-remove  remove a selected clean skid worktree or read its receipt
   workspace-reference  list or resolve paths in the managed workspace
@@ -303,7 +304,10 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never [--until RFC3339] [--turn ID] | --id UUID --observe] --json
+	{"saved-conversations", `skid saved-conversations --machine-id HOST --profile PROFILE [--cwd DIRECTORY] [--query TEXT] [--move THREAD --neighbor THREAD --visible UUID,UUID,...] --json
+  read the active picker. to plan an adjacent move, supply its displayed pinned or unpinned ids in order.
+  each assignment names its thread, new key and previous stored key. apply it through lifecycle.`},
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]
@@ -513,7 +517,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -679,7 +683,7 @@ func parse(args []string) (command, error) {
 		return result, errors.New("--thread-reference requires send with an explicit action id")
 	}
 	if values.has("--query") {
-		if result.request.Operation != "conversations" {
+		if result.request.Operation != "conversations" && result.request.Operation != "saved-conversations" {
 			return result, errors.New("query is a conversations option")
 		}
 		result.request.Text = values["--query"]
@@ -698,13 +702,43 @@ func parse(args []string) (command, error) {
 	if values.has("--confirm") && result.request.Operation != "lifecycle" {
 		return result, errors.New("confirm is a lifecycle delete option")
 	}
+	if result.request.Operation == "saved-conversations" {
+		if len(operands) != 0 || !result.json || result.request.MachineID.String() == "" || values["--profile"] == "" {
+			return result, errors.New("saved-conversations needs a machine id, profile and --json")
+		}
+		for k := range values {
+			switch k {
+			case "--config", "--json", "--machine-id", "--profile", "--cwd", "--query", "--move", "--neighbor", "--visible":
+			default:
+				return result, errors.New("invalid saved-conversations option")
+			}
+		}
+		q := api.AgentConversationsRequest{Profile: values["--profile"], CWD: values["--cwd"], Query: values["--query"], Shelf: "active"}
+		if values.has("--move") || values.has("--neighbor") || values.has("--visible") {
+			ids := strings.Split(values["--visible"], ",")
+			if !api.ValidUUID(values["--move"]) || !api.ValidUUID(values["--neighbor"]) || len(ids) < 2 || len(ids) > 60 {
+				return result, errors.New("choose two adjacent threads and the visible section ids")
+			}
+			for _, id := range ids {
+				if !api.ValidUUID(id) {
+					return result, errors.New("invalid visible thread id")
+				}
+			}
+			q.Move = &api.ConversationMove{Thread: values["--move"], Neighbor: values["--neighbor"], Visible: ids}
+		}
+		result.request.SavedConversations = &q
+		return result, nil
+	}
+	if values.has("--move") || values.has("--neighbor") || values.has("--visible") {
+		return result, errors.New("move is a saved-conversations option")
+	}
 	if result.request.Operation == "lifecycle" {
 		if len(operands) != 0 || !result.json || !api.ValidUUID(values["--thread-id"]) || result.request.MachineID.String() == "" {
 			return result, errors.New("lifecycle needs --machine-id, --thread-id and --json")
 		}
 		for key := range values {
 			switch key {
-			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe", "--confirm":
+			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe", "--confirm", "--order-key", "--previous-order-key", "--profile", "--expected-account", "--cwd":
 			default:
 				return result, errors.New("invalid lifecycle option")
 			}
@@ -715,16 +749,22 @@ func parse(args []string) (command, error) {
 		}
 		if values.has("--operation") {
 			q := api.AppLifecycleChange{Confirm: values.has("--confirm"), Operation: values["--operation"], Until: values["--until"], ExpectedLatestRunID: values["--turn"]}
+			if values.has("--order-key") || values.has("--previous-order-key") {
+				q.OrderKey, q.PreviousOrderKey = values["--order-key"], values["--previous-order-key"]
+			}
+			if values.has("--profile") || values.has("--expected-account") || values.has("--cwd") {
+				q.Selection = &api.SavedConversationScope{Profile: values["--profile"], Account: values["--expected-account"], CWD: values["--cwd"]}
+			}
 			if !q.Valid() || result.request.ID == "" || values.has("--observe") {
 				return result, errors.New("invalid lifecycle change")
 			}
 			result.request.Lifecycle = &q
-		} else if values.has("--confirm") || values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
+		} else if values.has("--confirm") || values.has("--order-key") || values.has("--previous-order-key") || values.has("--profile") || values.has("--expected-account") || values.has("--cwd") || values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
 			return result, errors.New("observe requires the original action id")
 		}
 		return result, nil
 	}
-	if values.has("--operation") || values.has("--until") {
+	if values.has("--order-key") || values.has("--previous-order-key") || values.has("--operation") || values.has("--until") {
 		return result, errors.New("operation and until are lifecycle options")
 	}
 	if result.request.Operation == "project-action" {

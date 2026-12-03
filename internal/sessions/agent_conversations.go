@@ -44,17 +44,25 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		}
 		request.CWD = cwd
 	}
-	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf)
+	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
 }
 
 // The router checks the enrolled profile/executable pair. The read then runs
 // that worker with one account home and no inherited authorization variables.
 func (manager *Manager) readAgentConversations(ctx context.Context, profile agentruntime.Profile, cwd, query, thread string) (api.AgentConversationPage, error) {
-	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "")
+	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "", nil)
 }
-func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string) (api.AgentConversationPage, error) {
+func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string, move *api.ConversationMove) (api.AgentConversationPage, error) {
 	var page api.AgentConversationPage
-	if err := manager.retainedCommand(ctx, profile, "", "", []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}, &page); err != nil ||
+	args := []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}
+	if move != nil {
+		encoded, err := json.Marshal(move)
+		if err != nil {
+			return page, err
+		}
+		args = append(args, "--move", string(encoded))
+	}
+	if err := manager.retainedCommand(ctx, profile, "", "", args, &page); err != nil ||
 		page.Conversations == nil || len(page.Conversations) > 60 {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}

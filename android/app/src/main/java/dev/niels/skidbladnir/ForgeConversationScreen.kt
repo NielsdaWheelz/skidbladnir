@@ -139,6 +139,17 @@ internal fun ForgeConversationScreen(
                                 selected=if(id in selected) selected-id else selected+(id to row)
                             }, label={Text(if(id in selected) "Selected" else "Select ${row.title}")})
                         }
+                        if (shelf == "active" && row.lifecycle?.state == "active" && (row.pinned != true || row.lifecycle.pinnedAt != null)) {
+                            val index = rows.indexOf(row)
+                            Row {
+                                for ((delta, label) in listOf(-1 to "Move up", 1 to "Move down")) {
+                                    val neighbor = rows.getOrNull(index + delta) ?: continue
+                                    if ((row.pinned == true) != (neighbor.pinned == true) || row.pinned == true && neighbor.lifecycle?.pinnedAt == null) continue
+                                    TextButton(enabled = enabled && !picker.ordering && !triage.busy,
+                                        onClick = { controller.moveForgeConversation(request, row, neighbor) }) { Text(label) }
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth()) {
                             TextButton(
                                 enabled = enabled, onClick = { controller.selectForgeConversation(request, row) },

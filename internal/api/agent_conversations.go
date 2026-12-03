@@ -3,11 +3,24 @@ package api
 const AgentConversationsPath = "/v1/agent-conversations"
 const AgentConversationActionsPath = AgentConversationsPath + "/actions/"
 
+type ConversationMove struct {
+	Thread   string   `json:"thread"`
+	Neighbor string   `json:"neighbor"`
+	Visible  []string `json:"visible"`
+}
+
+type ConversationOrderAssignment struct {
+	Thread   string `json:"thread"`
+	Key      string `json:"key"`
+	Previous string `json:"previous"`
+}
+
 type AgentConversationsRequest struct {
-	Shelf   string `json:"shelf,omitempty"`
-	Profile string `json:"profile"`
-	CWD     string `json:"cwd,omitempty"`
-	Query   string `json:"query,omitempty"`
+	Move    *ConversationMove `json:"move,omitempty"`
+	Shelf   string            `json:"shelf,omitempty"`
+	Profile string            `json:"profile"`
+	CWD     string            `json:"cwd,omitempty"`
+	Query   string            `json:"query,omitempty"`
 }
 
 type AgentConversationRow struct {
@@ -46,6 +59,7 @@ type AgentConversationActionReceipt struct {
 }
 
 type AgentConversationPage struct {
-	Conversations []AgentConversationRow `json:"conversations"`
-	Truncated     bool                   `json:"truncated,omitempty"`
+	OrderPlan     []ConversationOrderAssignment `json:"orderPlan,omitempty"`
+	Conversations []AgentConversationRow        `json:"conversations"`
+	Truncated     bool                          `json:"truncated,omitempty"`
 }

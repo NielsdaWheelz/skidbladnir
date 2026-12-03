@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const AppConversationsPath = "/v1/app-conversations/"
 
@@ -16,6 +19,8 @@ type UsageLimitFailure struct {
 }
 
 type AppLifecycle struct {
+	PinOrderKey        string             `json:"pinOrderKey,omitempty"`
+	ActiveOrderKey     string             `json:"activeOrderKey,omitempty"`
 	AutoSettleDisabled bool               `json:"autoSettleDisabled,omitempty"`
 	TriageStamp        string             `json:"triageStamp,omitempty"`
 	CanQueueSettle     bool               `json:"canQueueSettle,omitempty"`
@@ -50,6 +55,8 @@ type SettlementSnapshot struct {
 }
 
 type AppLifecycleChange struct {
+	OrderKey            string                  `json:"orderKey,omitempty"`
+	PreviousOrderKey    string                  `json:"previousOrderKey,omitempty"`
 	ExpectedTriage      string                  `json:"expectedTriage,omitempty"`
 	UndoOf              string                  `json:"undoOf,omitempty"`
 	CompletedRevision   string                  `json:"completedRevision,omitempty"`
@@ -77,6 +84,13 @@ func (q AppLifecycleChange) Valid() bool {
 		return false
 	}
 	if q.UndoOf != "" && (!ValidUUID(q.UndoOf) || q.Operation != "unsettle" && q.Operation != "unsnooze" && q.Operation != "pin" && q.Operation != "restore") {
+		return false
+	}
+	if q.Operation == "reorder-active" || q.Operation == "reorder-pinned" {
+		key := strings.TrimPrefix(q.OrderKey, "0")
+		return q.Selection != nil && q.Until == "" && key != "" && !strings.HasSuffix(key, "a") && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz") == ""
+	}
+	if q.OrderKey != "" || q.PreviousOrderKey != "" {
 		return false
 	}
 	switch q.Operation {

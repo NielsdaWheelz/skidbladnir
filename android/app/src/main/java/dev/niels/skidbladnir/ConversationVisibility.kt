@@ -32,6 +32,8 @@ internal data class ConversationVisibility(
     val canQueueSettle: Boolean = false,
     val canQueueSnooze: Boolean = false,
     val pinnedAt: String? = null,
+    val pinOrderKey: String? = null,
+    val activeOrderKey: String? = null,
     val snoozedUntil: String? = null,
     val observedAt: String? = null,
     val latestRunId: String? = null,

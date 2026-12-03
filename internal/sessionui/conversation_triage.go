@@ -56,7 +56,7 @@ func (n *triageNotice) remember(a triageAction) {
 	for _, old := range n.undo {
 		if old.machine == a.machine && old.thread == a.thread {
 			kind := old.change.Operation
-			if a.change.Operation == "archive" || a.change.Operation == "delete" || a.change.Operation == "settle" || a.change.Operation == "pin" && kind != "archive" || a.change.Operation == kind || a.change.Operation == inverseOf(kind) {
+			if a.change.Operation == "reorder-pinned" && kind == "unpin" || a.change.Operation == "archive" || a.change.Operation == "delete" || a.change.Operation == "settle" || a.change.Operation == "pin" && kind != "archive" || a.change.Operation == kind || a.change.Operation == inverseOf(kind) {
 				continue
 			}
 		}

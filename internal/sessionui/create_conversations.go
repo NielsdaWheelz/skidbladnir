@@ -24,6 +24,7 @@ type retainedSelection struct {
 }
 
 type conversationPicker struct {
+	planning          bool
 	cached            map[[3]string]api.AgentConversationPage
 	pending           map[string]api.AppLifecycleReceipt
 	offline           bool
@@ -370,6 +371,23 @@ func (m *model) conversationKeys() []key {
 	}
 	if len(p.page.Conversations) > 0 {
 		row := p.page.Conversations[p.cursor]
+		if row.Lifecycle != nil && row.Lifecycle.State == "active" && !p.planning && !m.triage.busy {
+			for _, delta := range []int{-1, 1} {
+				next := p.cursor + delta
+				if next < 0 || next >= len(p.page.Conversations) {
+					continue
+				}
+				other := p.page.Conversations[next]
+				if !sameOrderSection(row, other) || row.Pinned != nil && *row.Pinned && (row.Lifecycle.PinnedAt == "" || other.Lifecycle == nil || other.Lifecycle.PinnedAt == "") {
+					continue
+				}
+				k, label := "alt+up", "move up"
+				if delta > 0 {
+					k, label = "alt+down", "move down"
+				}
+				keys = append(keys, key{keys: []string{k}, show: k, label: label, rank: 2, can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd { return m.moveConversation(p, row, other) }})
+			}
+		}
 		if row.Lifecycle != nil && !row.Archived {
 			keys = append(keys, key{keys: []string{"ctrl+space", "ctrl+@"}, show: "ctrl-space", label: "select row", rank: 2, act: func(*model) tea.Cmd {
 				i := p.selectionIndex(row.Conversation.Thread)

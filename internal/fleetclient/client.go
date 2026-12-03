@@ -100,6 +100,16 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.switchProvider(ctx, request.Ref, request)
 	}
 	switch request.Operation {
+	case "saved-conversations":
+		peer, ok := client.managedPeer(request)
+		if !ok || request.SavedConversations == nil {
+			return Failed("machine_unknown", "not_sent")
+		}
+		var page api.AgentConversationPage
+		if err := client.Review(ctx, peer.Machine, http.MethodPost, api.AgentConversationsPath, *request.SavedConversations, &page); err != nil {
+			return reviewFailure(err)
+		}
+		return success(page)
 	case "lifecycle":
 		target, ok := client.managedPeer(request)
 		if !ok {

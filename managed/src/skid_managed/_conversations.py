@@ -263,6 +263,8 @@ class ConversationBinding:
             }
             if self.scope["cwd"] == prior["cwd"]:
                 self.inherited["settlementBranch"] = prior.get("settlementBranch")
+            if "created" in prior:
+                self.inherited["created"] = prior["created"]
             self.public, self.expected = self.switch, resume
         elif self.path.exists():
             self.row = json.loads(self.path.read_bytes())
@@ -372,6 +374,7 @@ class ConversationBinding:
                 "through": self.through,
                 "side": self.side,
                 "title": "side chat" if self.side else "new conversation",
+                "created": time.time(),
                 "updated": time.time(),
                 "userAt": None,
                 **self.inherited,

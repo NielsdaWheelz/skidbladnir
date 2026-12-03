@@ -21,9 +21,10 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
-	Delegate          bool
-	DelegationModes   *api.DelegationModes
-	CompactBeforeSend string // exact native context item selected by the caller
+	SavedConversations *api.AgentConversationsRequest
+	Delegate           bool
+	DelegationModes    *api.DelegationModes
+	CompactBeforeSend  string // exact native context item selected by the caller
 
 	Lifecycle        *api.AppLifecycleChange
 	Operation        string

@@ -21,6 +21,18 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
+	if move := input.Move; move != nil {
+		if input.Shelf != "active" || !api.ValidUUID(move.Thread) || !api.ValidUUID(move.Neighbor) || len(move.Visible) > 60 || len(move.Visible) < 2 {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+		for _, id := range move.Visible {
+			if !api.ValidUUID(id) {
+				writeError(w, errorInvalidRequest)
+				return
+			}
+		}
+	}
 	page, err := g.sessions.AgentConversations(r.Context(), input)
 	switch {
 	case errors.Is(err, workdir.Invalid):

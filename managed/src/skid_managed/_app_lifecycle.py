@@ -153,6 +153,9 @@ def status(
         result["state"] = "archived"
     if state.get("autoSettleDisabled"):
         result["autoSettleDisabled"] = True
+    for key in ("pinOrderKey", "activeOrderKey"):
+        if state.get(key):
+            result[key] = state[key]
     if saved and state.get("pinnedAt"):
         result["pinnedAt"] = state["pinnedAt"]
     failure = state.get("usageLimit")
@@ -742,6 +745,11 @@ def change(
         if selection := request.get("selection"):
             if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
                 blocked = "the selected provider visit changed"
+        if operation in ("reorder-pinned", "reorder-active"):
+            field = "pinOrderKey" if operation == "reorder-pinned" else "activeOrderKey"
+            if (_public(state, now)["state"] != "active" or bool(state.get("pinnedAt")) != (field == "pinOrderKey")
+                or state.get(field, "") != request.get("previousOrderKey", "")):
+                blocked = "the conversation order changed"
         parent_archive = _parent_archive(db, owner, state)
         archived = bool(state.get("archivedAt") or parent_archive)
         if state.get("deletedAt") or parent_archive == "deleted":
@@ -813,7 +821,13 @@ def change(
                 blocked = "could not close attached side chats: " + ", ".join(kept)
         if blocked:
             result.update(state="refused", reason=blocked)
+        elif operation in ("reorder-active", "reorder-pinned"):
+            state[field] = request["orderKey"]
+            if field == "pinOrderKey":
+                undo.pop("unpin", None)
         elif operation == "settle":
+            state.pop("activeOrderKey", None)
+            state.pop("pinOrderKey", None)
             state.pop("pinnedAt", None)
             if not state.get("settledAt"):
                 from ._project_action_runs import settlement_selection
@@ -880,6 +894,11 @@ def change(
             if parent_archive:
                 state["restoredParent"] = parent_archive
         elif operation == "pin":
+            if "pinnedAt" not in state:
+                from ._thread_order import between, stored_keys
+                lowest = min(stored_keys(directory, owner["environment"], "pinOrderKey").values(), default="")
+                if key := between("", lowest):
+                    state["pinOrderKey"] = key
             state.setdefault("pinnedAt", now)
             if state.pop("settledAt", None):
                 state["unsettledAt"] = now
@@ -903,6 +922,7 @@ def change(
                 for key in ("snoozedUntil", "snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
                     state.pop(key, None)
         elif operation == "unpin":
+            state.pop("pinOrderKey", None)
             state.pop("pinnedAt", None)
         elif operation == "auto-settle-never":
             state["autoSettleDisabled"] = True

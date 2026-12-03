@@ -978,6 +978,43 @@ internal class SkidbladnirController(
         }
     }
 
+    fun moveForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, neighbor: RetainedConversation) {
+        val span = foreground ?: return
+        val forge = activeForge() ?: return
+        val picker = forge.surface as? ForgeSurface.Conversations ?: return
+        val rows = (picker.result as? GatewayResult.Success)?.value?.conversations ?: return
+        if (picker.request !== request || picker.ordering || reviewGateway.triage.busy || request.shelf != "active" ||
+            forge.form.conversationScope(machines[request.scope.machine]) != request.scope || row.lifecycle?.state != "active") return
+        val group = rows.filter { (it.pinned == true) == (row.pinned == true) }
+        if (row !in group || neighbor !in group || kotlin.math.abs(group.indexOf(row) - group.indexOf(neighbor)) != 1) return
+        val credential = machines.credential(request.scope.machine) ?: return
+        val move = ConversationMove(row.conversation.thread, neighbor.conversation.thread, group.map { it.conversation.thread })
+        updateForge { it.copy(surface = picker.copy(ordering = true, notice = null)) }
+        span.launch {
+            val plan = (GatewayClient.agentConversations(credential, request, move) as? GatewayResult.Success)?.value?.orderPlan.orEmpty()
+            val current = activeForge()?.surface as? ForgeSurface.Conversations ?: return@launch
+            if (current.request !== request || !current.ordering) return@launch
+            val actions = plan.mapNotNull { change ->
+                val target = group.singleOrNull { it.conversation.thread == change.thread } ?: return@mapNotNull null
+                val seen = target.lifecycle ?: return@mapNotNull null
+                val operation = if (seen.pinnedAt == null) "reorder-active" else "reorder-pinned"
+                val selection = SavedVisibilityScope(request.scope.profile.encoded, target.conversation.account, target.cwd)
+                val body = kotlinx.serialization.json.buildJsonObject {
+                    visibilityChange(operation, selection).forEach { (key, value) -> put(key, value) }
+                    put("orderKey", kotlinx.serialization.json.JsonPrimitive(change.key))
+                    put("previousOrderKey", kotlinx.serialization.json.JsonPrimitive(change.previous))
+                }
+                TriageAction(request.scope.machine, change.thread, body, seen)
+            }
+            if (actions.isEmpty() || actions.size != plan.size) {
+                updateForge { it.copy(surface = current.copy(ordering = false, notice = "Conversation order changed or move unavailable.")) }
+            } else {
+                updateForge { it.copy(surface = current.copy(ordering = false)) }
+                reviewGateway.triage.run(actions) { refineForgeConversations(request) }
+            }
+        }
+    }
+
     fun changeForgeConversation(request: ForgeConversationRequest, row: RetainedConversation, confirmedDelete: Boolean = false, archive: Boolean = false) {
         val span = foreground ?: return
         val forge = activeForge() ?: return
