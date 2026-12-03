@@ -174,6 +174,74 @@ def _valid_composer_command(request: dict[str, Any]) -> bool:
     return request["goal_command"] is True and composer_command(text)[0] == "/goal"
 
 
+def _valid_review_input(request: dict[str, Any]) -> bool:
+    if request.keys() - {
+        "op", "session_protocol", "action_id", "thread", "epoch", "digest", "mode",
+        "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
+        "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
+        "attachments", "thread_references", "verified_thread_references", "source_segments",
+        "output_schema", "automatic", "home",
+    }:
+        return False
+    mode = request.get("mode")
+    scope = request.get("scope")
+    automatic = request.get("automatic", "")
+    if (
+        request.get("session_protocol") != _SESSION_PROTOCOL
+        or not isinstance(request.get("thread"), str)
+        or not _valid_uuid(request.get("action_id", ""))
+        or not _valid_uuid(request.get("epoch", ""))
+        or not _valid_digest(request.get("digest"))
+        or mode not in ("direct", "queue")
+        or automatic not in ("", "schedule", "workflow", "worktree-continuation")
+        or not isinstance(request.get("want_result", False), bool)
+        or not isinstance(request.get("fresh_context", False), bool)
+    ):
+        return False
+
+    if "sealed_input" in request:
+        if (
+            "brief" in request or "attachments" in request or "thread_references" in request
+            or request.get("fresh_context") or not valid_context_request(request)
+        ):
+            return False
+    else:
+        brief = request.get("brief", "")
+        if scope not in ("main", "note") or not isinstance(brief, str):
+            return False
+        if "attachments" in request:
+            if not valid_attachment_request(request):
+                return False
+            if trim_prompt(brief) and not valid_brief(brief, automatic):
+                return False
+        elif not valid_brief(brief, automatic):
+            return False
+
+    if "thread_references" in request or "verified_thread_references" in request:
+        refs = request.get("thread_references")
+        if (
+            not isinstance(refs, list) or not 0 < len(refs) <= 64
+            or not isinstance(request.get("verified_thread_references", []), list)
+        ):
+            return False
+    if "output_schema" in request and not (
+        isinstance(request["output_schema"], dict) and automatic == "workflow"
+        and mode == "queue" and scope == "note" and request.get("want_result") is True
+    ):
+        return False
+    if automatic == "worktree-continuation" and (
+        mode != "queue" or scope != "note" or request.get("attachments") or request.get("thread_references")
+    ):
+        return False
+    if "compact_before_send" in request and not (
+        isinstance(request["compact_before_send"], str) and _valid_uuid(request["compact_before_send"])
+        and scope in ("main", "note") and not request.get("fresh_context") and not request.get("observed_root")
+        and not automatic and "sealed_input" not in request
+    ):
+        return False
+    return _valid_composer_command(request)
+
+
 class Provider(Protocol):
     permits: Callable[[str], bool]
     attachment_provider: str
@@ -3500,103 +3568,7 @@ class Worker:
                         "removal_dispatched",
                         False,
                     )
-                case {
-                    "op": "review-input",
-                    "action_id": str(action),
-                    "thread": str(),
-                    "mode": mode,
-                } if (
-                    not request.keys()
-                    - {
-                        "op",
-                        "session_protocol",
-                        "action_id",
-                        "thread",
-                        "mode",
-                        "brief",
-                        "observed_root",
-                        "digest",
-                        "editor_revision",
-                        "want_result",
-                        "fresh_context",
-                        "compact_before_send",
-                        "compact_command",
-                        "goal_command",
-                        "scope",
-                        "epoch",
-                        "sealed_input",
-                        "attachments",
-                        "thread_references",
-                        "verified_thread_references",
-                        "source_segments",
-                        "output_schema",
-                        "automatic",
-                        "home",
-                    }
-                    and _valid_uuid(action)
-                    and (
-                        request.get("session_protocol") == _SESSION_PROTOCOL
-                        and _valid_digest(request.get("digest"))
-                        and _valid_uuid(request.get("epoch", ""))
-                    )
-                    and (
-                        (
-                            "sealed_input" not in request
-                            and request.get("scope") in ("main", "note")
-                            and isinstance(brief := request.get("brief", ""), str)
-                            and (
-                                valid_attachment_request(request)
-                                and (not trim_prompt(brief) or valid_brief(brief, request.get("automatic")))
-                                if "attachments" in request
-                                else valid_brief(brief, request.get("automatic"))
-                            )
-                        )
-                        or (
-                            "brief" not in request
-                            and "attachments" not in request
-                            and valid_context_request(request)
-                        )
-                    )
-                    and (
-                        "thread_references" not in request
-                        and "verified_thread_references" not in request
-                        or "sealed_input" not in request
-                        and isinstance(request.get("thread_references"), list)
-                        and 0 < len(request["thread_references"]) <= 64
-                        and isinstance(request.get("verified_thread_references", []), list)
-                    )
-                    and (
-                        "output_schema" not in request
-                        or isinstance(request["output_schema"], dict)
-                        and request.get("automatic") == "workflow"
-                        and mode == "queue"
-                        and request.get("scope") == "note"
-                        and request.get("want_result") is True
-                    )
-                    and request.get("automatic", "") in ("", "schedule", "workflow", "worktree-continuation")
-                    and (
-                        request.get("automatic") != "worktree-continuation"
-                        or mode == "queue"
-                        and request.get("scope") == "note"
-                        and not request.get("attachments")
-                        and not request.get("thread_references")
-                    )
-                    and _valid_composer_command(request)
-                    and isinstance(request.get("want_result", False), bool)
-                    and isinstance(request.get("fresh_context", False), bool)
-                    and (
-                        "compact_before_send" not in request
-                        or isinstance(request["compact_before_send"], str)
-                        and _valid_uuid(request["compact_before_send"])
-                        and request.get("scope") in ("main", "note")
-                        and not request.get("fresh_context")
-                        and not request.get("observed_root")
-                        and not request.get("automatic")
-                        and "sealed_input" not in request
-                    )
-                    and (not request.get("fresh_context") or "sealed_input" not in request)
-                    and mode in ("direct", "queue")
-                ):
+                case {"op": "review-input"} if _valid_review_input(request):
                     response = await self._review_input(request)
                 case {
                     "op": "review-receipt",
