@@ -42,8 +42,8 @@ func (p *passageView) openPullPicker(typed bool) tea.Cmd {
 	return p.searchThreadPicker()
 }
 
-func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address string) tea.Cmd {
-	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Query: picker.query}
+func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address, until string) tea.Cmd {
+	req := api.ReviewPullRequestQuery{Target: picker.target, Epoch: picker.epoch, Query: picker.query, Until: until}
 	if op != "" {
 		req.Operation, req.Reference, req.ID = op, address, newUUID()
 	}
@@ -117,7 +117,7 @@ func (p *passageView) editPullQuery(text string, back bool) tea.Cmd {
 			return edit
 		}
 	}
-	if utf8.RuneCountInString(query) > 200 {
+	if utf8.RuneCountInString(query) > 2048 {
 		p.threadPicker = nil
 		return edit
 	}
@@ -125,9 +125,49 @@ func (p *passageView) editPullQuery(text string, back bool) tea.Cmd {
 	return tea.Batch(edit, p.searchThreadPicker())
 }
 
+// Missing metadata leaves an address that can still be unlinked or watched.
+func pullChoices(page *api.ThreadPullRequests, query string) []api.ThreadPullRequestLink {
+	rows := make([]api.ThreadPullRequestLink, 0, len(page.Matches)+len(page.Linked))
+	for _, match := range page.Matches {
+		rows = append(rows, api.ThreadPullRequestLink{URL: match.URL, Number: match.Number, Snapshot: &match})
+	}
+	for _, linked := range page.Linked {
+		i := slices.IndexFunc(rows, func(row api.ThreadPullRequestLink) bool { return strings.EqualFold(row.URL, linked.URL) })
+		if i >= 0 {
+			rows[i].WatchUntil = linked.WatchUntil
+			continue
+		}
+		if linked.Snapshot == nil && strings.Contains(strings.ToLower(linked.URL), strings.ToLower(strings.TrimPrefix(query, "#"))) {
+			rows = append(rows, linked)
+		}
+	}
+	return rows
+}
+
 func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.threadPicker
-	rows := picker.pulls.Matches
+	if address := picker.watchPull; address != "" {
+		if !p.threadPickerCurrent() {
+			p.threadPicker = nil
+			return nil
+		}
+		switch key.String() {
+		case "1", "2", "3":
+			picker.watchPull = ""
+			if key.String() == "3" {
+				return p.queryPullPicker(picker, "unwatch", address, "")
+			}
+			until := "checks"
+			if key.String() == "2" {
+				until = "merged"
+			}
+			return p.queryPullPicker(picker, "watch", address, until)
+		case "esc":
+			picker.watchPull = ""
+		}
+		return nil
+	}
+	rows := pullChoices(picker.pulls, picker.query)
 	switch key.String() {
 	case "esc", "alt+#":
 		p.threadPicker = nil
@@ -140,25 +180,39 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "backspace":
 		return p.editPullQuery("", true)
-	case "enter", "ctrl+l":
+	case "enter", "ctrl+l", "ctrl+w":
 		start, end, ok := p.pullRange(picker)
 		if !ok {
 			p.threadPicker = nil
 			return nil
 		}
-		if picker.loading || picker.loaded != picker.query || len(rows) == 0 {
+		if picker.loading || picker.loaded != picker.query {
 			return nil
 		}
-		pr := rows[picker.row]
-		if key.String() == "ctrl+l" {
+		if len(rows) == 0 {
+			if _, n := api.GitHubPullRequest(picker.query); n != 0 && key.String() == "ctrl+l" {
+				return p.queryPullPicker(picker, "link", picker.query, "")
+			}
+			return nil
+		}
+		choice := rows[picker.row]
+		switch key.String() {
+		case "ctrl+w":
+			picker.watchPull = choice.URL
+			return nil
+		case "ctrl+l":
 			op := "link"
-			if slices.ContainsFunc(picker.pulls.Linked, func(row api.PullRequestContext) bool { return strings.EqualFold(row.URL, pr.URL) }) {
+			if slices.ContainsFunc(picker.pulls.Linked, func(link api.ThreadPullRequestLink) bool { return strings.EqualFold(link.URL, choice.URL) }) {
 				op = "unlink"
 			}
-			return p.queryPullPicker(picker, op, pr.URL)
+			return p.queryPullPicker(picker, op, choice.URL, "")
+		}
+		if choice.Snapshot == nil {
+			p.notice = "details unavailable · the link is saved"
+			return nil
 		}
 		p.threadPicker = nil
-		return p.changeEditor(start, end, []api.ReviewSegment{{PullRequest: &pr}, {Text: new(" ")}})
+		return p.changeEditor(start, end, []api.ReviewSegment{{PullRequest: choice.Snapshot}, {Text: new(" ")}})
 	}
 	if text := key.Key().Text; text != "" {
 		return p.editPullQuery(text, false)
@@ -168,34 +222,47 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) paintPullPicker(stage func(int, string)) {
 	picker := p.threadPicker
+	if picker.watchPull != "" {
+		stage(2, "watch pull request")
+		stage(3, displaytext.SingleLine(picker.watchPull))
+		stage(5, "1  until checks finish")
+		stage(6, "2  until merged or closed")
+		stage(7, "3  stop watching")
+		stage(p.height-2, "esc returns")
+		return
+	}
 	heading := "pull requests"
 	if picker.pulls.Repository != "" {
 		heading += " · " + displaytext.SingleLine(picker.pulls.Repository)
 	}
 	stage(2, heading)
 	stage(3, "search  "+displaytext.SingleLine(picker.query))
+	rows := pullChoices(picker.pulls, picker.query)
 	count := max(1, p.height-7)
-	rows := picker.pulls.Matches
 	start := min(max(0, picker.row-count+1), len(rows))
-	for i, pr := range rows[start:min(start+count, len(rows))] {
+	for i, choice := range rows[start:min(start+count, len(rows))] {
 		focus := " "
 		if start+i == picker.row {
 			focus = ">"
 		}
-		linked := ""
-		if slices.ContainsFunc(picker.pulls.Linked, func(row api.PullRequestContext) bool { return strings.EqualFold(row.URL, pr.URL) }) {
-			linked = " · linked"
+		title, state := choice.URL, "details unavailable"
+		if pr := choice.Snapshot; pr != nil {
+			title, state = pr.Title, pr.State
+			if pr.IsDraft && pr.State == "open" {
+				state = "draft"
+			}
 		}
-		state := pr.State
-		if pr.IsDraft && state == "open" {
-			state = "draft"
-		}
-		if slices.Contains(picker.pulls.Saved, pr.URL) {
+		if slices.Contains(picker.pulls.Saved, choice.URL) {
 			state += " · saved"
 		}
-		stage(4+i, fmt.Sprintf("%s #%d · %s · %s%s", focus, pr.Number, displaytext.SingleLine(pr.Title), state, linked))
+		if choice.WatchUntil != "" {
+			state += " · watching " + choice.WatchUntil
+		} else if slices.ContainsFunc(picker.pulls.Linked, func(link api.ThreadPullRequestLink) bool { return strings.EqualFold(link.URL, choice.URL) }) {
+			state += " · linked"
+		}
+		stage(4+i, fmt.Sprintf("%s #%d · %s · %s", focus, choice.Number, displaytext.SingleLine(title), state))
 	}
-	stage(p.height-2, "enter attaches · ctrl+l links or unlinks · esc closes")
+	stage(p.height-2, "enter attaches · ctrl+l links or unlinks · ctrl+w watch · esc closes")
 	if picker.loading {
 		stage(p.height-1, "reading pull requests…")
 	} else {

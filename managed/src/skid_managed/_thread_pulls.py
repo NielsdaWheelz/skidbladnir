@@ -1,8 +1,8 @@
-"""The pull requests explicitly linked to one app conversation."""
+"""Explicit pull request links and watches in one saved app conversation."""
 
 import json
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -11,15 +11,74 @@ from ._app_history import _path, open_history
 from ._app_lifecycle import _save, _state
 
 
+def public_links(links: dict) -> list[dict]:
+    result: list[dict] = []
+    for link in links.values():
+        row = {key: link[key] for key in ("number", "url", "snapshot") if key in link}
+        if watch := link.get("watch"):
+            row["watchUntil"] = watch.get("until", "checks")
+        result.append(row)
+    return result
+
+
+def observe_snapshot(link: dict, snapshot: dict) -> bool:
+    if link["url"].lower() != snapshot["url"].lower() or link["number"] != snapshot["number"]:
+        raise ValueError("the observed pull request changed")
+    old = link.get("snapshot")
+    if (
+        old == snapshot
+        or old
+        and datetime.fromisoformat(snapshot["updatedAt"]) < datetime.fromisoformat(old["updatedAt"])
+    ):
+        return False
+    link["snapshot"] = snapshot
+    return True
+
+
+def change_watch(link: dict, operation: str, until: str, ident: str) -> None:
+    if operation == "unwatch":
+        if watch := link.pop("watch", None):
+            link["endedWatch"] = watch
+        link.pop("watchId", None)
+        return
+    if link.get("snapshot", {}).get("state") in ("merged", "closed"):
+        return
+    watch = link.get("watch")
+    if watch is None:
+        stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        prior = link.get("endedWatch", {})
+        watch = {
+            "headSha": None,
+            "failedChecks": [],
+            "passed": False,
+            "passedChecks": [],
+            "conflicting": False,
+            "awaitingBaseline": "all",
+            **prior,
+            "startedAt": stamp,
+            "remarksThrough": stamp,
+            "remarkIds": [],
+            "wakes": 0,
+        }
+        watch.pop("until", None)
+        link["watch"] = watch
+        link["watchId"] = ident
+    if until == "merged":
+        watch["until"] = until
+    elif until == "checks":
+        watch.pop("until", None)
+
+
 def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     expected = owner["environment"], owner["thread"]
     path = _path(results, owner["thread"])
     if not path.is_file():
         raise ValueError("app conversation is unavailable")
     ident, operation = request.get("id"), request.get("operation")
-    apply_link = operation == "link" and "snapshot" in request
-    refresh = request.get("refresh", [])
-    write = bool(refresh or apply_link or operation == "unlink")
+    url, refresh = request.get("url"), request.get("refresh", [])
+    # A missing canonical address means observe this exact receipt first. No
+    # provider, forge or project lookup is required for an already saved link.
+    write = bool(refresh or url)
     with closing(open_history(path, expected if write else None)) as db, db:
         if write:
             db.execute("BEGIN IMMEDIATE")
@@ -28,48 +87,50 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
         state = _state(db)
         if state.get("deletedAt"):
             raise ValueError("conversation was deleted")
-        linked = state.get("pullRequests", {})
+        links = state.get("pullRequests", {})
         if ident:
-            if str(UUID(ident)) != ident or operation not in ("link", "unlink"):
+            until = request.get("until", "")
+            if (
+                str(UUID(ident)) != ident
+                or operation not in ("link", "unlink", "watch", "unwatch")
+                or until not in ("", "checks", "merged")
+            ):
                 raise ValueError("invalid pull request action")
-            reference = request["reference"]
-            command = json.dumps(["pullRequests", operation, reference], separators=(",", ":"))
+            command = json.dumps(
+                ["pullRequests", operation, request["reference"], until], separators=(",", ":")
+            )
             prior = db.execute(
                 "SELECT request FROM lifecycle_receipts WHERE id=?", (ident,)
             ).fetchone()
             if prior:
                 return {
-                    "linked": list(linked.values()),
+                    "linked": public_links(links),
                     "recorded": prior[0] == command,
                     "conflict": prior[0] != command,
                 }
-            if not write:
-                return {"linked": list(linked.values())}
-            if apply_link:
-                snapshot = request["snapshot"]
-                linked[snapshot["url"].lower()] = snapshot
-            else:
-                linked.pop(reference.lower(), None)
+            if not url:
+                return {"linked": public_links(links)}
+            key = url.lower()
+            if operation == "unlink":
+                links.pop(key, None)
+            elif operation != "unwatch" or key in links:
+                link = links.setdefault(key, {"number": int(url.rsplit("/", 1)[-1]), "url": url})
+                if snapshot := request.get("snapshot"):
+                    observe_snapshot(link, snapshot)
+                if operation in ("watch", "unwatch"):
+                    change_watch(link, operation, until, ident)
             db.execute(
                 "INSERT INTO lifecycle_receipts(id,request,result) VALUES (?,?,?)",
                 (ident, command, "{}"),
             )
         changed = bool(ident)
         for snapshot in refresh:
-            key = snapshot["url"].lower()
-            prior = linked.get(key)
-            if (
-                prior is not None
-                and prior != snapshot
-                and datetime.fromisoformat(snapshot["updatedAt"])
-                >= datetime.fromisoformat(prior["updatedAt"])
-            ):
-                linked[key] = snapshot
-                changed = True
+            if (current := links.get(snapshot["url"].lower())) is not None:
+                changed = observe_snapshot(current, snapshot) or changed
         if changed:
-            if linked:
-                state["pullRequests"] = linked
+            if links:
+                state["pullRequests"] = links
             else:
                 state.pop("pullRequests", None)
             _save(db, state)
-        return {"linked": list(linked.values()), "recorded": bool(ident)}
+        return {"linked": public_links(links), "recorded": bool(ident)}

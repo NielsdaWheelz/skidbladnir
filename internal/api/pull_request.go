@@ -57,12 +57,20 @@ func (pr PullRequestContext) Valid() bool {
 	return true
 }
 
+// A saved address can exist before the forge has supplied any metadata.
+type ThreadPullRequestLink struct {
+	Number     int                 `json:"number"`
+	URL        string              `json:"url"`
+	Snapshot   *PullRequestContext `json:"snapshot,omitempty"`
+	WatchUntil string              `json:"watchUntil,omitempty"`
+}
+
 type ThreadPullRequests struct {
-	Repository  string               `json:"repository"`
-	Matches     []PullRequestContext `json:"matches"`
-	Linked      []PullRequestContext `json:"linked"`
-	Saved       []string             `json:"saved,omitempty"`
-	Unavailable bool                 `json:"unavailable,omitempty"`
+	Repository  string                  `json:"repository"`
+	Matches     []PullRequestContext    `json:"matches"`
+	Linked      []ThreadPullRequestLink `json:"linked"`
+	Saved       []string                `json:"saved,omitempty"`
+	Unavailable bool                    `json:"unavailable,omitempty"`
 }
 
 type ReviewPullRequestQuery struct {
@@ -70,6 +78,7 @@ type ReviewPullRequestQuery struct {
 	Epoch     string       `json:"epoch"`
 	Query     string       `json:"query,omitempty"`
 	Operation string       `json:"operation,omitempty"`
+	Until     string       `json:"until,omitempty"`
 	Reference string       `json:"reference,omitempty"`
 	ID        string       `json:"id,omitempty"`
 }

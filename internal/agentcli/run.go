@@ -50,7 +50,7 @@ sessions
   close            interrupt and close a terminal
   read             a terminal's rendered text
   input-history    find previous inputs in the managed composer
-  pull-requests    find and link pull requests in this conversation
+  pull-requests    find, link and watch pull requests in this conversation
   conversations    find threads to reference in the selected managed session
   worktrees        list this repository's skid worktrees and their saved owners
   project-action   manage and run a thread’s named project actions
@@ -178,7 +178,7 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   returns the scoped history and the draft identity and revision.
 `},
 	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--json]
-skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL) --id UUID [--json]
+skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL | --watch NUMBER_OR_URL [--until checks|merged] | --unwatch URL) --id UUID [--json]
   chooses pull requests from the selected checkout. linking and unlinking change the saved thread.
   send --pull-request accepts a selected JSON row and attaches it to one prompt.
 `},
@@ -523,7 +523,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--link", "--unlink", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -696,15 +696,21 @@ func parse(args []string) (command, error) {
 		!values.has("--id")) {
 		return result, errors.New("context references require send with an explicit action id")
 	}
-	if values.has("--link") || values.has("--unlink") {
-		if result.request.Operation != "pull-requests" || values.has("--link") == values.has("--unlink") || !api.ValidUUID(result.request.ID) || values.has("--query") {
-			return result, errors.New("link or unlink one pull request with an action id")
-		}
-		for _, op := range []string{"link", "unlink"} {
-			if address, ok := values["--"+op]; ok {
-				result.request.PullRequestOperation, result.request.PullRequestReference = op, address
+	for _, op := range []string{"link", "unlink", "watch", "unwatch"} {
+		if address, ok := values["--"+op]; ok {
+			if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || !api.ValidUUID(result.request.ID) || values.has("--query") {
+				return result, errors.New("choose one pull request action and provide its id")
 			}
+			result.request.PullRequestOperation, result.request.PullRequestReference = op, address
 		}
+	}
+	if result.request.Operation == "pull-requests" && values.has("--until") {
+		setting := values["--until"]
+		if result.request.PullRequestOperation != "watch" || (setting != "checks" && setting != "merged") {
+			return result, errors.New("use --watch URL --until checks|merged")
+		}
+		result.request.PullRequestUntil = setting
+		delete(values, "--until")
 	}
 	if values.has("--query") {
 		if result.request.Operation != "conversations" && result.request.Operation != "pull-requests" && result.request.Operation != "saved-conversations" {
@@ -1646,8 +1652,15 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 	case "pull-requests":
 		page := result.Value.(api.ThreadPullRequests)
-		for _, pr := range page.Linked {
-			fmt.Fprintf(stdout, "linked  #%d  %s  %s\n", pr.Number, displaytext.SingleLine(pr.Title), pr.URL)
+		for _, link := range page.Linked {
+			label := "details unavailable"
+			if link.Snapshot != nil {
+				label = displaytext.SingleLine(link.Snapshot.Title)
+			}
+			if link.WatchUntil != "" {
+				label += " · watching " + link.WatchUntil
+			}
+			fmt.Fprintf(stdout, "linked  #%d  %s  %s\n", link.Number, label, link.URL)
 		}
 		for _, pr := range page.Matches {
 			fmt.Fprintf(stdout, "#%d  %s  %s\n", pr.Number, displaytext.SingleLine(pr.Title), pr.URL)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,7 +47,11 @@ import java.time.Instant
 
 private val pullUrl = Regex("""https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)""")
 
-@Serializable internal data class PullRequestPage(val matches: List<PullRequestContext>, val linked: List<PullRequestContext>,
+@Serializable internal data class ThreadPullRequestLink(
+    val url: String, val number: Int, val snapshot: PullRequestContext? = null, val watchUntil: String? = null,
+)
+
+@Serializable internal data class PullRequestPage(val matches: List<PullRequestContext>, val linked: List<ThreadPullRequestLink>,
     val repository: String = "", val unavailable: Boolean = false, val saved: List<String> = emptyList())
 internal data class PullRequestPick(val target: JsonObject, val epoch: String, val note: Boolean, val draft: LocalText)
 
@@ -79,36 +84,73 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
         catch (failure: IOException) { notice = failure.message }
         catch (failure: IllegalArgumentException) { notice = "Could not read pull requests" }
     }
+    var watch by remember(pick.target, pick.epoch) { mutableStateOf<ThreadPullRequestLink?>(null) }
+    fun change(operation: String, url: String, until: String? = null) {
+        if (writes) return
+        writes = true
+        scope.launch {
+            try {
+                drafts.pullRequests(pick, search, operation, url, reviewId(), until)
+                revision++
+            } catch (failure: IOException) { notice = failure.message }
+            finally { writes = false }
+        }
+    }
+    watch?.let { selected ->
+        AlertDialog(onDismissRequest = { watch = null }, title = { Text("Watch pull request") },
+            text = {
+                Column {
+                    Text(selected.url)
+                    TextButton(onClick = { watch = null; change("watch", selected.url, "checks") }) { Text("Until checks finish") }
+                    TextButton(onClick = { watch = null; change("watch", selected.url, "merged") }) { Text("Until merged or closed") }
+                    if (selected.watchUntil != null) {
+                        TextButton(onClick = { watch = null; change("unwatch", selected.url) }) { Text("Stop watching") }
+                    }
+                }
+            }, confirmButton = {}, dismissButton = { TextButton(onClick = { watch = null }) { Text("Close") } })
+    }
     Column {
-        if (browsing) OutlinedTextField(query, { if (it.length <= 200) query = it }, Modifier.fillMaxWidth(),
+        if (browsing) OutlinedTextField(query, { if (it.length <= 2048) query = it }, Modifier.fillMaxWidth(),
             singleLine = true, label = { Text("Find a pull request") })
         val result = page
         if (result != null) {
             if (result.unavailable) Text("Some pull requests could not be refreshed", color = Gold)
-            if (result.matches.isEmpty() && !result.unavailable) Text("No matching pull requests", color = Muted)
+            val linked = result.linked.associateBy { it.url.lowercase() }
+            val rows = result.matches.map { choice ->
+                ThreadPullRequestLink(choice.url, choice.number, choice, linked[choice.url.lowercase()]?.watchUntil)
+            } + result.linked.filter { it.snapshot == null && it.url.contains(search.removePrefix("#"), ignoreCase = true) }
+            val address = search.trim()
+            if (rows.isEmpty() && pullUrl.matches(address)) {
+                TextButton(enabled = !writes, onClick = { change("link", address) }) { Text("Link this URL") }
+            } else if (rows.isEmpty() && !result.unavailable) Text("No matching pull requests", color = Muted)
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 188.dp)) {
-                items(result.matches, key = { it.url }) { row ->
-                    val linked = result.linked.any { it.url.equals(row.url, ignoreCase = true) }
+                items(rows, key = { it.url }) { choice ->
+                    val row = choice.snapshot
                     Row {
-                        TextButton(enabled = !writes, modifier = Modifier.weight(1f), onClick = {
-                            try {
-                                val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
-                                drafts.attachPullRequest(pick, row, range)
-                                browsing = false
-                            } catch (failure: IOException) { notice = failure.message }
-                        }) {
-                            val saved = if (row.url in result.saved) " · saved" else ""
-                            Text("#${row.number} · ${row.title} · ${row.stateLabel}$saved")
-                        }
-                        TextButton(enabled = !writes, onClick = {
-                            writes = true
-                            scope.launch {
+                        if (row == null) {
+                            Text("${choice.url} · details unavailable", color = Muted, modifier = Modifier.weight(1f))
+                        } else {
+                            TextButton(enabled = !writes, modifier = Modifier.weight(1f), onClick = {
                                 try {
-                                    drafts.pullRequests(pick, search, if (linked) "unlink" else "link", row, reviewId())
-                                    revision++
-                                } catch (failure: IOException) { notice = failure.message } finally { writes = false }
+                                    val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
+                                    drafts.attachPullRequest(pick, row, range)
+                                    browsing = false
+                                } catch (failure: IOException) { notice = failure.message }
+                            }) {
+                                val saved = if (row.url in result.saved) " · saved" else ""
+                                Text("#${row.number} · ${row.title} · ${row.stateLabel}$saved")
                             }
-                        }) { Text(if (linked) "Unlink" else "Link") }
+                        }
+                        if (choice.url.lowercase() in linked) {
+                            TextButton(enabled = !writes, onClick = { change("unlink", choice.url) }) { Text("Unlink") }
+                        } else {
+                            TextButton(enabled = !writes, onClick = { change("link", choice.url) }) { Text("Link") }
+                        }
+                        if (choice.snapshot?.state !in setOf("merged", "closed") || choice.watchUntil != null) {
+                            TextButton(enabled = !writes, onClick = { watch = choice }) {
+                                Text(if (choice.watchUntil == null) "Watch" else "Watching")
+                            }
+                        }
                     }
                 }
             }

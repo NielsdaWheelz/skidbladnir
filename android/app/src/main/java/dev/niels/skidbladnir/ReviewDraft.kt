@@ -1142,14 +1142,15 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         return PullRequestPick(target, epoch, note, (if (note) this.note else main).saved())
     }
 
-    suspend fun pullRequests(pick: PullRequestPick, query: String, operation: String = "", row: PullRequestContext? = null, id: String? = null): PullRequestPage {
+    suspend fun pullRequests(pick: PullRequestPick, query: String, operation: String = "", reference: String? = null, id: String? = null, until: String? = null): PullRequestPage {
         if (pullRequestPick(pick.note)?.target != pick.target || composerPage?.epoch != pick.epoch) {
             throw ReviewCallFailure(null, "Conversation changed · reopen pull requests", notSent = true)
         }
         return api.read(pane.lifetime.machine, "POST", listOf("review-pull-requests"), buildJsonObject {
             put("target", pick.target); put("epoch", pick.epoch); put("query", query)
-            if (row != null) {
-                put("operation", operation); put("reference", row.url); put("id", requireNotNull(id))
+            if (reference != null) {
+                put("operation", operation); put("reference", reference); put("id", requireNotNull(id))
+                if (until != null) put("until", until)
             }
         })
     }

@@ -21,7 +21,7 @@ func (c *Client) threadPullRequests(ctx context.Context, ref Reference, request 
 	if view.Target == nil {
 		return Failed("ReviewStale", "not_sent")
 	}
-	out, err := c.ReviewPullRequests(ctx, api.ReviewPullRequestQuery{Target: *view.Target, Epoch: view.Epoch, Query: request.Text, Operation: request.PullRequestOperation, Reference: request.PullRequestReference, ID: request.ID})
+	out, err := c.ReviewPullRequests(ctx, api.ReviewPullRequestQuery{Target: *view.Target, Epoch: view.Epoch, Query: request.Text, Operation: request.PullRequestOperation, Until: request.PullRequestUntil, Reference: request.PullRequestReference, ID: request.ID})
 	if err != nil {
 		return reviewFailure(err)
 	}

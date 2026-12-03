@@ -43,25 +43,32 @@ func numberReference(reference string) int {
 	return n
 }
 
-// ResolvePullRequest accepts a project-relative number or a canonical URL in
-// that repository. The checkout's registered gh account performs the read.
+// PullRequestAddress is a local read. Only a bare number needs this checkout's
+// GitHub origin. An explicit URL identifies a link before gh can reach the forge.
+func (s *Service) PullRequestAddress(ctx context.Context, folder, reference string) (string, error) {
+	if repo, n := api.GitHubPullRequest(reference); n != 0 {
+		return fmt.Sprintf("https://github.com/%s/pull/%d", repo, n), nil
+	}
+	n := numberReference(reference)
+	if n <= 0 {
+		return "", errors.New("use a pull request number or its canonical GitHub URL")
+	}
+	repo, err := s.workflowRepository(ctx, folder)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("https://github.com/%s/pull/%d", repo, n), nil
+}
+
+// ResolvePullRequest reads through the selected environment's configured gh.
+// The returned host, repository and number must all name the requested URL.
 func (s *Service) ResolvePullRequest(ctx context.Context, folder, reference string) (api.PullRequestContext, error) {
 	var result api.PullRequestContext
-	repo, err := s.workflowRepository(ctx, folder)
+	url, err := s.PullRequestAddress(ctx, folder, reference)
 	if err != nil {
 		return result, err
 	}
-	n := numberReference(reference)
-	if n == 0 {
-		var addressRepo string
-		addressRepo, n = api.GitHubPullRequest(reference)
-		if n == 0 {
-			return result, errors.New("use a pull request number or its canonical GitHub URL")
-		}
-		if !strings.EqualFold(repo, addressRepo) {
-			return result, errors.New("pull request is outside the selected repository")
-		}
-	}
+	repo, n := api.GitHubPullRequest(url)
 	owner, name, _ := strings.Cut(repo, "/")
 	var data struct {
 		Repository *struct {
@@ -81,7 +88,7 @@ func (s *Service) ResolvePullRequest(ctx context.Context, folder, reference stri
 
 // ComposerPullRequests keeps project search distinct from the thread's saved
 // links. The latter remain usable while offline or after the origin changes.
-func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string, linked []api.PullRequestContext) (api.ThreadPullRequests, []api.PullRequestContext) {
+func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string, linked []api.ThreadPullRequestLink) (api.ThreadPullRequests, []api.PullRequestContext) {
 	out := api.ThreadPullRequests{Matches: []api.PullRequestContext{}, Linked: slices.Clone(linked)}
 	repo, originErr := s.workflowRepository(ctx, folder)
 	out.Repository = repo
@@ -99,7 +106,7 @@ func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string
 
 	var page WorkflowListing
 	err := originErr
-	if err == nil && (addressRepo == "" || strings.EqualFold(addressRepo, repo)) {
+	if err == nil && addressRepo == "" {
 		page, err = s.WorkflowList(ctx, folder, "pr", WorkflowQuery{State: "all", Query: queryOnHost})
 	}
 	out.Unavailable = err != nil
@@ -123,10 +130,13 @@ func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string
 			choices = append(choices, pr)
 		}
 	}
-	if exact > 0 && err == nil && (addressRepo == "" || strings.EqualFold(addressRepo, repo)) {
+	if exact > 0 && (addressRepo != "" || err == nil) {
 		key := strings.ToLower(fmt.Sprintf("https://github.com/%s/pull/%d", repo, exact))
+		if addressRepo != "" {
+			key = query
+		}
 		if _, ok := fresh[key]; !ok {
-			if pr, e := s.ResolvePullRequest(ctx, folder, strconv.Itoa(exact)); e == nil {
+			if pr, e := s.ResolvePullRequest(ctx, folder, key); e == nil {
 				fresh[key] = pr
 				choices = append(choices, pr)
 			}
@@ -134,29 +144,29 @@ func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string
 	}
 	var changed []api.PullRequestContext
 	linkedKeys := make(map[string]bool, len(linked))
-	for i, saved := range linked {
-		key := strings.ToLower(saved.URL)
+	for i, link := range linked {
+		key := strings.ToLower(link.URL)
 		linkedKeys[key] = true
 		pr, onPage := fresh[key]
-		if !onPage && query == "" && err == nil {
-			scope, _ := api.GitHubPullRequest(saved.URL)
-			if strings.EqualFold(scope, repo) {
-				var e error
-				pr, e = s.ResolvePullRequest(ctx, folder, saved.URL)
-				if e == nil {
-					fresh[key] = pr
-				} else {
-					out.Unavailable = true
-				}
+		linkRepo, _ := api.GitHubPullRequest(link.URL)
+		if !onPage && query == "" && (originErr != nil || err == nil || !strings.EqualFold(repo, linkRepo)) {
+			var e error
+			pr, e = s.ResolvePullRequest(ctx, folder, link.URL)
+			if e == nil {
+				fresh[key] = pr
+			} else {
+				out.Unavailable = true
 			}
 		}
 		if pr.URL == "" {
-			pr = saved
-			out.Saved = append(out.Saved, saved.URL)
-		} else if saved != pr {
-			// The catalog updates only still-linked rows and rejects older observations.
+			if link.Snapshot == nil {
+				continue
+			}
+			pr = *link.Snapshot
+			out.Saved = append(out.Saved, link.URL)
+		} else if link.Snapshot == nil || *link.Snapshot != pr {
 			changed = append(changed, pr)
-			out.Linked[i] = pr
+			out.Linked[i].Snapshot = &pr
 		}
 		if !onPage {
 			choices = append(choices, pr)

@@ -12,14 +12,16 @@ type ThreadPullRequestQuery struct {
 	ID        string                   `json:"id,omitempty"`
 	Operation string                   `json:"operation,omitempty"`
 	Reference string                   `json:"reference,omitempty"`
+	URL       string                   `json:"url,omitempty"`
+	Until     string                   `json:"until,omitempty"`
 	Snapshot  *api.PullRequestContext  `json:"snapshot,omitempty"`
 	Refresh   []api.PullRequestContext `json:"refresh,omitempty"`
 }
 
 type ThreadPullRequestLinks struct {
-	Linked   []api.PullRequestContext `json:"linked"`
-	Recorded bool                     `json:"recorded,omitempty"`
-	Conflict bool                     `json:"conflict,omitempty"`
+	Linked   []api.ThreadPullRequestLink `json:"linked"`
+	Recorded bool                        `json:"recorded,omitempty"`
+	Conflict bool                        `json:"conflict,omitempty"`
 }
 
 func (m *Manager) ThreadPullRequests(ctx context.Context, query ThreadPullRequestQuery) (out ThreadPullRequestLinks, err error) {

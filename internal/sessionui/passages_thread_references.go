@@ -15,6 +15,7 @@ import (
 type passageThreadPicker struct {
 	pulls        *api.ThreadPullRequests
 	pullStart    int
+	watchPull    string
 	typedPull    bool
 	queue        *passageWorkConfirmation
 	target       api.ReviewTarget
@@ -101,7 +102,7 @@ func (p *passageView) searchThreadPicker() tea.Cmd {
 	picker.loading = true
 	p.notice = ""
 	if picker.pulls != nil {
-		return p.queryPullPicker(picker, "", "")
+		return p.queryPullPicker(picker, "", "", "")
 	}
 	return func() tea.Msg {
 		page, err := p.client.ReviewThreadReferences(p.ctx, picker.target, picker.epoch, query)

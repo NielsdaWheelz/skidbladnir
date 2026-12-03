@@ -17,8 +17,8 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Target.Thread) || len([]rune(in.Query)) > 200 || strings.ContainsRune(in.Query, 0) ||
-		(in.Operation != "" && in.Operation != "link" && in.Operation != "unlink") || (in.Operation != "") != (in.Reference != "" && api.ValidUUID(in.ID)) || (in.Operation == "" && (in.ID != "" || in.Reference != "")) {
+	if !api.ValidUUID(in.Epoch) || !api.ValidUUID(in.Target.Thread) || (in.Until != "" && (in.Operation != "watch" || (in.Until != "checks" && in.Until != "merged"))) || len([]rune(in.Query)) > 2048 || strings.ContainsRune(in.Query, 0) ||
+		(in.Operation != "" && in.Operation != "link" && in.Operation != "unlink" && in.Operation != "watch" && in.Operation != "unwatch") || (in.Operation != "") != (in.Reference != "" && api.ValidUUID(in.ID)) || (in.Operation == "" && (in.ID != "" || in.Reference != "")) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -33,13 +33,7 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	if in.Operation == "unlink" {
-		if _, number := api.GitHubPullRequest(in.Reference); number == 0 {
-			reviewError(w, review.ErrInvalid)
-			return
-		}
-	}
-	query := sessions.ThreadPullRequestQuery{Thread: in.Target.Thread, ID: in.ID, Operation: in.Operation, Reference: in.Reference}
+	query := sessions.ThreadPullRequestQuery{Thread: in.Target.Thread, ID: in.ID, Operation: in.Operation, Reference: in.Reference, Until: in.Until}
 	read := func() (sessions.ThreadPullRequestLinks, bool) {
 		result, err := g.sessions.ThreadPullRequests(ctx, query)
 		if result.Conflict {
@@ -64,13 +58,17 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	if in.Operation == "link" {
-		pr, err := g.checkout.ResolvePullRequest(ctx, owner.CWD, in.Reference)
+	if in.Operation != "" {
+		query.URL, err = g.checkout.PullRequestAddress(ctx, owner.CWD, in.Reference)
 		if err != nil {
 			writeError(w, apiError{api.Error{Code: "PullRequestUnavailable", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 			return
 		}
-		query.Snapshot = &pr
+		if in.Operation == "watch" {
+			if snapshot, e := g.checkout.ResolvePullRequest(ctx, owner.CWD, query.URL); e == nil {
+				query.Snapshot = &snapshot
+			}
+		}
 		if saved, ok = read(); ok {
 			reviewResult(w, api.ThreadPullRequests{Linked: saved.Linked, Matches: []api.PullRequestContext{}}, nil)
 		}
