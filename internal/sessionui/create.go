@@ -39,6 +39,7 @@ const (
 )
 
 type createDraft struct {
+	send                   *createPrompt
 	machine                fleetclient.Machine
 	name, directory, group string
 	additionalDirectory    string
@@ -486,6 +487,9 @@ func (m *model) draftKeys() []key {
 	if m.form.trust != nil {
 		return m.createTrustKeys()
 	}
+	if p := m.form.send; p != nil && p.open {
+		return m.initialPromptKeys()
+	}
 	if retained := m.form.agentLaunch; retained != nil {
 		request := *retained
 		request.Observe = true
@@ -506,7 +510,18 @@ func (m *model) draftKeys() []key {
 		{keys: []string{"shift+tab"}, show: "shift-tab", label: "back", rank: 3,
 			act: func(m *model) tea.Cmd { return m.stepForm(-1) }},
 		{keys: []string{"esc"}, show: "esc", label: "cancel", keep: true,
-			act: func(m *model) tea.Cmd { m.fold = fold{}; m.clearDirectorySearch(); return nil }},
+			act: func(m *model) tea.Cmd {
+				if p := m.form.send; p != nil {
+					p.releaseFiles()
+					m.form.send = nil
+				}
+				m.fold = fold{}
+				m.clearDirectorySearch()
+				return nil
+			}},
+	}
+	if scope, _ := m.retainedScope(); scope.provider != "" && m.form.retained == nil {
+		keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
 	}
 	if m.field == formAdditionalDirectories {
 		keys = append(keys,
@@ -614,6 +629,9 @@ func (m *model) draftKeys() []key {
 				m.startCandidate()
 			},
 			act: func(m *model) tea.Cmd {
+				if p := m.form.send; p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0) {
+					return m.submitInitialPrompt(false)
+				}
 				if request.Kind == fleetclient.LaunchAgent {
 					request.ID = newUUID()
 					peer := m.draftPeer()

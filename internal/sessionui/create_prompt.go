@@ -1,0 +1,438 @@
+package sessionui
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+)
+
+// The unsent message belongs to this form. Each selected model is a distinct
+// profile/account/model in the current machine's live catalogue.
+type createPrompt struct {
+	open, waiting, background         bool
+	field, text, path, base, fileKind string
+	choices, selected                 []draftModel
+	row                               int
+	files                             []*fleetclient.ReviewAttachmentFile
+	requests                          []fleetclient.Request
+	next                              int
+	notice                            string
+}
+
+type draftModel struct{ machine, profile, account, provider, model string }
+
+type draftPromptRead struct {
+	owner    *createPrompt
+	models   []draftModel
+	file     *fleetclient.ReviewAttachmentFile
+	requests []fleetclient.Request
+	problem  string
+}
+
+func (p *createPrompt) releaseFiles() {
+	for _, f := range p.files {
+		_ = f.Close()
+	}
+	p.files = nil
+}
+
+func (m *model) openInitialPrompt() tea.Cmd {
+	if m.form.send == nil {
+		m.form.send = &createPrompt{fileKind: "file"}
+	}
+	p := m.form.send
+	p.open, p.field, p.notice = true, "", ""
+	return nil
+}
+
+func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {
+	p := m.form.send
+	if p.waiting {
+		return nil
+	}
+	switch p.field {
+	case "":
+		p.text = change(p.text)
+	case "file":
+		p.path = change(p.path)
+	case "base":
+		p.base = change(p.base)
+	}
+	p.notice = ""
+	return nil
+}
+
+func (m *model) loadDraftModels() tea.Cmd {
+	p := m.form.send
+	peer := m.draftPeer()
+	if peer == nil || !peer.OK {
+		p.notice = "host unavailable"
+		return nil
+	}
+	p.field, p.waiting, p.notice = "models", true, ""
+	profiles := slices.Clone(peer.Profiles)
+	client, host := m.client, peer.Machine
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+		defer cancel()
+		result := draftPromptRead{owner: p, models: []draftModel{}}
+		for _, profile := range profiles {
+			if !profile.Managed || !api.ValidSHA256(profile.AccountScope) {
+				continue
+			}
+			models, err := client.AsideModels(ctx, host, profile.Key, profile.AccountScope)
+			if err != nil {
+				continue
+			}
+			for _, name := range models {
+				choice := draftModel{host, profile.Key, profile.AccountScope, profile.Provider, name}
+				if name != "" && !slices.Contains(result.models, choice) {
+					result.models = append(result.models, choice)
+				}
+			}
+		}
+		return result
+	}
+}
+
+func (m *model) pickDraftFile() tea.Cmd {
+	p := m.form.send
+	if strings.TrimSpace(p.path) == "" {
+		p.notice = "enter a local file path"
+		return nil
+	}
+	if len(p.files) >= api.ReviewAttachmentCount || len(p.files) >= api.ReviewFileCount && (p.fileKind == "file" || slices.ContainsFunc(p.files, func(f *fleetclient.ReviewAttachmentFile) bool { return f.Descriptor.Kind == "file" })) {
+		p.notice = "attachment limit reached"
+		return nil
+	}
+	p.waiting, p.notice = true, ""
+	path, kind := p.path, p.fileKind
+	return func() tea.Msg {
+		result := draftPromptRead{owner: p}
+		f, err := fleetclient.OpenReviewAttachment(path, kind)
+		if err != nil {
+			result.problem = "could not open " + filepath.Base(path) + " as " + kind
+			return result
+		}
+		defer f.Close()
+		dir, err := os.MkdirTemp("", "skid-initial-attachment-")
+		if err == nil {
+			defer os.RemoveAll(dir)
+			result.file, err = f.Snapshot(filepath.Join(dir, "snapshot"))
+		}
+		if err != nil {
+			result.problem = "could not preserve the selected file"
+		}
+		return result
+	}
+}
+
+func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
+	p := m.form.send
+	if p != r.owner || !p.open || m.fold.kind != foldDraft || m.readerTTY != nil || m.managed != nil {
+		if r.file != nil {
+			_ = r.file.Close()
+		}
+		return nil
+	}
+	p.waiting = false
+	switch {
+	case r.problem != "":
+		p.notice = r.problem
+	case r.file != nil:
+		p.files = append(p.files, r.file)
+		p.field, p.path, p.notice = "", "", ""
+	case r.models != nil:
+		p.choices, p.row = r.models, 0
+		if len(r.models) == 0 {
+			p.notice = "no ready profile reported models"
+		}
+	case len(r.requests) > 0:
+		p.requests, p.next = r.requests, 0
+		return m.checkNextDraftWorkspace()
+	}
+	return nil
+}
+
+func (m *model) submitInitialPrompt(background bool) tea.Cmd {
+	p := m.form.send
+	p.open = true
+	request, refusal, _ := m.draftRequest()
+	if refusal != "" {
+		p.notice = refusal
+		return nil
+	}
+	scope, _ := m.retainedScope()
+	if scope.provider == "" || m.form.retained != nil {
+		p.notice = "choose a new managed session"
+		return nil
+	}
+	if strings.TrimSpace(p.text) == "" && len(p.files) == 0 {
+		p.notice = "enter a message or attach a file"
+		return nil
+	}
+	if len(p.text) > api.ReviewTextLimit || strings.ContainsRune(p.text, 0) {
+		p.notice = fmt.Sprintf("message must fit in %d bytes", api.ReviewTextLimit)
+		return nil
+	}
+	targets := slices.Clone(p.selected)
+	isolated := len(targets) > 0
+	if isolated && (m.form.scratch || strings.TrimSpace(p.base) == "") {
+		p.notice = "choose a git project and a base branch for isolated models"
+		return nil
+	}
+	if isolated && len(request.AdditionalDirectories) > 0 {
+		p.notice = "select new worktree on the directory field, then confirm its repos"
+		return nil
+	}
+	if _, side := sideChatQuestion([]api.ReviewSegment{{Text: &p.text}}); side {
+		p.notice = "open a conversation before starting a side chat"
+		return nil
+	}
+	if !isolated {
+		targets = []draftModel{{scope.machine, scope.profile, scope.account, scope.provider, ""}}
+	}
+	for _, t := range targets {
+		if t.machine != scope.machine || !slices.ContainsFunc(m.draftPeer().Profiles, func(profile api.Profile) bool {
+			return profile.Managed && profile.Key == t.profile && profile.Provider == t.provider && profile.AccountScope == t.account && api.ValidSHA256(t.account)
+		}) {
+			p.notice = "selected provider account changed · choose the models again"
+			return nil
+		}
+		for _, f := range p.files {
+			if !f.Descriptor.Valid(t.provider) {
+				p.notice = t.profile + " cannot receive " + f.Descriptor.Name
+				return nil
+			}
+		}
+	}
+	p.waiting, p.background, p.notice = true, background || isolated, ""
+	base := strings.TrimSpace(p.base)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+		defer cancel()
+		res := draftPromptRead{owner: p}
+		for _, t := range targets {
+			member := request
+			member.ID, member.Profile, member.ExpectedAccount = newUUID(), t.profile, t.account
+			if isolated {
+				opts, err := m.client.AsideModels(ctx, scope.machine, t.profile, t.account)
+				if err != nil || !slices.Contains(opts, t.model) {
+					res.problem = "selected model is no longer ready · " + t.profile + " · " + t.model
+					return res
+				}
+				member.Model, member.RequireGitProject, member.NewWorktree = new(t.model), true, true
+			}
+			if member.NewWorktree && base != "" {
+				out := m.client.Worktrees(ctx, scope.machine, api.AgentWorktreesRequest{Profile: t.profile, Account: t.account, CWD: request.CWD, InspectBaseRef: &base})
+				if !out.OK {
+					res.problem = "could not inspect the selected git project · " + out.Error.Code
+					return res
+				}
+				page := out.Value.(api.AgentWorktreePage)
+				if page.Project == nil || page.Project.Head == "" || page.Project.BaseRef == "" || page.Project.BaseOID == "" {
+					res.problem = "choose a git project with a commit and an available base branch"
+					return res
+				}
+				member.WorktreeBaseRef = page.Project.BaseRef
+				member.CWD = page.CWD
+			}
+			res.requests = append(res.requests, member)
+		}
+		return res
+	}
+}
+
+func (m *model) checkNextDraftWorkspace() tea.Cmd {
+	p := m.form.send
+	peer := m.draftPeer()
+	for p.next < len(p.requests) {
+		req := p.requests[p.next]
+		if peer == nil || !peer.OK {
+			p.notice = "host unavailable"
+			return nil
+		}
+		i := slices.IndexFunc(peer.Profiles, func(t api.Profile) bool {
+			return t.Managed && t.Key == req.Profile && t.AccountScope == req.ExpectedAccount
+		})
+		if i < 0 {
+			p.notice = "selected provider account changed"
+			return nil
+		}
+		if peer.Profiles[i].Provider == "Claude" {
+			return m.inspectCreateWorkspace(req, req.ExpectedAccount)
+		}
+		p.next++
+	}
+	return m.submitDraftLaunches(p.requests, p.text, p.files, p.background)
+}
+
+func (m *model) advanceSubmittedDraft(background bool) {
+	p := m.form.send
+	if p == nil {
+		return
+	}
+	p.releaseFiles()
+	p.text, p.path, p.field, p.notice = "", "", "", ""
+	p.requests, p.selected = nil, nil
+	p.waiting, p.open = false, true
+	m.field = formCreate
+	if !background {
+		p.field = "status"
+		p.row = 0
+	}
+}
+
+func (m *model) initialPromptKeys() []key {
+	p := m.form.send
+	if p.waiting {
+		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel check", keep: true, act: func(m *model) tea.Cmd {
+			next := *p
+			next.open, next.waiting, next.field, next.notice = false, false, "", ""
+			m.form.send = &next
+			return nil
+		}}}
+	}
+	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd {
+		if p.field == "" {
+			p.open = false
+		} else {
+			p.field = ""
+		}
+		p.notice = ""
+		return nil
+	}}
+	erase := key{keys: []string{"backspace"}, act: (*model).backspace}
+	switch p.field {
+	case "status":
+		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "scroll", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
+			{keys: []string{"down"}, act: func(m *model) tea.Cmd { p.row = min(len(m.draftLaunchStatus())-1, p.row+1); return nil }},
+			{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check", rank: 2, act: (*model).retryDraftLaunches}}
+	case "models":
+		return []key{back, {keys: []string{"up"}, show: "↑↓", label: "model", rank: 1, act: func(*model) tea.Cmd { p.row = max(0, p.row-1); return nil }},
+			{keys: []string{"down"}, act: func(*model) tea.Cmd { p.row = max(0, min(len(p.choices)-1, p.row+1)); return nil }},
+			{keys: []string{"space", " "}, show: "space", label: "toggle", rank: 2, act: func(*model) tea.Cmd {
+				if len(p.choices) > 0 {
+					v := p.choices[p.row]
+					if i := slices.Index(p.selected, v); i >= 0 {
+						p.selected = slices.Delete(p.selected, i, i+1)
+					} else {
+						p.selected = append(p.selected, v)
+					}
+				}
+				return nil
+			}},
+			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }}}
+	case "file":
+		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "select file", rank: 1, act: (*model).pickDraftFile},
+			{keys: []string{"right"}, show: "→", label: "file type", rank: 2, act: func(*model) tea.Cmd {
+				p.fileKind = cycleChoice([]string{"file", "image", "document"}, p.fileKind, 1)
+				return nil
+			}},
+			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "remove last file", rank: 3, act: func(*model) tea.Cmd {
+				if n := len(p.files); n > 0 {
+					_ = p.files[n-1].Close()
+					p.files = p.files[:n-1]
+				}
+				return nil
+			}}}
+	case "base":
+		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "keep base", rank: 1, act: func(*model) tea.Cmd { p.field = ""; return nil }}}
+	}
+	return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "send", rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
+		{keys: []string{"ctrl+b"}, show: "ctrl-b", label: "send and open next draft", rank: 2, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(true) }},
+		{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "isolated models", rank: 3, act: (*model).loadDraftModels},
+		{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "attach file", rank: 4, act: func(*model) tea.Cmd { p.field = "file"; return nil }},
+		{keys: []string{"ctrl+g"}, show: "ctrl-g", label: "base branch", rank: 5, act: func(*model) tea.Cmd { p.field = "base"; return nil }},
+		{keys: []string{"alt+enter"}, show: "alt-enter", label: "new line", rank: 6, act: func(*model) tea.Cmd { p.text += "\n"; return nil }},
+		{keys: []string{"ctrl+r"}, show: "ctrl-r", label: "check submitted", rank: 7, act: func(m *model) tea.Cmd { p.field = "status"; p.row = 0; return m.retryDraftLaunches() }}}
+}
+
+func (m *model) initialPromptLines(capacity, width int) []line {
+	p := m.form.send
+	var rows []line
+	add := func(text string, focused bool) {
+		rows = append(rows, line{{text: displaytext.SingleLine(text), bold: focused}})
+	}
+	switch p.field {
+	case "models":
+		add("isolated models · space selects", true)
+		room := max(1, capacity-2)
+		start := max(0, p.row-room+1)
+		for i := start; i < min(len(p.choices), start+room); i++ {
+			t := p.choices[i]
+			mark := "[ ] "
+			if slices.Contains(p.selected, t) {
+				mark = "[x] "
+			}
+			add(mark+t.profile+" · "+t.model, i == p.row)
+		}
+	case "status":
+		status := m.draftLaunchStatus()
+		room := max(1, capacity-1)
+		pos := max(0, min(p.row, len(status)-room))
+		add("submitted sessions", true)
+		for _, s := range status[pos:min(len(status), pos+room)] {
+			add(s, false)
+		}
+	case "file":
+		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
+		for _, f := range p.files {
+			add(f.Descriptor.Name, false)
+		}
+	case "base":
+		add("base branch · "+cmp.Or(p.base, "…"), true)
+	default:
+		add("initial message", true)
+		for _, text := range wrappedParagraphs(strings.Split(cmp.Or(p.text, "…"), "\n"), width) {
+			add(text, false)
+		}
+		if len(p.files) > 0 {
+			var names []string
+			for _, f := range p.files {
+				names = append(names, f.Descriptor.Name)
+			}
+			add("files · "+strings.Join(names, ", "), false)
+		}
+		if len(p.selected) > 0 {
+			var labels []string
+			for _, t := range p.selected {
+				labels = append(labels, t.profile+" · "+t.model)
+			}
+			add("isolated · "+strings.Join(labels, ", "), false)
+			add("base · "+cmp.Or(p.base, "choose with ctrl-g"), false)
+			if m.form.newWorktree {
+				repos := slices.Clone(m.form.additionalDirectories)
+				if m.form.additionalDirectory != "" {
+					repos = append(repos, m.form.additionalDirectory)
+				}
+				if len(repos) > 0 {
+					add("repos · "+strings.Join(repos, ", "), false)
+				}
+			}
+		}
+		if status := m.draftLaunchStatus(); len(status) > 0 {
+			add(status[len(status)-1]+" · ctrl-r for submitted sessions", false)
+		}
+	}
+	if p.waiting {
+		add("checking…", false)
+	}
+	if p.notice != "" {
+		add(p.notice, true)
+	}
+	if len(rows) > capacity && capacity > 0 {
+		return rows[len(rows)-capacity:]
+	}
+	return rows
+}

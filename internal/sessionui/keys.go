@@ -49,6 +49,8 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		if value := change(query); value != query {
 			return m.searchConversations(value)
 		}
+	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
+		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
 		draft := m.draftText()
 		if value := change(draft); value != draft {

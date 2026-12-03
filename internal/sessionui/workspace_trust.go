@@ -182,6 +182,17 @@ func (m *model) createTrustKeys() []key {
 		return nil
 	}
 	scopeCheck := func(m *model) string {
+		if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == attempt.request.ID {
+			peer := m.draftPeer()
+			if peer != nil && peer.OK && peer.Machine == attempt.request.MachineID.String() {
+				for _, profile := range peer.Profiles {
+					if profile.Managed && profile.Provider == "Claude" && profile.Key == view.Target.Profile && profile.AccountScope == view.Target.Account {
+						return ""
+					}
+				}
+			}
+			return "the selected Claude account changed · choose it again"
+		}
 		scope, refusal := m.retainedScope()
 		if refusal != "" {
 			return refusal
@@ -229,6 +240,12 @@ func (m *model) createTrustKeys() []key {
 				request.ExpectedAccount = view.Target.Account
 				if !request.Scratch {
 					request.CWD = view.Target.CWD
+				}
+				if p := m.form.send; p != nil && p.open && p.next < len(p.requests) && p.requests[p.next].ID == request.ID {
+					p.requests[p.next] = request
+					p.next++
+					m.form.trust = nil
+					return m.checkNextDraftWorkspace()
 				}
 				m.form.agentLaunch, m.form.trust = &request, nil
 				return m.execute(request, m.form.machine.Label)

@@ -398,6 +398,9 @@ func (m *model) draftLines(capacity, width int) []line {
 		}
 		return result
 	}
+	if p := m.form.send; p != nil && p.open {
+		return m.initialPromptLines(capacity, width)
+	}
 	var title []line
 	if !m.fold.seeded {
 		title = []line{{{text: "new session", bold: true}}}
@@ -493,6 +496,9 @@ func (m *model) draftLines(capacity, width int) []line {
 		lines = append(lines, sessionFormField(name, value, width, focused, field == formMachine || field == formLaunch, field >= formName))
 	}
 	button := m.draftCreateLabel()
+	if p := m.form.send; p != nil && (p.text != "" || len(p.files) > 0 || len(p.selected) > 0) {
+		button = "create and send"
+	}
 	if m.form.agentLaunch != nil {
 		button = "check launch"
 	}
