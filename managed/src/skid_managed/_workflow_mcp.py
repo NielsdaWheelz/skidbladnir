@@ -1,52 +1,90 @@
-"""Native stdio transport for a session’s workflow output tool."""
+"""Native stdio transport for tools scoped to one managed conversation."""
 
 import asyncio
 import json as codec
 import os
-from typing import Annotated
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ._workflow_output import MAX_CHARS, NAME, SERVER
+from ._workflow_output import HANDOFF, MAX_CHARS, NAME, SERVER, STATUS
 
 
 def run_tool() -> None:
     socket, key = os.environ["SKID_WORKFLOW_SOCKET"], os.environ["SKID_WORKFLOW_CALLER"]
     server = FastMCP(SERVER)
 
-    # The native readers instantiate their own context; no caller-selected thread
-    # or run id is accepted in the model's tool arguments.
-    async def submit(
-        json: Annotated[str, Field(max_length=MAX_CHARS)], ctx: Context
-    ) -> dict[str, str]:
+    # The provider supplies the calling thread, root and tool call outside the
+    # tool arguments. Claude's worker also matches them to its native hook.
+    async def invoke(op: str, args: dict[str, Any], ctx: Context) -> dict[str, Any]:
         raw = ctx.request_context.meta
         meta = raw.model_dump(exclude_none=True) if raw is not None else {}
         notice = meta.get("x-codex-turn-metadata", {})
         request = {
-            "op": "workflow-output",
+            "op": op,
             "caller": key,
-            "json": json,
             "native": meta.get("threadId"),
             "root": notice.get("turn_id") if isinstance(notice, dict) else None,
             "call": meta.get("callId") or meta.get("claudecode/toolUseId"),
+            **args,
         }
         reader, writer = await asyncio.open_unix_connection(socket)
         try:
             writer.write(codec.dumps(request, ensure_ascii=False).encode() + b"\n")
             await writer.drain()
             reply = codec.loads(await reader.readline())
-            if "runId" not in reply:
-                raise ValueError(reply.get("error", "The workflow result was not accepted."))
-            return {"runId": reply["runId"]}
+            if "error" in reply:
+                raise ValueError(reply["error"])
+            return reply
         finally:
             writer.close()
             await writer.wait_closed()
 
-    server.tool(
+    @server.tool(
         NAME,
         description="Return this turn's requested result as JSON text matching its schema. A rejection tells you what to correct.",
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
-    )(submit)
+    )
+    async def submit(
+        json: Annotated[str, Field(max_length=MAX_CHARS)], ctx: Context
+    ) -> dict[str, str]:
+        reply = await invoke("workflow-output", {"json": json}, ctx)
+        if "runId" not in reply:
+            raise ValueError("The workflow result was not accepted.")
+        return {"runId": reply["runId"]}
+
+    @server.tool(
+        STATUS,
+        description="Show this thread's project, attached worktree and branch.",
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+    )
+    async def status(ctx: Context) -> dict[str, Any]:
+        return await invoke(STATUS, {"arguments": {}}, ctx)
+
+    @server.tool(
+        HANDOFF,
+        description="Move this conversation into a new worktree on branch. Call last and end your turn. Supply continuationPrompt to resume work there.",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True),
+    )
+    async def handoff(
+        branch: str,
+        ctx: Context,
+        baseRef: str | None = None,
+        startFromOrigin: bool | None = None,
+        runSetupScript: bool | None = None,
+        continuationPrompt: Annotated[str | None, Field(max_length=120_000)] = None,
+    ) -> dict[str, Any]:
+        args = {
+            "branch": branch,
+            "baseRef": baseRef,
+            "startFromOrigin": startFromOrigin,
+            "runSetupScript": runSetupScript,
+            "continuationPrompt": continuationPrompt,
+        }
+        return await invoke(
+            HANDOFF, {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx
+        )
+
     server.run()

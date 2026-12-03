@@ -342,6 +342,7 @@ def qualification_checker(
                 operations |= {
                     "settings.update",
                     "thread.fork",
+                    "request.answer.worktree-handoff.root",
                     "request.answer.command.root",
                     "request.answer.file.root",
                     "request.answer.question.root",

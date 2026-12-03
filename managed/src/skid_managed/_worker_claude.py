@@ -46,7 +46,7 @@ from ._worker_qualification import (
     enrolled_claude_inference_route,
 )
 from ._worker_terminal import WorkerTerminal
-from ._workflow_output import CLAUDE_TOOL, WorkflowOutput
+from ._workflow_output import CLAUDE_TOOLS, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
 from .claude_sdk import ClaudePermissionRequests, ClaudeSdkAdapter, session_client
 from .errors import (
@@ -415,10 +415,10 @@ class ClaudeWorker:
             for event in ("PostToolUse", "PostToolUseFailure")
         }
         if output is not None:
-            matcher = sdk.HookMatcher(matcher=CLAUDE_TOOL, hooks=[observe_output])
-            hooks["PreToolUse"] = [matcher]
+            matchers = [sdk.HookMatcher(matcher=tool, hooks=[observe_output]) for tool in CLAUDE_TOOLS]
+            hooks["PreToolUse"] = matchers
             for event in ("PostToolUse", "PostToolUseFailure"):
-                hooks[event].append(matcher)
+                hooks[event].extend(matchers)
         saved_modes = saved_modes or {}
         permission = _claude_controls.saved_permission(saved_modes, permission)
         allow_auto, allow_full = _claude_controls.cached_permission_limits()
@@ -446,7 +446,7 @@ class ClaudeWorker:
             env={**dict.fromkeys(LAUNCH_ENVIRONMENT, ""), _SDK_CHECKPOINTS: "false"},
             can_use_tool=_permission,
             mcp_servers={WORKFLOW_SERVER: output.server()} if output else {},
-            allowed_tools=[CLAUDE_TOOL] if output else [],
+            allowed_tools=list(CLAUDE_TOOLS) if output else [],
             hooks=hooks,
             extra_args={
                 # This makes an explicit later selection possible. Native keeps

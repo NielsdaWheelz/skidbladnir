@@ -2508,6 +2508,24 @@ class Worker:
                 ):
                     source["thread"] = native
             match request:
+                case {"op": "t3_worktree_handoff" | "t3_worktree_status"} if self.outputs:
+                    response = await self.outputs.worktree(request)
+                case {
+                    "op": "worktree-request-confirm",
+                    "session_protocol": protocol,
+                    "thread": thread,
+                    "epoch": epoch,
+                    "id": str(ident),
+                    "digest": str(digest),
+                }:
+                    confirmed = (
+                        protocol == _SESSION_PROTOCOL
+                        and thread == native
+                        and epoch == self.editor.epoch
+                        and self.outputs is not None
+                        and self.outputs.petitions.get(ident) == digest
+                    )
+                    response = {"state": "confirmed" if confirmed else "changed"}
                 case {"op": "workflow-output"} if self.outputs is not None:
                     response = await self.outputs.submit(request)
                 case {

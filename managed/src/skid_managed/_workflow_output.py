@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._worktree_request import HANDOFF, STATUS
 from .errors import AgentRuntimeDefect, AgentRuntimeError
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 NAME = "t3_submit_output"
 SERVER = "skid_workflow"
 CLAUDE_TOOL = f"mcp__{SERVER}__{NAME}"
+CLAUDE_TOOLS = (CLAUDE_TOOL, f"mcp__{SERVER}__{HANDOFF}", f"mcp__{SERVER}__{STATUS}")
 MAX_CHARS = 200_000
 _NOT_ASKED = "This turn was not asked for a result. Reply in your message instead."
 
@@ -42,7 +44,10 @@ class WorkflowOutput:
     def __init__(self, socket: Path, worker: Worker) -> None:
         self.socket, self.worker = socket, worker
         self.key = secrets.token_hex(24)
-        self.claude_calls: dict[str, tuple[str, str, Callable[[str], Awaitable[str | None]]]] = {}
+        self.claude_calls: dict[
+            str, tuple[str, str, dict, Callable[[str], Awaitable[str | None]]]
+        ] = {}
+        self.petitions: dict[str, str] = {}
 
     def server(self) -> dict[str, Any]:
         return {
@@ -55,19 +60,55 @@ class WorkflowOutput:
         self, request: Any, native: str, locate: Callable[[str], Awaitable[str | None]]
     ) -> None:
         if (
-            request.get("tool_name") == CLAUDE_TOOL
+            request.get("tool_name") in CLAUDE_TOOLS
             and request.get("session_id") == native
             and not request.get("agent_id")
             and isinstance(call := request.get("tool_use_id"), str)
-            and isinstance(value := (request.get("tool_input") or {}).get("json"), str)
+            and isinstance(args := request.get("tool_input"), dict)
         ):
-            self.claude_calls[call] = (native, value, locate)
+            self.claude_calls[call] = (native, request["tool_name"], args, locate)
 
     def finish_claude(self, request: Any) -> None:
-        if request.get("tool_name") == CLAUDE_TOOL and isinstance(
+        if request.get("tool_name") in CLAUDE_TOOLS and isinstance(
             call := request.get("tool_use_id"), str
         ):
             self.claude_calls.pop(call, None)
+
+    async def worktree(self, request: dict[str, Any]) -> dict[str, Any]:
+        from ._worktree_request import submit
+
+        worker = self.worker
+        op, args, call = request["op"], request.get("arguments"), request.get("call")
+        denied = {"error": "The calling turn could not be verified."}
+        if (
+            request.get("caller") != self.key
+            or not isinstance(args, dict)
+            or not isinstance(call, str)
+            or not call
+        ):
+            return denied
+        provider = worker.provider
+        if provider.attachment_provider == "Claude":
+            source = self.claude_calls.get(call)
+            if not source or source[1] != f"mcp__{SERVER}__{op}" or source[2] != args:
+                return denied
+            native, root = source[0], await source[3](call)
+        else:
+            native, root = request.get("native"), request.get("root")
+        history = worker.conversation.history
+        if (
+            not history
+            or not native
+            or not root
+            or worker.closed.is_set()
+            or worker.retiring
+            or not provider.connected
+            or provider.thread_id != native
+            or provider.root_id != root
+            or not provider.review_workspace
+        ):
+            return denied
+        return submit(worker, self.socket.name, self.petitions, op, args, root, call)
 
     def _owed(self, native: str, root: str) -> tuple[str, str, str, str, int] | None:
         worker = self.worker
@@ -126,9 +167,9 @@ class WorkflowOutput:
                     (history.session, call),
                 ).fetchall()
                 return {"runId": prior[0][0]} if len(prior) == 1 else {"error": _NOT_ASKED}
-            if source[1] != value:
+            if source[1] != CLAUDE_TOOL or source[2].get("json") != value:
                 return {"error": _NOT_ASKED}
-            native, root = source[0], await source[2](call)
+            native, root = source[0], await source[3](call)
         elif provider == "Codex":
             native, root = request.get("native"), request.get("root")
         else:

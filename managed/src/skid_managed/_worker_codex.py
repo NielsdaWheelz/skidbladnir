@@ -38,7 +38,7 @@ from ._limits import _MAX_MESSAGE_BYTES
 from ._review_items import block, codex_file_change, display_json, tool_content, visible_text
 from ._worker_terminal import WorkerTerminal
 from ._workflow_output import SERVER as WORKFLOW_SERVER
-from ._workflow_output import WorkflowOutput
+from ._workflow_output import HANDOFF, WorkflowOutput
 from .codex_app_server import (
     CodexAppServerClient,
     CodexAppServerConfig,
@@ -1999,6 +1999,16 @@ class CodexWorker:
             scope += "-thread"
         operation = f"request.answer.{family}.{scope}" if family else ""
 
+        if (
+            family == "mcp-permission"
+            and scope == "root"
+            and params.get("serverName") == WORKFLOW_SERVER
+            and params["_meta"].get("tool_name") == HANDOFF
+            and not self.permits(operation)
+        ):
+            # This owned tool accepts one native decision. Persistent grants
+            # still require the native profile's separately qualified controls.
+            operation = "request.answer.worktree-handoff.root"
         if turn_id := params.get("turnId"):
             turn = self._active.get(str(turn_id))
             source_profile = turn.source_profile if turn and turn.thread == thread_id else None
