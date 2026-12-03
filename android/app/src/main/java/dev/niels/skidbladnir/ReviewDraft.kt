@@ -1189,7 +1189,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 // Only the live routing identity changes after a restart. The
                 // original worker edit id, epoch, range and body remain frozen.
                 val request = pending.request.copy(target = active)
-                val result = writeEditor(pending.copy(request = request))
+                val result = try { writeEditor(pending.copy(request = request)) }
+                catch (failure: ReviewCallFailure) {
+                    if (failure.status == 413 && failure.notSent) {
+                        persist { copy(edit = null) }
+                        throw ReviewCallFailure(413, "Draft saved here · this connection refused the message size", notSent = true)
+                    }
+                    throw failure
+                }
                 when (result.state) {
                     "applied" -> {
                         val units = old.segments.units()
