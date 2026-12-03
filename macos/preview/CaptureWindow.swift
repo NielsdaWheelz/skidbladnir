@@ -8,6 +8,10 @@ final class CaptureWindow: NSObject, NSApplicationDelegate, SCContentSharingPick
     init(_ destination: URL) { self.destination = destination }
 
     static func present(_ file: URL) {
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.readData(ofLength: 1)
+            exit(2)
+        }
         let chooser = CaptureWindow(file)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,6 +11,12 @@ try:
 except ImportError:
     sys.exit(3)
 
+def watch_client():
+    sys.stdin.buffer.read(1)
+    os._exit(2)  # The client's lifetime pipe closed, including on abrupt client exit.
+
+
+threading.Thread(target=watch_client, daemon=True).start()
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 service = "org.freedesktop.portal.Desktop"
 desktop = "/org/freedesktop/portal/desktop"

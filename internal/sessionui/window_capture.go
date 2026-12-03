@@ -60,7 +60,14 @@ func captureWindow(ctx context.Context, picker string) (*fleetclient.ReviewAttac
 	if runtime.GOOS == "linux" {
 		args = []string{"-I", "-c", windowPortal, path}
 	}
-	raw, err := exec.CommandContext(ctx, picker, args...).Output()
+	cmd := exec.CommandContext(ctx, picker, args...)
+	// EOF dismisses the OS picker even if the client is killed before its cleanup can run.
+	lifetime, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer lifetime.Close()
+	raw, err := cmd.Output()
 	var failure *exec.ExitError
 	if ctx.Err() != nil || errors.As(err, &failure) && failure.ExitCode() == 2 {
 		return nil, errors.New("window capture canceled")
