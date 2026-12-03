@@ -384,7 +384,7 @@ func (manager *Manager) reconcileRecovery(parent context.Context, expected *tmux
 				break
 			}
 			agent.Resume = &checkpointResume{
-				Profile: observation.profile, AccountScope: observation.scope, ID: resume.thread,
+				LaunchID: held.LaunchID, Profile: observation.profile, AccountScope: observation.scope, ID: resume.thread,
 				Source: agentruntime.ConversationWorkerThread, AdditionalDirectories: resume.additionalDirectories,
 			}
 			if agent.Provider == agentruntime.ProviderClaude {
@@ -659,7 +659,7 @@ func observeWorkerResume(ctx context.Context, observation recoveryAgentObservati
 }
 
 func (manager *Manager) checkpointClaudeOptions(observation recoveryAgentObservation, held agentWriter, resume workerResume) *checkpointClaudeOptions {
-	options := checkpointClaudeOptions{LaunchID: held.LaunchID, Model: resume.model, Effort: resume.effort}
+	options := checkpointClaudeOptions{Model: resume.model, Effort: resume.effort}
 	if resume.workspace != observation.pane.CWD || !options.valid() ||
 		!manager.matchesCheckpointBirth(held, observation.profile, resume.additionalDirectories) {
 		return nil
@@ -878,9 +878,7 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 			var err error
 			conversation := api.AgentConversation{Provider: profile.Provider.String(), Account: target.AccountScope, Thread: target.ID}
 			request := api.AgentLaunchRequest{Conversation: &conversation, AdditionalDirectories: target.AdditionalDirectories}
-			if agent.Provider == agentruntime.ProviderClaude {
-				err = manager.applyCheckpointClaudeOptions(target, &request)
-			}
+			err = manager.applyCheckpointWriter(target, &request)
 			if err == nil {
 				command, err = manager.launchCommand(ctx, profile, directories[key], request, "")
 			}
@@ -905,19 +903,25 @@ func (manager *Manager) planRecoveryStartups(ctx context.Context, recipe *checkp
 	return startup, dispatched, commands, counts
 }
 
-func (manager *Manager) applyCheckpointClaudeOptions(target *checkpointResume, request *api.AgentLaunchRequest) error {
-	options := target.ClaudeOptions
-	if options == nil {
-		return errors.New("no verified Claude model and effort saved")
+func (manager *Manager) applyCheckpointWriter(target *checkpointResume, request *api.AgentLaunchRequest) error {
+	generation := target.writerGeneration()
+	if generation == "" {
+		return errors.New("no verified writer generation saved")
 	}
 	held, err := manager.readWriter(*request.Conversation)
-	if err != nil || held.LaunchID != options.LaunchID {
+	if err != nil || held.LaunchID != generation {
 		return errors.New("the checkpoint writer generation changed")
 	}
 	if !manager.matchesCheckpointBirth(held, target.Profile, target.AdditionalDirectories) {
-		return errors.New("the original Claude launch is unverified")
+		return errors.New("the original launch is unverified")
 	}
-	request.Model, request.Effort = &options.Model, &options.Effort
+	if request.Conversation.Provider == agentruntime.ProviderClaude.String() {
+		options := target.ClaudeOptions
+		if options == nil {
+			return errors.New("no verified Claude model and effort saved")
+		}
+		request.Model, request.Effort = &options.Model, &options.Effort
+	}
 	return nil
 }
 
@@ -940,11 +944,7 @@ func (manager *Manager) claimRecoveryWorkers(ctx context.Context, recipe *checkp
 		target := agent.Resume
 		id := localLaunchID("recovery", recipe.Source.Server.Epoch+"\x00"+key)
 		c := api.AgentConversation{Provider: agent.Provider.String(), Account: target.AccountScope, Thread: target.ID}
-		var recoveryOf string
-		if target.ClaudeOptions != nil {
-			recoveryOf = target.ClaudeOptions.LaunchID
-		}
-		held, err := manager.claimConversation(ctx, id, c, nil, nil, recoveryOf)
+		held, err := manager.claimConversation(ctx, id, c, nil, nil, target.writerGeneration())
 		var command string
 		if err == nil && held.Target != nil {
 			err = errors.New("the conversation already has a live worker")

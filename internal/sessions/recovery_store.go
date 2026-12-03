@@ -72,6 +72,7 @@ type checkpointAgent struct {
 }
 
 type checkpointResume struct {
+	LaunchID     string                          `json:"launchId,omitempty"`
 	Profile      agentruntime.ProfileKey         `json:"profile"`
 	AccountScope string                          `json:"accountScope"`
 	ID           string                          `json:"id"`
@@ -81,16 +82,22 @@ type checkpointResume struct {
 	ClaudeOptions         *checkpointClaudeOptions `json:"claudeOptions,omitempty"`
 }
 
-// Claude's cold resume uses launch model and effort. The checkpoint saves the
-// effective values and the exact writer which reported them.
+// Older schema-2 checkpoints stored the writer generation only with Claude's options.
+func (target checkpointResume) writerGeneration() string {
+	if target.LaunchID == "" && target.ClaudeOptions != nil {
+		return target.ClaudeOptions.LegacyLaunchID
+	}
+	return target.LaunchID
+}
+
 type checkpointClaudeOptions struct {
-	LaunchID string `json:"launchId"`
-	Model    string `json:"model"`
-	Effort   string `json:"effort"`
+	LegacyLaunchID string `json:"launchId,omitempty"`
+	Model          string `json:"model"`
+	Effort         string `json:"effort"`
 }
 
 func (options checkpointClaudeOptions) valid() bool {
-	return api.ValidUUID(options.LaunchID) && validLaunchOption(options.Model, 255) && validLaunchOption(options.Effort, 64)
+	return validLaunchOption(options.Model, 255) && validLaunchOption(options.Effort, 64)
 }
 
 type checkpointSource struct {
@@ -211,7 +218,12 @@ func validCheckpointAgents(recipe checkpoint) bool {
 			}
 			if target.Source != agentruntime.ConversationWorkerThread || !api.ValidAgentThread(target.ID) ||
 				!validAdditionalDirectories(target.AdditionalDirectories) ||
-				target.ClaudeOptions != nil && (agent.Provider != agentruntime.ProviderClaude || !target.ClaudeOptions.valid()) {
+				target.LaunchID != "" && !api.ValidUUID(target.LaunchID) {
+				return false
+			}
+			if options := target.ClaudeOptions; options != nil && (agent.Provider != agentruntime.ProviderClaude ||
+				!options.valid() || !api.ValidUUID(target.writerGeneration()) ||
+				options.LegacyLaunchID != "" && options.LegacyLaunchID != target.writerGeneration()) {
 				return false
 			}
 		} else {
