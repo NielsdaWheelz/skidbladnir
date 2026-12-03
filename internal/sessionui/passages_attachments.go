@@ -480,7 +480,7 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 		for _, entry := range p.pickerRecoveries(picker) {
 			var names []string
 			for _, file := range entry.Files {
-				names = append(names, file.Descriptor.Name)
+				names = append(names, attachmentLabel(file.Descriptor))
 			}
 			if len(entry.ThreadReferences) != 0 {
 				names = append(names, fmt.Sprintf("%d thread references", len(entry.ThreadReferences)))

@@ -33,7 +33,9 @@ final class CaptureWindow: NSObject, NSApplicationDelegate, SCContentSharingPick
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         Task { @MainActor in
             guard filter.style == .window, filter.includedWindows.count == 1, let window = filter.includedWindows.first else { exit(1) }
-            let size = filter.contentRect.size
+            let points = filter.contentRect.size
+            let pixelsPerPoint = CGFloat(filter.pointPixelScale)
+            let size = CGSize(width: points.width * pixelsPerPoint, height: points.height * pixelsPerPoint)
             guard size.width > 0, size.height > 0 else { exit(1) }
             let scale = min(1, 2560 / size.width, 1600 / size.height)
             let config = SCStreamConfiguration()

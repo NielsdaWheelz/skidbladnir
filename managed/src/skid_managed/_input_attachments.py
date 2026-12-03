@@ -16,7 +16,7 @@ from uuid import UUID, uuid5
 from ._question_files import extracted_path, named_file, prompt_files, with_window_context
 from .errors import UnsupportedCapability
 
-CAPABILITY = "review-attachments/1"
+CAPABILITY = "review-attachments/2"
 CODEX_ROOT_QUESTION_STEER = "steer.question.root"
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 FILE_TYPE = "application/octet-stream"

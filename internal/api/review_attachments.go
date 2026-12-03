@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ReviewAttachmentsCapability = "review-attachments/1"
+	ReviewAttachmentsCapability = "review-attachments/2"
 	ReviewAttachmentCount       = 100
 	ReviewImageLimit            = 10 << 20
 	ReviewImagesTotalLimit      = 80 << 20
