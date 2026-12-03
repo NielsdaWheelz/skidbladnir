@@ -258,14 +258,27 @@ func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.
 		!api.ValidPeerForeground(target.Foreground) || !tmux.ValidID(target.PaneID, '%') || !api.ValidSHA256(target.Account) || target.Thread == "" {
 		return errors.New("the requested writer identity is incomplete")
 	}
-	if err := manager.acquire(ctx); err != nil {
-		return err
-	}
-	defer manager.release()
 	id := localLaunchID("observed", target.Session.IdentityToken+"\x00"+target.PaneID+"\x00"+target.Foreground.StartIdentity)
 	c := api.AgentConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread}
-	_, err := manager.claimConversation(ctx, id, c, &target, nil, "")
-	return err
+	// A sibling can be visible in tmux before its worker serves the socket.
+	// Rescan all holders before dispatch, releasing the host gate between reads.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		if err := manager.acquire(ctx); err != nil {
+			return err
+		}
+		_, err := manager.claimConversation(ctx, id, c, &target, nil, "")
+		manager.release()
+		if !errors.Is(err, errWorkerNotReady) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // claimConversation runs under the host mutation gate. It returns a verified
@@ -412,22 +425,6 @@ func (manager *Manager) pendingWriterBirth(held agentWriter, paneID string, serv
 	return err == nil && held.Boot == boot
 }
 
-// A fresh worktree's public conversation is its birth id. Before its socket is
-// ready, the verified launch pane, account and generation can exclude this
-// sibling from another thread's scan. Admitting its own input needs a live reply.
-func (manager *Manager) openingFreshWorktree(id, socket, pane string, c api.AgentConversation, server tmux.ServerIdentity, panes []tmux.PaneProcess) bool {
-	if !api.ValidUUID(id) || id == c.Thread || manager.AgentLaunchSocket(id) != socket {
-		return false
-	}
-	birth, err := manager.readBirth(id)
-	if err != nil || birth.Receipt.State != "unknown" || birth.Conversation != nil || birth.Settings == nil || !birth.Settings.PendingCheckout ||
-		!c.MatchesAccount(birth.Provider, birth.Account) || !writerTargetInPane(birth.Receipt.Target, pane, server, panes) {
-		return false
-	}
-	generation, err := privatefile.Read(manager.workerLockPath(socket), 37)
-	return err == nil && string(generation) == id+"\n"
-}
-
 // Inspect every pane, including inactive windows. Titles and directories are
 // mutable labels. Only process-bound thread evidence narrows a native holder.
 func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConversation, preferred *api.Target, freshSocket string) (*agentWriter, error) {
@@ -507,11 +504,6 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 				// other transport errors do not identify the conversation.
 				notReady, missing := errors.Is(err, errWorkerNotReady), errors.Is(err, syscall.ENOENT)
 				intended, id := env["SKID_RESUME_THREAD"], env["SKID_LAUNCH_ID"]
-				if (notReady || missing) && intended == "" && (thread == "" || thread == id) &&
-					env["SKID_SWITCH_APP"] == "" && env["SKID_FORK_NATIVE"] == "" &&
-					manager.openingFreshWorktree(id, socket, pane.PaneID, c, server, panes) {
-					thread, err = id, nil
-				}
 				if (notReady || missing) && api.ValidAgentThread(intended) && intended != c.Thread &&
 					(thread == "" || thread == intended) && api.ValidUUID(id) {
 					claim, e := manager.readWriter(api.AgentConversation{Provider: c.Provider, Account: c.Account, Thread: intended})
@@ -522,6 +514,9 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 					}
 				}
 				if err != nil {
+					if (notReady || missing) && api.ValidUUID(id) && manager.AgentLaunchSocket(id) == socket {
+						return nil, fmt.Errorf("worker in pane %s: %w", pane.PaneID, errWorkerNotReady)
+					}
 					return nil, fmt.Errorf("worker in pane %s has no verified conversation", pane.PaneID)
 				}
 			}
