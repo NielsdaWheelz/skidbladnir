@@ -13,13 +13,22 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+type fieldEdit int
+
+const (
+	insertTyped fieldEdit = iota
+	insertPaste
+	eraseLast
+)
+
 func (m *model) backspace() tea.Cmd {
-	return m.editText("", true)
+	return m.editText("", eraseLast)
 }
 
 // editText changes the active field. Erasing is a key action, so an empty
 // insertion leaves even an accepted parent and its candidate alone.
-func (m *model) editText(text string, erase bool) tea.Cmd {
+func (m *model) editText(text string, edit fieldEdit) tea.Cmd {
+	erase := edit == eraseLast
 	if !erase && text == "" {
 		return nil
 	}
@@ -59,6 +68,9 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 	case m.fold.kind == foldDraft && m.form.defaults != nil && m.form.defaults.editor != nil:
 		m.editDefaultsText(change)
 	case m.fold.kind == foldDraft && m.form.send != nil && m.form.send.open && m.form.trust == nil:
+		if edit == insertPaste && !m.form.send.waiting && m.form.send.field == "" {
+			return m.pasteInitialPrompt(text)
+		}
 		return m.editInitialPrompt(change)
 	case m.fold.kind == foldDraft && m.field >= formName && m.field < formCreate:
 		draft := m.draftText()
@@ -123,7 +135,7 @@ func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
 		m.closeFold()
 		return nil
 	}
-	return m.editText(message.Text, false)
+	return m.editText(message.Text, insertTyped)
 }
 
 // closeFold presses each open fold's escape until none is open, so every fold

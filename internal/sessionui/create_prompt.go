@@ -14,11 +14,14 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
+	plainPaste                           bool
+	pasteSequence                        int
 	open, waiting, background, nextDraft bool
 	field, text, path, base, fileKind    string
 	choices, selected                    []draftModel
@@ -53,6 +56,44 @@ func (m *model) openInitialPrompt() tea.Cmd {
 	p := m.form.send
 	p.open, p.field, p.notice = true, "", ""
 	return m.refreshChangedDefaults()
+}
+
+// An initial message owns local file selections until the user chooses to start it.
+func (m *model) pasteInitialPrompt(text string) tea.Cmd {
+	p := m.form.send
+	plain := p.plainPaste
+	p.plainPaste = false
+	overflow := api.PromptTextLength(p.text)+api.PromptTextLength(text) > api.PromptTextLimit
+	if !plain && text != "" && (len(text) >= 32<<10 || overflow) && len(text) <= api.ReviewFileLimit && len(p.files) < api.ReviewFileCount {
+		if scope, _ := m.retainedScope(); scope.provider != "" && m.form.retained == nil {
+			name := nextPasteName(&p.pasteSequence, func(name string) bool {
+				return slices.ContainsFunc(p.files, func(f *fleetclient.ReviewAttachmentFile) bool { return strings.EqualFold(name, f.Descriptor.Name) })
+			})
+			p.waiting, p.notice = true, "saving pasted text…"
+			return func() tea.Msg {
+				result := draftPromptRead{owner: p}
+				dir, err := os.MkdirTemp("", "skid-initial-attachment-")
+				if err == nil {
+					defer os.RemoveAll(dir)
+					path := filepath.Join(dir, name)
+					if err = privatefile.WriteFile(path, []byte(text)); err == nil {
+						result.file, err = fleetclient.OpenReviewAttachment(path, "file")
+					}
+				}
+				if err != nil {
+					result.problem = "could not preserve pasted text · draft kept"
+				}
+				return result
+			}
+		}
+	}
+	if overflow {
+		p.notice = promptLengthNotice
+		return nil
+	}
+	p.text += text
+	p.notice = ""
+	return nil
 }
 
 func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {
@@ -390,7 +431,7 @@ func (m *model) initialPromptKeys() []key {
 	if len(p.selected) > 0 {
 		sendLabel = "start isolated models"
 	}
-	return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: sendLabel, rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
+	return []key{back, erase, {keys: []string{"ctrl+v"}, show: "ctrl-v", label: "paste next inline", rank: 9, act: func(*model) tea.Cmd { p.plainPaste = true; p.notice = "next paste stays inline"; return nil }}, {keys: []string{"enter"}, show: "enter", label: sendLabel, rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
 		{keys: []string{"ctrl+b", "f6"}, show: "F6", label: "send + next draft", rank: 2, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(true) }},
 		{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "isolated models", rank: 3, act: (*model).loadDraftModels},
 		{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "attach file", rank: 4, act: func(*model) tea.Cmd { p.field = "file"; return nil }},
