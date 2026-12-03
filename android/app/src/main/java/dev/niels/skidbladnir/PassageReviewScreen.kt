@@ -112,6 +112,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 reader.poll()
                 if (reader.workCurrent) {
                     reader.latest?.let(drafts::observe)
+                    guarded(report) { drafts.receiveWorktreeHandoff() }
                     drafts.flush()
                 }
                 reader.bind()

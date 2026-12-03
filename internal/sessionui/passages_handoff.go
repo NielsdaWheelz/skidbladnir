@@ -2,14 +2,19 @@ package sessionui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
 type passageSwitch struct {
@@ -142,50 +147,9 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	target := receipt.Target
 	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: target.TmuxID, IdentityToken: target.IdentityToken, PaneID: target.PaneID}
 	next := m.reader(ref, p.name, p.cwd, attempt.Profile)
-	// The worker restored the shared segments and caret. These local companions
-	// carry the owner's selected files and thread links without sending them.
-	if next.local.ReceivedSwitch != attempt.ID {
-		if next.local.Dirty || next.local.Edit != nil || len(next.local.Note) != 0 ||
-			len(next.local.MainAttachments) != 0 || len(next.local.NoteAttachments) != 0 {
-			p.notice = "provider ready · existing local drafts kept in both panes"
-			return nil
-		}
-		for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
-			for _, file := range group {
-				if file.CacheID == "" {
-					continue
-				}
-				original, err := fleetclient.OpenReviewAttachment(p.attachmentPath(file), file.Descriptor.Kind)
-				if err == nil {
-					original.Descriptor.Name = file.Descriptor.Name
-					if original.Descriptor == file.Descriptor {
-						var copy *fleetclient.ReviewAttachmentFile
-						copy, err = original.Snapshot(next.attachmentPath(file))
-						if copy != nil {
-							_ = copy.Close()
-						}
-					} else {
-						err = errors.New("attachment changed")
-					}
-					_ = original.Close()
-				}
-				if err != nil {
-					p.notice = "provider ready · original attachment unavailable"
-					return nil
-				}
-			}
-		}
-		next.local.MainThreads = slices.Clone(p.local.MainThreads)
-		next.local.MainAttachments = slices.Clone(p.local.MainAttachments)
-		next.local.Note, next.local.NoteCaret = slices.Clone(p.local.Note), p.local.NoteCaret
-		next.local.NoteThreads = slices.Clone(p.local.NoteThreads)
-		next.local.NoteAttachments = slices.Clone(p.local.NoteAttachments)
-		next.local.ReceivedSwitch = attempt.ID
-		next.note = p.note
-		if !next.persist() {
-			p.notice = "provider ready · could not save its local draft"
-			return nil
-		}
+	if err := next.receiveSwitch(attempt.ID, p); err != nil {
+		p.notice = "provider ready · " + err.Error()
+		return nil
 	}
 	p.local.Switch = nil
 	p.persist()
@@ -195,4 +159,127 @@ func (m *model) finishSwitch(event passageSwitchResult) tea.Cmd {
 	}
 	next.previous = p.previous
 	return m.resumeReader(next)
+}
+
+// The host restores the shared editor. Files and the note belong to this
+// client. Retain the source journal so a failed or interrupted copy can retry.
+func (next *passageView) receiveSwitch(id string, p *passageView) error {
+	if next.local.ReceivedSwitch == id {
+		return nil
+	}
+	if next.localUnavailable || p.localUnavailable {
+		return errors.New("local draft unavailable")
+	}
+	if next.local.Dirty || next.local.Edit != nil || len(next.local.Note) != 0 ||
+		len(next.local.MainAttachments) != 0 || len(next.local.NoteAttachments) != 0 {
+		return errors.New("existing local drafts kept in both panes")
+	}
+	if p.local.Edit != nil || p.local.Delivery != nil || p.local.Conflict ||
+		p.local.Dirty && (next.latest.Editor == nil || !slices.EqualFunc(p.local.Base, next.latest.Editor.Segments, passageSameSegment)) {
+		return errors.New("an unresolved draft remains in the original pane")
+	}
+	for _, group := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
+		for _, file := range group {
+			if file.CacheID == "" {
+				continue
+			}
+			original, err := fleetclient.OpenReviewAttachment(p.attachmentPath(file), file.Descriptor.Kind)
+			if err == nil {
+				original.Descriptor.Name = file.Descriptor.Name
+				if original.Descriptor == file.Descriptor {
+					var copy *fleetclient.ReviewAttachmentFile
+					copy, err = original.Snapshot(next.attachmentPath(file))
+					if copy != nil {
+						_ = copy.Close()
+					}
+				} else {
+					err = errors.New("attachment changed")
+				}
+				_ = original.Close()
+			}
+			if err != nil {
+				return errors.New("original attachment unavailable")
+			}
+		}
+	}
+
+	previous := next.local
+	if p.local.Dirty {
+		next.local.Draft, next.local.Caret, next.local.Dirty = slices.Clone(p.local.Draft), p.local.Caret, true
+	}
+	next.local.MainThreads = slices.Clone(p.local.MainThreads)
+	next.local.MainAttachments = slices.Clone(p.local.MainAttachments)
+	next.local.Note, next.local.NoteCaret = slices.Clone(p.local.Note), p.local.NoteCaret
+	next.local.NoteThreads = slices.Clone(p.local.NoteThreads)
+	next.local.NoteAttachments = slices.Clone(p.local.NoteAttachments)
+	next.local.ReceivedSwitch = id
+	if !next.persist() {
+		next.local = previous
+		return errors.New("could not save the receiving draft")
+	}
+	next.note = p.note
+	return nil
+}
+
+func (p *passageView) receiveWorktreeDraft(page *api.ReviewPage) {
+	move, target := page.WorktreeHandoff, page.Target
+	if move == nil || !p.workCurrent || target == nil || p.local.ReceivedSwitch == move.ID ||
+		!api.ValidUUID(move.ID) || !api.ValidUUID(move.EditorID) || !api.ValidUUID(move.Epoch) ||
+		move.From.Thread != target.Thread || move.From.Account != target.Account || move.From.Profile != target.Profile ||
+		move.From.Foreground.Provider != target.Foreground.Provider || move.From.Session.Machine != p.ref.Machine {
+		return
+	}
+	ref := fleetclient.Reference{Machine: p.ref.Machine, TmuxID: move.From.Session.TmuxID, IdentityToken: move.From.Session.IdentityToken, PaneID: move.From.PaneID}
+	if ref == p.ref {
+		return
+	}
+	var source *passageView
+	if p.browser != nil {
+		source = p.browser.managedViews[ref]
+	}
+	if source == nil || source.local.ID != move.EditorID {
+		// A cold client can have several independently parked readers under
+		// one session handle. Only the proven old editor can own these files.
+		source = nil
+		dir := filepath.Join(p.stateDir, "passage-viewer", ref.Handle())
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.notice = "could not open the original draft"
+			return
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			raw, err := privatefile.ReadAll(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			var local passageEditorState
+			if err != nil || json.Unmarshal(raw, &local) != nil {
+				p.notice = "could not open the original draft"
+				return
+			}
+			if local.ID != move.EditorID || !(local.Dirty || local.Edit != nil || len(local.Note) > 0 || len(local.MainAttachments)+len(local.NoteAttachments) > 0 || len(local.NoteThreads)+len(local.MainThreads) > 0) {
+				continue
+			}
+			if source != nil {
+				p.notice = "several original viewers have drafts · open the worktree in the original viewer"
+				return
+			}
+			source = &passageView{local: local, journal: path}
+		}
+	}
+	if source == nil {
+		previous := p.local.ReceivedSwitch
+		p.local.ReceivedSwitch = move.ID
+		if !p.persist() {
+			p.local.ReceivedSwitch = previous
+		}
+		return
+	}
+	if err := p.receiveSwitch(move.ID, source); err != nil {
+		p.notice = err.Error()
+	}
 }

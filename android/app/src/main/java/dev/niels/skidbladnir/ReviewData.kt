@@ -85,6 +85,10 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 
 @Serializable internal data class ResumeCompaction(val item: String, val turn: String, val usedTokens: Long, val updatedAt: String)
 
+@Serializable internal data class WorktreeHandoffOrigin(
+    val id: String, val from: JsonObject, val epoch: String, val editorId: String,
+)
+
 @Serializable internal data class ConversationPage(
     val session: SessionLifetime,
     val workId: String? = null,
@@ -92,6 +96,7 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val queuedMessage: QueuedMessage? = null,
     val tabLabel: String = "",
     val workspaceCwd: String? = null,
+    val worktreeHandoff: WorktreeHandoffOrigin? = null,
     val target: JsonObject? = null,
     val conversation: ReviewConversation? = null,
     val olderCursor: String? = null,

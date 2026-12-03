@@ -354,6 +354,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			valid := same && r.req.Since != "" && r.req.Since == previous.Revision
 			switch {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
+				p.receiveWorktreeDraft(next)
 				p.latest.RecalledNotes = next.RecalledNotes
 				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
@@ -389,6 +390,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		p.pruneQuestions()
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)
+		p.receiveWorktreeDraft(&r.page)
 		var bindings tea.Cmd
 		if p.visible() && p.follow && !p.drag {
 			p.showPage(r.page, true)

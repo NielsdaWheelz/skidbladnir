@@ -206,9 +206,10 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
             when {
                 same && page.unchanged && page.revision == since && retain == null && page.baseRevision == null -> {
                     if (prior!!.recalledNotes != page.recalledNotes || prior.workspaceCwd != page.workspaceCwd ||
-                        prior.capabilities != page.capabilities || prior.environmentId != page.environmentId) {
+                        prior.capabilities != page.capabilities || prior.environmentId != page.environmentId ||
+                        prior.worktreeHandoff != page.worktreeHandoff) {
                         latest = prior.copy(recalledNotes = page.recalledNotes, workspaceCwd = page.workspaceCwd,
-                            capabilities = page.capabilities, environmentId = page.environmentId)
+                            capabilities = page.capabilities, environmentId = page.environmentId, worktreeHandoff = page.worktreeHandoff)
                     }
                     return@withLock
                 }

@@ -242,7 +242,8 @@ internal data class FreshThreadState(val arm: String? = null, val recalledFrom: 
  */
 internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, private val file: File,
     private val freshContexts: MutableMap<Pair<String, String>, FreshThreadState>,
-    private val keepFullHistory: MutableMap<Pair<String, String>, Boolean>) {
+    private val keepFullHistory: MutableMap<Pair<String, String>, Boolean>,
+    private val draftsAt: (PaneRef) -> SessionDrafts) {
     private val store = PrivateFile(file)
     private val original = store.read()?.decodeToString(throwOnInvalidSequence = true)
     val referenceDrainRequired = original?.let(::requiresReferenceDrain) == true ||
@@ -515,6 +516,26 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         return attempt to receipt
     }
 
+    fun receiveWorktreeHandoff() {
+        val next = page ?: return
+        if (referenceDrainRequired) return
+        val move = next.worktreeHandoff ?: return
+        val target = next.target ?: return
+        if (move.id == journal.receivedSwitch || move.from.word("thread") != next.conversation?.thread ||
+            move.from.word("account") != next.conversation?.account || move.from.word("profile") != target.word("profile") ||
+            move.from.objectAt("foreground")?.word("provider") != next.conversation?.provider) return
+        val lifetime = productJson.decodeFromJsonElement<SessionLifetime>(move.from.getValue("session"))
+        val from = PaneRef(lifetime, move.from.word("paneId") ?: return)
+        if (from == pane || from.lifetime.machine != pane.lifetime.machine) return
+        val source = draftsAt(from)
+        if (!source.hasSavedDraft) {
+            persist { copy(receivedSwitch = move.id) }
+        } else if (source.journal.epoch == move.epoch && source.journal.target == move.from &&
+            source.journal.base?.id == move.editorId) {
+            receiveSwitch(move.id, source)
+        }
+    }
+
     fun receiveSwitch(attempt: ProviderSwitch, source: SessionDrafts) {
         if (journal.receivedSwitch == attempt.id) return
         val current = requireNotNull(page)
@@ -523,9 +544,21 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             actor.word("profile") != attempt.profile.key.encoded || current.conversation?.account != attempt.profile.accountScope) {
             throw ReviewCallFailure(null, "Receiving session changed")
         }
-        if (journal.edit != null || note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
+        receiveSwitch(attempt.id, source)
+    }
+
+    private fun receiveSwitch(id: String, source: SessionDrafts) {
+        if (journal.receivedSwitch == id) return
+        val current = requireNotNull(page)
+        val actor = requireNotNull(current.target)
+        if (journal.edit != null || journal.base?.segments != main.segments || note.segments.isNotEmpty() || journal.mainAttachments.isNotEmpty() ||
             journal.noteAttachments.isNotEmpty()) throw ReviewCallFailure(null, "Existing local drafts kept in both sessions")
         val previous = source.journal
+        val dirtyMain = previous.base != null && previous.base.segments != source.main.segments
+        if (previous.edit != null || previous.mainSend != null || previous.noteSend != null ||
+            dirtyMain && previous.base?.segments != current.editor?.segments) {
+            throw ReviewCallFailure(null, "Unresolved draft kept in the original pane")
+        }
         for (part in (previous.mainAttachments + previous.noteAttachments).filter { it.source == null }.distinctBy { it.id }) {
             val original = File(source.attachmentDir, part.id)
             val target = File(attachmentDir, part.id)
@@ -538,12 +571,21 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             }
             if (!java.nio.file.Files.isSameFile(target.toPath(), original.toPath())) throw IOException("attachment changed")
         }
+        val oldMain = main.saved()
+        val oldNote = note.saved()
+        if (dirtyMain) main.restore(source.main.saved(), null)
         note.restore(source.note.saved(), null)
         val refs = previous.noteThreadReferences?.copy(
             target = actor, epoch = requireNotNull(current.epoch), environmentId = current.environmentId, recalledFrom = null,
         )
-        persist { copy(receivedSwitch = attempt.id, mainThreadReferences = source.threadReferences(false),
-            noteThreadReferences = refs, mainAttachments = previous.mainAttachments, noteAttachments = previous.noteAttachments) }
+        try {
+            persist { copy(receivedSwitch = id, mainThreadReferences = source.threadReferences(false),
+                noteThreadReferences = refs, mainAttachments = previous.mainAttachments, noteAttachments = previous.noteAttachments) }
+        } catch (failure: IOException) {
+            main.restore(oldMain, null)
+            note.restore(oldNote, null)
+            throw failure
+        }
     }
 
     fun switched(id: String) {
@@ -922,7 +964,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     picked.descriptor.mediaType !in attachmentTypes(note))) {
                 throw ReviewCallFailure(null, "conversation changed · select the file again")
             }
-            saveAttachments(note, files + picked)
+            val selected = files + picked
+            if (selected.size > REVIEW_FILE_COUNT && selected.any { it.descriptor.kind == "file" }) {
+                throw ReviewCallFailure(null, "messages with files allow up to $REVIEW_FILE_COUNT attachments")
+            }
+            saveAttachments(note, selected)
         } finally {
             readingAttachment = false
             if ((if (prompt == null) attachments(note) else journal.questions[prompt.id]?.files.orEmpty()).none { it.id == id }) path.delete()

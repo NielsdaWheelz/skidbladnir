@@ -206,8 +206,8 @@ internal class SkidbladnirController(
     fun reader(target: SessionTarget) = reader(target.pane)
     private fun reader(pane: PaneRef) = readers.getOrPut(pane) { ConversationReader(reviewGateway, pane) }
     fun drafts(target: SessionTarget) = drafts(target.pane)
-    private fun drafts(pane: PaneRef) = drafts.getOrPut(pane) {
-        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts, keepFullHistory)
+    private fun drafts(pane: PaneRef): SessionDrafts = drafts.getOrPut(pane) {
+        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts, keepFullHistory, ::drafts)
     }
 
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {
