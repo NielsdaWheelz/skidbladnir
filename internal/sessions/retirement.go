@@ -25,7 +25,7 @@ import (
 type RetirementEntry struct {
 	PaneID, Profile, Provider, Account, Thread, Epoch, State, Reason string
 	Executable                                                       string
-	Managed, Compatible                                              bool
+	Managed, Compatible, ForegroundUnknown                           bool
 	writer                                                           agentWriter
 	autoWindow                                                       string
 }
@@ -56,8 +56,16 @@ func (manager *Manager) RetirementInventory(ctx context.Context) ([]RetirementEn
 		seenPanes[pane.PaneID] = true
 		row := RetirementEntry{PaneID: pane.PaneID, State: "blocked"}
 		agent, fg, err := observeAgent(process.PID(pane.PID), settings.profiles, true)
+		// Ordinary session controls deliberately ignore native provider terminals.
+		// Retirement still needs to identify a writer started from a plain shell.
+		if err == nil && fg != nil && agent == nil {
+			if native, found := agentruntime.Classify(*fg); found {
+				agent = &native
+			}
+		}
 		switch {
 		case err != nil || fg == nil:
+			row.ForegroundUnknown = true
 			row.Reason = "the foreground process could not be verified"
 		case agent == nil:
 			if process.InteractiveRootShell(process.PID(pane.PID), *fg, settings.shellPath) {

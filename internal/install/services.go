@@ -193,14 +193,18 @@ func waitStopped(ctx context.Context, previous ...process.Observation) error {
 		}
 	}
 }
-func (i *installer) startGateway(ctx context.Context, version string) error {
+func gatewayAddressFree() error {
 	// Installation excludes concurrent manual gateway launches. Prove that an
 	// unmanaged old listener cannot answer readiness for the new native job.
 	listener, err := net.Listen("tcp", fleet.LocalAddress)
 	if err != nil {
 		return errors.New("the local gateway address is already in use; stop the conflicting listener, then rerun the installer")
 	}
-	if err = listener.Close(); err != nil {
+	return listener.Close()
+}
+
+func (i *installer) startGateway(ctx context.Context, version string) error {
+	if err := gatewayAddressFree(); err != nil {
 		return err
 	}
 	if runtime.GOOS == "darwin" {
