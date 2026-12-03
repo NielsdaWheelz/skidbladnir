@@ -379,7 +379,7 @@ func (m *model) draftLaunchStatus() []string {
 	for _, run := range m.launches {
 		for i, choice := range run.draft.Choices {
 			row := run.rows[i]
-			name := choice.Request.Profile
+			name := cmp.Or(choice.Request.Profile, row.Target.Profile, "new-thread defaults")
 			if choice.Request.Model != nil {
 				name += " / " + *choice.Request.Model
 			}
