@@ -41,6 +41,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.Detail != nil && in.Kind != "conversation" || in.FileRevision != "" && (in.Kind != "workspace-file" || !api.ValidSHA256(in.FileRevision) || in.Cursor != "") {
 		return false
 	}
+	if in.FileAssets != "" && (in.FileRevision == "" || !api.ValidSHA256(in.FileAssets)) {
+		return false
+	}
 	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" || in.Kind == "edits" {
 		return validDiffRequest(in)
 	}

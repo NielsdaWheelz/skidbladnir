@@ -58,19 +58,28 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 			name = "preview.html"
 		}
 		path := filepath.Join(dir, name)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return filePreviewClosed{m, err}
-		}
 		read, finish := context.WithTimeout(ctx, 2*time.Minute)
-		err = m.client.WorkspacePreview(read, m.ref, request, pin, original, f)
+		fetch := func(path string, original bool) error {
+			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				return err
+			}
+			err = m.client.WorkspacePreview(read, m.ref, request, pin, original, f)
+			closed := f.Close()
+			if err != nil {
+				return err
+			}
+			return closed
+		}
+		err = fetch(path, original)
+		var markdown string
+		if err == nil && inspect && pin.Kind == "markdown" && pin.Assets != "" {
+			markdown = filepath.Join(dir, "embedded.html")
+			err = fetch(markdown, false)
+		}
 		finish()
-		closed := f.Close()
 		if err != nil {
 			return filePreviewClosed{m, err}
-		}
-		if closed != nil {
-			return filePreviewClosed{m, closed}
 		}
 		if ctx.Err() != nil {
 			return filePreviewClosed{m, ctx.Err()}
@@ -79,10 +88,16 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 			mode := "document"
 			if inspect || pin.Kind == "image" {
 				mode = pin.Kind
+			} else if pin.Kind == "audio" || pin.Kind == "video" {
+				mode = "media"
 			} else if rendered {
 				mode = "rendered"
 			}
-			err = exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), mode, filepath.Base(request.File.Path), path).Run()
+			args := []string{mode, filepath.Base(request.File.Path), path}
+			if markdown != "" {
+				args = append(args, markdown)
+			}
+			err = exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
 		} else if err = exec.CommandContext(ctx, "xdg-open", path).Run(); err == nil {
 			// A desktop opener can return before its viewer reads the file.
 			<-ctx.Done()

@@ -58,7 +58,7 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 
 @Serializable
-internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String) {
+internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String, val assets: String? = null) {
     val rendered: Boolean get() = kind !in setOf("image", "audio", "video", "pdf")
 }
 
@@ -82,7 +82,8 @@ private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHand
                     if (it.code != 200 || it.header("Skid-Preview-Source") != preview.revision || digest == null ||
                         !digest.matches(Regex("[a-f0-9]{64}")) || size < 0 ||
                         mime != (if (preview.rendered) "text/html" else preview.mediaType) ||
-                        (if (preview.rendered) size > 64L * 1024 * 1024 else digest != preview.revision || size != preview.length)) {
+                        (if (preview.rendered) size > 64L * 1024 * 1024 || preview.assets != null && digest != preview.assets
+                         else digest != preview.revision || size != preview.length)) {
                         throw IOException(when (it.code) {
                             409 -> "File changed. Reopen its current version."
                             413 -> "File exceeds the preview limit"

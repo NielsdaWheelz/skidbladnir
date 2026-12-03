@@ -12,6 +12,7 @@ import tempfile
 from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
 
@@ -43,10 +44,11 @@ VOID = {"br", "hr"}
 class PassiveHTML(HTMLParser):
     """Keep document structure, with no ambient URLs, style, forms or authored code."""
 
-    def __init__(self) -> None:
+    def __init__(self, resources: list[dict[str, str]] | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.hidden: list[str] = []
+        self.resources = resources
 
     def handle_starttag(self, tag, attrs):
         if tag in HIDDEN:
@@ -61,6 +63,17 @@ class PassiveHTML(HTMLParser):
             for mime in IMAGE_TYPES:
                 if src.startswith(f"data:{mime};base64,"):
                     self.parts.append(image(mime, src.split(",", 1)[1], attr.get("alt") or ""))
+                    return
+            if self.resources is not None:
+                try:
+                    u = urlsplit(src)
+                except ValueError:
+                    u = None
+                if u and u.path and not u.scheme and not u.netloc and not u.path.startswith("/"):
+                    self.resources.append(
+                        {"before": "".join(self.parts), "path": src, "alt": attr.get("alt") or ""}
+                    )
+                    self.parts.clear()
                     return
             if alt := attr.get("alt"):
                 self.parts.append(escape(alt))
@@ -262,7 +275,36 @@ def render(kind: str, name: str, data: bytes) -> str:
     raise ValueError("Unsupported file format.")
 
 
+def header(name: str, inspector: bool = False) -> str:
+    policy = (
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action "
+        + ("skid-preview:" if inspector else "'none'")
+    )
+    return f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(name)}</title><style>{CSS}</style></head><body>'
+
+
 def main() -> None:
+    if sys.argv[1] == "markdown-images":
+        text = sys.stdin.buffer.read((64 << 20) + 1)
+        if len(text) > 64 << 20 or text.count(b"\n") >= 1_200_000:
+            print('{"images":[],"end":""}')
+            return
+        resources: list[dict[str, str]] = []
+        page = PassiveHTML(resources)
+        page.parts.append(header(sys.argv[2]))
+        page.feed(
+            MarkdownIt("commonmark", {"html": False})
+            .enable("table")
+            .render(text.decode("utf-8-sig"))
+        )
+        page.close()
+        print(
+            json.dumps(
+                {"images": resources, "end": "".join(page.parts) + "</body></html>"},
+                ensure_ascii=False,
+            )
+        )
+        return
     if sys.argv[1] == "--inspect":
         from ._file_inspector import inspect, link
 
@@ -281,13 +323,7 @@ def main() -> None:
         if len(data) > ARCHIVE_LIMIT:
             raise ValueError("File exceeds the preview limit.")
         body = render(kind, name, data)
-    title = escape(name)
-    policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
-    if sys.argv[1] == "--inspect":
-        policy = policy.replace("form-action 'none'", "form-action skid-preview:")
-    sys.stdout.write(
-        f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{CSS}</style></head><body>{body}</body></html>'
-    )
+    sys.stdout.write(header(name, inspector=sys.argv[1] == "--inspect") + body + "</body></html>")
 
 
 if __name__ == "__main__":

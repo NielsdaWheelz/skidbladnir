@@ -77,6 +77,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	var clipped bool
 	var selected *os.File
 	var preview *api.WorkspaceFilePreview
+	var markdown []byte
 	if in.Kind == "workspace-file" {
 		var path, content string
 		path, err = g.selectedWorkspaceFile(ctx, socket, actor, in.Epoch, binding.Workspace, in.Worktree, in.File.Path)
@@ -85,6 +86,18 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 			if err == nil {
 				defer selected.Close()
 				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path)
+				rawText := in.FileRevision != "" && in.FileAssets == "" && r.Header.Get("Accept") == "application/octet-stream"
+				if err == nil && !rawText && preview != nil && preview.Kind == "markdown" && preview.Length <= api.WorkspaceRenderedLimit && (clipped || strings.Contains(content, "!")) {
+					base := binding.Workspace
+					if in.Worktree != "" {
+						base = in.Worktree
+					}
+					markdown, err = g.reviews.MarkdownSnapshot(ctx, selected, *preview, binding.Workspace, filepath.Join(base, in.File.Path))
+					if len(markdown) > 0 {
+						h := sha256.Sum256(markdown)
+						preview.Assets = hex.EncodeToString(h[:])
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -112,7 +125,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 	var size int64
 	var mime, digest string
 	if in.FileRevision != "" {
-		if preview == nil || preview.Revision != in.FileRevision {
+		if preview == nil || preview.Revision != in.FileRevision || preview.Assets != in.FileAssets {
 			reviewError(w, review.ErrStale)
 			return
 		}
@@ -124,10 +137,13 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		data = io.NewSectionReader(selected, 0, preview.Length)
 		size, mime, digest = preview.Length, preview.MediaType, preview.Revision
 		if preview.Rendered() && !original {
-			rendered, err := g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path)
-			if err != nil {
-				reviewError(w, err)
-				return
+			rendered := markdown
+			if rendered == nil {
+				rendered, err = g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path)
+				if err != nil {
+					reviewError(w, err)
+					return
+				}
 			}
 			h := sha256.Sum256(rendered)
 			digest = hex.EncodeToString(h[:])

@@ -18,8 +18,17 @@ var ErrFilePreview = errors.New("this file could not be previewed")
 
 // RenderWorkingFile reads the selected revision into a private parser. Its result contains only passive markup.
 func (s *Store) RenderWorkingFile(ctx context.Context, file *os.File, preview api.WorkspaceFilePreview, path string) ([]byte, error) {
+	return s.parseWorkingFile(ctx, file, preview, path, preview.Kind)
+}
+
+func (s *Store) parseWorkingFile(ctx context.Context, file *os.File, preview api.WorkspaceFilePreview, path, mode string) ([]byte, error) {
 	readLimit := int64(api.WorkspaceDocumentLimit)
-	switch preview.Kind {
+	switch mode {
+	case "markdown-images":
+		readLimit = api.WorkspaceRenderedLimit
+		if preview.Length > readLimit {
+			return nil, ErrOversize
+		}
 	case "markdown", "html", "table", "mermaid", "text":
 		readLimit = (1 << 20) + 1
 	case "font":
@@ -51,7 +60,7 @@ func (s *Store) RenderWorkingFile(ctx context.Context, file *os.File, preview ap
 		return nil, ErrStale
 	}
 	python := filepath.Join(filepath.Dir(s.managedLibexec), "bin", "python3.12")
-	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-m", "skid_managed._file_preview", preview.Kind, filepath.Base(path))
+	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-m", "skid_managed._file_preview", mode, filepath.Base(path))
 	cmd.Stdin = bytes.NewReader(data)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

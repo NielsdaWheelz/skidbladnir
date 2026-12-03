@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import QuickLookUI
 import WebKit
 
@@ -8,14 +9,18 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     let file: URL
     let title: String
     let mode: String
+    let renderedMarkdown: URL?
     var reader: Process?
     var window: NSWindow?
     var loading: NSProgressIndicator?
+    private var markdownToggle: NSButton?
+    private weak var markdownWeb: WKWebView?
 
-    init(file: URL, title: String, mode: String) {
+    init(file: URL, title: String, mode: String, renderedMarkdown: URL?) {
         self.file = file
         self.title = title
         self.mode = mode
+        self.renderedMarkdown = renderedMarkdown
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -29,6 +34,11 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         if mode == "image" {
             if let image = ImagePreview(file: file) { present(image) }
             else { showError() }
+        } else if mode == "media" {
+            let viewer = AVPlayerView()
+            viewer.controlsStyle = .inline
+            viewer.player = AVPlayer(url: file)
+            present(viewer)
         } else if mode != "document" {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
@@ -46,6 +56,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             indicator.startAnimation(nil)
             loading = indicator
             web.navigationDelegate = self
+            if renderedMarkdown != nil { markdownWeb = web }
             present(web)
             if mode == "rendered" {
                 web.loadFileURL(file, allowingReadAccessTo: file)
@@ -76,6 +87,17 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         ownership.translatesAutoresizingMaskIntoConstraints = false
         viewer.translatesAutoresizingMaskIntoConstraints = false
         frame.addSubview(ownership)
+        if renderedMarkdown != nil {
+            let toggle = NSButton(title: "Show source", target: self, action: #selector(showMarkdownSource))
+            toggle.bezelStyle = .rounded
+            toggle.translatesAutoresizingMaskIntoConstraints = false
+            frame.addSubview(toggle)
+            NSLayoutConstraint.activate([
+                toggle.trailingAnchor.constraint(equalTo: frame.trailingAnchor, constant: -12),
+                toggle.centerYAnchor.constraint(equalTo: ownership.centerYAnchor),
+            ])
+            markdownToggle = toggle
+        }
         frame.addSubview(viewer)
         NSLayoutConstraint.activate([
             ownership.leadingAnchor.constraint(equalTo: frame.leadingAnchor, constant: 14),
@@ -88,9 +110,21 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         window?.contentView = frame
     }
 
+    @objc private func showMarkdownSource() {
+        guard let web = markdownWeb else { return }
+        inspect(web, query: "view=source")
+    }
+
     // Re-read the private snapshot for navigation. An archive member is never a host pathname.
     private func inspect(_ web: WKWebView, query: String) {
         guard reader == nil, let executable = Bundle.main.executableURL else { return }
+        if let renderedMarkdown {
+            markdownToggle?.isHidden = !query.isEmpty
+            if query.isEmpty {
+                web.loadFileURL(renderedMarkdown, allowingReadAccessTo: renderedMarkdown)
+                return
+            }
+        }
         let python = executable.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("bin/python3.12")
         let process = Process()
@@ -150,7 +184,9 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             decisionHandler(.cancel)
             return
         }
-        if mode == "rendered" {
+        if let renderedMarkdown, url == renderedMarkdown {
+            decisionHandler(.allow)
+        } else if mode == "rendered" {
             decisionHandler(url == file ? .allow : .cancel)
         } else if url.absoluteString == "about:blank" && action.navigationType == .other {
             decisionHandler(.allow)
@@ -169,9 +205,11 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 private struct FilePreviewApp {
     @MainActor static func main() {
         let args = CommandLine.arguments
-        guard args.count == 4, ["document", "image", "rendered", "archive", "sqlite", "table", "markdown", "text"].contains(args[1]), args[3].hasPrefix("/") else { exit(2) }
+        guard args.count == 4 || args.count == 5 && args[1] == "markdown" && args[4].hasPrefix("/"),
+              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text"].contains(args[1]), args[3].hasPrefix("/") else { exit(2) }
         let file = URL(fileURLWithPath: args[3])
-        let context = PreviewWindow(file: file, title: args[2], mode: args[1])
+        let context = PreviewWindow(file: file, title: args[2], mode: args[1],
+                                    renderedMarkdown: args.count == 5 ? URL(fileURLWithPath: args[4]) : nil)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.delegate = context

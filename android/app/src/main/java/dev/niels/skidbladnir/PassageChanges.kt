@@ -84,10 +84,13 @@ private fun ReviewBlock.nativeFiles(workspace: String?): List<ChangedPath> {
 }
 
 private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null, val file: ChangedPath? = null) {
-    fun request(pick: PassageChanges, revision: String? = null): JsonObject {
+    fun request(pick: PassageChanges, preview: WorkspaceFilePreview? = null): JsonObject {
         val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
         return buildJsonObject {
-            revision?.let { put("fileRevision", it) }
+            preview?.let {
+                put("fileRevision", it.revision)
+                it.assets?.let { assets -> put("fileAssets", assets) }
+            }
             put("target", pick.pane.wire())
             put("conversation", productJson.encodeToJsonElement(ReviewConversation.serializer(), pick.conversation))
             put("epoch", pick.epoch)
@@ -189,7 +192,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
     }
     val visualFile = read.file
     if (visual && current && shown?.filePreview != null && visualFile != null) {
-        WorkspaceVisualDialog(gateway, pick.pane.lifetime.machine, read.request(pick, shown.filePreview.revision),
+        WorkspaceVisualDialog(gateway, pick.pane.lifetime.machine, read.request(pick, shown.filePreview),
             visualFile.path.substringAfterLast('/'), shown.filePreview) { visual = false }
         return
     }

@@ -15,6 +15,7 @@ type WorkspaceFilePreview struct {
 	MediaType string `json:"mediaType"`
 	Length    int64  `json:"length"`
 	Revision  string `json:"revision"`
+	Assets    string `json:"assets,omitempty"` // digest of the complete document with its workspace images
 }
 
 func (p WorkspaceFilePreview) Rendered() bool {

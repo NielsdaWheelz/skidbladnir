@@ -34,6 +34,7 @@ type ReviewPageRequest struct {
 	Prompt       *ReviewBindingItem  `json:"prompt,omitempty"`
 	PlanOffset   *int                `json:"planOffset,omitempty"`
 	FileRevision string              `json:"fileRevision,omitempty"`
+	FileAssets   string              `json:"fileAssets,omitempty"`
 	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
 	Epoch        string              `json:"epoch,omitempty"`
 	WorkID       string              `json:"workId,omitempty"`

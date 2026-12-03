@@ -22,6 +22,7 @@ func (c *Client) WorkspacePreview(ctx context.Context, ref Reference, in api.Rev
 	}
 	in.Target = api.Target{TmuxID: ref.TmuxID, IdentityToken: ref.IdentityToken, PaneID: ref.PaneID}
 	in.FileRevision = preview.Revision
+	in.FileAssets = preview.Assets
 	in.Cursor = ""
 	body, err := api.EncodeJSON(in)
 	if err != nil {
@@ -58,7 +59,7 @@ func (c *Client) WorkspacePreview(ctx context.Context, ref Reference, in api.Rev
 	digest := response.Header.Get("Skid-Preview-Digest")
 	if err != nil || got != expected || response.Header.Get("Skid-Preview-Source") != preview.Revision || !api.ValidSHA256(digest) || response.ContentLength < 0 ||
 		(!rendered && (digest != preview.Revision || response.ContentLength != preview.Length)) ||
-		(rendered && response.ContentLength > api.WorkspaceRenderedLimit) {
+		(rendered && (response.ContentLength > api.WorkspaceRenderedLimit || preview.Assets != "" && digest != preview.Assets)) {
 		return Failed("protocol_error", "not_sent").Error
 	}
 	h := sha256.New()
