@@ -202,7 +202,6 @@ def settlement_selection(results: Path, owner: dict) -> dict:
         row = json.loads(path.read_bytes())
         if row["action"]["stopOnSettle"] and row.get("pane") and row["state"] != "closed":
             stop.append(row["id"])
-    plan = {"stop": stop}
     if record := _worktrees.attached_record(results, thread, cwd):
         row = json.loads(record.read_bytes())
         if not cwd.is_dir() or not Path(row["project"]).is_dir():
@@ -212,10 +211,11 @@ def settlement_selection(results: Path, owner: dict) -> dict:
             None,
         )
         if action:
-            plan.update(
-                action=action, checkout=row["launchId"], cwd=str(cwd), project=row["project"]
-            )
-    return plan
+            return {
+                "stop": stop, "action": action, "checkout": row["launchId"],
+                "cwd": str(cwd), "project": row["project"],
+            }
+    return {"stop": stop}
 
 
 def settle(results: Path, thread: str, cwd: Path, request: dict) -> dict:
