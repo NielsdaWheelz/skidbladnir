@@ -229,14 +229,17 @@ class AppHistory:
             )
 
     def retain_detail(self, row: dict[str, Any], text: str) -> None:
+        with self.db:
+            self._insert_detail(row, text)
+
+    def _insert_detail(self, row: dict[str, Any], text: str) -> None:
         revision = hashlib.sha256(text.encode()).hexdigest()
         item = row["source"]["item"]
         row["detail"] = {"sourceThreadId": self.native, "sourceItemId": item, "revision": revision}
-        with self.db:
-            self.db.execute(
-                "INSERT OR IGNORE INTO details VALUES (?,?,?,?)",
-                (self.session, item, revision, _json({**row, "visibleText": text})),
-            )
+        self.db.execute(
+            "INSERT OR IGNORE INTO details VALUES (?,?,?,?)",
+            (self.session, item, revision, _json({**row, "visibleText": text})),
+        )
 
     def item_detail(self, selection: dict[str, Any]) -> dict[str, Any] | None:
         found = self.db.execute(
@@ -647,8 +650,10 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(row, ProposedPlan) and self._root(row):
-            self.retain_detail(row, row.markdown)
+        if isinstance(row, ProposedPlan):
+            # Claude may first supply a full ExitPlanMode item in its canonical journal.
+            # Retain that occurrence along with its revision so an inclusive fork can inherit it.
+            self.observe(row, origin="native")
         source = row["source"]
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
@@ -664,6 +669,8 @@ class AppHistory:
         source = row["source"]
         kind = source["itemKind"]
         with self.db:
+            if isinstance(row, ProposedPlan) and "detail" not in row:
+                self._insert_detail(row, row.markdown)
             self.db.execute(
                 """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
                    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
@@ -723,12 +730,11 @@ class AppHistory:
             if len(recent) == 200:
                 recent.popleft()
             recent.appendleft(first)
-        for row in recent:
-            if isinstance(row, ProposedPlan):
-                self.retain_detail(row, row.markdown)
         # One transaction prevents a partially imported prefix from becoming visible.
         with self.db:
             for row in recent:
+                if isinstance(row, ProposedPlan):
+                    self._insert_detail(row, row.markdown)
                 source = row["source"]
                 self.db.execute(
                     """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
