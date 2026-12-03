@@ -308,6 +308,7 @@ type checkoutProgress struct {
 	SetupScript      *worktreeSetupResult `json:"setupScript,omitempty"`
 
 	ChosenBaseRef     string `json:"chosenBaseRef,omitempty"`
+	DelegatedBaseOID  string `json:"delegatedBaseOid,omitempty"`
 	StartedFromOrigin bool   `json:"startedFromOrigin,omitempty"`
 
 	Project         string               `json:"project,omitempty"`

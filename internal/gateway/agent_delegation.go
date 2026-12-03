@@ -189,7 +189,7 @@ func (g *Gateway) admitDelegation(ctx context.Context, id string, in api.AgentDe
 
 // Only an actual application-task birth can consume the parent's recorded modes.
 func (g *Gateway) delegatedBirth(ctx context.Context, id string, in api.AgentLaunchRequest) bool {
-	if in.Parent == nil || in.Conversation != nil || in.ForkFrom != nil || in.ResumeFrom != "" || in.DelegationModes == nil || !in.DelegationModes.Valid() {
+	if in.Parent == nil || in.NewWorktree && (in.DelegatedWorktree == nil || in.Parent.Machine != g.machine.String()) || in.Conversation != nil || in.ForkFrom != nil || in.ResumeFrom != "" || in.DelegationModes == nil || !in.DelegationModes.Valid() {
 		return false
 	}
 	var task api.AgentDelegation
@@ -316,8 +316,15 @@ func (g *Gateway) driveDelegation(ctx context.Context, t *api.AgentDelegation) e
 	}
 	if t.State == "starting" {
 		label, _ := group.ParseDraft(t.Group)
-		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
+		// A pending task accepted before commit pinning can recover an existing
+		// birth. Its old selection cannot authorize creating a new checkout.
+		observe := t.NewWorktree && t.Worktree == nil
+		result := g.peers.Execute(ctx, fleetclient.Request{Operation: "start", Observe: observe, ID: t.ID, Kind: fleetclient.LaunchAgent, MachineID: m, Parent: &t.Parent.Session, Profile: t.Profile, CWD: t.LaunchCWD, ExpectedAccount: t.ExpectedAccount, AdditionalDirectories: t.AdditionalDirectories, TrustAdditionalDirs: t.TrustAdditionalDirs, Scratch: t.Scratch, Name: t.Name, Group: label, Model: t.Model, Effort: t.Effort, NewWorktree: t.NewWorktree, DelegatedWorktree: t.Worktree, DelegationModes: &t.Modes})
 		if !result.OK {
+			if observe && result.Error.Code == "AgentLaunchNotFound" {
+				t.State, t.Reason, t.Notice = "returning", "parent_checkout_not_recorded", "Delegated worktree was not started. Request a new task from the current parent checkout."
+				return nil
+			}
 			return result.Error
 		}
 		birth := result.Value.(fleetclient.ManagedLaunch)
