@@ -2317,10 +2317,20 @@ class Worker:
                 )
             if mode == "queue" and not compact_item:
                 entry["queue_text"] = request.get("brief", "")
-                self.inputs.admit_queue(action, text)
+                history = self.conversation.history
+                if entry.get("automatic") == "pull-request-watch":
+                    from . import _pull_watch
+
+                    if not history or not _pull_watch.admit(
+                        history.db, action, self.editor.epoch, brief, lambda: self.inputs.admit_queue(action, text)
+                    ):
+                        self._record(action, "refused", reason="watch_notice_inactive")
+                        return self.inputs.receipt(entry)
+                else:
+                    self.inputs.admit_queue(action, text)
+                    if history:
+                        _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
                 self.queue_held_for_restart = False
-                if history := self.conversation.history:
-                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") in ("schedule", "pull-request-watch"))
                 self._wake_queue()
                 return self.inputs.receipt(entry)
             event = self.review_changed[action] = asyncio.Event()

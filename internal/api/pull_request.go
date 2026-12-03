@@ -90,11 +90,12 @@ func (r PullWatchRemark) validFor(address string) bool {
 }
 
 type PullWatchEvent struct {
-	ID       string            `json:"id"`
-	At       string            `json:"at"`
-	Kinds    []string          `json:"kinds"`
-	Remarks  []PullWatchRemark `json:"remarks,omitempty"`
-	Delivery *ReviewReceipt    `json:"delivery,omitempty"`
+	ID          string            `json:"id"`
+	At          string            `json:"at"`
+	Kinds       []string          `json:"kinds"`
+	NoticeState string            `json:"noticeState,omitempty"`
+	Remarks     []PullWatchRemark `json:"remarks,omitempty"`
+	Delivery    *ReviewReceipt    `json:"delivery,omitempty"`
 }
 
 type PullWatchSource struct {

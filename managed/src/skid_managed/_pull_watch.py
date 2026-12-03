@@ -2,12 +2,13 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from ._app_history import _path, open_history
-from ._app_lifecycle import _parent_archive, _save, _state
+from ._app_lifecycle import _parent_archive, _save, _state, mark_sent
 from ._thread_pulls import observe_snapshot
 
 
@@ -17,6 +18,21 @@ def holding(state: dict[str, Any]) -> bool:
         for link in state.get("pullRequests", {}).values()
         if (watch := link.get("watch"))
     )
+
+
+def admit(db: sqlite3.Connection, ident: str, epoch: str, text: str, enqueue: Callable[[], None]) -> bool:
+    """Serialize the first queue admission with manual settlement. Replays use the input receipt."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        state = _state(db)
+        pending = state.get("pullWatchPending", {}).get(ident)
+        if (not pending or pending.get("text") != text or pending.get("delivery", {}).get("epoch") != epoch
+                or any(state.get(k) for k in ("settledAt", "archivedAt", "deletedAt"))):
+            return False
+        enqueue()
+        mark_sent(state, scheduled=True)
+        _save(db, state)
+        return True
 
 
 def targets(state: dict[str, Any]) -> list[dict]:
@@ -70,27 +86,31 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
         links = state.get("pullRequests", {})
         pending = state.get("pullWatchPending", {})
         ident = cmd.get("id", "")
-        if cmd["operation"] in ("bind", "finish"):
+        if cmd["operation"] in ("prepare", "bind", "finish"):
             value = pending.get(ident)
             if value is None:
                 return {"pending": []}
-            if cmd["operation"] == "bind":
-                if (state.get("settledAt") or state.get("archivedAt")) and "delivery" not in value:
-                    del pending[ident]
-                else:
-                    value.setdefault("delivery", cmd["delivery"])
-            else:
+            operation = cmd["operation"]
+            stopped = bool(state.get("settledAt") or state.get("archivedAt") or _parent_archive(db, owner, state))
+            if operation != "finish" and value.get("delivery") != cmd.get("previous"):
+                raise ValueError("the pending watch delivery changed")
+            if operation == "finish" or stopped:
                 saved = db.execute("SELECT result FROM lifecycle_receipts WHERE request='pullWatchEvent' AND id=?", (ident,)).fetchone()
                 if not saved:
                     raise ValueError("pull request watch event is unavailable")
                 record = json.loads(saved[0])
+                outcome = {"delivery": cmd["receipt"]} if operation == "finish" else {"noticeState": "not_sent"}
                 for source in record["sources"]:
-                    source["event"]["delivery"] = cmd["receipt"]
+                    source["event"].update(outcome)
                 db.execute("UPDATE lifecycle_receipts SET result=? WHERE id=? AND request='pullWatchEvent'", (json.dumps(record), ident))
                 for link in links.values():
                     if (event := link.get("lastEvent")) and event.get("id") == ident:
-                        event["delivery"] = cmd["receipt"]
+                        event.update(outcome)
                 del pending[ident]
+            elif operation == "prepare":
+                return {"pending": [value]}
+            else:
+                value["delivery"] = cmd["delivery"]
         else:
             updates = cmd["updates"]
             # A concurrent stop, re-watch or independent sweep wins. Discard the

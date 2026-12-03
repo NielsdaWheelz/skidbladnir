@@ -78,6 +78,7 @@ type PullWatchCommand struct {
 	Text      string                     `json:"text,omitempty"`
 	Updates   []PullWatchAdvance         `json:"updates,omitempty"`
 	Delivery  *api.ReviewDeliveryRequest `json:"delivery,omitempty"`
+	Previous  *api.ReviewDeliveryRequest `json:"previous,omitempty"`
 	Receipt   *api.ReviewReceipt         `json:"receipt,omitempty"`
 }
 

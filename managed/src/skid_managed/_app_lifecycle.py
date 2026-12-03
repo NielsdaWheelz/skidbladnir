@@ -390,31 +390,33 @@ def native_run(
         _save(db, state)
 
 
+def mark_sent(state: dict[str, Any], *, scheduled: bool) -> None:
+    state["activityAt"] = _now()
+    if not scheduled:
+        state["resumingAt"] = state["activityAt"]
+    state.pop("manualActive", None)
+    if state.pop("settledAt", None):
+        state["unsettledAt"] = _now()
+        state.get("triageUndo", {}).pop("settle", None)
+    if not scheduled:
+        state.get("triageUndo", {}).pop("snooze", None)
+        for key in (
+            "snoozedAt",
+            "snoozedUntil",
+            "limitSnooze",
+            "questions",
+            "raised",
+            "requestAt",
+        ):
+            state.pop(key, None)
+
+
 def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
     with db:
         db.execute("BEGIN IMMEDIATE")
         state = _state(db)
-        before = dict(state)
-        state["activityAt"] = _now()
-        if not scheduled:
-            state["resumingAt"] = state["activityAt"]
-        state.pop("manualActive", None)
-        if state.pop("settledAt", None):
-            state["unsettledAt"] = _now()
-            state.get("triageUndo", {}).pop("settle", None)
-        if not scheduled:
-            state.get("triageUndo", {}).pop("snooze", None)
-            for key in (
-                "snoozedAt",
-                "snoozedUntil",
-                "limitSnooze",
-                "questions",
-                "raised",
-                "requestAt",
-            ):
-                state.pop(key, None)
-        if state != before:
-            _save(db, state)
+        mark_sent(state, scheduled=scheduled)
+        _save(db, state)
 
 
 def dormant_ledgers(results: Path, owner: dict[str, Any]) -> list[ReviewInputs]:
