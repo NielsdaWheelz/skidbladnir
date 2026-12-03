@@ -30,28 +30,29 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
-	DiffBase     string              `json:"diffBase,omitempty"`
-	UsageLimits  bool                `json:"usageLimits,omitempty"`
-	Prompt       *ReviewBindingItem  `json:"prompt,omitempty"`
-	PlanOffset   *int                `json:"planOffset,omitempty"`
-	FileRevision string              `json:"fileRevision,omitempty"`
-	FileAssets   string              `json:"fileAssets,omitempty"`
-	Detail       *ReviewItemDetail   `json:"detail,omitempty"`
-	Epoch        string              `json:"epoch,omitempty"`
-	WorkID       string              `json:"workId,omitempty"`
-	Turn         string              `json:"turn,omitempty"`
-	WorkspaceCWD string              `json:"workspaceCwd,omitempty"`
-	Latest       bool                `json:"latest,omitempty"`
-	Delta        bool                `json:"delta,omitempty"`
-	Conversation *ReviewConversation `json:"conversation,omitempty"`
-	Seek         *ReviewSeek         `json:"seek,omitempty"`
-	Since        string              `json:"since,omitempty"`
-	Target       Target              `json:"target"`
-	Kind         string              `json:"kind"`
-	Worktree     string              `json:"worktree,omitempty"`
-	File         *ReviewFile         `json:"file,omitempty"`
-	Checkout     *ReviewCheckout     `json:"checkout,omitempty"`
-	Cursor       string              `json:"cursor,omitempty"`
+	Figure       *ReviewFigureSelection `json:"figure,omitempty"`
+	DiffBase     string                 `json:"diffBase,omitempty"`
+	UsageLimits  bool                   `json:"usageLimits,omitempty"`
+	Prompt       *ReviewBindingItem     `json:"prompt,omitempty"`
+	PlanOffset   *int                   `json:"planOffset,omitempty"`
+	FileRevision string                 `json:"fileRevision,omitempty"`
+	FileAssets   string                 `json:"fileAssets,omitempty"`
+	Detail       *ReviewItemDetail      `json:"detail,omitempty"`
+	Epoch        string                 `json:"epoch,omitempty"`
+	WorkID       string                 `json:"workId,omitempty"`
+	Turn         string                 `json:"turn,omitempty"`
+	WorkspaceCWD string                 `json:"workspaceCwd,omitempty"`
+	Latest       bool                   `json:"latest,omitempty"`
+	Delta        bool                   `json:"delta,omitempty"`
+	Conversation *ReviewConversation    `json:"conversation,omitempty"`
+	Seek         *ReviewSeek            `json:"seek,omitempty"`
+	Since        string                 `json:"since,omitempty"`
+	Target       Target                 `json:"target"`
+	Kind         string                 `json:"kind"`
+	Worktree     string                 `json:"worktree,omitempty"`
+	File         *ReviewFile            `json:"file,omitempty"`
+	Checkout     *ReviewCheckout        `json:"checkout,omitempty"`
+	Cursor       string                 `json:"cursor,omitempty"`
 
 	// CompleteSource uses the mobile text limits for source pages and rendered markdown or tables.
 	CompleteSource bool `json:"completeSource,omitempty"`
@@ -196,6 +197,8 @@ type ReviewTemplate struct {
 }
 
 type ReviewBlock struct {
+	Figures       []ReviewFigure        `json:"figures,omitempty"`
+	Figure        *ReviewFigurePage     `json:"figure,omitempty"`
 	ShellCommands []ReviewShellCommand  `json:"shellCommands,omitempty"`
 	Templates     []ReviewTemplate      `json:"templates,omitempty"`
 	EditFromHere  *ReviewPromptEdit     `json:"editFromHere,omitempty"`
@@ -319,6 +322,11 @@ type ReviewQueuedMessage struct {
 	Digest           string                  `json:"digest"`
 }
 
+type ReviewPromptSuggestion struct {
+	RunID string `json:"runId"`
+	Text  string `json:"text"`
+}
+
 type ReviewResumeCompaction struct {
 	Item       string `json:"item"`
 	Turn       string `json:"turn"`
@@ -333,6 +341,7 @@ type ReviewPage struct {
 	WorktreeHandoff     *WorktreeHandoffOrigin   `json:"worktreeHandoff,omitempty"`
 	FilePreview         *WorkspaceFilePreview    `json:"filePreview,omitempty"`
 	ResumeCompaction    *ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
+	PromptSuggestion    *ReviewPromptSuggestion  `json:"promptSuggestion,omitempty"`
 	Issues              []WorkflowIssueLink      `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle            `json:"lifecycle,omitempty"`
 	QueuedMessage       *ReviewQueuedMessage     `json:"queuedMessage,omitempty"`

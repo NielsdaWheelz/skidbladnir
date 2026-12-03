@@ -73,6 +73,9 @@ func (m *Manager) SetNewThreadDefaults(ctx context.Context, cwd string, prefs ap
 	if prefs.Permission != "" && !slices.Contains(api.PermissionLabels[:], prefs.Permission) {
 		return errors.New("choose an available permission or inherit")
 	}
+	if prefs.PromptSuggestionsEnabled != nil && cwd != "" {
+		return errors.New("prompt suggestions belong to the selected computer")
+	}
 	if selected := prefs.Selection; selected != nil {
 		profile, ok := m.Profile(agentruntime.ProfileKey(selected.Profile))
 		if !ok || profile.Provider == "" || profile.Provider.String() != selected.Provider || agentruntime.ConfiguredAccountScope(profile) != selected.Account ||

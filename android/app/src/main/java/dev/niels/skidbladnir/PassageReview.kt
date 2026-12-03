@@ -105,7 +105,7 @@ internal data class Reveal(val window: ConversationPage?, val follow: Boolean, v
  * The controller keeps one per session lifetime until the process ends, so the shelf survives child visits.
  */
 internal class ConversationReader(private val api: ReviewGateway, val pane: PaneRef) {
-    data class ItemDetail(val conversation: ReviewConversation, val epoch: String, val block: ReviewBlock)
+    data class ItemDetail(val conversation: ReviewConversation, val epoch: String, val block: ReviewBlock, val publication: ReviewFigure?)
     private var expanded by mutableStateOf<ItemDetail?>(null)
     val itemDetail get() = expanded?.takeIf { latest?.conversation == it.conversation && latest?.epoch == it.epoch }
 
@@ -322,7 +322,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         throw ReviewCallFailure(409, "Conversation changed")
     }
 
-    suspend fun openItemDetail(selected: ReviewItemDetail, page: ConversationPage) {
+    suspend fun openItemDetail(selected: ReviewItemDetail, page: ConversationPage, publication: ReviewFigure? = null) {
         val conversation = page.conversation ?: return
         val epoch = page.epoch ?: return
         if (!workCurrent || latest?.conversation != conversation || latest?.epoch != epoch || page.session != pane.lifetime) return
@@ -331,10 +331,66 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
         })
         val block = result.blocks.singleOrNull()
         if (result.session != pane.lifetime || result.conversation != conversation || result.epoch != epoch ||
-            block == null || block.detail != selected || latest?.conversation != conversation || latest?.epoch != epoch) {
+            block == null || block.detail != selected || publication != null && block.singlePublication != publication ||
+            latest?.conversation != conversation || latest?.epoch != epoch) {
             throw ReviewCallFailure(409, "Selected item changed")
         }
-        expanded = ItemDetail(conversation, epoch, block)
+        expanded = ItemDetail(conversation, epoch, block, publication)
+    }
+
+    suspend fun readFigure(selected: ItemDetail, figure: ReviewFigure, source: Boolean, output: java.io.OutputStream): Boolean {
+        val detail = selected.block.detail ?: throw ReviewCallFailure(409, "Selected item changed")
+        if (figure.kind == "html" && (figure.ordinal != 0 || source)) throw ReviewCallFailure(409, "Invalid published document")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var first: ReviewFigurePage? = null
+        var at = 0
+        fun current() = workCurrent && itemDetail === selected && figure in selected.block.figures
+        while (current()) {
+            val reply = read(request(selected.conversation, epoch = selected.epoch) {
+                put("detail", productJson.encodeToJsonElement(detail))
+                put("figure", buildJsonObject {
+                    put("kind", figure.kind); put("ordinal", figure.ordinal); put("offset", at)
+                    if (source) put("view", "source")
+                })
+            })
+            val block = reply.blocks.singleOrNull()
+            val chunk = block?.figure
+            if (!current() || reply.session != pane.lifetime || reply.conversation != selected.conversation ||
+                reply.epoch != selected.epoch || block?.detail != detail || chunk == null ||
+                chunk.kind != figure.kind || chunk.ordinal != figure.ordinal || chunk.offset != at) {
+                throw ReviewCallFailure(409, "Selected figure changed")
+            }
+            if (chunk.status != "rendered") throw ReviewCallFailure(null, "${figure.kind} ${chunk.status} · ${chunk.reason}")
+            val allowed = when {
+                figure.kind == "html" -> chunk.mimeType == "text/html"
+                figure.kind == "diagram" && source -> chunk.mimeType == "text/plain; charset=utf-8"
+                figure.kind == "diagram" -> chunk.mimeType == "image/svg+xml"
+                figure.kind == "image" && !source -> chunk.mimeType in setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+                else -> false
+            }
+            val limit = when (figure.kind) {
+                "html" -> 25
+                "image" -> 10
+                else -> 64
+            } * 1024 * 1024
+            val previous = first
+            if (!allowed || chunk.length !in at..limit || chunk.length == at && !(source && at == 0) || !chunk.sha256.matches(Regex("[a-f0-9]{64}")) ||
+                previous != null && (chunk.length != previous.length || chunk.sha256 != previous.sha256 || chunk.mimeType != previous.mimeType)) {
+                throw ReviewCallFailure(409, "Invalid figure representation")
+            }
+            if (previous == null) first = chunk
+            val data = try { java.util.Base64.getDecoder().decode(chunk.data) }
+                catch (_: IllegalArgumentException) { throw ReviewCallFailure(409, "Invalid figure bytes") }
+            if (data.size != minOf(CONTEXT_PAGE_BYTES, chunk.length - at)) throw ReviewCallFailure(409, "Incomplete figure")
+            output.write(data)
+            digest.update(data)
+            at += data.size
+            if (at == chunk.length) {
+                if (digest.digest().toHexString() != chunk.sha256) throw ReviewCallFailure(409, "Selected figure bytes changed")
+                return chunk.superseded
+            }
+        }
+        throw ReviewCallFailure(409, "Conversation changed")
     }
 
     fun closeItemDetail() {

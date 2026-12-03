@@ -15,6 +15,7 @@ import (
 )
 
 func (p *passageView) View() tea.View {
+	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
 	if p.diff != nil {
@@ -36,7 +37,9 @@ func (p *passageView) View() tea.View {
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
+	button := p.figureButton
 	hits := p.familyShelf.hits
+	prompt := p.promptHit
 	x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
 	folder, generation := "", p.gitReview
 	if p.checkout != nil {
@@ -51,7 +54,17 @@ func (p *passageView) View() tea.View {
 		mouse := msg.Mouse()
 		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
 		p.gitHit = nil
+		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
+		p.promptClick = promptHint{}
+		if ok && click.Button == tea.MouseLeft && button.figure.Kind == "html" && click.Y == button.y && click.X >= button.x && click.X < button.x+button.width {
+			p.clickedFigure = &button
+			return nil
+		}
+		if ok && click.Button == tea.MouseLeft && prompt.width > 0 && click.Y == prompt.y &&
+			click.X >= prompt.x && click.X < prompt.x+prompt.width {
+			p.promptClick = prompt
+		}
 		if ok && click.Button == tea.MouseLeft && click.X >= x && click.X < x+width {
 			if file, listed := files[click.Y]; listed || click.Y == heading {
 				p.gitHit = &passageCheckoutHit{folder: folder, generation: generation, file: file}
@@ -63,6 +76,7 @@ func (p *passageView) View() tea.View {
 }
 
 func (p *passageView) paint() string {
+	p.promptHit = promptHint{}
 	p.shelfX, p.copyY, p.composerY = -1, -1, -1
 	p.familyShelf.hits = nil // the last flushed view retains its own hit map
 	p.rows, p.chips, p.shelfRows = nil, nil, 0
@@ -533,17 +547,21 @@ func (p *passageView) paint() string {
 			hint = "e edit from here · " + hint
 		}
 		if p.selectedDetailBlock() != nil {
-			hint += " · d " + p.detailLabel()
+			hint = p.detailLabel(hint + " · d ")
 		}
 		stage(p.height-2, dim.Styled(hint))
 	} else if p.focus == passageConversation && p.selectedOutputBlock() != nil {
 		stage(p.height-2, dim.Styled("o output actions · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.selectedDetailBlock() != nil {
-		stage(p.height-2, dim.Styled("d "+p.detailLabel()+" · pgup/pgdn read · esc back"))
+		stage(p.height-2, dim.Styled(p.detailLabel("d ")+" · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		stage(p.height-2, dim.Styled("pgup/pgdn read · r latest work output · esc back"))
 	} else if p.focus == passageEditor && p.child == nil {
 		hint := p.deliveryHints()
+		if p.promptHit.text.RunID != "" {
+			hint = usePromptLabel + " · esc dismiss"
+			p.promptHit.x, p.promptHit.y, p.promptHit.width = p.startX, p.height-2, min(p.textW, len(usePromptLabel))
+		}
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
 			hint = "retrying · sending unavailable"
 		}
@@ -655,6 +673,26 @@ func (p *passageView) line(row blockSpan, y int) string {
 }
 
 func (p *passageView) composer(width, y, height int) []string {
+	if hint := p.promptSuggestion(); hint != nil {
+		p.promptHit = promptHint{
+			text: *hint, epoch: p.latest.Epoch,
+			thread: api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread},
+		}
+		text := hint.Text
+		if p.browser.ground.noColor {
+			text = "suggestion · " + text
+		}
+		lines := wrapped(" "+text, width)
+		lines = lines[:min(len(lines), height)]
+		for i, line := range lines {
+			if i == 0 {
+				lines[i] = ansi.Style{}.Reverse(true).Styled(" ") + ansi.Style{}.Faint().Italic(true).Styled(strings.TrimPrefix(line, " "))
+			} else {
+				lines[i] = ansi.Style{}.Faint().Italic(true).Styled(line)
+			}
+		}
+		return lines
+	}
 	current, caret := p.editorText()
 	start, end := p.editorRange()
 	var row strings.Builder

@@ -379,13 +379,16 @@ func (m *model) groupCandidate(draft string, selection *groupSelection, width in
 
 func sessionFormField(name, value string, width int, focused, choice, keepTail bool) line {
 	value = cmp.Or(displaytext.SingleLine(value), "—")
-	room := width - 11
-	label, role := fmt.Sprintf("%-9s  ", name), inkRole
+	nameWidth := ansi.StringWidth(name)
+	labelWidth := max(9, nameWidth+1)
+	name += strings.Repeat(" ", labelWidth-nameWidth)
+	room := width - labelWidth - 2
+	label, role := name+"  ", inkRole
 	if choice {
 		// Leave the same room for the value whether or not its arrows show.
 		value = ansi.Truncate(value, room-2, "…")
 		if focused {
-			label, value, role = fmt.Sprintf("%-9s", name), "‹ "+value+" ›", goldRole
+			label, value, role = name, "‹ "+value+" ›", goldRole
 		}
 	} else if keepTail {
 		value = trimField(value, room, true)

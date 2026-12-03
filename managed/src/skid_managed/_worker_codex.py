@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from . import _codex_stop, _project_init, _sent_message
+from . import _codex_stop, _project_init, _sent_message, _tool_images
 from . import _codex_worker_controls as controls
 from ._action_forms import GOAL_STATUSES, goal_form
 from ._codex_decisions import command_choices, mcp_choices, mcp_family, policy_effect
@@ -201,6 +201,7 @@ class CodexWorker:
         self.root_id: str | None = None
         self._active: dict[str, _Turn] = {}
         self._last_turn: dict[str, dict[str, Any]] = {}
+        self.prompt_suggestion: tuple[str, str] | None = None
         self._stop_lineage = _codex_stop.Lineage()
         self.portable_window: int | None = None
         self.portable_used: int | None = None
@@ -210,6 +211,7 @@ class CodexWorker:
         self._threads: dict[str, dict[str, Any]] = {}
         self._hooks: dict[tuple[str, str], dict[str, str]] = {}
         self._goal: dict[str, Any] | None = None
+        self.goal_changed = asyncio.Event()
         self._goals_available = False
         self._reader = asyncio.create_task(self._receive())
         if isinstance(metadata, dict):
@@ -1666,6 +1668,7 @@ class CodexWorker:
             return
         if method in ("thread/goal/updated", "thread/goal/cleared") and thread == self.thread.id:
             self._goal = params.get("goal")
+            self.goal_changed.set()
             self._goals_available = True
             self._show_output(
                 f"goal {self._goal['status']} · {self._goal['objective']}"
@@ -2069,6 +2072,7 @@ class CodexWorker:
                 )
             ):
                 raise ProtocolDefect("Codex acknowledged different goal settings")
+        self.goal_changed.set()
         self._goals_available = True
         return reply
 
@@ -2748,14 +2752,28 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if item["type"] == "mcpToolCall" and item.get("server") == WORKFLOW_SERVER and item.get("tool") == "html_render":
+        from ._published_html import PublishedCall
+        row = PublishedCall(row, item["id"])
     if item["type"] == "agentMessage" and not streaming:
+        from . import _reply_figures
         from ._shell_blocks import commands
 
+        row = _reply_figures.assistant(row, item["text"])
         if lines := commands(item["text"]):
             row["shellLines"] = lines
 
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
+    if item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
+        result = item.get("result")
+        media = []
+        if item["type"] == "mcpToolCall" and isinstance(result, dict) and not item.get("error"):
+            media = _tool_images.images(result.get("content"), result.get("structuredContent"))
+        elif item["type"] == "dynamicToolCall":
+            media = _tool_images.images(item.get("contentItems"), dynamic=True)
+        if media:
+            row = _tool_images.ToolImages(row, media)
     row["workId"] = turn if thread == conversation else thread
     if item["type"] == "fileChange" and item.get("status") == "completed":
         paths = []
@@ -2837,7 +2855,7 @@ def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:
         if result := item.get("result"):
             lines.append(tool_content(result.get("content")))
             if result.get("structuredContent") is not None:
-                lines.append(display_json(result["structuredContent"]))
+                lines.append(display_json(_tool_images.without_image_data(result["structuredContent"])))
         if progress := item.get("_progress"):
             lines.append(progress)
         if error := item.get("error"):

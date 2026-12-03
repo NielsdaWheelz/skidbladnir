@@ -29,14 +29,17 @@ func (g *Gateway) getNewThreadDefaults(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) putNewThreadDefaults(w http.ResponseWriter, r *http.Request) {
 	input, ok := decodeJSON[struct {
-		CWD        string                  `json:"cwd" required:"true"`
-		Selection  *api.NewThreadSelection `json:"selection"`
-		Permission string                  `json:"permission"`
+		CWD                      string                  `json:"cwd" required:"true"`
+		Selection                *api.NewThreadSelection `json:"selection"`
+		Permission               string                  `json:"permission"`
+		PromptSuggestionsEnabled *bool                   `json:"promptSuggestionsEnabled"`
 	}](w, r)
 	if !ok {
 		return
 	}
-	err := g.sessions.SetNewThreadDefaults(r.Context(), input.CWD, api.NewThreadPreferences{Selection: input.Selection, Permission: input.Permission})
+	err := g.sessions.SetNewThreadDefaults(r.Context(), input.CWD, api.NewThreadPreferences{
+		Selection: input.Selection, Permission: input.Permission, PromptSuggestionsEnabled: input.PromptSuggestionsEnabled,
+	})
 	if err != nil {
 		writeError(w, apiError{api.Error{Code: "NewThreadDefaultsRejected", Message: err.Error()}, http.StatusConflict})
 		return

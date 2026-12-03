@@ -30,11 +30,19 @@ type passagePlanDownloaded struct {
 	err    error
 }
 
-func (p *passageView) detailLabel() string {
-	if block := p.selectedDetailBlock(); block != nil && block.IsProposedPlan() {
-		return "proposed plan"
+func (p *passageView) detailLabel(prefix string) string {
+	if b := p.selectedDetailBlock(); b != nil {
+		if b.IsProposedPlan() {
+			return prefix + "proposed plan"
+		}
+		if len(b.Figures) == 1 && b.Figures[0].Kind == "html" {
+			return p.figureLabel(prefix, *b.Detail, b.Figures[0])
+		}
+		if len(b.Figures) > 0 {
+			return prefix + fmt.Sprintf("item details · %d %s", len(b.Figures), figureCountLabel(b.Figures))
+		}
 	}
-	return "item details"
+	return prefix + "item details"
 }
 
 func (p *passageView) planCurrent() bool {
