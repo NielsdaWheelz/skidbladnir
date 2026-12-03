@@ -98,7 +98,7 @@ import tarfile
 
 required = {"skidbladnir", "release-v2.json", "providers/shell-init", "providers/terminal-context-init",
             "providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
-            "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs", "managed/libexec/skid-document-text.cjs",
+            "managed/libexec/skid-workflow-node", "managed/libexec/skid-workflow.mjs", "managed/libexec/skid-document-text.cjs", "managed/libexec/skid-html-preview.mjs",
             "managed/libexec/check-imports.py", "managed/libexec/skid-workflow-NOTICES.txt", "managed/licenses/LICENSE.node.txt",
             "managed/licenses/LICENSE.cpython.txt", "third-party-notices.txt"}
 executables = {"providers/skid-agent-launch", "managed/bin/skid-managed-worker", "managed/bin/python3.12",
