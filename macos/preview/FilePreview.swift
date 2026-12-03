@@ -1,3 +1,4 @@
+import ImageIO
 import AppKit
 import AVKit
 import QuickLookUI
@@ -5,7 +6,7 @@ import WebKit
 
 // This process owns a single, client-local preview. Closing the window releases the downloaded file.
 @MainActor
-private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
+private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     let file: URL
     let title: String
     let mode: String
@@ -44,6 +45,9 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         } else if mode != "document" {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
+            if mode == "mcp-app" {
+                configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "skidLocal")
+            }
             configuration.defaultWebpagePreferences.allowsContentJavaScript = documentURL != nil || mode == "office"
             let web = WKWebView(frame: rect, configuration: configuration)
             let indicator = NSProgressIndicator()
@@ -235,6 +239,110 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
                 inspect(webView, query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery ?? "")
             }
         }
+    }
+
+    // Only the trusted shell may hand the user a reviewed local value. App documents
+    // are opaque subframes; neither a proposed path nor an app-supplied URL is accepted.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard mode == "mcp-app", message.name == "skidLocal", message.frameInfo.isMainFrame,
+              let source = message.frameInfo.request.url, let documentURL,
+              source.scheme == documentURL.scheme, source.host == documentURL.host,
+              source.port == documentURL.port, source.path == documentURL.path,
+              let window, window.attachedSheet == nil, let body = message.body as? [String: Any],
+              let method = body["method"] as? String, let params = body["params"] as? [String: Any] else {
+            replyHandler(nil, "Local action unavailable")
+            return
+        }
+        if method == "client/copy-text" {
+            guard params.count == 1, let text = params["text"] as? String, text.utf8.count <= 256 * 1024 else {
+                replyHandler(nil, "Invalid clipboard text")
+                return
+            }
+            let board = NSPasteboard.general
+            board.prepareForNewContents(with: .currentHostOnly)
+            if board.setString(text, forType: .string) { replyHandler([:], nil) }
+            else { replyHandler(nil, "Copy failed") }
+            return
+        }
+        guard ["client/open-file", "client/save-file"].contains(method), params.count == 3,
+              let name = params["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name != ".", name != "..", name.utf16.count <= 200,
+              name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)) == nil,
+              let mimeType = params["mimeType"] as? String, let encoded = params["data"] as? String,
+              encoded.utf8.count <= ((25 * 1024 * 1024 + 2) / 3) * 4,
+              let bytes = Data(base64Encoded: encoded), bytes.count <= 25 * 1024 * 1024 else {
+            replyHandler(nil, "Invalid local file")
+            return
+        }
+        if method == "client/save-file" {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = name
+            panel.beginSheetModal(for: window) { response in
+                guard response == .OK, let destination = panel.url else {
+                    replyHandler(["isError": true], nil)
+                    return
+                }
+                guard let web = message.webView, let current = web.url,
+                      current.scheme == documentURL.scheme, current.host == documentURL.host,
+                      current.port == documentURL.port, current.path == documentURL.path else {
+                    replyHandler(["isError": true], nil)
+                    return
+                }
+                web.callAsyncJavaScript("return typeof window.skidAppMaySave === 'function' && await window.skidAppMaySave() === true",
+                                        arguments: [:], in: nil, in: .page) { answer in
+                    guard case let .success(value) = answer, value as? Bool == true else {
+                        replyHandler(["isError": true], nil)
+                        return
+                    }
+                    do {
+                        let volume = try destination.deletingLastPathComponent().resourceValues(forKeys: [.volumeIsLocalKey])
+                        guard destination.isFileURL, volume.volumeIsLocal == true else {
+                            replyHandler(nil, "Choose a local destination")
+                            return
+                        }
+                        try bytes.write(to: destination, options: .atomic)
+                        replyHandler([:], nil)
+                    } catch { replyHandler(nil, "Could not save the selected file") }
+                }
+            }
+            return
+        }
+        let type = mimeType.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespaces).lowercased()
+        let alert = NSAlert()
+        alert.messageText = name
+        alert.addButton(withTitle: "Close")
+        if type.hasPrefix("text/") || type == "application/json" {
+            let text = NSTextView()
+            text.isEditable = false
+            text.isRichText = false
+            text.isAutomaticLinkDetectionEnabled = false
+            let limit = 64 * 1024
+            text.string = String(decoding: bytes.prefix(limit), as: UTF8.self)
+            if bytes.count > limit { alert.informativeText = "Showing the first 64 KiB" }
+            let box = NSScrollView(frame: NSRect(x: 0, y: 0, width: 430, height: 250))
+            box.hasVerticalScroller = true
+            text.autoresizingMask = [.width]
+            text.frame = box.contentView.bounds
+            box.documentView = text
+            alert.accessoryView = box
+        } else if ["image/png", "image/jpeg"].contains(type),
+                  let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let format = CGImageSourceGetType(source) as? String, ["public.png", "public.jpeg"].contains(format),
+                  let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1024,
+                  ] as CFDictionary) {
+            let view = NSImageView(frame: NSRect(x: 0, y: 0, width: 430, height: 250))
+            view.image = NSImage(cgImage: raster, size: .zero)
+            view.imageScaling = .scaleProportionallyDown
+            alert.accessoryView = view
+        } else {
+            replyHandler(nil, "No passive preview for this file type")
+            return
+        }
+        alert.beginSheetModal(for: window) { _ in replyHandler([:], nil) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

@@ -108,7 +108,7 @@ async def request(
     if source["native"] != worker.thread_id or not worker.connected:
         raise UnsupportedCapability("The original Codex thread is unavailable")
     server = source["server"]
-    if method not in ("resources/read", "tools/info", "tools/call"):
+    if method not in ("resources/read", "tools/info", "tools/call", "app/authorize"):
         raise InvalidAgentRequest("Unknown MCP App method")
     scope = {"threadId": worker.thread_id}
     environment = source.get("serverEnvironment")
@@ -192,7 +192,7 @@ async def request(
                 raise UnsupportedCapability("Codex read from a different originating call")
             return {"contents": answer["contents"]}
     else:
-        name = params.get("name")
+        name = source["tool"] if method == "app/authorize" else params.get("name")
         if not isinstance(name, str) or not name:
             raise InvalidAgentRequest("An MCP App tool name is required")
         tool = tools.get(name)
@@ -227,6 +227,12 @@ async def request(
             and (allowed is None or name in allowed)
             and name not in (denied or [])
         )
+        if method == "app/authorize":
+            uri = ui.get("resourceUri") if isinstance(ui, dict) else None
+            uri = uri or meta.get("ui/resourceUri") or meta.get("openai/outputTemplate")
+            if not callable_ or uri != source["resourceUri"]:
+                raise PermissionError("The originating MCP App no longer has its local grant")
+            return {}
         if method == "tools/info":
             info: dict[str, Any] = {"callable": callable_, "readOnly": read_only and exposed}
             if exposed and isinstance(title := annotations.get("title"), str):

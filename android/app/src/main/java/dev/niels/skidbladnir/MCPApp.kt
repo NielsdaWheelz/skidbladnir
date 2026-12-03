@@ -4,6 +4,8 @@ import android.util.Base64
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
@@ -26,11 +28,16 @@ import kotlinx.serialization.json.*
         id.matches(Regex("[0-9a-f]{64}"))
 }
 
-internal class MCPAppCall(val offer: ReviewMCPApp, val machine: MachineHandle, private val gateway: ReviewGateway) {
+private val appGatewayMethods = setOf("open", "tools/info", "tools/call", "resources/read",
+    "app/authorize", "ui/message")
+private val appLocalMethods = setOf("client/save-file", "client/open-file", "client/copy-text")
+
+internal class MCPAppCall(val offer: ReviewMCPApp, val machine: MachineHandle, private val gateway: ReviewGateway,
+    val local: suspend (String, JsonObject, suspend () -> Boolean) -> JsonObject) {
     private var snapshot: JsonObject? = null
 
     suspend fun request(method: String, params: JsonObject): JsonObject {
-        require(method in setOf("open", "document", "tools/info", "tools/call", "resources/read"))
+        require(method == "document" || method in appGatewayMethods)
         if (method == "open") snapshot?.let { return it }
         return gateway.read(machine, "POST", listOf("app-conversations", offer.thread, "mcp-apps", offer.id),
             buildJsonObject { put("method", method); put("params", params) })
@@ -55,21 +62,46 @@ internal class MCPAppCall(val offer: ReviewMCPApp, val machine: MachineHandle, p
             }
         }
         require(digest.digest().joinToString("") { "%02x".format(it) } == manifest.word("sha256")) { "App document changed" }
-        snapshot = manifest
+        snapshot = JsonObject(manifest + ("scope" to buildJsonObject {
+            put("machine", machine.encoded); put("thread", offer.thread); put("appId", offer.id)
+        }))
     }
 }
 
 internal fun WebView.installAppBridge(origin: String, app: MCPAppCall, scope: CoroutineScope): Boolean {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-    WebViewCompat.addWebMessageListener(this, "skidMcp", setOf(origin)) { _, message, sender, main, reply ->
-        if (main && sender.toString().trimEnd('/') == origin) {
+    var pendingCheck: Pair<String, CompletableDeferred<Boolean>>? = null
+    suspend fun maySave(view: WebView): Boolean {
+        val nonce = UUID.randomUUID().toString()
+        val result = CompletableDeferred<Boolean>()
+        pendingCheck = nonce to result
+        return try {
+            view.evaluateJavascript("""
+                (async () => {
+                  let allowed = false;
+                  try { allowed = typeof window.skidAppMaySave === 'function' && await window.skidAppMaySave() === true } catch {}
+                  window.skidMcp.postMessage(JSON.stringify({saveCheck:"$nonce", allowed}));
+                })()
+            """.trimIndent(), null)
+            withTimeoutOrNull(15_000) { result.await() } ?: false
+        } finally { if (pendingCheck?.first == nonce) pendingCheck = null }
+    }
+    WebViewCompat.addWebMessageListener(this, "skidMcp", setOf(origin)) { view, message, sender, main, reply ->
+        if (main && sender.toString().trimEnd('/') == origin && android.net.Uri.parse(view.url.orEmpty()).path == "/") {
             val request = runCatching { productJson.parseToJsonElement(message.data ?: "").jsonObject }.getOrNull()
+            val check = pendingCheck
+            if (check != null && request?.word("saveCheck") == check.first) {
+                check.second.complete(request["allowed"] == JsonPrimitive(true))
+                return@addWebMessageListener
+            }
             val id = request?.get("id")?.jsonPrimitive?.longOrNull
             val method = request?.word("method")
             val params = request?.get("params") as? JsonObject
-            if (id != null && method in setOf("open", "resources/read", "tools/info", "tools/call") && params != null) scope.launch {
+            if (id != null && (method in appGatewayMethods || method in appLocalMethods) && params != null) scope.launch {
                 val result = try {
-                    val value = app.request(requireNotNull(method), params)
+                    val command = requireNotNull(method)
+                    val value = if (command in appLocalMethods) app.local(command, params) { maySave(view) }
+                        else app.request(command, params)
                     buildJsonObject { put("id", id); put("result", value) }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { buildJsonObject { put("id", id); put("error", "App request unavailable") } }
@@ -85,7 +117,8 @@ internal fun MCPAppButton(offer: ReviewMCPApp, machine: MachineHandle, gateway: 
     var showing by remember { mutableStateOf(false) }
     if (offer.valid()) TextButton(onClick = { showing = true }) { Text("Open app · ${offer.title}") }
     if (showing) {
-        val call = remember { MCPAppCall(offer, machine, gateway) }
+        val local = rememberAppFileActions()
+        val call = remember(local) { MCPAppCall(offer, machine, gateway, local) }
         val cache = LocalContext.current.cacheDir
         var file by remember { mutableStateOf<File?>(null) }
         var problem by remember { mutableStateOf<String?>(null) }

@@ -99,7 +99,11 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()")
+		permissions := "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()"
+		if app != nil {
+			permissions += ", clipboard-write=()"
+		}
+		h.Set("Permissions-Policy", permissions)
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		if app != nil && path == "rpc" {
 			serveAppRPC(r.Context(), w, r, origin, app)

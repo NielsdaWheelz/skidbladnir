@@ -14,6 +14,9 @@ import (
 //go:embed assets/mcp-app-host.js
 var appHost []byte
 
+//go:embed assets/mcp-app-local.js
+var appLocal []byte
+
 //go:embed assets/mcp-app-bootstrap.html
 var documentBootstrap []byte
 
@@ -48,7 +51,7 @@ func serveAppRPC(ctx context.Context, w http.ResponseWriter, r *http.Request, or
 		return
 	}
 	switch req.Method {
-	case "open", "resources/read", "tools/info", "tools/call":
+	case "open", "resources/read", "tools/info", "tools/call", "app/authorize", "ui/message":
 	default:
 		http.Error(w, "method unavailable", 400)
 		return
@@ -63,7 +66,7 @@ func serveAppRPC(ctx context.Context, w http.ResponseWriter, r *http.Request, or
 }
 
 func appShell() []byte {
-	return bytes.Replace(viewer, []byte("<!-- app-host -->"), []byte("<script>"+string(appHost)+"</script>"), 1)
+	return bytes.Replace(viewer, []byte("<!-- app-host -->"), []byte("<script>"+string(appLocal)+"\n"+string(appHost)+"</script>"), 1)
 }
 
 func appDocument(raw []byte) []byte {

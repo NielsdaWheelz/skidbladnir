@@ -183,8 +183,15 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         "brief", "observed_root", "editor_revision", "want_result", "fresh_context",
         "compact_before_send", "compact_command", "goal_command", "scope", "sealed_input",
         "attachments", "thread_references", "verified_thread_references", "source_segments",
-        "output_schema", "automatic", "home",
+        "output_schema", "automatic", "home", "mcp_app_source",
     }:
+        return False
+    if "mcp_app_source" in request and (
+        not _valid_digest(request["mcp_app_source"]) or request.get("mode") != "queue"
+        or request.get("scope") != "note" or not request.get("home")
+        or any(request.get(key) for key in ("compact_command", "goal_command", "fresh_context", "automatic",
+                                             "attachments", "thread_references", "sealed_input", "compact_before_send", "output_schema"))
+    ):
         return False
     mode = request.get("mode")
     scope = request.get("scope")
@@ -2165,6 +2172,13 @@ class Worker:
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
             return self.inputs.receipt(entry)
+        if app := request.get("mcp_app_source"):
+            from . import _mcp_apps
+
+            grant = await _mcp_apps.live(self, self.conversation.public, app, {"method": "app/authorize", "params": {}})
+            if grant["state"] != "ok":
+                self._record(action, "refused", reason="mcp_app_" + grant["state"])
+                return self.inputs.receipt(entry)
         scope = request.get("scope", "")
         fresh_context = request.get("fresh_context", False)
         explicit_compact = (

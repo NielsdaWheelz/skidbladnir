@@ -59,7 +59,7 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
         fun asset(name: String) = ctx.assets.open(name).bufferedReader().use { it.readText() }
         val template = asset("working-file.html")
         val shell = if (app == null) template.encodeToByteArray() else template.replace("<!-- app-host -->",
-            "<script>" + asset("mcp-app-host.js") + "</script>").encodeToByteArray()
+            "<script>" + asset("mcp-app-local.js") + "\n" + asset("mcp-app-host.js") + "</script>").encodeToByteArray()
         val appDocument = if (app == null) null else {
             val html = file.readText()
             val prefix = Regex("""(?is)^(?:\uFEFF?\s*<!doctype[^>]*>\s*)?(?:<meta http-equiv="Content-Security-Policy" content="[^"]*">)?""").find(html)!!.value
@@ -100,6 +100,7 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
                     val headers = mutableMapOf("Cache-Control" to "no-store", "Referrer-Policy" to "no-referrer",
                         "X-Content-Type-Options" to "nosniff", "Content-Security-Policy" to "default-src 'none'; sandbox",
                         "Permissions-Policy" to "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()")
+                    if (app != null) headers["Permissions-Policy"] = headers.getValue("Permissions-Policy") + ", clipboard-write=()"
                     if (path == "/" && resource.isForMainFrame) {
                         headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'"
                         return WebResourceResponse("text/html", "utf-8", 200, "OK", headers, shell.inputStream())

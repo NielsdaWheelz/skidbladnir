@@ -348,7 +348,7 @@ func (g *Gateway) existingManagedDelivery(handle, id string, req api.ReviewDeliv
 		return api.ReviewDelivery{}, err
 	}
 	in := delivery.Input
-	if req.Target != in.Target || req.Scope != in.Scope || req.Mode != in.Mode || req.Epoch != in.Epoch ||
+	if req.MCPAppSource != in.MCPAppSource || req.Target != in.Target || req.Scope != in.Scope || req.Mode != in.Mode || req.Epoch != in.Epoch ||
 		req.EditorRevision != in.EditorRevision || req.ObservedRoot != in.ObservedRoot ||
 		req.WantResult != in.WantResult || req.FreshContext != in.FreshContext || req.CompactCommand != in.CompactCommand || req.GoalCommand != in.GoalCommand || req.CompactBeforeSend != in.CompactBeforeSend || req.SessionProtocol != in.SessionProtocol ||
 		!slices.Equal(req.Attachments, in.Attachments) || !tty && (req.Scope == "note" || req.ThreadReferences != nil) && !slices.Equal(req.ThreadReferences, in.ThreadReferences) {

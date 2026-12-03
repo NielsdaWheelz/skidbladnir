@@ -27,12 +27,17 @@ func (q MCPAppRequest) Valid() bool {
 		return json.Unmarshal(q.Params[key], &value) == nil && len(value) <= 4096 && strings.TrimSpace(value) != "" && !strings.ContainsRune(value, 0)
 	}
 	switch q.Method {
-	case "open":
+	case "open", "app/authorize":
 		return len(q.Params) == 0
 	case "document":
 		var offset int
 		raw := q.Params["offset"]
 		return len(q.Params) == 1 && len(raw) != 0 && raw[0] != 'n' && json.Unmarshal(raw, &offset) == nil && offset >= 0 && offset < 5<<20
+	case "ui/message":
+		var message, id string
+		return len(q.Params) == 2 && json.Unmarshal(q.Params["text"], &message) == nil &&
+			TrimPromptText(message) != "" && ValidPromptText(message) &&
+			json.Unmarshal(q.Params["actionId"], &id) == nil && ValidUUID(id)
 	case "resources/read":
 		return len(q.Params) == 1 && text("uri")
 	case "tools/info":

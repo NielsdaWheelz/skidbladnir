@@ -26,6 +26,10 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.MCPAppSource != "" && (!api.ValidSHA256(input.MCPAppSource) || input.Scope != "note" || input.Mode != "queue" || input.Action != nil || input.GoalCommand || input.CompactCommand || input.Automatic != "" || input.SealedInput != nil || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || len(input.PullRequests) != 0 || input.FreshContext || input.CompactBeforeSend != "") {
+		return ErrInvalid
+	}
+
 	if input.GoalCommand && (!api.IsGoalCommand(input.Payload) || input.FreshContext || input.CompactBeforeSend != "" || input.Action != nil || input.SealedInput != nil || input.Automatic != "" || len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0) {
 		return ErrInvalid
 	}
@@ -243,6 +247,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		text = api.FitPromptText(text)
 	}
 	input := api.ReviewInput{
+		MCPAppSource:      req.MCPAppSource,
 		PullRequests:      pulls,
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
@@ -255,7 +260,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
 	plain := len(pulls) == 0 && len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
-		len(req.OutputSchema) == 0 && req.Automatic == ""
+		len(req.OutputSchema) == 0 && req.Automatic == "" && req.MCPAppSource == ""
 	if plain {
 		if strings.EqualFold(api.TrimPromptText(text), "/usage-limits") {
 			return out, ErrSessionUsage
@@ -273,7 +278,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
 		requestDigest := digest(req)
 		if existing := c.reservation(id); existing != nil {
-			if existing.RequestDigest != requestDigest || existing.Delivery.WorkflowSource != req.WorkflowSource {
+			if existing.RequestDigest != requestDigest || existing.Delivery.Input.MCPAppSource != req.MCPAppSource || existing.Delivery.WorkflowSource != req.WorkflowSource {
 				return ErrStale
 			}
 			out = existing.Delivery

@@ -32,6 +32,10 @@
   document.querySelector("nav").after(status);
   let port, started = false, ready = false, pending = 0;
   let call;
+  const actions = localMCPActions(frame, request, async () => {
+    if (!document.querySelector("#page").checked || !await originalDocument())
+      throw new LocalAppRefusal("The original app is no longer selected");
+  });
   const post = data => port.postMessage({message:{jsonrpc:"2.0", ...data}, origin:location.origin});
   const fail = (id, code, message, action) => {
     const source = [call?.server, call?.tool].filter(Boolean).join(" / ");
@@ -56,8 +60,11 @@
       if (method === "ui/initialize") {
         call ??= await request("open");
         started = true;
+        if (actions.clipboardGranted(call)) port.postMessage({clipboard:true});
         post({id, result:{protocolVersion:"2026-01-26",hostInfo:{name:"skid",version:"1"},
-          hostCapabilities:{serverResources:{},serverTools:{},sandbox:{}},
+          hostCapabilities:{serverResources:{},serverTools:{},openLinks:{},message:{text:{}},
+            ...(actions.nativeFiles ? {downloadFile:{}} : {}),
+            sandbox:actions.clipboardGranted(call) ? {permissions:{clipboardWrite:{}}} : {}},
           hostContext:{styles:{variables:{}},containerDimensions:{width:frame.clientWidth,height:frame.clientHeight},displayMode:"fullscreen",availableDisplayModes:["fullscreen"],
             platform:native?"mobile":"desktop",locale:navigator.language,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,theme:matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"}}});
       } else if (method === "ping") post({id, result:{}});
@@ -74,8 +81,9 @@
         if (info.callable !== true || info.readOnly !== true) fail(id, -32000, "This app can only call read-only tools", name);
         else post({id, result:await request(method, {name, arguments:args})});
       } else if (method === "ui/request-display-mode") post({id,result:{mode:"fullscreen"}});
+      else if (await actions.handle(call, method, params)) post({id, result:{}});
       else fail(id, -32601, "Method unavailable", method);
-    } catch { fail(id, -32000, "App request unavailable", method); }
+    } catch (e) { fail(id, -32000, e instanceof LocalAppRefusal ? e.message : "App request unavailable", method); }
     finally { pending--; }
   }
 
@@ -83,6 +91,15 @@
   // attest to incoming window messages and receive original inputs and results.
   const waiting = new Map();
   let sequence = 0, linked = false;
+  function originalDocument() {
+    if (!port || waiting.size >= 256) return Promise.resolve(false);
+    const probe = ++sequence;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { waiting.delete(probe); resolve(false); }, 1500);
+      waiting.set(probe, () => { clearTimeout(timer); resolve(true); });
+      port.postMessage({alive:probe});
+    });
+  }
   addEventListener("message", event => {
     if (event.source !== frame.contentWindow || event.origin !== "null") return;
     if (!linked) {
@@ -93,10 +110,14 @@
       }
       port = event.ports[0];
       port.onmessage = ({data}) => {
-        if (!waiting.has(data?.alive)) return;
-        const message = waiting.get(data.alive);
-        waiting.delete(data.alive);
-        void receive(message);
+        if (ready && typeof data?.copyText === "string") {
+          void actions.copy(call, data.copyText).then(
+            () => port.postMessage({copied:true}),
+            () => port.postMessage({copied:false}));
+          return;
+        }
+        const done = waiting.get(data?.alive);
+        if (done) { waiting.delete(data.alive); done(); }
       };
       return;
     }
@@ -104,8 +125,7 @@
     let json;
     try { json = JSON.stringify(event.data); } catch { return; }
     if (!json || new TextEncoder().encode(json).length > 256 * 1024) return;
-    const probe = ++sequence;
-    waiting.set(probe, JSON.parse(json));
-    port.postMessage({alive:probe});
+    const message = JSON.parse(json);
+    void originalDocument().then(current => { if (current) void receive(message); });
   });
 })();

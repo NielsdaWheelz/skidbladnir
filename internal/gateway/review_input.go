@@ -66,7 +66,7 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	// Managed messages must go through the home reservation.
-	if input.Automatic != "" || len(input.OutputSchema) != 0 || input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
+	if input.MCPAppSource != "" || input.Automatic != "" || len(input.OutputSchema) != 0 || input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -190,6 +190,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		}
 	}
 	request := managedworker.Request{
+		MCPAppSource: input.MCPAppSource,
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: refs,
 		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, GoalCommand: input.GoalCommand, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,

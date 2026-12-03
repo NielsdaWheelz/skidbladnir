@@ -1,9 +1,25 @@
 <script>
 (() => {
   const host = parent, channel = new MessageChannel();
+  let finishCopy;
   channel.port1.onmessage = ({data}) => {
     if ("alive" in data) channel.port1.postMessage({alive:data.alive});
-    else dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));
+    else if (data.clipboard === true) {
+      // Supply just the retained write grant. Keep the system clipboard outside the frame.
+      if (Object.hasOwn(navigator, "clipboard")) return;
+      Object.defineProperty(navigator, "clipboard", {value:{writeText(text) {
+        if (!navigator.userActivation?.isActive || finishCopy || typeof text !== "string" || text.length > 262144)
+          return Promise.reject(new DOMException("Copy unavailable", "NotAllowedError"));
+        return new Promise((resolve, reject) => {
+          finishCopy = copied => copied ? resolve() : reject(new DOMException("Copy declined", "NotAllowedError"));
+          channel.port1.postMessage({copyText:text});
+        });
+      }}});
+    } else if ("copied" in data) {
+      const done = finishCopy;
+      finishCopy = undefined;
+      done?.(data.copied === true);
+    } else dispatchEvent(new MessageEvent("message",{data:data.message,origin:data.origin,source:host}));
   };
   host.postMessage({skid:"mcp-document"}, "*", [channel.port2]);
 })();

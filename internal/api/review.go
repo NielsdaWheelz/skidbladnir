@@ -156,6 +156,7 @@ type ReviewWorkflowSource struct {
 }
 
 type ReviewDeliveryRequest struct {
+	MCPAppSource      string `json:"-"` // Bound by the receiving app route.
 	GoalCommand       bool   `json:"goalCommand,omitempty"`
 	CompactCommand    bool   `json:"compactCommand,omitempty"`
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
@@ -179,6 +180,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	MCPAppSource      string                  `json:"mcpAppSource,omitempty"`
 	PullRequests      []PositionedPullRequest `json:"pullRequests,omitempty"`
 	GoalCommand       bool                    `json:"goalCommand,omitempty"`
 	CompactCommand    bool                    `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.

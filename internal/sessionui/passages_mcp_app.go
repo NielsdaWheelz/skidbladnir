@@ -91,6 +91,20 @@ func viewMCPApp(ctx context.Context, client *fleetclient.Client, machine string,
 	if json.Unmarshal(snapshot, &doc) != nil || doc.Size <= 0 || doc.Size > 5<<20 || !api.ValidSHA256(doc.SHA256) || doc.Title != app.Title || doc.Arguments == nil || doc.ToolResult == nil {
 		return errors.New("invalid app snapshot")
 	}
+	// This scope is for the trusted receiving shell. It is never part of the app’s tool result.
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(snapshot, &manifest); err != nil {
+		return err
+	}
+	scope, err := json.Marshal(map[string]string{"machine": machine, "thread": app.Thread, "appId": app.ID})
+	if err != nil {
+		return err
+	}
+	manifest["scope"] = scope
+	snapshot, err = json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "skid-app-")
 	if err != nil {
 		return err

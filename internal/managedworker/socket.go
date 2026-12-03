@@ -22,6 +22,7 @@ type ArchiveSide struct {
 }
 
 type Request struct {
+	MCPAppSource             string                      `json:"mcp_app_source,omitempty"`
 	MCPApp                   *api.MCPAppRequest          `json:"mcp_app,omitempty"`
 	Figure                   *api.ReviewFigureSelection  `json:"figure,omitempty"`
 	VerifiedCheckout         string                      `json:"verified_checkout,omitempty"`

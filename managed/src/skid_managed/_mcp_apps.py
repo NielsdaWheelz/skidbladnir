@@ -202,9 +202,20 @@ async def live(worker: Worker, thread: str, ident: str, request: dict) -> dict:
         source["serverEnvironment"] = row[4]
     if row[5] is not None:
         source["registration"] = row[5]
+    method, params = request["method"], request["params"]
+    if method == "app/authorize" and params:
+        return {"state": "invalid"}
     try:
         async with asyncio.timeout(20):
-            value = await dispatch(source, request["method"], request["params"])
+            if method == "app/authorize":
+                await dispatch(source, "app/authorize", {})
+                if worker.conversation.history is not history or history.session != row[0] or not worker.provider.connected:
+                    return {"state": "stopped"}
+                if not history.db.execute("SELECT 1 FROM mcp_apps WHERE id=? AND session=?", (ident, history.session)).fetchone():
+                    return {"state": "missing"}
+                value = {}
+            else:
+                value = await dispatch(source, method, params)
     except PermissionError:
         return {"state": "denied"}
     except (

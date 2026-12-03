@@ -200,9 +200,9 @@ async def request(worker: ClaudeWorker, source: dict, method: str, params: dict)
             worker, "mcp_read_resource", serverName=server["name"], uri=uri
         )
         return resource
-    if method not in ("tools/info", "tools/call"):
+    if method not in ("tools/info", "tools/call", "app/authorize"):
         raise PermissionError("Unsupported MCP App request")
-    name = params["name"]
+    name = source["tool"] if method == "app/authorize" else params["name"]
     matches = [tool for tool in server["tools"] if _name(tool["name"]) == _name(name)]
     if name != _name(name) or len(matches) != 1 or matches[0]["name"] != name:
         raise PermissionError("Claude did not identify one MCP tool with that name")
@@ -236,6 +236,10 @@ async def request(worker: ClaudeWorker, source: dict, method: str, params: dict)
     read_only = isinstance(annotations, dict) and annotations.get("readOnly") is True
     checked = "mcp_call_check_permissions_v1" in worker.mcp_app_capabilities
     admitted = app_visible and read_only and checked and allowed and not blocked
+    if method == "app/authorize":
+        if not admitted:
+            raise PermissionError("The originating MCP App no longer has its local grant")
+        return {}
     if method == "tools/info":
         return {"callable": admitted, "readOnly": read_only and not blocked}
     if not admitted:
