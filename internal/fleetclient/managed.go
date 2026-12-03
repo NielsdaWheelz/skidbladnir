@@ -433,8 +433,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				pullSegments = append(pullSegments, api.ReviewSegment{Text: new("\n")})
 			}
 			pullSegments = append(pullSegments, api.ReviewSegment{PullRequest: &pr})
-			pullPositions = append(pullPositions, api.PositionedPullRequest{Offset: len(request.Text), PullRequest: pr})
+			start := len(request.Text)
 			request.Text += pr.Prompt()
+			pullPositions = append(pullPositions, api.PositionedPullRequest{Offset: start, End: len(request.Text), PullRequest: pr})
 		}
 	}
 	originalText := request.Text
@@ -442,7 +443,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		if !api.ValidPromptString(request.Text) {
 			return Failed("invalid_input", "not_sent")
 		}
-		request.Text = api.FitPromptText(request.Text)
+		if len(pullPositions) == 0 {
+			request.Text = api.FitPromptText(request.Text)
+		}
 		if !api.ValidPromptText(request.Text) {
 			return Failed("input_limit", "not_sent")
 		}

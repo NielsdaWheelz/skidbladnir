@@ -7,29 +7,31 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (m *Manager) ThreadPullRequests(ctx context.Context, thread, op, id, url string, pr *api.PullRequestContext) ([]api.PullRequestContext, error) {
-	if !api.ValidUUID(thread) {
-		return nil, ErrRetainedUnavailable
+type ThreadPullRequestQuery struct {
+	Thread    string                   `json:"thread"`
+	ID        string                   `json:"id,omitempty"`
+	Operation string                   `json:"operation,omitempty"`
+	Reference string                   `json:"reference,omitempty"`
+	Snapshot  *api.PullRequestContext  `json:"snapshot,omitempty"`
+	Refresh   []api.PullRequestContext `json:"refresh,omitempty"`
+}
+
+type ThreadPullRequestLinks struct {
+	Linked   []api.PullRequestContext `json:"linked"`
+	Recorded bool                     `json:"recorded,omitempty"`
+	Conflict bool                     `json:"conflict,omitempty"`
+}
+
+func (m *Manager) ThreadPullRequests(ctx context.Context, query ThreadPullRequestQuery) (out ThreadPullRequestLinks, err error) {
+	if !api.ValidUUID(query.Thread) {
+		return out, ErrRetainedUnavailable
 	}
-	req := map[string]any{"thread": thread}
-	if id != "" {
-		req["id"], req["operation"], req["url"] = id, op, url
-		if pr != nil {
-			req["snapshot"] = pr
-		}
-	}
-	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "pullRequests": req})
+	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "pullRequests": query})
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	var out struct {
-		Linked []api.PullRequestContext `json:"linked"`
+	if err = m.readConversationCatalog(ctx, data, &out); err == nil && out.Linked == nil {
+		err = ErrRetainedUnavailable
 	}
-	if err = m.readConversationCatalog(ctx, data, &out); err != nil {
-		return nil, err
-	}
-	if out.Linked == nil {
-		return nil, ErrRetainedUnavailable
-	}
-	return out.Linked, nil
+	return
 }

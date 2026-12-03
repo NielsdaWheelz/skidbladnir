@@ -18,7 +18,7 @@ import (
 func ValidateSegments(segments []api.ReviewSegment) error {
 	for _, segment := range segments {
 		if pr := segment.PullRequest; pr != nil {
-			if segment.Text != nil || segment.Citation != nil || !pr.Valid() {
+			if segment.Text != nil || segment.Citation != nil || !pr.Valid() || !validDisplayText(pr.Prompt()) {
 				return ErrInvalid
 			}
 			continue
@@ -111,8 +111,9 @@ func renderSegments(segments []api.ReviewSegment) (string, []int, []api.Position
 		if segment.Text != nil {
 			out.WriteString(*segment.Text)
 		} else if pr := segment.PullRequest; pr != nil {
-			pulls = append(pulls, api.PositionedPullRequest{Offset: out.Len(), PullRequest: *pr})
+			start := out.Len()
 			out.WriteString(pr.Prompt())
+			pulls = append(pulls, api.PositionedPullRequest{Offset: start, End: out.Len(), PullRequest: *pr})
 		} else {
 			citation := segment.Citation
 			number++
@@ -185,6 +186,30 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 	payload := delivery.Input.Payload
 	segments := make([]api.ReviewSegment, 0, 2*len(delivery.Markers)+1)
 	at := 0
+	pulls := delivery.Input.PullRequests
+	// The sealed byte ranges belong to the original payload. A later change to
+	// the model-facing description must not turn a saved PR chip into text.
+	consume := func(until int) bool {
+		if until < at || until > len(payload) {
+			return false
+		}
+		for len(pulls) > 0 && pulls[0].Offset < until {
+			item := pulls[0]
+			if item.Offset < at || item.End <= item.Offset || item.End > until {
+				return false
+			}
+			if at < item.Offset {
+				segments = append(segments, api.ReviewSegment{Text: new(payload[at:item.Offset])})
+			}
+			segments = append(segments, api.ReviewSegment{PullRequest: &item.PullRequest})
+			at, pulls = item.End, pulls[1:]
+		}
+		if at < until {
+			segments = append(segments, api.ReviewSegment{Text: new(payload[at:until])})
+		}
+		at = until
+		return true
+	}
 	for i, marker := range delivery.Markers {
 		if marker < at || marker >= len(payload) {
 			return nil
@@ -196,8 +221,8 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 				return nil
 			}
 		}
-		if end > at {
-			segments = append(segments, api.ReviewSegment{Text: new(payload[at:end])})
+		if !consume(end) {
+			return nil
 		}
 		citation := delivery.Citations[i]
 		rendered := renderCitation(i+1, citation)
@@ -211,46 +236,8 @@ func OriginalSegments(delivery api.ReviewDelivery) *[]api.ReviewSegment {
 		segments = append(segments, api.ReviewSegment{Citation: &citation})
 		at = marker + len(rendered)
 	}
-	if at < len(payload) {
-		segments = append(segments, api.ReviewSegment{Text: new(payload[at:])})
-	}
-	if len(delivery.Input.PullRequests) > 0 {
-		var recovered []api.ReviewSegment
-		at, index := 0, 0
-		for _, segment := range segments {
-			if segment.Citation != nil {
-				recovered = append(recovered, segment)
-				offset := delivery.Markers[index]
-				at = offset + len(renderCitation(index+1, *segment.Citation))
-				index++
-				continue
-			}
-			end := at + len(*segment.Text)
-			for len(delivery.Input.PullRequests) > 0 {
-				next := delivery.Input.PullRequests[0]
-				if next.Offset >= end {
-					break
-				}
-				body := next.PullRequest.Prompt()
-				if next.Offset < at || !next.PullRequest.Valid() || !strings.HasPrefix(payload[next.Offset:end], body) {
-					return nil
-				}
-				if next.Offset > at {
-					recovered = append(recovered, api.ReviewSegment{Text: new(payload[at:next.Offset])})
-				}
-				recovered = append(recovered, api.ReviewSegment{PullRequest: &next.PullRequest})
-				at = next.Offset + len(body)
-				delivery.Input.PullRequests = delivery.Input.PullRequests[1:]
-			}
-			if at < end {
-				recovered = append(recovered, api.ReviewSegment{Text: new(payload[at:end])})
-			}
-			at = end
-		}
-		if len(delivery.Input.PullRequests) != 0 {
-			return nil
-		}
-		segments = recovered
+	if !consume(len(payload)) || len(pulls) != 0 {
+		return nil
 	}
 	if ValidateSegments(segments) != nil {
 		return nil

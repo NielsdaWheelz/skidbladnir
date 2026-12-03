@@ -47,11 +47,17 @@ func (p *passageView) queryPullPicker(picker *passageThreadPicker, op, address s
 	if op != "" {
 		req.Operation, req.Reference, req.ID = op, address, newUUID()
 	}
+	previous := *picker.pulls
 	picker.loading = true
 	return func() tea.Msg {
 		out, err := p.client.ReviewPullRequests(p.ctx, req)
 		if err == nil && op != "" {
-			out, err = p.client.ReviewPullRequests(p.ctx, api.ReviewPullRequestQuery{Target: req.Target, Epoch: req.Epoch, Query: req.Query})
+			refreshed, readErr := p.client.ReviewPullRequests(p.ctx, api.ReviewPullRequestQuery{Target: req.Target, Epoch: req.Epoch, Query: req.Query})
+			if readErr == nil {
+				out = refreshed
+			} else {
+				out.Repository, out.Matches, out.Unavailable = previous.Repository, previous.Matches, true
+			}
 		}
 		return passageThreadResponse{view: p, picker: picker, query: req.Query, pulls: &out, err: err}
 	}
@@ -162,7 +168,11 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) paintPullPicker(stage func(int, string)) {
 	picker := p.threadPicker
-	stage(2, "pull requests · "+displaytext.SingleLine(picker.pulls.Repository))
+	heading := "pull requests"
+	if picker.pulls.Repository != "" {
+		heading += " · " + displaytext.SingleLine(picker.pulls.Repository)
+	}
+	stage(2, heading)
 	stage(3, "search  "+displaytext.SingleLine(picker.query))
 	count := max(1, p.height-7)
 	rows := picker.pulls.Matches
@@ -176,7 +186,14 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		if slices.ContainsFunc(picker.pulls.Linked, func(row api.PullRequestContext) bool { return strings.EqualFold(row.URL, pr.URL) }) {
 			linked = " · linked"
 		}
-		stage(4+i, fmt.Sprintf("%s #%d · %s · %s%s", focus, pr.Number, displaytext.SingleLine(pr.Title), pr.State, linked))
+		state := pr.State
+		if pr.IsDraft && state == "open" {
+			state = "draft"
+		}
+		if slices.Contains(picker.pulls.Saved, pr.URL) {
+			state += " · saved"
+		}
+		stage(4+i, fmt.Sprintf("%s #%d · %s · %s%s", focus, pr.Number, displaytext.SingleLine(pr.Title), state, linked))
 	}
 	stage(p.height-2, "enter attaches · ctrl+l links or unlinks · esc closes")
 	if picker.loading {

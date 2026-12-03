@@ -247,7 +247,7 @@ func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api
 
 func (e passageStashEntry) semantic() bool {
 	return len(e.Threads) > 0 || slices.ContainsFunc(e.Segments, func(s api.ReviewSegment) bool {
-		return s.Citation != nil || s.PullRequest != nil || s.Text != nil && strings.Contains(strings.ToLower(*s.Text), "skid-context://")
+		return s.Citation != nil || s.Text != nil && strings.Contains(strings.ToLower(*s.Text), "skid-context://")
 	})
 }
 

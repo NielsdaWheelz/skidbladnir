@@ -1179,6 +1179,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         fun current() = field.saved() == saved && destination == composerPage?.target && epoch == composerPage?.epoch &&
             !(if (note) notePending else mainPending)
         if (!current()) throw ReviewCallFailure(null, "Draft changed · paste again")
+        if (clip.segments.any { it.pullRequest != null } && pullRequestPick(note) == null)
+            throw ReviewCallFailure(null, "This conversation cannot receive pull request attachments", notSent = true)
         val scoped = clip.threads.distinctBy { it.scope }
         if (scoped.size > THREAD_REFERENCE_LIMIT) throw ReviewCallFailure(null, "Too many pasted thread references")
         val pick = threadReferencePick(note)
@@ -1192,7 +1194,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         var skipped = scoped.size - imported.size
         val insert = clip.segments.map { segment ->
             val citation = segment.citation
-            if (citation != null) {
+            if (segment.pullRequest != null) segment else if (citation != null) {
                 try { api.paired(citation.route.machine); segment }
                 catch (_: ReviewCallFailure) { skipped++; ReviewSegment(text = citation.text) }
             } else ReviewSegment(text = clip.threadLinksAsText(segment.text.orEmpty()) { ref ->

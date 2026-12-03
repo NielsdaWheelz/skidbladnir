@@ -88,7 +88,7 @@ private fun plainThreadFragment(text: String): ComposerFragment? {
     @Transient private val originalLinks: Map<String, String> = emptyMap()) {
     fun fallback(ref: ReviewThreadReference) = originalLinks[ref.contextId] ?: copiedThreadUrl(ref.environmentId, ref.threadId)
     fun readable() = segments.joinToString("") { segment ->
-        segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
+        segment.pullRequest?.url ?: segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
             fallback(ref)
         }
     }
@@ -126,7 +126,7 @@ internal fun composerFragment(field: DraftField, refs: List<ReviewThreadReferenc
     if (selection.collapsed) return null
     val selected = field.segments.slice(selection.min, selection.max)
     val threads = refs.usedIn(selected.fieldText())
-    if (threads.isEmpty() && selected.none { it.citation != null }) return null
+    if (threads.isEmpty() && selected.all { it.text != null }) return null
     return ComposerFragment(selected, threads)
 }
 
@@ -148,7 +148,9 @@ internal fun ClipData.composerFragment(): ComposerFragment? {
         val rich = try {
             productJson.decodeFromString<ComposerFragment>(Base64.getUrlDecoder().decode(encoded).decodeToString())
         } catch (_: IllegalArgumentException) { null }
-        if (rich != null && rich.segments.all { (it.text == null) != (it.citation == null) } &&
+        if (rich != null && rich.segments.all {
+                listOfNotNull(it.text, it.citation, it.pullRequest).size == 1 && it.pullRequest?.valid() != false
+            } &&
             validThreadReferences(rich.threads, rich.segments.fieldText()) && rich.readable() == plain) return rich
     }
     if (echo != null && item.htmlText?.contains("data-skid-composer-v1=") != true) return echo.second

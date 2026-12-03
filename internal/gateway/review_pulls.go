@@ -7,6 +7,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 // The selected app thread owns both the credential-bearing checkout and the
@@ -32,39 +33,56 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
+	if in.Operation == "unlink" {
+		if _, number := api.GitHubPullRequest(in.Reference); number == 0 {
+			reviewError(w, review.ErrInvalid)
+			return
+		}
+	}
+	query := sessions.ThreadPullRequestQuery{Thread: in.Target.Thread, ID: in.ID, Operation: in.Operation, Reference: in.Reference}
+	read := func() (sessions.ThreadPullRequestLinks, bool) {
+		result, err := g.sessions.ThreadPullRequests(ctx, query)
+		if result.Conflict {
+			err = review.ErrStale
+		}
+		if err != nil {
+			reviewError(w, err)
+			return result, false
+		}
+		return result, true
+	}
+	saved, ok := read()
+	if !ok {
+		return
+	}
+	if saved.Recorded {
+		reviewResult(w, api.ThreadPullRequests{Linked: saved.Linked, Matches: []api.PullRequestContext{}}, nil)
+		return
+	}
 	owner, err := g.sessions.CurrentConversation(ctx, in.Target.Thread)
 	if err != nil || g.checkout == nil {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	var selected *api.PullRequestContext
-	address := in.Reference
-	switch in.Operation {
-	case "link":
-		pr, err := g.checkout.ResolvePullRequest(ctx, owner.CWD, address)
+	if in.Operation == "link" {
+		pr, err := g.checkout.ResolvePullRequest(ctx, owner.CWD, in.Reference)
 		if err != nil {
 			writeError(w, apiError{api.Error{Code: "PullRequestUnavailable", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict})
 			return
 		}
-		address, selected = pr.URL, &pr
-	case "unlink":
-		if _, number := api.GitHubPullRequest(address); number == 0 {
-			reviewError(w, review.ErrInvalid)
+		query.Snapshot = &pr
+		if saved, ok = read(); ok {
+			reviewResult(w, api.ThreadPullRequests{Linked: saved.Linked, Matches: []api.PullRequestContext{}}, nil)
+		}
+		return
+	}
+	page, changed := g.checkout.ComposerPullRequests(ctx, owner.CWD, in.Query, saved.Linked)
+	if len(changed) != 0 {
+		query.Refresh = changed
+		if saved, ok = read(); !ok {
 			return
 		}
+		page.Linked = saved.Linked
 	}
-	linked, err := g.sessions.ThreadPullRequests(ctx, in.Target.Thread, in.Operation, in.ID, address, selected)
-	if err != nil {
-		reviewError(w, err)
-		return
-	}
-	if in.Operation != "" {
-		reviewResult(w, api.ThreadPullRequests{Linked: linked, Matches: []api.PullRequestContext{}}, nil)
-		return
-	}
-	out, err := g.checkout.ComposerPullRequests(ctx, owner.CWD, in.Query, linked)
-	if err != nil {
-		out.Unavailable = true
-	}
-	reviewResult(w, out, nil)
+	reviewResult(w, page, nil)
 }

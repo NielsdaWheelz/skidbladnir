@@ -144,8 +144,9 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	}
 	if event.pulls != nil {
 		picker.pulls, picker.row, picker.loaded = event.pulls, 0, event.query
+		p.notice = ""
 		if event.pulls.Unavailable {
-			p.notice = "forge unavailable · showing saved links"
+			p.notice = "some pull requests could not be refreshed"
 		}
 		return
 	}

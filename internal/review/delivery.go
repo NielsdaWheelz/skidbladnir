@@ -35,10 +35,10 @@ func validateInput(input api.ReviewInput) error {
 		}
 		priorEnd := 0
 		for _, item := range input.PullRequests {
-			if !item.PullRequest.Valid() || item.Offset < priorEnd || item.Offset > len(input.Payload) || !strings.HasPrefix(input.Payload[item.Offset:], item.PullRequest.Prompt()) {
+			if !item.PullRequest.Valid() || item.Offset < priorEnd || item.End <= item.Offset || item.End > len(input.Payload) || input.Payload[item.Offset:item.End] != item.PullRequest.Prompt() {
 				return ErrInvalid
 			}
-			priorEnd = item.Offset + len(item.PullRequest.Prompt())
+			priorEnd = item.End
 		}
 	}
 

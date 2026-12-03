@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 import unicodedata
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from time import time_ns
 from typing import Any, Literal
@@ -72,13 +74,17 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
             units.extend(iter_graphemes(part["text"]))
         elif part.keys() == {"pullRequest"} and isinstance(part["pullRequest"], dict):
             pr = part["pullRequest"]
+            if set(pr) - {"updatedAt"} != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}:
+                raise ValueError("invalid pull request context")
+            fields = (pr[k] for k in ("title", "url", "headBranch", "baseBranch"))
             if (
-                set(pr) - {"updatedAt"} != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}
-                or type(pr["number"]) is not int or pr["number"] <= 0
+                type(pr["number"]) is not int or pr["number"] <= 0
                 or type(pr["isDraft"]) is not bool or pr["state"] not in ("open", "closed", "merged")
-                or not all(isinstance(pr[k], str) and 0 < len(pr[k]) <= 2048 and pr[k].isprintable()
-                           for k in ("title", "url", "headBranch", "baseBranch"))
-                or not pr["url"].endswith(f"/pull/{pr['number']}")
+                or not all(isinstance(value,str) and value.strip() and len(value) <= 2048 and
+                    all(unicodedata.category(ch) != "Cc" for ch in value) for value in fields)
+                or not (url := re.fullmatch(r"https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)",pr["url"]))
+                or url[1] in (".","..") or url[2] != str(pr["number"])
+                or "updatedAt" in pr and (not isinstance(pr["updatedAt"], str) or datetime.fromisoformat(pr["updatedAt"]).tzinfo is None)
             ):
                 raise ValueError("invalid pull request context")
             units.append(part)
