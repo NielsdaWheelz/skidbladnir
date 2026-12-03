@@ -19,7 +19,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 			return ErrInvalid
 		}
 		if segment.Text != nil {
-			if !validEditorText(*segment.Text) {
+			if !api.ValidPromptString(*segment.Text) {
 				return ErrInvalid
 			}
 			continue

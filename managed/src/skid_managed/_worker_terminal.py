@@ -29,6 +29,7 @@ from ._worker_review import ReviewInputs, segment_units
 from ._worker_terminal_focus import ReportFocus, TerminalFocus
 
 type Interaction = Literal["approval", "question"]
+_DRAFT_CONTROLS = {i: "�" for i in (*range(32), *range(127, 160)) if i not in (9, 10)}
 _ANSWER_UNAVAILABLE = "answer not verified for this request on this provider build and profile"
 
 
@@ -274,6 +275,8 @@ class WorkerTerminal:
             text += f"  · local text: {self._later}"
             if self._editor and self._editor.claimed():
                 position = len(text)
+        # Keep editor offsets while rendering authored controls as inert cells.
+        text = text.translate(_DRAFT_CONTROLS)
         parked, self._parked_draft = self._parked_draft, None
         # Restore the exact visible position only if it still describes this draft.
         if parked is not None and parked.text == text:

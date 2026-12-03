@@ -136,7 +136,7 @@ func (s *Store) PrepareContext(ctx context.Context, action string, req api.Revie
 	if err != nil {
 		return zero, err
 	}
-	if strings.TrimSpace(question) == "" || strings.ContainsRune(question, 0) {
+	if strings.TrimSpace(question) == "" || !validEditorText(question) {
 		return zero, ErrInvalid
 	}
 

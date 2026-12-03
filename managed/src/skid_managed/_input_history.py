@@ -118,7 +118,9 @@ def read_history(
             unavailable = "Input exceeds the draft limit"
             text = text[:256] + "…"
         entry = {"text": text, **({"unavailable": unavailable} if unavailable else {})}
-        size = len(json.dumps(entry, ensure_ascii=False).encode())
+        # Bound both worker JSON and the Go CLI encoder, which also escapes HTML.
+        encoded = json.dumps(entry, ensure_ascii=True)
+        size = len(encoded) + 5 * sum(encoded.count(char) for char in "<>&")
         if result_size + size > _RESULT_BYTES:
             if not entries:
                 entries.append(

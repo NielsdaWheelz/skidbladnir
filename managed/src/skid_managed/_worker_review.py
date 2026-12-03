@@ -54,6 +54,10 @@ def _digest(value: Any) -> str:
 
 
 def editor_text(text: str) -> bool:
+    return "\0" not in text and all(unicodedata.category(char) != "Cs" for char in text)
+
+
+def citation_text(text: str) -> bool:
     return all(char in "\t\n\v\f\r\u0085" or unicodedata.category(char) not in ("Cc", "Cs") for char in text)
 
 
@@ -77,7 +81,7 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
                 or not isinstance(citation["id"], str)
                 or not isinstance(citation["text"], str)
                 or not citation["text"]
-                or not editor_text(citation["text"])
+                or not citation_text(citation["text"])
                 or not isinstance(citation["parts"], list)
                 or not citation["parts"]
             ):
