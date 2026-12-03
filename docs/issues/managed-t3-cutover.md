@@ -61,7 +61,7 @@ the shared restart action stops the selected codex or claude runtime. the next m
 
 on the mac rehearsal, stopping a codex turn removed its own shell. the earlier turn’s shell and a sibling’s shell kept writing. native child stops preserved a running sibling. an unconfirmed native terminal stop returned `unknown`. signed app-delegation runs checked both provider permission ceilings, stopped a child and a later run’s active grandchild, and delivered one completion after two gateway reconnects. the parent draft survived. the named receipts and the pinned t3 wire trace are in `stop-and-delegation/`.
 
-the pr stays in draft. an independent comparison traced all 17 [reference families](../managed-session-references.md) from pinned stable t3 to skid at `d6b4ad5f`. the dated report is retained in `independent-reference-audit/coverage.md`, sha256 `dcd1cf259cffc4e4e09fb1851d13a09634ad1f08c721d4496f592559fc4fadf8`. earlier installed-host and handset results apply to the versions tested.
+the pr stays in draft. the independent audit traced all 17 [reference families](../managed-session-references.md) through `1d130cd0` and reopened 116 artifacts. it found a delegated checkout starting behind its parent and an ordinary prompt refused below the reference limit. see `independent-reference-audit/final-current.md`, sha256 `a63275f1638f6393558ef3e40f56ed1d47bdff18ed2053cc44ecc6f7b683e0cb`. the earlier comparison at `d6b4ad5f` remains in `coverage.md`.
 
 since that audit, signed codex and claude both restored the original archive receipt after a lost jarvis reply. archiving a parent included its attached side chats. an independently archived child, a selected-turn fork, a same-title sibling and five parked drafts kept their own state across reopen. the terminal and android exercised their saved pickers. native codex also refused physical deletion of a referenced parent and deleted an unrelated archive by its exact id. skid implementation `2756b4f0`, jarvis `96b41ebc`.
 
@@ -83,11 +83,15 @@ signed codex and claude created and removed disposable project-defined layouts a
 
 pinned t3 refused an ordinary git worktree removal with an initialized submodule and removed it through confirmed thread deletion. on joined `1d130cd0`, signed codex and claude removed a clean initialized checkout through the public confirmation. the original project config and sibling checkout survived. separate attempts preserved dirty and ignored files, local branches, reflogs, stashes and unrecognized or changed checkpoint refs.
 
+both providers saved the selected plan revision and recovered its receipt after a later edit. the terminal and android copied the same 1,336 bytes. project defaults passed both clients on `b08ae5a0`. claude’s thread-scoped mcp sign-in passed the registered caller. android opened the challenge and cancelled it on-device. callback submission and recovery used the compiled client. receipts are in `managed-proposed-plan-export/verification.json`, `managed-new-thread-defaults/verified.json` and `claude-thread-mcp-oauth/verified-addendum.json`.
+
+on the same physical build, codex and claude each opened a pending approval from a notification, answered once and recovered the committed result after disconnect. both found the original passage after 2,204 lines. the private build used fixture notification delivery. see `android-joined-attention/handset-window/SHA256SUMS`, sha256 `3cd69fa8128a51e5fb15a79683fd90938d71538067ca950f51c6cb8c41caf02e`.
+
 | remaining work | what closes it |
 | --- | --- |
-| composer and workspace | finish plan export, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
-| settings and extensions | qualify the final settings picker and a claude mcp sign-in within the selected thread. |
-| assembled release | install the same joined build on both hosts. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, a native workflow decision and background attention through the installed clients. record real account observations separately from disposable model responses. |
+| composer and workspace | qualify typed commands, the full ordinary prompt limit, [editing an earlier prompt](managed-edit-from-here.md), [rich file previews](managed-rich-file-preview.md), terminal markdown edits and the delegated child's starting commit. |
+| upgrades and recovery | install the same candidate on mac and linux. prove old-host settlement, both mixed-version directions, a compatible update with an occupied shell and exact reattachment after process loss. |
+| installed clients | repeat the affected journeys on the assembled release, including native workflow decisions and background delivery. record genuine account events separately from disposable inference. |
 
 ## earlier service-backed evidence
 
