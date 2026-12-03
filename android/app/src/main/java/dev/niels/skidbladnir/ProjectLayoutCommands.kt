@@ -59,8 +59,8 @@ internal suspend fun requestLayoutSettings(
 
 @Composable
 internal fun ProjectLayoutCommands(request: ForgeConversationRequest, enabled: Boolean, controller: SkidbladnirController) {
+    val cwd = request.cwd ?: return
     key(request) {
-        val cwd = request.cwd ?: return@key
         val scope = rememberCoroutineScope()
         var open by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
