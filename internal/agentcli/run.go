@@ -289,6 +289,9 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation settle|unsettle|snooze|unsnooze [--until RFC3339] [--turn ID] | --id UUID --observe] --json
   read a saved conversation's visibility, settle it when its work has finished, or snooze it until the chosen time.
 `},
+	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]
+  list this machine's enabled workflow hook paths. anyone with a path can trigger its workflow.
+`},
 	{"history", `skid history --machine-id HOST --thread-id UUID [--message-id UUID] [--cursor CURSOR] --json
   reads saved app messages across provider changes. each message includes its original source; --cursor continues the returned page.
 `},
@@ -634,6 +637,17 @@ func parse(args []string) (command, error) {
 			return result, errors.New("query is a conversations option")
 		}
 		result.request.Text = values["--query"]
+	}
+	if result.request.Operation == "workflow" {
+		if len(operands) != 1 || operands[0] != "hooks" || (result.request.Machine == "") == (result.request.MachineID.String() == "") {
+			return result, errors.New("workflow hooks requires one machine")
+		}
+		for key := range values {
+			if key != "--config" && key != "--machine" && key != "--machine-id" && key != "--json" {
+				return result, errors.New("unexpected workflow hooks option")
+			}
+		}
+		return result, nil
 	}
 	if result.request.Operation == "lifecycle" {
 		if len(operands) != 0 || !result.json || !api.ValidUUID(values["--thread-id"]) || result.request.MachineID.String() == "" {
@@ -1371,6 +1385,10 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 			}
 			if value.State == "claimed" || value.State == "unknown" {
 				fmt.Fprintf(stderr, "observe with: skid start --machine-id %s --id %s --observe\n", value.Machine, value.LaunchID)
+			}
+		case api.WorkflowHooks:
+			for _, hook := range value.Hooks {
+				fmt.Fprintf(output, "%s %s %s\n", hook.Workflow, hook.Name, hook.Path)
 			}
 		case api.ReviewReceipt:
 			fmt.Fprintln(output, value.State)

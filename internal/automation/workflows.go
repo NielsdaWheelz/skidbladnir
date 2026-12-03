@@ -26,8 +26,9 @@ var ErrWorkflowRejected = errors.New("workflow engine reported a failure")
 
 type AgentStep func(context.Context, string, json.RawMessage) (any, error)
 type WorkflowSettings struct {
-	Enabled  bool
-	Projects map[string]Scope
+	WebhooksDisabled bool `json:"webhooksDisabled,omitempty"`
+	Enabled          bool
+	Projects         map[string]Scope
 }
 type Workflows struct {
 	root, bin    string

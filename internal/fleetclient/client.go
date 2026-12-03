@@ -105,6 +105,19 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 			return success(out.Lifecycle)
 		}
 		return success(out)
+	case "workflow":
+		peer, ok := client.managedPeer(request)
+		if !ok {
+			return Failed("machine_unknown", "not_sent")
+		}
+		var out api.WorkflowHooks
+		if err := client.Review(ctx, peer.Machine, http.MethodGet, "/v1/workflow-hooks", nil, &out); err != nil {
+			return reviewFailure(err)
+		}
+		if out.Hooks == nil {
+			return Failed("protocol_error", "not_sent")
+		}
+		return success(out)
 	case "history":
 		return client.appHistory(ctx, request)
 	case "reference-read":

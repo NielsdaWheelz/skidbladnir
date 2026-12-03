@@ -4,6 +4,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import { WebhookRequest } from "./t3/triggers.ts";
 import { outputSchemaProblem } from "./t3/runOutput.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as Layer from "effect/Layer";
@@ -102,6 +105,22 @@ const program = Effect.gen(function*() {
       const defs = yield* Runtime.WorkflowDefinitions;
       switch (op) {
         case "enable": yield* gated.turn(args.enabled === true); return { enabled: args.enabled === true };
+        case "hooks": return { hooks: yield* service.hooks };
+        case "deliver": {
+          const request = record(args.request);
+          if (typeof request.body !== "string") throw new Error("expected webhook bytes");
+          const body = new TextDecoder().decode(Buffer.from(request.body, "base64"));
+          const result = yield* service.deliver({
+            hookId: string(args.hookId), token: string(args.token),
+            request: Schema.decodeUnknownSync(WebhookRequest)({ ...request, body }),
+          }).pipe(Effect.result);
+          if (Result.isFailure(result)) {
+            if (result.failure._tag === "WorkflowHookBusyError") return { error: "rate_limited" };
+            if (result.failure._tag === "WorkflowInputError") return { error: "invalid_request", problem: result.failure.problem };
+            return { error: "internal_error" };
+          }
+          return Option.isSome(result.success) ? { runId: result.success.value.runId } : { error: "hook_not_found" };
+        }
         case "snapshot": {
           const files = yield* defs.read;
           const list = yield* service.list();

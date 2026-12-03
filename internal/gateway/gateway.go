@@ -120,6 +120,7 @@ func New(config Config) *Gateway {
 	mutation("PUT /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
+	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
 	mutation("PUT "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
@@ -180,6 +181,12 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		}
 		gateway.logger.Info("Request.Completed", attrs...)
 	}()
+	if strings.HasPrefix(request.URL.EscapedPath(), "/api/hooks/") {
+		// The secret path is its credential. Keep it out of request logs.
+		route = "/api/hooks/{hook}/{token}"
+		gateway.deliverWorkflowHook(tracked, request)
+		return
+	}
 	if request.URL.RawPath != "" || !strings.HasPrefix(path, "/v1") {
 		writeError(tracked, errorInvalidRequest)
 		return
