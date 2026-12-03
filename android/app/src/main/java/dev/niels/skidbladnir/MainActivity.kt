@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
                         onAttachmentPick = { pick ->
                             if (attachmentPick == null) {
                                 attachmentPick = pick
-                                attachmentPicker.launch(pick.types.toTypedArray())
+                                attachmentPicker.launch(if (FILE_MEDIA_TYPE in pick.types) arrayOf("*/*") else pick.types.toTypedArray())
                             }
                         },
                     )

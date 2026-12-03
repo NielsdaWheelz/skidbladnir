@@ -19,6 +19,8 @@ import kotlinx.serialization.json.put
 
 private const val IMAGE_LIMIT = 1 shl 30
 private const val CLAUDE_LIMIT = 32 shl 20
+private const val FILE_LIMIT = 50 shl 20
+internal const val FILE_MEDIA_TYPE = "application/octet-stream"
 internal const val QUESTION_FILE_COUNT = 100
 internal const val QUESTION_IMAGES_TOTAL = 80 shl 20
 internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
@@ -33,7 +35,7 @@ internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
     val provider: String?, val target: JsonObject, val epoch: String, val question: ReviewInteraction? = null)
 @Serializable private data class AttachmentProgress(val nextOffset: Int, val sealed: Boolean)
 
-private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")
+private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", FILE_MEDIA_TYPE)
 
 internal fun ConversationPage.offersDelivery(mode: String, fresh: Boolean) =
     (if (fresh && mode == "direct" && !currentRoot.isNullOrEmpty()) "queue" else mode) in modes
@@ -79,12 +81,17 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
         selected.use { input ->
             val header = input.readNBytes(16)
             val detected = attachmentType(header)
-            val mediaType = if (question) detected ?: "application/octet-stream" else detected?.takeIf { it in allowed }
-                ?: throw ReviewCallFailure(null, "selected file type is unavailable")
+            val mediaType = when {
+                question -> detected ?: FILE_MEDIA_TYPE
+                detected != null && detected in allowed -> detected
+                FILE_MEDIA_TYPE in allowed -> FILE_MEDIA_TYPE
+                else -> throw ReviewCallFailure(null, "selected file type is unavailable")
+            }
             if (header.isEmpty()) throw ReviewCallFailure(null, "selected file is empty")
             val image = mediaType.startsWith("image/")
             val limit = when {
-                question -> if (image) 10 shl 20 else 50 shl 20
+                question && image -> 10 shl 20
+                question || mediaType == FILE_MEDIA_TYPE -> FILE_LIMIT
                 provider.equals("Codex", ignoreCase = true) -> IMAGE_LIMIT
                 else -> CLAUDE_LIMIT
             }
@@ -108,7 +115,7 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
             }
             val kind = when {
                 image -> "image"
-                question -> "file"
+                question || mediaType == FILE_MEDIA_TYPE -> "file"
                 else -> "document"
             }
             PickedAttachment(id, ReviewAttachment(kind, mediaType, name, size,

@@ -178,7 +178,7 @@ func passageAttachmentType(mime string) (label, kind string) {
 	switch mime {
 	case "clipboard":
 		return "clipboard image", "image"
-	case "*/*":
+	case "*/*", "application/octet-stream":
 		return "file", "file"
 	case "image/png":
 		return "PNG image", "image"
