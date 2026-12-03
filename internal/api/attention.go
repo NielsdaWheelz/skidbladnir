@@ -23,7 +23,7 @@ func AttentionForReason(reason string) Attention {
 		kind = "usage_limit"
 	case "connection_lost":
 		kind = "offline"
-	case "provider_failed":
+	case "provider_failed", "permission_denied":
 		kind = "work_failure"
 	default:
 		return Attention{}
@@ -52,6 +52,9 @@ func (attention Attention) labelDetail() (label, detail string) {
 	case "offline":
 		return "offline", ""
 	case "work_failure":
+		if attention.Reason == "permission_denied" {
+			return "access denied", "the provider refused this request"
+		}
 		return "work failed", ""
 	default:
 		return "", ""

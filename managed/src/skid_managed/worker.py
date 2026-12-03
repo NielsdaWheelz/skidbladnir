@@ -24,6 +24,7 @@ from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4
 
 from . import _app_lifecycle
+from . import _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._context_transfer import valid_context_request
@@ -98,6 +99,7 @@ class Attention(TypedDict):
         "credential_rejected",
         "quota_exhausted",
         "rate_limited",
+        "permission_denied",
         "provider_failed",
     ]
     resets_at: NotRequired[int]
@@ -533,6 +535,10 @@ class Worker:
                         "UPDATE handoffs SET delivered=1 WHERE id=? AND destination=?",
                         (switch, history.session),
                     )
+        if state == "accepted" and root and item and entry.get("operation") == "usage.resume":
+            # A control receipt identifies the new native turn. Its authored item is in app history.
+            entry["native_id"] = root
+            state, root, item = "applied", "", ""
         # A bound Claude journal item already contains the verified inline bytes.
         # Codex uses a local path and can bind the item before materializing its rollout.
         self.inputs.settle(
@@ -1130,6 +1136,12 @@ class Worker:
                     offers.append(
                         describe_action({"operation": "draft.restore", "target": ident}, occupied)
                     )
+        history = self.conversation.history
+        lifecycle = _app_lifecycle.status(history.db, self.conversation.row) if history else {}
+        limit, recovery = _usage_recovery.controls(self, lifecycle)
+        if limit:
+            work.append(limit)
+            offers.extend(recovery)
         return {
             "state": state,
             "draft": self.terminal.draft,
@@ -1147,8 +1159,7 @@ class Worker:
             "commands": self.provider.commands_catalog(),
             "available_actions": offers,
             **(
-                {"lifecycle": _app_lifecycle.status(history.db), "issues": history.issues(history.db)}
-                if (history := self.conversation.history) else {}
+                {"lifecycle": lifecycle, "issues": history.issues(history.db)} if history else {}
             ),
             "editor_revision": self.terminal.revision,
             "epoch": self.editor.epoch,
@@ -1192,6 +1203,8 @@ class Worker:
             and "queue" in verified
         ):
             await self._queue_action(request)
+        elif operation in _usage_recovery.OPERATIONS:
+            await _usage_recovery.apply(self, request, entry)
         elif operation == "project.promote" and not self.retiring and self.provider.connected:
             from ._scratch import promote, unfinished
 
@@ -1388,6 +1401,19 @@ class Worker:
 
     async def _observe_binding(self, action: str) -> None:
         entry = self.inputs.entries[action]
+        if (
+            entry.get("limit_change")
+            and entry["state"] in ("claimed", "unknown")
+            and entry["thread"] == self.conversation.public
+        ):
+            done = _app_lifecycle.read(
+                self.results, self.conversation.row, action, entry["limit_change"]
+            )
+            if done["state"] in ("applied", "refused"):
+                if done["state"] == "applied":
+                    entry["native_id"] = entry["limit_change"]["expectedLatestRunId"]
+                self.inputs.settle(action, done["state"], reason=done.get("reason", ""))
+            return
         if (
             entry.get("operation") == "project.promote"
             and entry["state"] in ("claimed", "unknown")
@@ -1737,8 +1763,21 @@ class Worker:
             except ValueError:
                 self._record(action, "refused", reason="portable_context_unavailable")
                 return
-            self.inputs.data["occupied"] = True
             entry = self.inputs.entries[action]
+            recovery = entry.get("operation") == "usage.resume"
+            if recovery:
+                history = self.conversation.history
+                _, offers = _usage_recovery.controls(
+                    self, _app_lifecycle.status(history.db, self.conversation.row) if history else {}, attempt=action
+                )
+                if not any(
+                    offer["operation"] == "usage.resume"
+                    and offer["target"] == entry["limit_target"]
+                    for offer in offers
+                ):
+                    self._record(action, "refused", reason="usage_limit_changed")
+                    return
+            self.inputs.data["occupied"] = True
             if self.provider.connected:
                 entry["start_dispatched"] = True
             if queued:
@@ -1761,7 +1800,8 @@ class Worker:
 
                 if not self.provider.connected:
                     outcome = Outcome("failed", "unavailable")
-                elif queued:
+                elif queued or recovery:
+                    # Native queue admission always starts a distinct turn, even if automatic work wins a race.
                     outcome = await self.provider.enqueue(text, action, admitted)
                 else:
                     outcome = await self.provider.run(text, admitted, action)
@@ -2289,7 +2329,7 @@ class Worker:
                     if thread != native or self.input_account != account or history is None:
                         response = {"state": "changed"}
                     else:
-                        response = _app_lifecycle.change(history.db, app, ident, command, self)
+                        response = _app_lifecycle.change(history.db, self.conversation.row, ident, command, self)
                         end_writer = bool(
                             self.retiring == ident and command.get("operation") == "settle"
                         )

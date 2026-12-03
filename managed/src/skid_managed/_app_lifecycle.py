@@ -65,10 +65,21 @@ def _latest(db: sqlite3.Connection) -> str:
     return row[0] if row else ""
 
 
-def status(db: sqlite3.Connection) -> dict[str, str]:
+def status(db: sqlite3.Connection, owner: dict[str, Any] | None = None) -> dict[str, Any]:
     now = _now()
     state = _state(db)
-    result = _public(state, now)
+    result: dict[str, Any] = _public(state, now)
+    failure = state.get("usageLimit")
+    if (
+        owner
+        and failure
+        and failure["runId"] == state.get("lastRun")
+        and (failure["provider"], failure["account"], failure["nativeThread"])
+        == (owner.get("provider"), owner.get("account"), owner.get("native"))
+    ):
+        result["usageLimit"] = dict(failure)
+        if state.get("limitSnooze") == failure["runId"] and result["state"] == "snoozed":
+            result["usageLimit"]["snoozed"] = True
     result["observedAt"] = now
     if latest := state.get("lastRun") or _latest(db):
         result["latestRunId"] = latest
@@ -106,7 +117,7 @@ def read(
             if match is not None and json.loads(r[0]) != match:
                 return {"state": "conflict"}
             return json.loads(r[1])
-        return status(db)
+        return status(db, row)
 
 
 def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
@@ -134,8 +145,11 @@ def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | N
         _save(db, state)
 
 
-def native_run(db: sqlite3.Connection, native: str, root: str, phase: str, limited: bool) -> None:
+def native_run(
+    history: AppHistory, native: str, root: str, phase: str, limit: str, reset: int | None
+) -> None:
     """Record the live root edge once, including turns the provider starts itself."""
+    db = history.db
     with db:
         state = _state(db)
         same = state.get("lastNative") == native and state.get("lastRun") == root
@@ -149,7 +163,27 @@ def native_run(db: sqlite3.Connection, native: str, root: str, phase: str, limit
         ):
             return  # A late completion cannot replace the newer foreground root.
         state.update(lastNative=native, lastRun=root, phase=phase)
-        state["limited"] = phase == "failed" and limited
+        state["limited"] = phase == "failed" and limit in ("rate_limited", "quota_exhausted")
+        if state["limited"]:
+            stopped = datetime.now(UTC)
+            provider, account = db.execute(
+                "SELECT provider,account FROM sessions WHERE id=?", (history.session,)
+            ).fetchone()
+            failure = {
+                "provider": provider,
+                "account": account,
+                "nativeThread": native,
+                "runId": root,
+                "reason": limit,
+                "stoppedAt": stopped.isoformat(timespec="microseconds"),
+            }
+            if type(reset) is int and stopped.timestamp() < reset < 253402300800:
+                failure["resetsAt"] = datetime.fromtimestamp(reset, UTC).isoformat(
+                    timespec="microseconds"
+                )
+            state["usageLimit"] = failure
+        else:
+            state.pop("usageLimit", None)
         if state.get("snoozedUntil") and phase in ("failed", "disconnected"):
             state["failedAt"] = _now()
         else:
@@ -164,7 +198,14 @@ def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
         if state.pop("settledAt", None):
             state["unsettledAt"] = _now()
         if not scheduled:
-            for key in ("snoozedAt", "snoozedUntil", "questions", "raised", "requestAt"):
+            for key in (
+                "snoozedAt",
+                "snoozedUntil",
+                "limitSnooze",
+                "questions",
+                "raised",
+                "requestAt",
+            ):
                 state.pop(key, None)
         if state != before:
             _save(db, state)
@@ -290,7 +331,7 @@ def _blocker(worker: Worker, operation: str) -> str:
 
 def change(
     db: sqlite3.Connection,
-    thread: str,
+    owner: dict[str, Any],
     ident: str,
     request: dict[str, Any],
     worker: Worker | None = None,
@@ -311,7 +352,7 @@ def change(
         if prior:
             return json.loads(prior[1]) if encoded == prior[0] else {"state": "conflict"}
         state = _state(db)
-        result: dict[str, Any] = {"id": ident, "thread": thread, "state": "applied"}
+        result: dict[str, Any] = {"id": ident, "thread": owner["thread"], "state": "applied"}
         if (expected := request.get("expectedLatestRunId")) and expected != (
             state.get("lastRun") or _latest(db)
         ):
@@ -356,6 +397,7 @@ def change(
                 "unsettledAt",
                 "snoozedAt",
                 "snoozedUntil",
+                "limitSnooze",
                 "questions",
                 "raised",
                 "requestAt",
@@ -396,15 +438,23 @@ def change(
             )
             state.pop("raised", None)
             state.pop("requestAt", None)
+            if (
+                expected
+                and (failure := state.get("usageLimit"))
+                and failure.get("resetsAt") == until
+            ):
+                state["limitSnooze"] = expected
+            else:
+                state.pop("limitSnooze", None)
         elif operation == "unsnooze":
             if state.pop("snoozedUntil", None):
                 state["lastSnoozeWakeAt"] = now
-            for key in ("snoozedAt", "questions", "raised", "requestAt"):
+            for key in ("snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
                 state.pop(key, None)
         else:
             raise ValueError("unknown app lifecycle operation")
         _save(db, state)
-        result["lifecycle"] = status(db)
+        result["lifecycle"] = status(db, owner)
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )

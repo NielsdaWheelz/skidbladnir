@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import warnings
 from collections import Counter, OrderedDict
@@ -13,6 +14,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from math import ceil
 from threading import Event
 from time import time
 from types import ModuleType
@@ -157,6 +159,8 @@ class ClaudeWorker:
         self.synthetic = False
         self.connected = True
         self.attention: Attention | None = None
+        self.rejected_limits: dict[str, int | None] = {}
+        self.limit_root = ""
         self.permits: Callable[[str], bool] = lambda _: False
 
     @staticmethod
@@ -1716,8 +1720,13 @@ class ClaudeWorker:
                 outcome = self._for_root(root, message, automatic is root and auto_result)
                 if outcome is not None:
                     self.terminal.review_view.observe_run(
-                        self.thread_id, root.id, outcome.state,
-                        limited=message.get("api_error_status") == 429 or outcome.reason == "rate_limited",
+                        self.thread_id,
+                        root.id,
+                        outcome.state,
+                        limit=outcome.reason if outcome.reason == "rate_limited" else "",
+                        reset=self.attention.get("resets_at")
+                        if self.attention and self.attention["kind"] == "usage_limit"
+                        else None,
                     )
                     self._finish(root, outcome)
 
@@ -1755,6 +1764,13 @@ class ClaudeWorker:
                                        if type(value:=usage.get(key)) is int and value>=0)
         if message.get("isReplay"):
             return
+        if message.get("parent_tool_use_id"):
+            return
+        if self.root and self.limit_root != self.root.id:
+            self.limit_root = self.root.id
+            self.rejected_limits.clear()
+            if self.attention and self.attention["kind"] == "usage_limit":
+                self.attention = None
         match message.get("type"):
             case "rate_limit_event":
                 info = message.get("rate_limit_info")
@@ -1762,21 +1778,33 @@ class ClaudeWorker:
                     return
                 allowed = ("allowed", "allowed_warning")
                 status = info.get("status")
-                overage_allowed = info.get("overageStatus") in allowed
-                if status == "rejected" and not overage_allowed:
-                    self.attention = {"kind": "usage_limit", "reason": "rate_limited"}
+                permitted = (
+                    info.get("overageStatus") in allowed
+                    or info.get("isUsingOverage") is True
+                    or info.get("overageInUse") is True
+                )
+                window = info.get("rateLimitType") or "unknown"
+                if not isinstance(window, str):
+                    return
+                if status == "rejected" and not permitted:
                     reset = info.get("resetsAt")
-                    if type(reset) is int and 0 < reset < 253402300800:
-                        self.attention["resets_at"] = reset
-                elif (status in allowed or status == "rejected" and overage_allowed) and (
-                    self.attention and self.attention["kind"] == "usage_limit"
-                ):
+                    self.rejected_limits[window] = (
+                        reset if type(reset) is int and 0 < reset < 253402300800 else None
+                    )
+                elif status in allowed or permitted:
+                    self.rejected_limits.pop(window, None)
+                else:
+                    return
+                if self.rejected_limits:
+                    self.attention = {"kind": "usage_limit", "reason": "rate_limited"}
+                    dates = [date for date in self.rejected_limits.values() if date is not None]
+                    if len(dates) == len(self.rejected_limits):
+                        self.attention["resets_at"] = max(dates)
+                elif self.attention and self.attention["kind"] == "usage_limit":
                     self.attention = None
             case "assistant":
                 error = message.get("error")
-                if error == "authentication_failed":
-                    self.attention = {"kind": "sign_in", "reason": "credential_rejected"}
-                elif error == "rate_limit" and not (
+                if error == "rate_limit" and not (
                     self.attention and self.attention["kind"] == "usage_limit"
                 ):
                     self.attention = {"kind": "usage_limit", "reason": "rate_limited"}
@@ -1785,11 +1813,22 @@ class ClaudeWorker:
                     return
                 if message.get("is_error") is not True and message.get("subtype") == "success":
                     self.attention = None
+                    self.rejected_limits.clear()
                 elif message.get("api_error_status") == 401:
                     self.attention = {"kind": "sign_in", "reason": "credential_rejected"}
+                elif message.get("api_error_status") == 403:
+                    self.attention = {"kind": "work_failure", "reason": "permission_denied"}
                 elif message.get("api_error_status") == 429:
                     if not self.attention or self.attention["kind"] != "usage_limit":
                         self.attention = {"kind": "usage_limit", "reason": "rate_limited"}
+                    if deadline := _gateway_cooldown(message.get("result")):
+                        dates = [
+                            t
+                            for key, t in self.rejected_limits.items()
+                            if key != "unknown" or t is not None
+                        ]
+                        if all(t is not None for t in dates):
+                            self.attention["resets_at"] = max(deadline, *[t for t in dates if t is not None]) if dates else deadline
                 elif not self.attention or self.attention["kind"] == "work_failure":
                     self.attention = {"kind": "work_failure", "reason": "provider_failed"}
 
@@ -2103,21 +2142,51 @@ class ClaudeWorker:
         if reason in ("aborted_streaming", "aborted_tools"):
             return Outcome("interrupted", reason, root.partial)
         if message.get("is_error") is True or message.get("subtype") != "success":
-            return Outcome(
-                "failed",
-                reason
-                or (message.get("subtype") if message.get("subtype") != "success" else None)
-                or (
-                    "rate_limited" if message.get("api_error_status") == 429 else "provider_failed"
-                ),
-                root.partial,
+            status = message.get("api_error_status")
+            observed = (
+                {401: "credential_rejected", 403: "permission_denied", 429: "rate_limited"}.get(status)
+                if type(status) is int else None
             )
+            if (
+                observed is None
+                and status is None
+                and self.attention
+                and self.attention["kind"] == "usage_limit"
+                and self.limit_root == root.id
+                and reason in ("", "api_error", "blocking_limit")
+            ):
+                observed = "rate_limited"
+            category = message.get("subtype") if message.get("subtype") != "success" else None
+            return Outcome("failed", observed or reason or category or "provider_failed", root.partial)
         if root.init is not None:
             root.init.completed = True
             if not root.steered and self.steering is None:
                 root.init.observe_denials(message.get("permission_denials"))
         answer = message.get("result")
         return Outcome("answered", answer=answer if isinstance(answer, str) else "")
+
+
+def _gateway_cooldown(result: object) -> int | None:
+    """A typed Claude 429 can carry the selected gateway's cooldown in its error text."""
+    if not isinstance(result, str) or not result.startswith("API Error:"):
+        return None
+    interval = r"\(reset after (?:(\d{1,9})h ?)?(?:(\d{1,9})m ?)?(?:(\d{1,9})s)?\)"
+    if result.startswith("API Error: Request rejected (429) · All credentials for model "):
+        # A nested provider error may have its own deadline. Only use the gateway's outer one.
+        match = re.fullmatch(
+            r"API Error: Request rejected \(429\) · All credentials for model [^\s()]+ are cooling down (?:\(last error: [\s\S]*\) )?"
+            + interval,
+            result,
+        )
+    else:
+        match = re.search(interval, result)
+    if not match:
+        return None
+    seconds = sum(
+        int(value or 0) * unit for value, unit in zip(match.groups(), (3600, 60, 1), strict=True)
+    )
+    reset = ceil(time() + seconds)
+    return reset if seconds > 0 and reset < 253402300800 else None
 
 
 async def _ask(

@@ -32,10 +32,11 @@ func (m *Manager) SettledQueueInput(ctx context.Context, thread, socket, id stri
 
 func (m *Manager) ReadAppLifecycle(ctx context.Context, thread string) (api.AppLifecycle, error) {
 	var state api.AppLifecycle
-	if _, err := m.describeConversation(ctx, thread, true); err != nil {
+	owner, err := m.describeConversation(ctx, thread, true)
+	if err != nil {
 		return state, err
 	}
-	err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread}, &state)
+	err = m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "owner": owner}, &state)
 	return state, err
 }
 

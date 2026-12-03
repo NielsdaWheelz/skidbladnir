@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
@@ -49,7 +50,7 @@ from .codex_app_server import (
     CodexThread,
     managed_codex_endpoint,
 )
-from .codex_control import codex_quota_reset
+from .codex_control import codex_message_reset, codex_quota_reset
 from .errors import (
     AgentRuntimeDefect,
     AgentRuntimeError,
@@ -1430,20 +1431,14 @@ class CodexWorker:
         controls.observe(self, method, params)
         if method == "account/rateLimits/updated":
             quota = params.get("rateLimits")
-            if (
-                isinstance(quota, dict)
-                and quota.get("limitId") == "codex"
-                and quota.get("rateLimitReachedType") == "rate_limit_reached"
-            ):
-                reset = codex_quota_reset(quota)
+            if isinstance(quota, dict) and quota.get("limitId") in (None, "codex"):
+                reset = (
+                    codex_quota_reset(quota)
+                    if quota.get("rateLimitReachedType") == "rate_limit_reached"
+                    else None
+                )
+                # Account-wide updates carry no turn id. Freeze the terminal decision at its own native event.
                 self.quota_reset = int(reset.timestamp()) if reset is not None else None
-                if (
-                    self.attention
-                    and self.attention["reason"] == "quota_exhausted"
-                    and self.quota_reset is not None
-                    and self.quota_reset > time.time()
-                ):
-                    self.attention["resets_at"] = self.quota_reset
             return
         if method == "serverRequest/resolved":
             ident = params["requestId"]
@@ -1614,17 +1609,22 @@ class CodexWorker:
             if self.root_id == turn_id:
                 self.root_id = None
             if thread == self.thread.id and not archival:
-                self.view.observe_run(thread, turn_id, outcome.state,
-                    limited=outcome.reason in ("quota_exhausted", "rate_limited"))
+                limited = outcome.reason in ("quota_exhausted", "rate_limited")
+                reset = self.quota_reset if outcome.reason == "quota_exhausted" else None
+                if limited and (reset is None or reset <= time.time()):
+                    reset = codex_message_reset(
+                        (native.get("error") or {}).get("message"), datetime.now(UTC)
+                    )
+                self.view.observe_run(thread, turn_id, outcome.state, limit=outcome.reason if limited else "", reset=reset)
                 if outcome.state == "failed" and not turn.input_vetoed:
                     if outcome.reason == "credential_rejected":
                         self.attention = {"kind": "sign_in", "reason": "credential_rejected"}
-                    elif outcome.reason == "quota_exhausted":
-                        self.attention = {"kind": "usage_limit", "reason": "quota_exhausted"}
-                        if self.quota_reset is not None and self.quota_reset > time.time():
-                            self.attention["resets_at"] = self.quota_reset
-                    elif outcome.reason == "rate_limited":
-                        self.attention = {"kind": "usage_limit", "reason": "rate_limited"}
+                    elif outcome.reason == "permission_denied":
+                        self.attention = {"kind": "work_failure", "reason": "permission_denied"}
+                    elif outcome.reason in ("quota_exhausted", "rate_limited"):
+                        self.attention = {"kind": "usage_limit", "reason": outcome.reason}
+                        if reset is not None and reset > time.time():
+                            self.attention["resets_at"] = reset
                     else:
                         self.attention = {"kind": "work_failure", "reason": "provider_failed"}
                 elif outcome.state == "answered":
@@ -2297,6 +2297,19 @@ def _outcome(turn: Mapping[str, Any], answer: str, *, streaming: bool = False) -
             if isinstance(info, str)
             else "provider_failed"
         )
+        if isinstance(info, dict) and len(info) == 1:
+            kind, detail = next(iter(info.items()))
+            if kind in (
+                "httpConnectionFailed",
+                "responseStreamConnectionFailed",
+                "responseStreamDisconnected",
+                "responseTooManyFailedAttempts",
+            ) and isinstance(detail, dict):
+                status_code = detail.get("httpStatusCode")
+                if type(status_code) is int:
+                    reason = {401: "credential_rejected", 403: "permission_denied", 429: "rate_limited"}.get(
+                        status_code, reason
+                    )
         return Outcome("failed", reason, answer)
     raise ProtocolDefect("Codex completed a turn with an unrecognized disposition")
 

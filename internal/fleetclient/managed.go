@@ -33,6 +33,7 @@ type ManagedLaunch struct {
 }
 
 type ManagedView struct {
+	Lifecycle           *api.AppLifecycle           `json:"lifecycle,omitempty"`
 	EnvironmentID       string                      `json:"environmentId,omitempty"`
 	Target              *api.ReviewTarget           `json:"target,omitempty"`
 	Epoch               string                      `json:"epoch,omitempty"`

@@ -430,13 +430,23 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
         if not rows or any(r.get("closedUnused") for r in rows):
             raise ValueError("unknown app conversation")
-        row = max(rows, key=lambda x: x["updated"])
+        if owner := target.get("owner"):
+            selected = next(
+                (r for r in rows if r["provider"] == owner["provider"].lower()
+                 and all(r[k] == owner[k] for k in ("native", "account", "cwd"))),
+                None,
+            )
+            if selected is None:
+                raise ValueError("the selected provider visit changed")
+            row = selected
+        else:
+            row = max(rows, key=lambda x: x["updated"])
         if "cancelled" in target:
             return _app_lifecycle.read(results, row, cancelled=(target["ledger"], target["cancelled"]))
         if "command" not in target:
             return _app_lifecycle.read(results, row, target.get("id", ""), target.get("match"))
-        owner = target["owner"]
-        row = next(r for r in rows if all(r[k] == owner[k] for k in ("native", "account", "cwd")))
+        if not owner:
+            raise ValueError("a lifecycle change needs the selected provider visit")
         history = AppHistory(results, row)
         try:
             if target.get("requireEmpty") and (
@@ -448,7 +458,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                 raise ValueError("the retained provider conversation is unavailable")
             return _app_lifecycle.change(
                 history.db,
-                row["thread"],
+                row,
                 target["id"],
                 target["command"],
                 blocked=target.get("blocked", ""),
