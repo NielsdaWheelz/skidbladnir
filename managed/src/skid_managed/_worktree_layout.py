@@ -11,7 +11,7 @@ import os
 import subprocess
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .errors import LaunchRefused
 
@@ -306,7 +306,7 @@ class CheckoutMember(TypedDict):
     root: str
     common: str
     base: str
-    registration: str | None
+    registration: NotRequired[str | None]
 
 
 def members(row: dict[str, Any]) -> list[CheckoutMember]:

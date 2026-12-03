@@ -9,8 +9,8 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BeforeValidator, Field
 
-from ._worktree_request import trim_continuation
 from ._workflow_output import HANDOFF, MAX_CHARS, NAME, SERVER, STATUS
+from ._worktree_request import trim_continuation
 
 
 def run_tool() -> None:
