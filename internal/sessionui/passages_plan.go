@@ -94,13 +94,26 @@ func (p *passageView) paintPlan(stage func(int, string)) {
 			row++
 		}
 		row++
-		field := strings.Split(ansi.Hardwrap("> "+displaytext.SingleLine(plan.path), width, true), "\n")
+		columns := max(1, width-2)
+		field := []string{""}
+		for component := range strings.SplitAfterSeq(displaytext.SingleLine(plan.path), "/") {
+			last := len(field) - 1
+			if field[last] != "" && ansi.StringWidth(field[last]+component) > columns {
+				field = append(field, "")
+				last++
+			}
+			pieces := strings.Split(ansi.Hardwrap(component, columns, true), "\n")
+			field[last] += pieces[0]
+			field = append(field, pieces[1:]...)
+		}
+		prefix := "> "
 		if available := max(1, p.height-3-row); len(field) > available {
 			field = field[len(field)-available:]
-			field[0] = "…" + ansi.TruncateLeft(field[0], 1, "")
+			prefix = "… "
 		}
 		for i, line := range field {
-			stage(row+i, line)
+			stage(row+i, prefix+line)
+			prefix = "  "
 		}
 		hint = "enter save · ctrl+u clear · esc cancel"
 	default:
