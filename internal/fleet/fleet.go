@@ -199,15 +199,21 @@ func (l Local) Route(m Machine) Target {
 
 // ReadLocal decodes fleet.json tolerantly. serve is its only writer.
 func ReadLocal(directory string) (Local, error) {
-	data, err := privatefile.ReadAll(filepath.Join(directory, "fleet.json"))
+	d, err := readDocument(directory)
 	if err != nil {
 		return Local{}, err
 	}
-	var d document
-	if err := json.Unmarshal(data, &d); err != nil {
-		return Local{}, err
-	}
 	return d.local(), nil
+}
+
+func readDocument(directory string) (document, error) {
+	data, err := privatefile.ReadAll(filepath.Join(directory, "fleet.json"))
+	if err != nil {
+		return document{}, err
+	}
+	var d document
+	err = json.Unmarshal(data, &d)
+	return d, err
 }
 
 // Resolve names against this roster, including settings written with a different case.
