@@ -446,6 +446,27 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	deliveryPath := "/v1/reviews/" + ref.Handle() + "/deliveries/" + request.ID
+	submit := func(input api.ReviewInput) (api.ReviewReceipt, error) {
+		body := api.ReviewDeliveryRequest{
+			CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand,
+			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
+			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: input.Attachments,
+			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
+		}
+		if input.Payload != "" {
+			body.Segments = []api.ReviewSegment{{Text: &input.Payload}}
+		}
+		var delivery api.ReviewDelivery
+		err := client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
+		if err == nil {
+			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest || delivery.Input.CompactCommand != input.CompactCommand {
+				err = Failed("protocol_error", "unknown").Error
+			} else {
+				return *delivery.Receipt, nil
+			}
+		}
+		return api.ReviewReceipt{}, err
+	}
 	var attachments []api.ReviewAttachment
 	for _, file := range request.Attachments {
 		attachments = append(attachments, file.Descriptor)
@@ -478,10 +499,15 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				return Failed("protocol_error", "unknown")
 			}
 			out, err := observe(ctx)
+			if !request.Observe && asideFailure(err, "ReviewNotFound") && prior.Input.Automatic == "" && len(prior.Input.OutputSchema) == 0 {
+				// The home reservation survived before its execution claim.
+				// Resubmit the sealed note under the original action and epoch.
+				out, err = submit(prior.Input)
+			}
 			if err != nil {
 				return Failed("delivery_unresolved", "unknown")
 			}
-			if out.Digest != prior.Digest || out.Epoch != prior.Input.Epoch || out.Target != prior.Input.Target {
+			if !validReceipt(out) || out.Digest != prior.Digest || out.Epoch != prior.Input.Epoch || out.Target != prior.Input.Target {
 				return Failed("protocol_error", "unknown")
 			}
 			return success(out)
@@ -545,24 +571,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.CompactCommand = compactCommand
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
-		body := api.ReviewDeliveryRequest{
-			CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand,
-			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
-			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: attachments,
-			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
-		}
-		if input.Payload != "" {
-			body.Segments = []api.ReviewSegment{{Text: &input.Payload}}
-		}
-		var delivery api.ReviewDelivery
-		err = client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
-		if err == nil {
-			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest || delivery.Input.CompactCommand != input.CompactCommand {
-				err = Failed("protocol_error", "unknown").Error
-			} else {
-				out = *delivery.Receipt
-			}
-		}
+		out, err = submit(input)
 	} else {
 		var action api.ReviewAction
 		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {

@@ -325,7 +325,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	}
 	if d.Prompt != "" || len(d.Files) > 0 {
 		if row.Epoch == "" {
-			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request, row.Target.Thread)
+			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request, row.LaunchID)
 			if err != nil {
 				return pending(err.Error())
 			}
@@ -358,7 +358,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 		switch receipt.State {
 		case "accepted", "queued":
 			msg = save("sent", "")
-		case "refused", "invalid":
+		case "refused", "invalid", "conflict":
 			return save("refused", cmp.Or(receipt.Reason, receipt.State))
 		default:
 			return pending(receipt.State)
