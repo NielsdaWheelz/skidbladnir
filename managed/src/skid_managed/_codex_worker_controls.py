@@ -1179,6 +1179,29 @@ async def launch_permission(client: CodexAppServerClient, cwd: str, saved: str) 
     raise LaunchRefused("saved_permission_unavailable")
 
 
+async def new_thread_permission(
+    client: CodexAppServerClient, cwd: str, choice: str, approval: str | None, sandbox: str | None
+) -> _Args:
+    scoped = _object(await client.request("config/read", {"cwd": cwd, "includeLayers": True}))
+    config = _object(scoped["config"])
+    keys = {key.partition(".")[0] for key in _object(scoped["origins"])}
+    # A project can select read-only while native still offers all three presets.
+    # A named or custom policy may impose restrictions the presets cannot express.
+    if (keys & {"profile", "permissions"}
+            or config.get("default_permissions") not in (None, *_BUILTIN_SANDBOXES)):
+        return {}
+    if choice == _FULL_ACCESS and (approval or sandbox or keys & {
+        "default_permissions", "approval_policy", "approvals_reviewer", "sandbox_mode",
+        "sandbox_workspace_write",
+    }):
+        return {}
+    preset = await launch_permission(client, cwd, choice)
+    if choice == "Supervised" and (approval or config.get("approval_policy")) == "never":
+        # Read-only retains the account's prohibition on requesting escalation.
+        preset["approvalPolicy"] = "never"
+    return preset
+
+
 async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:
     state = _state(worker)
     if not state:

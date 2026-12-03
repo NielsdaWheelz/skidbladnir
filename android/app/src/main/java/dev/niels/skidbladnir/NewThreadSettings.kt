@@ -35,6 +35,7 @@ import kotlinx.serialization.json.put
 @Serializable internal data class NewThreadDefaults(
     val effective: ThreadPreference, val environment: ThreadPreference, val project: ThreadPreference,
     val defaultsRevision: String = "", val source: String = "", val modelEfforts: Map<String, String> = emptyMap(),
+    val unavailable: String = "",
 )
 
 internal data class ScopedThreadDefaults(
@@ -90,7 +91,8 @@ internal fun NewThreadSettings(form: ForgeForm, machine: MachineState, enabled: 
             else -> "Provider default"
         }
         Text("$source · $label · $model · $effort")
-    } else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
+    } else if (report.unavailable.isNotBlank()) Text(report.unavailable, color = Muted)
+    else if (explicitProfile == null) Text("Choose a launch profile or set a default.", color = Muted)
     if (form.parent != null) Text("Supervised · parent branch", color = Muted)
     else if (effective.permission.isNotBlank()) Text("${effective.permission} preference · subject to native policy", color = Muted)
     TextButton(onClick = { expanded = !expanded }, enabled = enabled) { Text(if (expanded) "Close new-thread options" else "New-thread options") }

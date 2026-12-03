@@ -100,6 +100,9 @@ func (m *model) newThreadLabel() string {
 	}
 	s := v.page.Effective.Selection
 	if s == nil {
+		if v.page.Unavailable != "" {
+			return displaytext.SingleLine(v.page.Unavailable) + " · ctrl-e to edit"
+		}
 		return "choose an enrolled profile"
 	}
 	model, effort := s.Model, s.Effort

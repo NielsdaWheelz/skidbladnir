@@ -1365,7 +1365,7 @@ internal class SkidbladnirController(
         if (forge.launchId == null && draft.retained?.let { forge.form.conversationScope(machine)?.accepts(it) != true } == true) return
         val profile = machine?.inventory?.lastSnapshot()?.profiles?.singleOrNull { it.key == agent?.profile }
         if (forge.launchId == null && agent != null && profile == null) return
-        if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults == null) return
+        if (forge.launchId == null && draft.retained == null && profile?.managed == true && forge.form.defaults?.effective?.selection?.matches(profile) != true) return
         if (forge.launchId == null && draft.retained == null && draft.expectedAccount != null && draft.expectedAccount != profile?.accountScope) {
             updateForge { it.copy(failure = ForgeFailure.Unresolved("The selected profile account changed. Choose the profile again.")) }
             return

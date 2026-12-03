@@ -5,10 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
+	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -35,6 +34,7 @@ type document struct {
 }
 
 type preferences struct {
+	Ambiguous   map[string]bool                     `json:"ambiguousLegacyProjects,omitempty"`
 	Environment api.NewThreadPreferences            `json:"environment"`
 	Projects    map[string]api.NewThreadPreferences `json:"projects,omitempty"`
 	Active      string                              `json:"active,omitempty"`
@@ -59,13 +59,20 @@ func (s *Store) read() (document, error) {
 	}
 	if d.NewThreads == nil {
 		d.NewThreads = &preferences{}
-		// Prefer a legacy registration at the physical path over an alias. If
-		// only aliases were registered, fold their selection deterministically.
-		for _, cwd := range slices.Sorted(maps.Keys(d.Projects)) {
-			scope := d.Projects[cwd]
+		// Two old registrations can address the same physical project. A
+		// conflict needs a deliberate selection before the next implicit birth.
+		for cwd, scope := range d.Projects {
 			key := projectKey(cwd)
-			if _, found := d.NewThreads.Projects[key]; !found || key == cwd {
+			if !d.NewThreads.Ambiguous[key] {
+				old := d.NewThreads.Projects[key].Selection
 				d.selectProject(key, scope)
+				if old != nil && *old != *d.NewThreads.Projects[key].Selection {
+					if d.NewThreads.Ambiguous == nil {
+						d.NewThreads.Ambiguous = make(map[string]bool)
+					}
+					d.NewThreads.Ambiguous[key] = true
+					delete(d.NewThreads.Projects, key)
+				}
 			}
 			scope.Model, scope.Effort = "", ""
 			d.Projects[cwd] = scope
@@ -84,6 +91,7 @@ func projectKey(cwd string) string {
 }
 
 func (d *document) selectProject(cwd string, scope api.AutomationScope) {
+	delete(d.NewThreads.Ambiguous, cwd)
 	if d.NewThreads.Projects == nil {
 		d.NewThreads.Projects = make(map[string]api.NewThreadPreferences)
 	}
@@ -120,6 +128,7 @@ func (s *Store) change(f func(*document) error) error {
 // An empty cwd selects the environment. The caller canonicalizes project paths.
 func (s *Store) Set(cwd string, p api.NewThreadPreferences) error {
 	return s.change(func(d *document) error {
+		delete(d.NewThreads.Ambiguous, cwd)
 		switch {
 		case cwd == "":
 			d.NewThreads.Environment = p
@@ -165,6 +174,9 @@ func (s *Store) Remember(sel api.NewThreadSelection, modelSet, effortSet bool) e
 	})
 }
 
+// ErrSelectionUnavailable leaves the preferences readable for repair while blocking a birth.
+var ErrSelectionUnavailable = errors.New("new-thread selection unavailable")
+
 func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profile) (api.NewThreadDefaults, error) {
 	d, err := s.read()
 	if err != nil {
@@ -178,6 +190,11 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 	}
 	if v.Effective.Permission == "" {
 		v.Effective.Permission = "Full access"
+	}
+
+	if p.Ambiguous[cwd] && explicitProfile == "" {
+		v.Source = "project"
+		return v, fmt.Errorf("%w: previous workflow registrations disagree for this folder. choose a project default or reset it to inherit", ErrSelectionUnavailable)
 	}
 
 	// A configured selection replaces the sticky model and its options.
@@ -218,7 +235,8 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 		}
 		if configured != nil && configured.Profile == sel.Profile {
 			if configured.Provider != sel.Provider || configured.Account != sel.Account {
-				return v, errors.New("the configured new-thread profile account changed. choose the profile again")
+				v.Source = source
+				return v, fmt.Errorf("%w: the configured account changed. choose its profile again", ErrSelectionUnavailable)
 			}
 			sel.Model, sel.Effort = configured.Model, configured.Effort
 			v.Source = source
@@ -226,7 +244,11 @@ func (s *Store) View(cwd, explicitProfile string, profiles []agentruntime.Profil
 		v.Effective.Selection = &sel
 		return v, nil
 	}
-	if explicitProfile != "" || configured != nil {
+	if configured != nil && (explicitProfile == "" || configured.Profile == explicitProfile) {
+		v.Source = source
+		return v, fmt.Errorf("%w: the configured profile is unavailable. choose another or reset it to inherit", ErrSelectionUnavailable)
+	}
+	if explicitProfile != "" {
 		return v, errors.New("the selected new-thread profile is unavailable")
 	}
 	v.Effective.Selection, v.Source = first, "provider"
@@ -257,7 +279,7 @@ func (s *Store) ConfigureWorkflow(enabled *bool, scope api.AutomationScope) (boo
 			return ErrWorkflowsOff
 		}
 		key := projectKey(scope.CWD)
-		if enabled == nil || d.NewThreads.Projects[key].Selection == nil {
+		if enabled == nil || (d.NewThreads.Projects[key].Selection == nil && !d.NewThreads.Ambiguous[key]) {
 			d.selectProject(key, scope)
 		}
 		// Continues retain the original thread and terminal. Fresh workflow

@@ -15,6 +15,7 @@ type NewThreadPreferences struct {
 }
 
 type NewThreadDefaults struct {
+	Unavailable      string               `json:"unavailable,omitempty"`
 	DefaultsRevision string               `json:"defaultsRevision"`
 	Project          NewThreadPreferences `json:"project"`
 	Environment      NewThreadPreferences `json:"environment"`

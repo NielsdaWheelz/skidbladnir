@@ -166,7 +166,7 @@ private fun ForgeFormContent(
     val conversationScope = forge.form.conversationScope(selected)
     val canSubmitConversation = retained == null || forge.launchId != null || conversationScope?.accepts(retained) == true
     val canSubmitProfile = forge.launchId != null || agent == null || profile != null &&
-        (retained != null || !profile.managed || forge.form.defaults != null)
+        (retained != null || !profile.managed || forge.form.defaults?.effective?.selection?.matches(profile) == true)
 
     SheetForm(actions = {
         WorkspaceTrustFormActions(selected?.machine?.label?.text.orEmpty(), trust) {

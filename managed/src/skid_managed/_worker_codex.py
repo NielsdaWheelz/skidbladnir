@@ -281,21 +281,12 @@ class CodexWorker:
                 settings.pop("sandbox", None)
                 settings.update(await controls.launch_permission(client, str(cwd), permission))
             elif new_thread_permission:
-                scoped = await client.request("config/read", {"cwd": str(cwd), "includeLayers": True})
-                origins = scoped["origins"]
-                # Selectable presets can be wider than the policy actually configured
-                # for this project, account or named profile.
-                configured = any(
-                    key.split(".", 1)[0] in {
-                        "profile", "default_permissions", "permissions", "sandbox_mode",
-                        "sandbox_workspace_write", "approval_policy", "approvals_reviewer",
-                    } for key in origins
-                ) or bool(approval or sandbox)
-                custom_profile = scoped["config"].get("default_permissions")
-                if (not configured or new_thread_permission == "Supervised"
-                        and (not custom_profile or custom_profile in controls._BUILTIN_SANDBOXES)):
+                preset = await controls.new_thread_permission(
+                    client, str(cwd), new_thread_permission, approval, sandbox
+                )
+                if preset:
                     settings.pop("sandbox", None)
-                    settings.update(await controls.launch_permission(client, str(cwd), new_thread_permission))
+                    settings.update(preset)
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
             if additional_dirs or moving:
                 settings["runtimeWorkspaceRoots"] = workspace_roots

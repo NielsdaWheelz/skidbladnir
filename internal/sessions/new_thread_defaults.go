@@ -36,16 +36,19 @@ func (m *Manager) NewThreadDefaults(cwd, profile string) (api.NewThreadDefaults,
 	}
 	runtime := m.settings.Load()
 	page, err := m.newThreadStore().View(project, profile, runtime.profiles)
-	if err != nil {
+	if errors.Is(err, newthread.ErrSelectionUnavailable) {
+		page.Unavailable = err.Error()
+	} else if err != nil {
 		return page, err
 	}
 	if runtime.newThreadMaxPermission == "supervised" {
 		page.Effective.Permission = "Supervised"
 	}
 	data, err := json.Marshal(struct {
-		Project   string
-		Effective api.NewThreadPreferences
-	}{project, page.Effective})
+		Project      string
+		Effective    api.NewThreadPreferences
+		ModelEfforts map[string]string
+	}{project, page.Effective, page.ModelEfforts})
 	if err != nil {
 		return page, err
 	}
