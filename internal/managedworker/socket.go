@@ -58,6 +58,7 @@ type Request struct {
 }
 
 type Response struct {
+	DelegationModes         api.DelegationModes   `json:"delegation_modes"`
 	ID                      string                `json:"id"`
 	ForkPoint               string                `json:"fork_point"`
 	ForkEmpty               bool                  `json:"fork_empty"`

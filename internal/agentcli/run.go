@@ -214,7 +214,9 @@ skid start [NAME] (--machine LABEL | --machine-id HANDLE) --terminal [--cwd '~']
   creates one session on the selected computer. --machine takes a literal
   fleet name. --machine-id takes an enrolled machine handle (mh- followed by
   32 lowercase hex digits). it keeps the destination across a rename.
-  --delegate selects the calling skid session. --parent HANDLE selects one
+  --delegate --stdin starts a task in the calling managed turn, inheriting
+  its permission and interaction modes. completion returns to that conversation.
+  --delegate without a task groups sessions. --parent HANDLE selects one
   exact fleet session. a child retains its own status without human alerts.
   agent launches require managed-session/2. start observes the original launch
   id until the provider confirms birth or the launch budget expires.
@@ -1310,6 +1312,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("ParentUnavailable", "not_sent"))
 		}
 		parsed.request.Parent = &ref
+		parsed.request.Delegate = parsed.request.Kind == fleetclient.LaunchAgent && parsed.request.Text != ""
 	}
 	if parsed.request.Operation == "close" && !parsed.json {
 		input, output := terminalFile(stdin), terminalFile(stdout)

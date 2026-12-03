@@ -46,6 +46,7 @@ type AgentLaunchRequest struct {
 	RestoreArchive   bool               `json:"restoreArchive,omitempty"`
 	SelectedRetained bool               `json:"selectedRetained,omitempty"`
 	ExpectedAccount  string             `json:"expectedAccount,omitempty"`
+	DelegationModes  *DelegationModes   `json:"delegationModes,omitempty"`
 	ResumeFrom       string             `json:"resumeFrom,omitempty"`
 
 	WorktreeRepositories []string `json:"worktreeRepositories,omitzero"`

@@ -116,6 +116,13 @@ class AppHistory:
                 (action, "interaction" if operation == "settings.mode" else "permission"),
             )
 
+    def inherit_modes(self, modes: dict[str, str]) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO conversation_modes VALUES (?,?,?,NULL)",
+                [(key, modes[key], self.session) for key in ("permission", "interaction")],
+            )
+
     def cancel_mode(self, action: str) -> None:
         with self.db:
             self.db.execute("DELETE FROM pending_modes WHERE action=?", (action,))

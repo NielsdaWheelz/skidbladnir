@@ -191,6 +191,10 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	if input.Action != nil && scheduleOperation(input.Action.Operation) {
 		return g.applySchedule(ctx, socket, input, receipt)
 	}
+	var childStopErr error
+	if input.Action != nil && input.Action.Operation == "work.stop" {
+		childStopErr = g.bindParentStop(ctx, socket, input, id)
+	}
 	out, err := managedworker.Call(ctx, socket, request)
 	var netErr *net.OpError
 	switch {
@@ -208,6 +212,9 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		setWorkerReceipt(&receipt, out)
 	default:
 		setWorkerReceipt(&receipt, out)
+	}
+	if childStopErr != nil && receipt.State == "applied" {
+		receipt.Reason = "native stop applied; delegated child stop unconfirmed"
 	}
 	saved, err := g.reviews.FinishInput(receipt)
 	if err != nil {

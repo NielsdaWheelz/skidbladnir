@@ -197,6 +197,8 @@ class Provider(Protocol):
     ) -> str | None: ...
     async def delivery_status(self, action: str, root: str, /) -> str | None: ...
     def work(self) -> list[dict[str, Any]]: ...
+    def delegation_modes(self) -> dict[str, str] | None: ...
+
     def available_actions(self) -> list[dict[str, Any]]: ...
     def commands_catalog(self) -> list[dict[str, str]]: ...
     def qualification_settings(self) -> dict[str, object]: ...
@@ -2795,6 +2797,16 @@ class Worker:
                             "environment_id": self.conversation.environment,
                             "threads": self.conversation.catalog(query),
                         }
+                case {"op": "delegation-parent"} if request.keys() == {"op"}:
+                    response = {
+                        "epoch": self.editor.epoch,
+                        "thread": self.provider.thread_id,
+                        "current_root": self.provider.root_id,
+                        "workspace": self.provider.review_workspace,
+                        "additional_directories": self.additional_directories,
+                        "session_protocol": _SESSION_PROTOCOL,
+                        "delegation_modes": self.provider.delegation_modes() if self.provider.connected else None,
+                    }
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
@@ -3512,6 +3524,16 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     ):
         raise LaunchRefused("restore_unverified")
 
+    initial_delegation = False
+    delegated_modes = {}
+    if options.results and binding.public == binding.launch_id:
+        try:
+            delegated_modes = json.loads(
+                (options.results / f"delegation-{binding.public}.json").read_text()
+            )["modes"]
+        except FileNotFoundError:
+            pass
+
     async def bind_initial(provider: Provider) -> None:
         if require_directory_grant and "session.add_dirs.effect" not in check_operations(
             provider.qualification_settings()
@@ -3527,6 +3549,14 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         except ValueError as error:
             raise SessionMismatch("provider opened a different conversation") from error
         assert binding.history is not None
+        if initial_delegation:
+            effective = provider.delegation_modes()
+            ranks = ("Supervised", "Auto-accept edits", "Auto", "Full access")
+            if (not effective or effective["permission"] not in ranks
+                    or ranks.index(effective["permission"]) > ranks.index(delegated_modes["permission"])
+                    or delegated_modes["interaction"] == "plan" and effective["interaction"] != "plan"):
+                raise LaunchRefused("delegated_modes_unconfirmed")
+            binding.history.inherit_modes(effective)
         await binding.history.import_native(
             provider.page, adopted=bool(resume or options.fork_from or binding.parent)
         )
@@ -3540,6 +3570,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
 
     @asynccontextmanager
     async def open_provider(initial: bool, selection: dict[str, str]) -> AsyncIterator[Provider]:
+        nonlocal initial_delegation
         model = selection.get("model") or options.model
         effort = selection.get("effort") or options.effort
         initial_fork = fork_native if initial else ""
@@ -3551,6 +3582,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             worker.input_account,
             binding.row.get("native") or resume,
         )
+        # A delegated first turn inherits the exact parent launch modes. Subsequent
+        # explicit human choices in this writable app thread have their own history.
+        initial_delegation = bool(delegated_modes and not saved_modes)
+        if initial_delegation:
+            saved_modes = delegated_modes
         if options.provider == "codex":
             from ._codex_worker_controls import ArchiveSelectionUnavailable
             from ._worker_codex import CodexWorker

@@ -455,6 +455,25 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			return birth.Receipt, manager.writeBirth(birth)
 		}
 	}
+	if request.DelegationModes != nil {
+		if !request.DelegationModes.Valid() || request.Parent == nil || request.ResumeFrom != "" || request.Conversation != nil || request.ForkFrom != nil {
+			return api.AgentLaunchReceipt{}, errors.New("invalid delegated launch modes")
+		}
+		dir := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return api.AgentLaunchReceipt{}, err
+		}
+		data, err := json.Marshal(struct {
+			Modes  *api.DelegationModes `json:"modes"`
+			Parent *api.SessionRef      `json:"parent"`
+		}{request.DelegationModes, request.Parent})
+		if err != nil {
+			return api.AgentLaunchReceipt{}, err
+		}
+		if err := privatefile.WriteFile(filepath.Join(dir, "delegation-"+id+".json"), data); err != nil {
+			return api.AgentLaunchReceipt{}, err
+		}
+	}
 	input := createInput{
 		TerminalInput: TerminalInput{CWD: request.CWD, Parent: request.Parent, Admission: request.Admission, Group: label},
 		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from, ForkNative: forkNative, ForkTurn: forkTurn},

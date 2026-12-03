@@ -7,6 +7,7 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/group"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
@@ -63,6 +64,10 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.Objective != nil && *input.Objective == "" {
 		writeError(w, errorObjectiveInvalid)
+		return
+	}
+	if input.DelegationModes != nil && !g.delegatedBirth(r.Context(), id, input) {
+		reviewError(w, review.ErrStale)
 		return
 	}
 	label, err := group.ParseDraft(valueOf(input.Group))

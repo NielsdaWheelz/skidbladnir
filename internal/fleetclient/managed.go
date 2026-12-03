@@ -132,7 +132,7 @@ func (client *Client) managedStart(ctx context.Context, request Request) Result 
 		}
 		body := api.AgentLaunchRequest{
 			SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: cwd,
-			Model: request.Model, Effort: request.Effort, Parent: parent,
+			Model: request.Model, Effort: request.Effort, Parent: parent, DelegationModes: request.DelegationModes,
 			Conversation: request.Conversation, ForkFrom: request.ForkFrom, RestoreArchive: request.RestoreArchive, NewWorktree: request.NewWorktree, Scratch: request.Scratch,
 			SelectedRetained: request.SelectedRetained,
 			ExpectedAccount:  request.ExpectedAccount,

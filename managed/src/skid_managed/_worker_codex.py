@@ -1949,6 +1949,14 @@ class CodexWorker:
             )
         return [*rows, *self._hooks.values(), *controls.work(self)]
 
+    def delegation_modes(self) -> dict[str, str] | None:
+        from . import _codex_worker_controls as controls
+        state = controls._state(self)
+        permission = controls._current_permission(self)
+        if state and permission and not state.interaction_unconfirmed:
+            return {"permission": permission, "interaction": controls._current_mode(self, state)}
+        return None
+
     def available_actions(self) -> list[dict[str, Any]]:
         if not self.connected or self.client.draining:
             return []

@@ -64,6 +64,8 @@ type Gateway struct {
 	stateDir        string
 	quota           *quota.Observer
 	usage           quotaState
+	delegationMu    sync.Mutex // serializes task admission and parent stop intent
+	delegationWork  sync.Map   // per-task reconciliation in flight
 	peers           *fleetclient.Client
 	routes          *http.ServeMux
 
@@ -116,6 +118,9 @@ func New(config Config) *Gateway {
 		gateway.routes.Handle(pattern, endpoint{HandlerFunc: handler, notSent: true})
 	}
 	gateway.routes.HandleFunc("GET /v1/sessions", gateway.listSessions)
+	mutation("PUT "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
+	gateway.routes.HandleFunc("GET "+api.AgentDelegationsPath+"{id}", gateway.agentDelegation)
+	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
 	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
 	mutation("PUT /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)

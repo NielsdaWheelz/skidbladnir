@@ -1094,6 +1094,15 @@ class ClaudeWorker:
     def _has_project_init(self) -> bool:
         return self.commands.get("init", {}).get("builtin") is True
 
+    def delegation_modes(self) -> dict[str, str] | None:
+        state = self.claude_controls
+        mode = state.mode or _claude_controls._info(self).get("current_permission_mode")
+        active = state.before_plan if mode == "plan" else mode
+        permission = next((key for key, value in _claude_controls._PERMISSION_MODES.items() if value == active), None)
+        if permission and not state.interaction_unconfirmed:
+            return {"permission": permission, "interaction": "plan" if mode == "plan" else "default"}
+        return None
+
     def available_actions(self) -> list[dict[str, Any]]:
         if not self.connected:
             return []
