@@ -492,6 +492,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			original, err = manager.exactLaunchSettings(request.ResumeFrom, *request.Conversation)
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return api.AgentLaunchReceipt{}, ErrAgentLaunchPreflightUnavailable
+			}
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 			return birth.Receipt, manager.writeBirth(birth)
 		}
@@ -627,6 +630,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchPreflightUnavailable
+		}
 		birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 	}
 	// Reattaching an existing verified writer has no native startup. For a
@@ -711,6 +717,10 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		switch {
 		case errors.Is(err, ErrAgentLaunchPreflightUnavailable):
 			return api.AgentLaunchReceipt{}, err
+		case errors.Is(err, errWorkerNotReady), errors.Is(err, errWriterUnavailable):
+			// No new writer was reserved. The same launch may reattach after
+			// the current writer connects, or reopen after its proven exit.
+			return api.AgentLaunchReceipt{}, fmt.Errorf("%w (%v)", ErrAgentLaunchPreflightUnavailable, err)
 		case err != nil:
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 		case held.Target != nil:

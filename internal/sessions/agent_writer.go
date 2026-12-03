@@ -158,10 +158,18 @@ func (manager *Manager) workerLockPath(socket string) string {
 	return filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "managed-"+filepath.Base(socket)+".lock")
 }
 
-var errWorkerNotReady = errors.New("the worker has no connected conversation")
+var (
+	errWorkerNotReady    = errors.New("the worker has no connected conversation")
+	errWriterUnavailable = errors.New("the conversation writer is unavailable")
+)
 
 func liveWorkerThread(ctx context.Context, socket string) (string, error) {
 	resume, err := liveWorkerResume(ctx, socket)
+	// A previous worker may close an unrecognized operation without a reply.
+	// Only its protocol handshake can distinguish that from a connection loss.
+	if (errors.Is(err, errWorkerNotReady) || errors.Is(err, io.EOF)) && errors.Is(managedworker.CheckSessionProtocol(ctx, socket), managedworker.ErrSessionProtocol) {
+		return "", managedworker.ErrSessionProtocol
+	}
 	return resume.thread, err
 }
 
@@ -306,6 +314,12 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	inspectionError := func(err error) error {
+		if beforeReserve != nil && ctx.Err() != nil {
+			return ErrAgentLaunchPreflightUnavailable
+		}
+		return err
+	}
 	boot, err := processinfo.BootIdentity()
 	if err != nil {
 		return agentWriter{}, err
@@ -323,12 +337,20 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	}
 	live, err := manager.liveConversation(ctx, c, preferred, "")
 	if err != nil {
-		return agentWriter{}, err
+		return agentWriter{}, inspectionError(err)
 	}
 	if expected != nil && (live == nil || *live.Target != *preferred || int64(live.PID) != expected.Foreground.PID || string(live.Start) != expected.Foreground.StartIdentity) {
 		return agentWriter{}, errors.New("the requested pane and process no longer hold this conversation")
 	}
 	if held.Socket != "" && (live == nil || live.Socket != held.Socket) && !manager.previousWriterExited(held, boot) {
+		if held.PID == 0 && !held.NotStarted {
+			if held.BirthID != "" {
+				return agentWriter{}, fmt.Errorf("%w while restoring its saved pane", errWriterUnavailable)
+			}
+			if birth, err := manager.readBirth(held.LaunchID); err == nil && birth.Receipt.State == "unknown" && birth.Receipt.Target != nil {
+				return agentWriter{}, fmt.Errorf("%w in pane %s", errWriterUnavailable, birth.Receipt.Target.PaneID)
+			}
+		}
 		return agentWriter{}, errors.New("the previous conversation writer has no verified exit")
 	}
 	if live != nil {
@@ -352,13 +374,13 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 	} else {
 		server, present, err := manager.tmux.InspectServer(ctx)
 		if err != nil {
-			return agentWriter{}, err
+			return agentWriter{}, inspectionError(err)
 		}
 		if !present || server.Identity.Epoch == "" {
 			return agentWriter{}, errors.New("the terminal server changed before reopening the conversation")
 		}
 		if err = manager.sweepPaneWindows(ctx, server.Identity); err != nil {
-			return agentWriter{}, err
+			return agentWriter{}, inspectionError(err)
 		}
 		path := filepath.Join(managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "managed-"+filepath.Base(socket)+".retired.json")
 		data, err := privatefile.Read(path, 4096)
@@ -514,8 +536,14 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 					}
 				}
 				if err != nil {
+					if errors.Is(err, managedworker.ErrSessionProtocol) {
+						return nil, fmt.Errorf("the worker in pane %s requires an update", pane.PaneID)
+					}
 					if (notReady || missing) && api.ValidUUID(id) && manager.AgentLaunchSocket(id) == socket {
 						return nil, fmt.Errorf("worker in pane %s: %w", pane.PaneID, errWorkerNotReady)
+					}
+					if notReady || missing || managedworker.SessionProtocolUnanswered(err) {
+						return nil, fmt.Errorf("pane %s: %w", pane.PaneID, errWriterUnavailable)
 					}
 					return nil, fmt.Errorf("worker in pane %s has no verified conversation", pane.PaneID)
 				}
@@ -529,6 +557,9 @@ func (manager *Manager) liveConversation(ctx context.Context, c api.AgentConvers
 			continue
 		}
 		if err := managedworker.CheckSessionProtocol(ctx, socket); err != nil {
+			if managedworker.SessionProtocolUnanswered(err) {
+				return nil, fmt.Errorf("pane %s: %w", pane.PaneID, errWriterUnavailable)
+			}
 			return nil, fmt.Errorf("the worker in pane %s requires an update", pane.PaneID)
 		}
 		target := api.Target{TmuxID: pane.SessionID, IdentityToken: server.SessionToken(pane.SessionID), PaneID: pane.PaneID}
