@@ -308,12 +308,32 @@ def verify_member(m, branch=None):
     return actual
 
 
+def initialize_submodules(root, lease):
+    if optional_git(root, "cat-file", "-e", "HEAD:.gitmodules") is None:
+        return
+    config = optional_git(root, "show", "HEAD:t3.json")
+    try:
+        settings = json.loads(config) if config else {}
+    except ValueError:
+        settings = {}
+    mode = settings.get("worktreeSubmodules") if isinstance(settings,dict) else None
+    if mode == "none":
+        return
+    args = ["submodule","update","--init"]
+    if mode != "top-level":
+        args.append("--recursive")
+    try:
+        git(root,*args,lease=lease)
+    except subprocess.CalledProcessError as error:
+        raise LaunchRefused("worktree_submodule_setup_failed") from error
+
+
 def revision(row):
     if registration(row) != row["registration"]:
         raise LaunchRefused("worktree_selection_changed")
     heads = []
     for m in members(row):
-        verify_member(m)
+        verify_member(m, row.get("branch", "skid/"+row["launchId"]) if row["state"]=="allocated" else None)
         heads.append(git(Path(m["root"]), "rev-parse", "--verify", "HEAD"))
     if len(heads) == 1 and members(row)[0]["root"] == row["root"]:
         return heads[0]
@@ -327,7 +347,11 @@ def removable(row, *, allocating=False):
         root = Path(m["root"])
         if allocating and not root.exists() and not m.get("registration"):
             continue
-        verify_member(m, row["branch"] if allocating else None)
+        verify_member(m, row.get("branch","skid/"+row["launchId"]) if allocating else None)
+        # Git refuses even a clean worktree containing initialized submodules.
+        # Their private gitdirs can hold branches, reflogs or stashes. Preserve them.
+        if (Path(git(root,"rev-parse","--absolute-git-dir")) / "modules").exists():
+            return False
         # A nested checkout is removed before its parent. Exclude just those
         # paths when checking the parent's untracked and ignored files.
         nested = [

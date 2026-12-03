@@ -59,7 +59,7 @@ def _prepare(
         selection=None if repositories is None else list(map(str, repositories)),
         requestedBranch=branch,
         baseRef=base_ref,
-        startFromOrigin=start_from_origin,
+        startFromOrigin=True if start_from_origin is None else start_from_origin,
         trackedRoots=list(map(str, tracked_roots)),
     )
     with (results / "worktree-operations.lock").open("a+b") as lock:
@@ -70,6 +70,7 @@ def _prepare(
                 row.get(k, [] if k == "trackedRoots" else False if k == "startFromOrigin" else None)
                 != v
                 for k, v in choices.items()
+                if k != "startFromOrigin" or start_from_origin is not None
             ):
                 raise LaunchRefused("worktree_selection_changed")
             if row["state"] == "removed":
@@ -81,7 +82,7 @@ def _prepare(
                 repositories,
                 branch or "skid/" + launch_id,
                 base_ref,
-                start_from_origin,
+                choices["startFromOrigin"],
                 launch_id,
                 tracked_roots,
                 require_current_branch,
@@ -120,6 +121,7 @@ def _prepare(
                         lease=lock.fileno(),
                     )
                 member["registration"] = layout.verify_member(member, active_branch)
+                layout.initialize_submodules(root, lock.fileno())
                 replace_file(record, json.dumps(row).encode())
             if not cwd.is_dir():
                 raise LaunchRefused("worktree_unavailable")
@@ -146,7 +148,7 @@ async def prepare(
     repositories=None,
     branch=None,
     base_ref=None,
-    start_from_origin=False,
+    start_from_origin=None,
     tracked_roots=(),
     require_current_branch=False,
 ) -> Path:
@@ -275,6 +277,8 @@ def bind(
     with (results / "worktree-operations.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         row = json.loads(path.read_bytes())
+        if row["state"] == "allocated":
+            layout.revision(row)
         if (
             row["state"] == "bound"
             and row["thread"] == app_thread

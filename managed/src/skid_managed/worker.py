@@ -3391,7 +3391,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         # roots before binding the conversation. User-supplied extra directories
         # still require the selected profile's add-dir qualification.
         options.add_dir = list(dict.fromkeys([*options.add_dir, *mapped]))
-        worker.additional_directories = tuple(map(str, options.add_dir))
+        # Checkpoints keep explicit launch options. Mapped roots are reconstructed
+        # from the verified checkout manifest at the receiving writer.
     replace_empty = False
     if (
         resume and binding.row and not options.fork_from

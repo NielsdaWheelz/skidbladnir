@@ -120,6 +120,11 @@ func (manager *Manager) validateCreate(input createInput) (string, agentruntime.
 // The returned command excludes additional-directory consent. The caller
 // attaches that decision only to the dispatch it authorizes.
 func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, homeTrustLaunch string) (string, error) {
+	start, _, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, request, homeTrustLaunch)
+	return start, err
+}
+
+func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile agentruntime.Profile, cwd string, request api.AgentLaunchRequest, homeTrustLaunch string) (start, reopen string, err error) {
 	var options []string
 	for _, option := range []struct {
 		name    string
@@ -131,31 +136,32 @@ func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.
 		}
 		value := *option.value
 		if !validLaunchOption(value, option.maximum) {
-			return "", newSessionError(ErrorLaunchOptionsInvalid, "use a "+option.name+" of 1–"+strconv.Itoa(option.maximum)+" UTF-8 bytes, without controls or edge whitespace.")
+			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use a "+option.name+" of 1–"+strconv.Itoa(option.maximum)+" UTF-8 bytes, without controls or edge whitespace.")
 		}
 		options = append(options, "--"+option.name, value)
 	}
 	if profile.Provider != agentruntime.ProviderCodex && profile.Provider != agentruntime.ProviderClaude {
-		return "", newSessionError(ErrorProfileUnknown, "this profile requires a codex or claude provider and an account home.")
+		return "", "", newSessionError(ErrorProfileUnknown, "this profile requires a codex or claude provider and an account home.")
 	}
 	if !validAdditionalDirectories(request.AdditionalDirectories) {
-		return "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use an absolute additional directory on the selected machine")
 	}
 	for _, path := range request.AdditionalDirectories {
 		options = append(options, "--add-dir", path)
 	}
 	if request.TrustAdditionalDirs && (profile.Provider != agentruntime.ProviderClaude || len(request.AdditionalDirectories) == 0) {
-		return "", newSessionError(ErrorLaunchOptionsInvalid, "session trust requires selected additional Claude directories")
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "session trust requires selected additional Claude directories")
 	}
+	reopenOptions := len(options)
 	if homeTrustLaunch != "" {
 		options = append(options, "--home-trust-launch", homeTrustLaunch)
 	}
 	if !request.NewWorktree && (request.WorktreeRepositories != nil || request.WorktreeBranch != "" || request.WorktreeBaseRef != "") {
-		return "", newSessionError(ErrorLaunchOptionsInvalid, "repository selection requires a new worktree")
+		return "", "", newSessionError(ErrorLaunchOptionsInvalid, "repository selection requires a new worktree")
 	}
 	if request.NewWorktree {
 		if len(request.WorktreeRepositories) > 128 || !validAdditionalDirectories(request.WorktreeRepositories) {
-			return "", newSessionError(ErrorLaunchOptionsInvalid, "use absolute repository paths on the selected machine")
+			return "", "", newSessionError(ErrorLaunchOptionsInvalid, "use absolute repository paths on the selected machine")
 		}
 		options = append(options, "--worktree")
 		for _, repo := range request.WorktreeRepositories {
@@ -167,7 +173,7 @@ func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.
 		for _, option := range []struct{ name, value string }{{"--worktree-branch", request.WorktreeBranch}, {"--worktree-base-ref", request.WorktreeBaseRef}} {
 			if option.value != "" {
 				if !validLaunchOption(option.value, 255) || strings.HasPrefix(option.value, "-") {
-					return "", newSessionError(ErrorLaunchOptionsInvalid, "invalid worktree branch or base")
+					return "", "", newSessionError(ErrorLaunchOptionsInvalid, "invalid worktree branch or base")
 				}
 				options = append(options, option.name, option.value)
 			}
@@ -190,14 +196,15 @@ func (manager *Manager) launchCommand(ctx context.Context, profile agentruntime.
 	}
 	resolved, err := manager.qualifiedProfile(ctx, profile, request.Conversation != nil, checkOptions)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	arguments := []string{manager.launchRouter, "launch", profile.Command, provider, home, resolved[0], resolved[1]}
+	reopenEnd := len(arguments) + reopenOptions
 	arguments = append(arguments, options...)
 	for index, argument := range arguments {
 		arguments[index] = quoteLaunchArgument(argument)
 	}
-	return strings.Join(arguments, " "), nil
+	return strings.Join(arguments, " "), strings.Join(arguments[:reopenEnd], " "), nil
 }
 
 func (manager *Manager) qualifiedProfile(ctx context.Context, profile agentruntime.Profile, resume bool, options []string) ([]string, error) {

@@ -37,11 +37,12 @@ type agentBirth struct {
 
 // Settings belong to the birth, independent of the mutable writer lease.
 type agentLaunchSettings struct {
-	Profile       string  `json:"profile"`
-	CWD           string  `json:"cwd"`
-	Model         *string `json:"model,omitempty"`
-	Effort        *string `json:"effort,omitempty"`
-	CommandDigest string  `json:"commandDigest"`
+	PendingCheckout bool    `json:"pendingCheckout,omitempty"`
+	Profile         string  `json:"profile"`
+	CWD             string  `json:"cwd"`
+	Model           *string `json:"model,omitempty"`
+	Effort          *string `json:"effort,omitempty"`
+	CommandDigest   string  `json:"commandDigest"`
 
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 }
@@ -54,7 +55,7 @@ func (manager *Manager) exactLaunchSettings(id string, conversation api.AgentCon
 	birth, err := manager.readBirth(id)
 	if err != nil || birth.Receipt.State != "created" || birth.Conversation == nil ||
 		*birth.Conversation != conversation || !conversation.MatchesAccount(birth.Provider, birth.Account) ||
-		birth.Settings == nil {
+		birth.Settings == nil || birth.Settings.PendingCheckout {
 		return nil, errors.New("original_launch_settings_unverified")
 	}
 	return birth.Settings, nil
@@ -254,6 +255,13 @@ func (manager *Manager) observeBirth(ctx context.Context, birth agentBirth) api.
 		return birth.Receipt
 	}
 	observed := birth
+	if settings := observed.Settings; settings != nil && settings.PendingCheckout {
+		checkout, err := readCheckoutProgress(manager.checkoutProgressPath(id), id)
+		if err != nil || checkout.State != "bound" || checkout.Socket != filepath.Base(socket) || checkout.Thread != held.Conversation.Thread || checkout.Source != settings.CWD || checkout.Account != birth.Account || checkout.Provider != strings.ToLower(birth.Provider) {
+			return birth.Receipt
+		}
+		settings.CWD, settings.PendingCheckout = checkout.CWD, false
+	}
 	observed.Conversation = &held.Conversation
 	observed.Receipt.State, observed.Receipt.Target, observed.Receipt.Reason = "created", live.Target, ""
 	if manager.writeBirth(observed) != nil {
@@ -544,7 +552,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 				}
 			}
 		}
-		command, err := manager.launchCommand(ctx, profile, cwd, launch, homeTrustLaunch)
+		command, reopen, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, launch, homeTrustLaunch)
 		if err != nil {
 			return err
 		}
@@ -554,14 +562,15 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		// Preserve the selected directories. One-launch approval is absent
 		// from the saved command, so a new writer checks current native trust.
-		if !request.NewWorktree && homeTrustLaunch == "" {
+		if homeTrustLaunch == "" {
 			savedCWD, pathErr := filepath.EvalSymlinks(cwd)
 			if pathErr != nil {
 				return pathErr
 			}
 			birth.Settings = &agentLaunchSettings{
 				Profile: request.Profile, CWD: savedCWD, Model: request.Model, Effort: request.Effort,
-				CommandDigest:         fmt.Sprintf("%x", sha256.Sum256([]byte(command))),
+				PendingCheckout:       request.NewWorktree,
+				CommandDigest:         fmt.Sprintf("%x", sha256.Sum256([]byte(reopen))),
 				AdditionalDirectories: roots,
 			}
 		}
