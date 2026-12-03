@@ -59,11 +59,19 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 	if plain || text == "" || p.child != nil {
 		return p.insertText(text)
 	}
-	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 	left, _ := passageSplit(*current, start)
 	_, right := passageSplit(*current, end)
-	problem := composerProblem(slices.Concat(left, []api.ReviewSegment{{Text: &normalized}}, right))
-	if len(text) < 32<<10 && problem != promptLengthNotice {
+	next := slices.Concat(left, []api.ReviewSegment{{Text: &text}}, right)
+	authored := 0
+	for _, segment := range next {
+		if segment.Text != nil {
+			authored += api.PromptTextLength(*segment.Text)
+		} else {
+			authored++ // A citation occupies one selection position.
+		}
+	}
+	overflow := authored > api.PromptTextLimit || composerProblem(next) == promptLengthNotice
+	if len(text) < 32<<10 && !overflow {
 		return p.insertText(text)
 	}
 
@@ -71,6 +79,10 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
 		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewFileCount ||
 		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
+		if overflow {
+			p.notice = "pasted text exceeds the message limit · remove text or an attachment"
+			return nil
+		}
 		return p.insertText(text)
 	}
 	target := "main"
