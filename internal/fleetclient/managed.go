@@ -33,6 +33,7 @@ type ManagedLaunch struct {
 }
 
 type ManagedView struct {
+	ResumeCompaction    *api.ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
 	Lifecycle           *api.AppLifecycle           `json:"lifecycle,omitempty"`
 	EnvironmentID       string                      `json:"environmentId,omitempty"`
 	Target              *api.ReviewTarget           `json:"target,omitempty"`
@@ -363,7 +364,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 		switch r.State {
 		case "accepted", "steered":
-			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext) &&
+			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext && request.CompactBeforeSend == "") &&
 				r.ActualRoot != "" && r.AcceptedItem != ""
 		case "queued":
 			return request.Operation == "send" && (request.Mode != "direct" || request.FreshContext) && r.ActualRoot == "" && r.AcceptedItem == ""
@@ -413,8 +414,10 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if request.Observe {
 				// An observer supplies the action id. Its disposition belongs to the sealed send.
 				request.Mode, request.FreshContext = prior.Input.Mode, prior.Input.FreshContext
+				request.CompactBeforeSend = prior.Input.CompactBeforeSend
 			} else if prior.Input.Payload != request.Text || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
+				prior.Input.CompactBeforeSend != request.CompactBeforeSend ||
 				!slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
 				return Failed("ReviewStale", "not_sent")
@@ -485,10 +488,12 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if request.Operation == "send" {
 		input.Scope, input.Home = "note", ref.Handle()
 		input.FreshContext = request.FreshContext
+		input.CompactBeforeSend = request.CompactBeforeSend
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
 		body := api.ReviewDeliveryRequest{
-			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
+			CompactBeforeSend: input.CompactBeforeSend,
+			SessionProtocol:   input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
 		}

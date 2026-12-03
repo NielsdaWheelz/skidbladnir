@@ -700,9 +700,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
     val clearCommand = !note && !unsettled && drafts.isClearCommand()
     val fresh = !note && drafts.freshArm != null
+    val resumeCompaction = if (live && !clearCommand && !sideCommand) drafts.resumeCompaction(note) else null
     val directLabel = when {
         clearCommand -> "Start fresh on next message"
         sideCommand -> "Open side chat"
+        resumeCompaction != null && !drafts.keepingHistory -> "Compact and send"
         fresh && !page?.currentRoot.isNullOrEmpty() -> "Queue fresh turn"
         page?.currentRoot.isNullOrEmpty() -> "Send"
         page?.conversation?.provider.equals("Claude", ignoreCase = true) -> "Steer if possible"
@@ -773,6 +775,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         if (fresh) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Next message starts a fresh context", color = Gold, style = MaterialTheme.typography.labelMedium)
             TextButton(enabled = !busy && !unsettled, onClick = drafts::cancelFresh) { Text("Cancel") }
+        }
+        if (resumeCompaction != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${java.text.NumberFormat.getIntegerInstance().format(resumeCompaction.usedTokens)} tokens",
+                modifier = Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelMedium)
+            TextButton(enabled = !busy && !unsettled, onClick = { drafts.chooseKeepHistory(!drafts.keepingHistory) }) {
+                Text(if (drafts.keepingHistory) "Compact first" else "Keep full history")
+            }
         }
         (if (sendingFiles) "sending attachments…" else outcome)?.let {
             Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)

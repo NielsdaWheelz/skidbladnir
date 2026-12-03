@@ -62,12 +62,13 @@ type passageEditorState struct {
 }
 
 type passageSendIntent struct {
-	mode   string
-	target api.ReviewTarget
-	epoch  string
-	root   string
-	draft  []api.ReviewSegment
-	arm    freshContextArm
+	mode    string
+	target  api.ReviewTarget
+	epoch   string
+	root    string
+	draft   []api.ReviewSegment
+	arm     freshContextArm
+	compact string
 }
 
 type passageEditResponse struct {
@@ -526,7 +527,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		p.sendAfterEdit = nil
 		if p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
 			p.latest.CurrentRoot != intent.root || p.child != nil || p.note || p.freshArm() != intent.arm ||
-			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
+			intent.compact != p.compactBeforeSend() || !slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
 			p.notice = "conversation or draft changed before sending · send again"
 			return nil
 		}
@@ -582,7 +583,14 @@ func (p *passageView) deliveryHints() string {
 	files := *p.composerAttachments(p.note)
 	if p.supportsDelivery("direct") && p.attachmentsFit("direct", files) {
 		label := "enter send"
-		if fresh && p.latest.CurrentRoot != "" {
+		thread, offer := p.returnCompaction()
+		if offer != nil {
+			if p.browser.keepFullHistory[thread] {
+				label = "enter send · option+c compact first"
+			} else {
+				label = "enter compact and send · option+c keep full history"
+			}
+		} else if fresh && p.latest.CurrentRoot != "" {
 			label = "enter queue fresh turn"
 		} else if p.latest.CurrentRoot != "" {
 			label = "enter steer"
@@ -590,7 +598,11 @@ func (p *passageView) deliveryHints() string {
 				label = "enter steer if possible"
 			}
 		}
-		hints = append(hints, label)
+		if offer != nil {
+			hints = append([]string{label}, hints...)
+		} else {
+			hints = append(hints, label)
+		}
 	} else if reason := p.latest.UnavailableModes["direct"]; reason != "" {
 		hints = append(hints, modeUnavailableLabel(reason))
 	}
@@ -682,12 +694,13 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
 		p.sendAfterEdit = &passageSendIntent{mode: mode, epoch: p.latest.Epoch,
-			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm}
+			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm, compact: p.compactBeforeSend()}
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != ""}
+		CompactBeforeSend: p.compactBeforeSend(),
+		Epoch:             p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != ""}
 	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
@@ -754,7 +767,8 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 	receipt := msg.delivery.Receipt
 	delivery := p.local.Delivery
-	if msg.delivery.Input.FreshContext != delivery.FreshContext || delivery.FreshContext && receipt.State == "steered" {
+	if msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
+		(delivery.FreshContext || delivery.CompactBeforeSend != "") && receipt.State == "steered" {
 		p.notice = "fresh context receipt changed · inspect " + p.name
 		return
 	}

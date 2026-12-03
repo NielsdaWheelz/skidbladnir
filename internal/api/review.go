@@ -125,6 +125,8 @@ type ReviewWorkflowSource struct {
 }
 
 type ReviewDeliveryRequest struct {
+	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
+
 	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
@@ -144,6 +146,8 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
+
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`
 	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`

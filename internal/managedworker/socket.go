@@ -46,6 +46,7 @@ type Request struct {
 	SealedInput              *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
 	WantResult               bool                        `json:"want_result,omitempty"`
 	FreshContext             bool                        `json:"fresh_context,omitempty"`
+	CompactBeforeSend        string                      `json:"compact_before_send,omitempty"`
 	ActionID                 string                      `json:"action_id,omitempty"`
 	Thread                   string                      `json:"thread,omitempty"`
 	Mode                     string                      `json:"mode,omitempty"`
@@ -103,6 +104,8 @@ type Response struct {
 }
 
 type WorkView struct {
+	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
+
 	Issues           []api.WorkflowIssueLink `json:"issues"`
 	Lifecycle        *api.AppLifecycle       `json:"lifecycle"`
 	ReadRevision     string                  `json:"read_revision"`

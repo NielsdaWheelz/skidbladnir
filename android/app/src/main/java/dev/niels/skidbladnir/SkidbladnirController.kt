@@ -191,6 +191,7 @@ internal class SkidbladnirController(
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
     private val drafts = mutableMapOf<PaneRef, SessionDrafts>()
     private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
+    private val keepFullHistory = mutableStateMapOf<Pair<String, String>, Boolean>()
     /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
     var conversationShown by mutableStateOf(true)
         private set
@@ -206,7 +207,7 @@ internal class SkidbladnirController(
     private fun reader(pane: PaneRef) = readers.getOrPut(pane) { ConversationReader(reviewGateway, pane) }
     fun drafts(target: SessionTarget) = drafts(target.pane)
     private fun drafts(pane: PaneRef) = drafts.getOrPut(pane) {
-        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts)
+        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts, keepFullHistory)
     }
 
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {

@@ -1165,6 +1165,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "alt+u":
 		return p.freshDraft()
 	case "alt+c":
+		if _, offer := p.returnCompaction(); offer != nil {
+			p.toggleKeepHistory()
+			return nil
+		}
 		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
 			p.disarmFresh(arm)
 			p.sendAfterEdit = nil

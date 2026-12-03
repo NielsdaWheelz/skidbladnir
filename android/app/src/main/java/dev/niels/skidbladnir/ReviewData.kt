@@ -83,6 +83,8 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 
 @Serializable internal data class WorkflowIssueLink(val scope: String, val displayKey: String, val title: String, val url: String)
 
+@Serializable internal data class ResumeCompaction(val item: String, val turn: String, val usedTokens: Long, val updatedAt: String)
+
 @Serializable internal data class ConversationPage(
     val session: SessionLifetime,
     val workId: String? = null,
@@ -105,6 +107,7 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val model: String? = null,
     val activity: String? = null,
     val lifecycle: ConversationVisibility? = null,
+    val resumeCompaction: ResumeCompaction? = null,
     val issues: List<WorkflowIssueLink> = emptyList(),
     val modes: List<String> = emptyList(),
     val unavailableModes: Map<String, String> = emptyMap(),

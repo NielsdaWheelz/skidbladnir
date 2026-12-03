@@ -307,7 +307,7 @@ skid switch --ref REF --id UUID --observe --json
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
 `},
-	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context] [--image PATH | --document PATH]... [--thread-reference JSON]... [--stdin]
+	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH]... [--thread-reference JSON]... [--stdin]
 skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
@@ -488,7 +488,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -573,6 +573,7 @@ func parse(args []string) (command, error) {
 	result.request.Scratch = values.has("--scratch")
 	result.request.WantResult = values.has("--want-result")
 	result.request.FreshContext = values.has("--fresh-context")
+	result.request.CompactBeforeSend = values["--compact-before-send"]
 	result.request.Objective = values["--objective"]
 	if model := values["--model"]; model != "" {
 		result.request.Model = new(model)
@@ -625,6 +626,9 @@ func parse(args []string) (command, error) {
 	}
 	if result.request.TrustAdditionalDirs && len(result.request.AdditionalDirectories) == 0 {
 		return result, errors.New("--trust-additional-dirs requires --add-dir")
+	}
+	if id := result.request.CompactBeforeSend; id != "" && (result.request.Operation != "send" || result.request.Observe || result.request.FreshContext || !api.ValidUUID(id)) {
+		return result, errors.New("--compact-before-send requires a new send and the offered context item")
 	}
 	if result.request.FreshContext && (result.request.Operation != "send" || result.request.Observe) {
 		return result, errors.New("--fresh-context requires a new send")

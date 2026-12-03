@@ -235,6 +235,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
 			out.Lifecycle = view.Lifecycle
+			if in.Latest && in.WorkID == "" {
+				out.ResumeCompaction = view.ResumeCompaction
+			}
 			out.Issues = view.Issues
 			if in.Latest && actor.Foreground.Provider == "Codex" && view.FeedbackAvailable &&
 				api.ValidSHA256(actor.Account) && api.ValidUUID(view.Thread) && api.ValidUUID(view.Epoch) {

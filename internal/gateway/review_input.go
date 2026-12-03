@@ -168,7 +168,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	}
 	request := managedworker.Request{
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
-		WantResult: input.WantResult, FreshContext: input.FreshContext, Op: "review-input", ActionID: id, Thread: thread,
+		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,

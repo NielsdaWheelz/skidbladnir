@@ -19,6 +19,12 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.CompactBeforeSend != "" && (!api.ValidUUID(input.CompactBeforeSend) ||
+		input.Target.Foreground.Provider != "Claude" || input.Action != nil || input.SealedInput != nil ||
+		input.FreshContext || input.Automatic != "" || input.ObservedRoot != "" ||
+		input.Scope != "main" && input.Scope != "note") {
+		return ErrInvalid
+	}
 	if len(input.OutputSchema) != 0 && (input.Automatic != "workflow" || input.Mode != "queue" || input.Scope != "note" || !input.WantResult || !json.Valid(input.OutputSchema) || input.OutputSchema[0] != '{') {
 		return ErrInvalid
 	}
@@ -162,10 +168,11 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		return out, err
 	}
 	input := api.ReviewInput{
-		OutputSchema:     req.OutputSchema,
-		Automatic:        req.Automatic,
-		ThreadReferences: req.ThreadReferences,
-		SessionProtocol:  req.SessionProtocol, WantResult: req.WantResult, FreshContext: req.FreshContext, Attachments: req.Attachments,
+		CompactBeforeSend: req.CompactBeforeSend,
+		OutputSchema:      req.OutputSchema,
+		Automatic:         req.Automatic,
+		ThreadReferences:  req.ThreadReferences,
+		SessionProtocol:   req.SessionProtocol, WantResult: req.WantResult, FreshContext: req.FreshContext, Attachments: req.Attachments,
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
@@ -227,8 +234,8 @@ func receiptMode(input api.ReviewInput) string {
 	if input.Action != nil {
 		return "action"
 	}
-	if input.FreshContext {
-		return "queue" // A fresh input starts a new turn, even if it was submitted with enter.
+	if input.FreshContext || input.CompactBeforeSend != "" {
+		return "queue" // Both start a distinct turn, including submissions made with enter.
 	}
 	return input.Mode
 }

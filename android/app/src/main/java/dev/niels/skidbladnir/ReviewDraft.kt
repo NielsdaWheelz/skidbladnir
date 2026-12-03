@@ -241,7 +241,8 @@ internal data class FreshThreadState(val arm: String? = null, val recalledFrom: 
  * The worker owns the main draft; edits travel one at a time as compare-and-set replacements.
  */
 internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, private val file: File,
-    private val freshContexts: MutableMap<Pair<String, String>, FreshThreadState>) {
+    private val freshContexts: MutableMap<Pair<String, String>, FreshThreadState>,
+    private val keepFullHistory: MutableMap<Pair<String, String>, Boolean>) {
     private val store = PrivateFile(file)
     private val original = store.read()?.decodeToString(throwOnInvalidSequence = true)
     val referenceDrainRequired = original?.let(::requiresReferenceDrain) == true ||
@@ -264,6 +265,17 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val sideChatPending get() = journal.sideChat != null
     private val freshKey get() = page?.let { p -> p.environmentId?.let { env -> p.conversation?.let { env to it.thread } } }
     val freshArm get() = freshKey?.let(freshContexts::get)?.arm
+    val keepingHistory get() = freshKey?.let(keepFullHistory::get) == true
+    fun chooseKeepHistory(keep: Boolean) {
+        freshKey?.let { if (keep) keepFullHistory[it] = true else keepFullHistory.remove(it) }
+    }
+    fun resumeCompaction(note: Boolean): ResumeCompaction? {
+        val current = page ?: return null
+        if (freshKey == null || !note && freshArm != null) return null
+        val text = (if (note) this.note else main).value.text.trimStart()
+        if (text.takeWhile { !it.isWhitespace() }.equals("/compact", ignoreCase = true)) return null
+        return current.resumeCompaction
+    }
     val providerSwitch get() = journal.providerSwitch
     var workPending by mutableStateOf(journal.work)
         private set
@@ -1335,6 +1347,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val threads = send.request["threadReferences"] ?: noThreads
         val reservedThreads = delivery.input["threadReferences"] ?: noThreads
         val fresh = send.request.word("freshContext") == "true"
+        if (delivery.input["compactBeforeSend"] != send.request["compactBeforeSend"] ||
+            send.request["compactBeforeSend"] != null && receipt.state == "steered") {
+            throw ReviewCallFailure(null, "compaction receipt changed · check again")
+        }
         if ((delivery.input.word("freshContext") == "true") != fresh || fresh && receipt.state == "steered") {
             throw ReviewCallFailure(null, "fresh context receipt changed · check again")
         }
@@ -1367,6 +1383,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         put("scope", scope); put("mode", mode); put("epoch", current.epoch ?: throw ReviewCallFailure(null, "conversation not loaded"))
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         if (fresh) put("freshContext", true)
+        if (!keepingHistory) resumeCompaction(scope == "note")?.let { put("compactBeforeSend", it.item) }
         current.currentRoot?.let { put("observedRoot", it) }
         val note = scope == "note"
         if (!threadReferencesCurrent(note)) throw ReviewCallFailure(null, "Review the thread references in this draft")

@@ -12,6 +12,13 @@ type passageShortcut struct {
 
 func (p *passageView) shortcuts() []passageShortcut {
 	var choices []passageShortcut
+	if thread, offer := p.returnCompaction(); offer != nil {
+		label := "keep full history"
+		if p.browser.keepFullHistory[thread] {
+			label = "compact before sending"
+		}
+		choices = append(choices, passageShortcut{'c', label})
+	}
 	if p.freshArm().id != "" && !p.sending && p.local.Delivery == nil {
 		choices = append(choices, passageShortcut{'c', "cancel fresh context"})
 	}

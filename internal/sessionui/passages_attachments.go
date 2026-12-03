@@ -507,6 +507,7 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 	req := event.req
 	note := req.Scope == "note"
 	if p.child != nil || p.note != note || p.deliveryArm != p.freshArm() || p.latest.Target == nil || *p.latest.Target != req.Target ||
+		req.CompactBeforeSend != p.compactBeforeSend() ||
 		p.latest.Epoch != req.Epoch || p.latest.CurrentRoot != req.ObservedRoot || !p.attachmentsFit(req.Mode, event.files) ||
 		!slices.Equal(*p.composerAttachments(note), event.files) ||
 		note && (!slices.EqualFunc(p.local.Note, req.Segments, passageSameSegment) ||

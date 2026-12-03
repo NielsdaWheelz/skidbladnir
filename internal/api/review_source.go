@@ -280,7 +280,15 @@ type ReviewQueuedMessage struct {
 	Digest string `json:"digest"`
 }
 
+type ReviewResumeCompaction struct {
+	Item       string `json:"item"`
+	Turn       string `json:"turn"`
+	UsedTokens int64  `json:"usedTokens"`
+	UpdatedAt  string `json:"updatedAt"`
+}
+
 type ReviewPage struct {
+	ResumeCompaction    *ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
 	Issues              []WorkflowIssueLink     `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle           `json:"lifecycle,omitempty"`
 	QueuedMessage       *ReviewQueuedMessage    `json:"queuedMessage,omitempty"`
