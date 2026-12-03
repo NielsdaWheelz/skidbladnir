@@ -18,7 +18,7 @@ type PassageSupport struct {
 	ManagedWorker  string `json:"managedWorker,omitempty"`
 }
 
-// ReviewTextLimit bounds a selection or expanded input in UTF-8 bytes.
+// ReviewTextLimit bounds selection, question and control text in UTF-8 bytes.
 const ReviewTextLimit = 32 << 10
 
 // ReviewResponseLimit includes the framing newline of a gateway review response.

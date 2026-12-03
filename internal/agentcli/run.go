@@ -1095,7 +1095,7 @@ func parse(args []string) (command, error) {
 		}
 	case "send", "text":
 		valid := api.ValidTerminalText(request.Text)
-		if request.Operation == "send" && request.ID != "" {
+		if request.Operation == "send" {
 			valid = api.ValidPromptText(request.Text) && (api.TrimPromptText(request.Text) != "" || len(result.attachments) != 0)
 		}
 		if !result.stdin && !request.Observe && !valid {
@@ -1185,8 +1185,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			limit = fleetclient.MaximumManagedResultBytes
 		case "answer":
 			limit = api.QuestionAnswerWireLimit
-		case "send":
-			if parsed.request.ID != "" {
+		case "send", "reply":
+			limit = api.PromptWireLimit
+		case "start":
+			if !parsed.delegate {
 				limit = api.PromptWireLimit
 			}
 		case "draft-edit", "action":
@@ -1209,8 +1211,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		case "action":
 			var action api.ReviewAction
 			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid || action.Operation == "queue.edit")
-		case "send":
-			if parsed.request.ID != "" {
+		case "send", "reply", "start":
+			if !parsed.delegate {
 				if !api.ValidPromptText(parsed.request.Text) {
 					return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 				}

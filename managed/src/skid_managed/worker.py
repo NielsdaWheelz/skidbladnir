@@ -58,7 +58,7 @@ from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
 from ._input_history import InputBindings, TimedInput, read_admissions, read_history
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
-from ._prompt_text import PROMPT_LIMIT, trim_prompt, valid_prompt
+from ._prompt_text import PROMPT_RESPONSE_LIMIT, PROMPT_WIRE_LIMIT, trim_prompt, valid_prompt
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
 from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
@@ -82,7 +82,7 @@ from .errors import (
 )
 
 _BRIEF_BYTES = 32 * 1024
-_WIRE_BYTES = max(6 * MAX_CHARS + 2048, 3 * 6 * PROMPT_LIMIT + 65_536)
+_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 
@@ -2693,7 +2693,7 @@ class Worker:
             controls = self._review_controls()
             page.update(controls, activity=controls["state"], state="page")
             page["model"] = self.provider.model
-            if len(json.dumps(page, ensure_ascii=False).encode()) > 5 * 6 * PROMPT_LIMIT + 65_536:
+            if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT:
                 return {"state": "oversize"}
             return page
         except SessionMismatch:
