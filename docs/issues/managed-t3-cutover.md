@@ -81,6 +81,8 @@ on the physical galaxy the enrolled private build at `a9c089c2` selected one of 
 
 signed codex and claude created and removed disposable project-defined layouts at `87150245`. changing or revoking a command blocked execution. failed-create cleanup at `159ffe7e` retained dirty or uncertain work and removed verified clean allocations. at `e841c73c`, both providers attached tracked repositories to the running thread, wrote to the new roots and reopened the same app conversation. the public terminal picker and android layout apk have separate checks. the assembled release still requires installed qualification.
 
+pinned t3 refused an ordinary git worktree removal with an initialized submodule and removed it through confirmed thread deletion. on joined `1d130cd0`, signed codex and claude removed a clean initialized checkout through the public confirmation. the original project config and sibling checkout survived. separate attempts preserved dirty and ignored files, local branches, reflogs, stashes and unrecognized or changed checkpoint refs.
+
 | remaining work | what closes it |
 | --- | --- |
 | composer and workspace | finish plan export, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |

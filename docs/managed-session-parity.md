@@ -52,7 +52,7 @@ result       = app run joined to that message + observed output + optional nativ
 
 **project worktree commands.** open the worktree picker in a new session. in the terminal press `ctrl-l`. on android choose “review project layout commands”. review and approve `create` and `remove` separately for that project. the cli entry is `skid worktree-layout inspect --machine-id HANDLE --cwd PATH --json`. its approve and revoke commands take the displayed selection on stdin. changing the command requires a new approval. dirty checkouts stay in place.
 
-inside a running worktree session, open its controls and choose “add a repository to this worktree”. select the tracked repository. the next turn can use the added checkout in the same conversation.
+inside a running worktree session, open its controls and choose “add a repository to this worktree”. select the tracked repository. the next turn can use the added checkout in the same conversation. confirm removal in the worktree picker to remove a clean checkout with initialized submodules. local work, unique git history and unrecognized checkpoint refs keep it in place.
 
 ## implementation slices
 
