@@ -24,6 +24,7 @@ import (
 var (
 	ErrConversationTransition   = errors.New("the conversation is changing providers")
 	ErrRetainedUnavailable      = errors.New("the selected profile's retained conversations are unavailable")
+	errConversationMissing      = fmt.Errorf("%w: unknown app conversation", ErrRetainedUnavailable)
 	errAccountCommandNotStarted = fmt.Errorf("%w: account control did not start", ErrRetainedUnavailable)
 	errRetainedChanged          = errors.New("the saved conversation changed or is unavailable. choose it again")
 )
@@ -288,10 +289,14 @@ func (manager *Manager) describeConversation(ctx context.Context, thread string,
 		ConversationDescriptor
 		Transition string `json:"transition"`
 		Deleted    string `json:"deleted"`
+		Missing    string `json:"missing"`
 	}
 	data, err := json.Marshal(map[string]any{"environment": manager.recovery.machine.String(), "current": thread, "readOnly": readOnly})
 	if err != nil || manager.readConversationCatalog(ctx, data, &response) != nil {
 		return result, ErrRetainedUnavailable
+	}
+	if response.Missing == thread {
+		return result, errConversationMissing
 	}
 	if response.Deleted == thread {
 		return result, ErrConversationDeleted

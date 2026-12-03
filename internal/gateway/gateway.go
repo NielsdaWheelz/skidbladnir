@@ -127,6 +127,8 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
 	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
+	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
+	mutation("PUT "+api.AppConversationsPath+"{thread}/archived-draft", gateway.archivedDraft)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)
 	mutation("PUT "+api.AppConversationsPath+"{thread}/lifecycle/{id}", gateway.appLifecycle)

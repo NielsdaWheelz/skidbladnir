@@ -63,6 +63,17 @@ def citation_text(text: str) -> bool:
     return all(char in "\t\n\v\f\r\u0085" or unicodedata.category(char) not in ("Cc", "Cs") for char in text)
 
 
+def check_editor_size(parts: list[dict[str, Any]]) -> None:
+    draft = "".join(
+        part["text"] if "text" in part else part["citation"]["text"] if "citation" in part
+        else part["pullRequest"]["title"] for part in parts
+    )
+    if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
+        raise ValueError("editor exceeds the prompt length limit")
+    if len(_encode(parts)) > 2 * 6 * PROMPT_LIMIT + 65_536:
+        raise ValueError("editor exceeds the request limit")
+
+
 def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
     units: list[str | dict[str, Any]] = []
     for part in segments:
@@ -237,14 +248,7 @@ class ReviewInputs:
         parts = compact([*before[:start], *inserted, *before[end:]])
         if not 0 <= caret <= len(segment_units(parts)):
             raise ValueError("invalid editor caret")
-        draft = "".join(
-            part["text"] if "text" in part else part["citation"]["text"] if "citation" in part
-            else part["pullRequest"]["title"] for part in parts
-        )
-        if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
-            raise ValueError("editor exceeds the prompt length limit")
-        if len(_encode(parts)) > 2 * 6 * PROMPT_LIMIT + 65_536:
-            raise ValueError("editor exceeds the request limit")
+        check_editor_size(parts)
         # Keep the immutable selected record only while its link remains in
         # the composed text. A pasted URI carries no record or read permission.
         text = "".join(segment.get("text", "") for segment in parts)

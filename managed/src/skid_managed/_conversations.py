@@ -660,6 +660,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         target = query["lifecycle"]
         sides = bool(target.get("sideChats"))
         rows = _records(results, environment, threads={target["thread"]}, include_sides=sides)
+        if "archivedDraft" in target:
+            from ._archived_draft import archived_draft, visit
+
+            request, selected = target["archivedDraft"], target.get("owner", {})
+            matched = [r for r in rows if r.get("provider") == selected.get("provider", "").lower()
+                       and all(r[k] == selected.get(k) for k in ("native", "account", "profile", "cwd"))]
+            if not matched or any(r.get("closedReason") for r in rows):
+                return {"state": "conflict" if request else "missing"}
+            row = max(matched, key=lambda r: r["updated"])
+            return archived_draft(results, row, all(visit(r) == visit(row) for r in rows), request)
         if sides:
             return sorted(
                 {
@@ -745,6 +755,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         if not _uuid(thread):
             raise ValueError("invalid conversation")
         rows = _records(results, environment, threads={thread})
+        if not rows:
+            return {"missing": thread}
         if any(row.get("closedReason") == "deleted" for row in rows):
             return {"deleted": thread}
         row = _current_row(results, environment, thread, rows, query.get("readOnly", False))
