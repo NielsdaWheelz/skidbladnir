@@ -470,6 +470,17 @@ def _member_removal(row, m, checkouts, allocating):
     admin = Path(git(root, "rev-parse", "--absolute-git-dir"))
     if (admin / "locked").exists():
         return None
+    if any(mark and (mark[0].islower() or mark[0] == "S")
+           for mark in git(root, "ls-files", "-v", "-z").split("\0")):
+        return None
+    # The main repository keeps shared refs, but git deletes the linked
+    # checkout's private refs and HEAD reflog along with its admin directory.
+    if git(root, "for-each-ref", "--format=%(refname)", "refs/worktree/", "refs/bisect/", "refs/rewritten/"):
+        return None
+    heads = list(dict.fromkeys(git(root, "reflog", "show", "--format=%H", "HEAD").splitlines()))
+    for offset in range(0, len(heads), 256):
+        if git(root, "rev-list", "--max-count=1", *heads[offset:offset + 256], "--not", "--all"):
+            return None
     flags = ()
     modules = admin / "modules"
     if os.path.lexists(modules):
