@@ -254,7 +254,7 @@ func validReceipt(mode string, r api.ReviewReceipt) bool {
 	case "steered":
 		return mode == "direct" && api.ValidUUID(r.Epoch) && r.ActualRoot != "" && r.AcceptedItem != ""
 	case "queued":
-		return mode == "queue" && r.ActualRoot == ""
+		return (mode == "queue" || mode == "action") && r.ActualRoot == ""
 	case "claimed", "refused", "unknown":
 		return r.ActualRoot == ""
 	case "invalid", "conflict", "failed", "interrupted":
@@ -282,7 +282,7 @@ func advance(previous *api.ReviewReceipt, next api.ReviewReceipt) bool {
 	case "claimed":
 		return true
 	case "queued":
-		return next.State == "accepted" || next.State == "refused" || next.State == "unknown" ||
+		return next.State == "accepted" || next.State == "applied" || next.State == "refused" || next.State == "unknown" ||
 			next.State == "failed" || next.State == "interrupted" || next.State == "conflict"
 	case "unknown":
 		return previous.Epoch != "" && next.State != "claimed"

@@ -863,6 +863,7 @@ class CodexWorker:
         with self._expect(
             action, text, queued=mode == "queue", project_init=init_cwd is not None
         ) as recorded:
+            queue_turn = ""
             try:
                 if mode == "queue":
                     reply = await self.client.request(
@@ -877,6 +878,30 @@ class CodexWorker:
                     ):
                         raise ProtocolDefect("Codex did not identify the queued submission")
                     recorded.queue_id = entry["id"]
+                    # Codex holds its queue after an interruption, including new
+                    # entries. The unpaused app queue authorized this exact item.
+                    if (
+                        self._last_turn.get(self.thread_id, {}).get("state") == "interrupted"
+                        and not self.root_id and recorded.observed is None and recorded.recall is None
+                    ):
+                        try:
+                            started = await self.client.request(
+                                "thread/queue/start",
+                                {"threadId": self.thread.id, "queuedSubmissionId": entry["id"]},
+                                on_write=check_write,
+                            )
+                        except CodexAppServerResponseError as error:
+                            # A competing active turn retains the identified input.
+                            # A missing item can already have its own native binding.
+                            if not (error.code == -32600 and error.detail == "thread already has an active or pending turn") and not (
+                                recorded.observed or await self.delivery_position(action, text)
+                            ):
+                                raise ProtocolDefect("Codex did not confirm starting its held queue item") from None
+                        else:
+                            turn = started.get("turn") if isinstance(started, dict) else None
+                            if not isinstance(turn, dict) or not isinstance(turn.get("id"), str) or not turn["id"]:
+                                raise ProtocolDefect("Codex did not identify the resumed queued turn")
+                            queue_turn = turn["id"]
                     native = None
                 else:
                     reply = await self.client.request(
@@ -905,12 +930,14 @@ class CodexWorker:
                 if error.code in (-32600, -32602):
                     return Outcome("failed", "provider_refused")
                 raise ProtocolDefect("Codex did not establish the submitted turn") from None
-            binding = await self._binding(action, recorded, native["id"] if native else "")
+            binding = await self._binding(action, recorded, native["id"] if native else queue_turn)
             if binding is None:
                 if recorded.recall == "recalled":
                     return Outcome("interrupted", "queue_recalled")
                 return Outcome("unknown", "input_receipt_missing")
             turn_id, item = binding
+            if queue_turn and turn_id != queue_turn:
+                raise ProtocolDefect("Codex bound the held item to a different turn")
             if native is not None:
                 if turn_id != native["id"]:
                     raise ProtocolDefect("Codex returned conflicting native turn and item bindings")
@@ -1720,12 +1747,28 @@ class CodexWorker:
         if item["type"] not in _PUBLIC_ITEMS:
             self.view.note_gap("provider_projection_unverified")
 
+    def _goal_key(self) -> list[Any]:
+        return [self._goal["createdAt"], self._goal["objective"]] if self._goal else ["", ""]
+
+    async def stop_goal_turn(self, root: str, goal: list[Any]) -> str:
+        return await self.act("work.stop", root, {}, expected_goal=goal)
+
+    async def clear_selected_goal(self, action: str, goal: list[Any]) -> str:
+        ids: list[int] = []
+        await self.goal("clear", {}, on_result_id=ids.append, expected_goal=goal)
+        return f"codex-rpc/{ids[0]}"
+
+    async def goal_clear_receipt(self, action: str, goal: list[Any]) -> str | None:
+        # Codex's correlated clear reply has no durable client action id.
+        return None
+
     async def goal(
         self,
         verb: str,
         arguments: Mapping[str, Any],
         *,
         on_result_id: Callable[[int], None] | None = None,
+        expected_goal: list[Any] | None = None,
     ) -> dict[str, Any]:
         if verb not in ("get", "set", "clear"):
             raise InvalidAgentRequest("invalid goal operation")
@@ -1749,6 +1792,12 @@ class CodexWorker:
             raise InvalidAgentRequest("invalid goal budget")
         if verb == "set" and "objective" not in arguments and self._goal is None:
             raise InvalidAgentRequest("a new goal needs an objective")
+        def check_write() -> None:
+            self.require_permits("goal." + verb)
+            if expected_goal is not None and self._goal_key() != expected_goal:
+                raise UnsupportedCapability("the selected goal changed", reason="goal_changed")
+
+        had_goal = self._goal is not None
         reply = await self.client.request(
             "thread/goal/" + verb,
             {
@@ -1757,7 +1806,7 @@ class CodexWorker:
                 **({"origin": "automatic"} if verb != "get" else {}),
             },
             on_result_id=on_result_id,
-            on_write=(lambda: self.require_permits("goal." + verb)) if verb != "get" else None,
+            on_write=check_write if verb != "get" else None,
         )
         if not isinstance(reply, dict):
             raise ProtocolDefect("Codex returned an invalid goal")
@@ -1765,8 +1814,10 @@ class CodexWorker:
             if not isinstance(reply.get("cleared"), bool):
                 raise ProtocolDefect("Codex did not acknowledge clearing the goal")
             self._goal = None
-            if not reply["cleared"]:
-                raise UnsupportedCapability("the Codex goal was already cleared")
+            if expected_goal is not None and not had_goal and reply["cleared"]:
+                raise ProtocolDefect("Codex cleared a goal after reporting that none was set")
+            if had_goal and not reply["cleared"]:
+                raise UnsupportedCapability("the Codex goal was already cleared", reason="goal_changed")
         else:
             goal = reply["goal"]
             if goal is not None and (
@@ -1853,8 +1904,12 @@ class CodexWorker:
                     "forms": goal_form(bool(self._goal)),
                 }
             )
-            if self._goal:
-                actions.append({"operation": "goal.clear", "target": "goal/" + self.thread.id})
+            goal = self._goal
+            actions.append({
+                "operation": "goal.clear", "target": "goal/" + self.thread.id,
+                "_goal": self._goal_key(),
+                "_goal_active": bool(goal and goal.get("status") == "active"),
+            })
         return [*actions, *controls.available(self)]
 
     async def act(
@@ -1863,6 +1918,7 @@ class CodexWorker:
         target_id: str,
         args: dict[str, Any],
         on_native_reply: Callable[[str], None] | None = None,
+        *, expected_goal: list[Any] | None = None,
     ) -> str:
         if not any(
             entry["operation"] == operation and entry["target"] == target_id
@@ -1874,13 +1930,23 @@ class CodexWorker:
             if args:
                 raise InvalidAgentRequest("stopping a turn takes no arguments")
             turn = self._active[target_id]
+            def check_stop() -> None:
+                self.require_permits(operation)
+                if expected_goal is not None:
+                    self.require_permits("goal.clear")
+                    if (
+                        self.root_id != target_id or self._goal_key() != expected_goal
+                        or not self._goal or self._goal.get("status") != "active"
+                    ):
+                        raise UnsupportedCapability("the active goal turn changed")
+
             refusal = None
             try:
                 await self.client.request(
                     "turn/interrupt",
                     {"threadId": turn.thread, "turnId": turn.review_delegate or target_id},
                     on_result_id=ids.append,
-                    on_write=lambda: self.require_permits(operation),
+                    on_write=check_stop,
                 )
             except CodexAppServerResponseError as error:
                 if on_native_reply and error.request_id is not None:

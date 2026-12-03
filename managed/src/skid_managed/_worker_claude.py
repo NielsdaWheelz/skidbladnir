@@ -1122,22 +1122,7 @@ class ClaudeWorker:
                 raise InvalidAgentRequest(
                     "Interrupt takes the exact Claude session and no arguments"
                 )
-            async with self.claude_controls.lock:
-                if not self.connected or not self.interrupt_receipts or not self.permits(operation):
-                    raise UnsupportedCapability("Claude session interrupt is unavailable")
-                receipt, effect = await _claude_controls._request(self, "interrupt")
-            if on_native_reply:
-                on_native_reply(receipt)
-            waiting = effect.get("still_queued")
-            if (
-                not isinstance(waiting, list)
-                or not all(isinstance(item, str) for item in waiting)
-                or effect.get("cancelled", []) != []
-            ):
-                raise ProtocolDefect(
-                    "Claude did not confirm the queue-preserving session interrupt"
-                )
-            return receipt
+            return await self._interrupt_session(on_native_reply=on_native_reply)
         if operation in ("workflow.start", "workflow.save", "work.stop", "background.stop"):
             return await control_work(self, operation, target_id, args, _STEER_CUSTODY_SECONDS)
         if operation in (
@@ -1150,6 +1135,55 @@ class ClaudeWorker:
         ):
             return await run_command(self, operation, target_id, args, _STEER_CUSTODY_SECONDS)
         return await _claude_controls.apply(self, operation, target_id, args, on_native_reply)
+
+    def goal_turn_stoppable(self) -> bool:
+        # Claude interrupts the session. A second input already in native custody
+        # can become its foreground before the interrupt arrives.
+        return bool(
+            self.root_id and self.steering is None
+            and not (self.native_queue or self.queued_payloads or self.unowned)
+            and all(root is self.root or root.result.done() for root in self.pending.values())
+        )
+
+    async def stop_goal_turn(self, root: str, goal: list[Any]) -> str:
+        return await self._interrupt_session(expected_root=root, expected_goal=goal)
+
+    async def clear_selected_goal(self, action: str, goal: list[Any]) -> str:
+        return await run_command(
+            self, "goal.clear", self.thread_id, {}, _STEER_CUSTODY_SECONDS,
+            input_id=action, expected_goal=goal,
+        )
+
+    async def goal_clear_receipt(self, action: str, goal: list[Any]) -> str | None:
+        from ._claude_commands import confirmed_goal_clear
+
+        try:
+            _, row = await asyncio.to_thread(self.history.command_state, action)
+        except _INIT_JOURNAL_ERRORS:
+            return None
+        return row["uuid"] if confirmed_goal_clear(row, goal) else None
+
+    async def _interrupt_session(
+        self, *, on_native_reply: Callable[[str], None] | None = None,
+        expected_root: str = "", expected_goal: list[Any] | None = None,
+    ) -> str:
+        async with self.claude_controls.lock:
+            if not self.connected or not self.interrupt_receipts or not self.permits("session.interrupt"):
+                raise UnsupportedCapability("Claude session interrupt is unavailable")
+            if expected_root and (
+                not self.goal_turn_stoppable() or self.root_id != expected_root
+                or not self.goal or self.goal.get("state") != "active"
+                or [self.goal["id"], self.goal["label"]] != expected_goal
+                or not self.permits("goal.clear")
+            ):
+                raise UnsupportedCapability("the active goal turn changed")
+            receipt, effect = await _claude_controls._request(self, "interrupt")
+        if on_native_reply:
+            on_native_reply(receipt)
+        waiting = effect.get("still_queued")
+        if not isinstance(waiting, list) or not all(isinstance(item, str) for item in waiting) or effect.get("cancelled", []) != []:
+            raise ProtocolDefect("Claude did not confirm the queue-preserving session interrupt")
+        return receipt
 
     async def steer(self, text: Input, action: str) -> tuple[str, str] | None:
         original = self.root
@@ -1851,10 +1885,11 @@ class ClaudeWorker:
         self.terminal.review_view.observe_output("claude", self.thread_id, work_id, text)
 
     async def command_response(
-        self, name: str, argument: str, operation: str, timeout: float = _STEER_CUSTODY_SECONDS
+        self, name: str, argument: str, operation: str, timeout: float = _STEER_CUSTODY_SECONDS,
+        *, input_id: str | None = None,
     ) -> dict[str, Any]:
         """Wait for the journal entry attached to this exact native input."""
-        action = str(uuid4())
+        action = input_id or str(uuid4())
         await self._send(
             action, "/" + name + (" " + argument if argument else ""), "later", operation=operation
         )

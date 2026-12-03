@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
-from . import _app_lifecycle, _idle_compaction, _usage_recovery
+from . import _app_lifecycle, _goal_delivery, _idle_compaction, _usage_recovery
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._claude_resume_dialog import ClaudeResumeDialogs
@@ -151,6 +151,9 @@ class Provider(Protocol):
     def connected(self) -> bool: ...
     def busy(self) -> bool: ...
     def input_blocked(self) -> bool: ...
+    async def stop_goal_turn(self, root: str, goal: list[Any]) -> str: ...
+    async def clear_selected_goal(self, action: str, goal: list[Any]) -> str: ...
+    async def goal_clear_receipt(self, action: str, goal: list[Any]) -> str | None: ...
     @property
     def thread_id(self) -> str: ...
     @property
@@ -676,6 +679,7 @@ class Worker:
                 action
                 for action, entry in self.inputs.entries.items()
                 if entry.get("queued")
+                and not entry.get("goal_clear")
                 and entry["state"] == "unknown"
                 and not entry.get("accepted_item")
             ),
@@ -731,7 +735,7 @@ class Worker:
         )
 
     def _queue_waiting(self, entry: dict[str, Any]) -> bool:
-        if self.turn or self.steering or self.provider.busy() or self.provider.input_blocked():
+        if self.turn or self.steering or self.provider.busy() or self.provider.input_blocked() or entry.get("stopping_goal_turn"):
             return True
         if not entry.get("fresh_context"):
             return False
@@ -770,6 +774,9 @@ class Worker:
                 if self._queue_waiting(entry):
                     # Provider-initiated turns can finish while every client is detached.
                     await asyncio.sleep(0.2)
+                    continue
+                if entry.get("goal_clear"):
+                    await _goal_delivery.apply(self, action, entry)
                     continue
                 digest = entry["payload_sha256"]
                 if entry["thread"] != self.conversation.public:
@@ -982,7 +989,7 @@ class Worker:
                 self.inputs.settle(action, "refused", reason="target_changed")
                 return
             self.inputs.data["queue_paused"] = operation == "queue.pause"
-        elif original.get("state") != "queued":
+        elif original.get("state") != "queued" or original.get("goal_clear") and operation != "queue.remove":
             self.inputs.settle(action, "refused", reason="queue_changed")
             return
         elif operation == "queue.edit":
@@ -1067,7 +1074,7 @@ class Worker:
         if not pending:
             return ""
         ident, entry = pending[-1]
-        if entry.get("recalling") or (
+        if entry.get("goal_clear") or entry.get("recalling") or (
             entry["state"] != "queued" and "queue.recall" not in self.qualified_operations
         ):
             return ""
@@ -1174,7 +1181,7 @@ class Worker:
             work.append(
                 {
                     "id": ident,
-                    "kind": "queued input",
+                    "kind": "queued goal clear" if entry.get("goal_clear") else "queued input",
                     "state": (
                         "paused"
                         if entry["state"] == "queued" and self.inputs.data.get("queue_paused")
@@ -1182,7 +1189,12 @@ class Worker:
                         if entry["state"] == "unknown"
                         else self.inputs.receipt(entry)["state"]
                     ),
-                    "label": label,
+                    "label": (
+                        "Clear goal · stop unconfirmed"
+                        if entry.get("goal_stop_unconfirmed") else "Clear goal after queued work · selected turn changed"
+                        if entry.get("goal_stop_skipped") else "Clear goal"
+                        if entry.get("goal_clear") else label
+                    ),
                 }
             )
         offers = [
@@ -1199,7 +1211,7 @@ class Worker:
                 and item.get("_grant", item["operation"]) not in verified
                 else "",
             )
-            for item in self.provider.available_actions()
+            for item in _goal_delivery.actions(self)
         ]
         if self.provider.connected and not self.retiring:
             if self.provider.attachment_provider == "Claude":
@@ -1228,7 +1240,8 @@ class Worker:
                 )
                 for ident, entry in self.inputs.queued():
                     if entry["state"] == "queued":
-                        for operation in ("queue.edit", "queue.remove", "queue.send_now"):
+                        operations = ("queue.remove",) if entry.get("goal_clear") else ("queue.edit", "queue.remove", "queue.send_now")
+                        for operation in operations:
                             offers.append(
                                 describe_action(
                                     {"operation": operation, "target": ident},
@@ -1385,7 +1398,7 @@ class Worker:
                 offer := next(
                     (
                         item
-                        for item in self.provider.available_actions()
+                        for item in _goal_delivery.actions(self)
                         if item["operation"] == operation
                         and item.get("target", "") == target
                         and not item.get("reason")
@@ -1401,6 +1414,8 @@ class Worker:
             is None
         ):
             self.inputs.settle(action, "refused", reason="control_unavailable")
+        elif offer.get("_queued_goal"):
+            await _goal_delivery.enqueue(self, request, offer)
         elif operation in (
             "thread.archive",
             "thread.delete",
@@ -1553,6 +1568,10 @@ class Worker:
 
     async def _observe_binding(self, action: str) -> None:
         entry = self.inputs.entries[action]
+        if entry.get("goal_clear"):
+            if entry["state"] == "unknown" and entry["thread"] == self.conversation.public:
+                await _goal_delivery.observe(self, action, entry)
+            return
         if (
             entry.get("limit_change")
             and entry["state"] in ("claimed", "unknown")
@@ -1950,6 +1969,8 @@ class Worker:
                     self._record(action, "refused", reason="usage_limit_changed")
                     return
             self.inputs.data["occupied"] = True
+            if isinstance(text, str) and text.strip().lower() in ("/compact", "/logout"):
+                entry["native_maintenance"] = True
             if self.provider.connected:
                 entry["start_dispatched"] = True
             if queued:

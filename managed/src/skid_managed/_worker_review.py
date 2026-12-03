@@ -130,6 +130,7 @@ class ReviewInputs:
             return  # The host owns an exited writer's ledger only for a scoped cancellation.
         pending = self.editor.get("pending")
         for entry in self.entries.values():
+            entry.pop("stopping_goal_turn", None)
             if entry["state"] != "claimed":
                 continue
             if entry.get("input_mode") and not (
@@ -507,9 +508,11 @@ class ReviewInputs:
         )
         self.save()
 
-    def admit_queue(self, action: str, text: Input) -> None:
+    def admit_queue(self, action: str, text: Input, *, first: bool = False) -> None:
         order = self.data.get("next_queue", 0) + 1
         self.data["next_queue"] = order
+        if first:
+            order = min((r["queue_order"] for _, r in self.queued()), default=order) - 1
         entry = self.entries[action]
         entry.update(
             state="queued",
@@ -534,6 +537,7 @@ class ReviewInputs:
             for ident, entry in self.entries.items()
             if entry.get("queued")
             and entry["state"] in ("queued", "claimed", "unknown")
+            and not (entry.get("goal_clear") and entry["state"] == "unknown")
             and not entry.get("accepted_item")
         )
         return sorted(pending, key=lambda item: item[1]["queue_order"])

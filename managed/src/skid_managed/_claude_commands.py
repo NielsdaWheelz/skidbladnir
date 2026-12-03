@@ -53,6 +53,13 @@ async def refresh_commands(worker: ClaudeWorker) -> None:
     worker.replace_commands(rows)
 
 
+def selected_goal(worker: ClaudeWorker) -> list[Any]:
+    goal = worker.goal
+    if not goal:
+        return ["", ""]
+    return [goal["id"], goal["label"]] if goal["state"] == "active" else [goal["id"], goal["label"], "inactive"]
+
+
 def command_actions(worker: ClaudeWorker) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = [
         {
@@ -79,11 +86,12 @@ def command_actions(worker: ClaudeWorker) -> list[dict[str, Any]]:
                 "forms": [form(field("objective", "Completion condition", required=True))],
             }
         )
-        if worker.goal and worker.goal["state"] == "active":
-            clear = {"operation": "goal.clear", "target": worker.thread_id}
-            if worker.busy():
-                clear["reason"] = "wait_for_current_turn_or_interrupt"
-            actions.append(clear)
+        goal = selected_goal(worker)
+        actions.append({
+            "operation": "goal.clear", "target": worker.thread_id,
+            "_goal": goal,
+            "_goal_active": bool(len(goal) == 2 and goal[0] and worker.goal_turn_stoppable()),
+        })
     for operation, name in SESSION_DIAGNOSTICS.items():
         if worker.commands.get(name, {}).get("builtin") is not True:
             continue
@@ -132,8 +140,20 @@ async def reload_skills(worker: ClaudeWorker) -> str:
     return identifier
 
 
+def confirmed_goal_clear(row: dict[str, Any], goal: list[Any]) -> bool:
+    reports = {f"<local-command-stdout>Goal cleared: {goal[1]}</local-command-stdout>"} if goal[1] else set()
+    if not goal[0] or len(goal) == 3:
+        reports.add("<local-command-stdout>No goal set</local-command-stdout>")
+    return (
+        row.get("commandRun") == {"command": "goal", "args": "clear"}
+        and row.get("content") in reports
+        and isinstance(row.get("uuid"), str) and bool(row["uuid"])
+    )
+
+
 async def run_command(
-    worker: ClaudeWorker, operation: str, target: str, args: dict[str, Any], timeout: float
+    worker: ClaudeWorker, operation: str, target: str, args: dict[str, Any], timeout: float,
+    *, input_id: str | None = None, expected_goal: list[Any] | None = None,
 ) -> str:
     if operation == "skills.reload":
         if args or target != worker.thread_id:
@@ -187,23 +207,22 @@ async def run_command(
             ):
                 raise UnsupportedCapability("Claude did not confirm its goal status")
             return identifier
-        previous = worker.goal
-        native = await worker.command_response(name, argument, operation, timeout)
+        previous = selected_goal(worker)
+        if expected_goal is not None and previous != expected_goal:
+            raise UnsupportedCapability("the selected goal changed", reason="goal_changed")
+        native = await worker.command_response(name, argument, operation, timeout, input_id=input_id)
         if diagnostic:
             return native["parentUuid"]
         if operation == "input.skill" and native.get("turnCompanion") is True:
             return native["uuid"]
-        expected = (
-            "Goal set: " + argument
-            if operation == "goal.set"
-            else "Goal cleared: " + previous["label"]
-            if operation == "goal.clear" and previous
-            else ""
-        )
+        if operation == "goal.clear":
+            if confirmed_goal_clear(native, previous):
+                return native["uuid"]
+            raise ProtocolDefect("Claude did not confirm the result of its goal clear")
         if (
-            expected
+            operation == "goal.set"
             and native.get("commandRun") == {"command": "goal", "args": argument}
-            and native.get("content") == f"<local-command-stdout>{expected}</local-command-stdout>"
+            and native.get("content") == f"<local-command-stdout>Goal set: {argument}</local-command-stdout>"
         ):
             return native["uuid"]
         raise UnsupportedCapability("Claude did not confirm the requested command")
