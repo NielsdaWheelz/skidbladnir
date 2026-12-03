@@ -203,7 +203,7 @@ func (service *Service) Read(ctx context.Context, folder string, others func(con
 }
 
 // status freezes the status rows and their full base oid in one git observation.
-func (service *Service) status(ctx context.Context, folder string, files *[]statusFile) (Report, string, error) {
+func (service *Service) status(ctx context.Context, folder string, files *[]statusFile, pathspec ...string) (Report, string, error) {
 	report := Report{ObservedAt: time.Now().UTC(), Home: service.home, Folder: folder}
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
 		return Report{}, "", ErrFolder
@@ -248,7 +248,8 @@ func (service *Service) status(ctx context.Context, folder string, files *[]stat
 
 	stream := statusStream{repository: repository, files: files}
 	fields := gitFields{take: stream.take}
-	exit, err = service.git(ctx, top, &fields, nil, "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all", "--renames", "--ignore-submodules=dirty")
+	args := []string{"--literal-pathspecs", "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all", "--renames", "--ignore-submodules=dirty", "--"}
+	exit, err = service.git(ctx, top, &fields, nil, append(args, pathspec...)...)
 	if err != nil {
 		return Report{}, "", err
 	}

@@ -1,11 +1,8 @@
 package checkout
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -60,53 +57,9 @@ func (service *Service) sectionDiff(ctx context.Context, folder, worktree string
 			}
 			return nil, false, ErrRowChanged
 		}
-		base, err := service.diffBase(ctx, worktree, repo.baseOID)
+		changed, err = service.workingChanges(ctx, worktree, repo.baseOID, files, "", current, &out)
 		if err != nil {
 			return nil, false, err
-		}
-		args := []string{"--ignore-submodules=dirty", "-M", base, "--"}
-		if current {
-			args = append([]string{"--raw", "-z", "--patch"}, args...)
-		}
-		if err := service.runDiff(ctx, worktree, &out, "diff", false, args...); err != nil {
-			return nil, false, err
-		}
-		if current && len(out.text) != 0 {
-			var raw []byte
-			var ok bool
-			raw, out.text, ok = bytes.Cut(out.text, []byte{0, 0})
-			if !ok {
-				if out.clipped {
-					return nil, true, nil
-				}
-				return nil, false, ErrGit
-			}
-			changed, err = rawDiffFiles(raw)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-		for _, file := range files {
-			if out.clipped {
-				break
-			}
-			if file.Code != "N" {
-				continue
-			}
-			info, err := os.Lstat(filepath.Join(worktree, file.Path))
-			if os.IsNotExist(err) {
-				return nil, false, ErrRowChanged
-			}
-			if err != nil {
-				return nil, false, err
-			}
-			if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				continue
-			}
-			changed = append(changed, api.ReviewFile{Code: "A", Path: file.Path})
-			if err := service.runDiff(ctx, worktree, &out, "diff", true, "--no-index", "--", "/dev/null", noIndexPath(file.Path)); err != nil {
-				return nil, false, err
-			}
 		}
 	} else {
 		if err := service.readHistory(ctx, worktree, repo); err != nil {

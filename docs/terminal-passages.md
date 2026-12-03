@@ -21,8 +21,9 @@ desktop and android · implementation spec
 `d` for checkout changes or `e` for agent edits. the checkout includes other
 people’s uncommitted and untracked files. agent edits show what the selected
 conversation or work item actually changed. use `[` and `]` to move between
-checkout files, or `tab` between files in one native patch. enter reads the
-selected file’s current contents. `o` opens it in the configured editor on the
+checkout files, or `tab` between files in one native patch. when the checkout
+diff is truncated, the file list comes first. later pages show the retained patch.
+enter reads the selected file’s current contents. `o` opens it in the configured editor on the
 session host. `esc` returns to the same diff or draft. on android open **changes**
 and choose the file, then **view file** or **open in editor on host**. the file
 reader shows up to one mib of utf-8 text. a service restart or missing file can

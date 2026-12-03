@@ -1,66 +1,88 @@
 package checkout
 
 import (
-	"bytes"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 )
 
-// git emits its NUL-delimited old/new names in patch order in the same process.
-// The visible patch can quote names, include spaces, or omit headers for binary files.
-func rawDiffFiles(raw []byte) ([]api.ReviewFile, error) {
-	fields := bytes.Split(raw, []byte{0})
-	var files []api.ReviewFile
-	for len(fields) >= 2 {
-		header := strings.Fields(string(fields[0]))
-		if len(header) != 5 || !strings.HasPrefix(header[0], ":") || header[4] == "" {
-			return nil, ErrGit
-		}
-		code := header[4][:1]
-		file := api.ReviewFile{Code: code, Path: string(fields[1])}
-		fields = fields[2:]
-		if code == "R" || code == "C" {
-			if len(fields) == 0 {
-				return nil, ErrGit
-			}
-			file.From, file.Path = file.Path, string(fields[0])
-			fields = fields[1:]
-		}
-		files = append(files, file)
+func workingFileSource(source api.ReviewSource, file api.ReviewFile) api.ReviewSource {
+	source.OldPath, source.NewPath = file.Path, file.Path
+	switch file.Code {
+	case "D":
+		source.NewPath = ""
+	case "A":
+		source.OldPath = ""
+	case "C", "R":
+		source.OldPath = file.From
 	}
-	if len(fields) != 0 {
-		return nil, ErrGit
+	if !utf8.ValidString(source.NewPath) {
+		source.NewPath = ""
 	}
-	return files, nil
+	if !utf8.ValidString(source.OldPath) {
+		source.OldPath = ""
+	}
+	return source
+}
+
+func workingPathLabel(path string) string {
+	if !utf8.ValidString(path) || strings.ContainsFunc(path, displaytext.ReplacedOnDisplay) {
+		return strconv.Quote(path)
+	}
+	return path
 }
 
 func workingPatchBlocks(source api.ReviewSource, content string, files []api.ReviewFile, clipped bool) []api.ReviewBlock {
-	parts := strings.Split(content, "\ndiff --git ")
-	if !strings.HasPrefix(content, "diff --git ") || len(parts) > len(files) || (!clipped && len(parts) != len(files)) ||
-		strings.Contains(content, "\ndiff --cc ") || strings.Contains(content, "\ndiff --combined ") {
-		// Combined/unrecognized patches remain readable. Only identified files can be opened.
-		return []api.ReviewBlock{{Source: source, VisibleText: content}}
-	}
-	blocks := make([]api.ReviewBlock, 0, len(parts))
-	for i, part := range parts {
-		if i > 0 {
-			part = "diff --git " + part
-		}
-		f, scoped := files[i], source
-		if utf8.ValidString(f.Path) && utf8.ValidString(f.From) {
-			scoped.OldPath, scoped.NewPath = f.Path, f.Path
-			switch f.Code {
-			case "D":
-				scoped.NewPath = ""
-			case "A":
-				scoped.OldPath = ""
-			case "C", "R":
-				scoped.OldPath = f.From
+	// A type change produces a deletion header and an addition header for the same name.
+	patchFiles := files
+	if slices.ContainsFunc(files, func(f api.ReviewFile) bool { return f.Code == "T" }) {
+		patchFiles = make([]api.ReviewFile, 0, len(files)+1)
+		for _, f := range files {
+			if f.Code == "T" {
+				patchFiles = append(patchFiles, api.ReviewFile{Code: "D", Path: f.Path}, api.ReviewFile{Code: "A", Path: f.Path})
+			} else {
+				patchFiles = append(patchFiles, f)
 			}
 		}
-		blocks = append(blocks, api.ReviewBlock{Source: scoped, VisibleText: part})
+	}
+	// If Git stopped inside a header prefix, its bytes don't belong to the preceding file.
+	var partialHeader string
+	if clipped {
+		end := strings.LastIndexByte(content, '\n')
+		if end >= 0 && strings.HasPrefix("diff --git ", content[end+1:]) {
+			content, partialHeader = content[:end], content[end+1:]
+		}
+	}
+	parts := strings.Split(content, "\ndiff --git ")
+	paired := strings.HasPrefix(content, "diff --git ") && len(parts) <= len(patchFiles) && (clipped || len(parts) == len(patchFiles)) &&
+		!strings.Contains(content, "\ndiff --cc ") && !strings.Contains(content, "\ndiff --combined ")
+	blocks := make([]api.ReviewBlock, 0, len(parts))
+	if clipped || !paired {
+		// Name rows fit ahead of the patch and paginate through the same reader.
+		for _, file := range files {
+			label := workingPathLabel(file.Path)
+			if file.From != "" {
+				label = workingPathLabel(file.From) + " → " + label
+			}
+			blocks = append(blocks, api.ReviewBlock{Source: workingFileSource(source, file), VisibleText: file.Code + " " + label})
+		}
+	}
+	if !paired {
+		blocks = append(blocks, api.ReviewBlock{Source: source, VisibleText: content})
+	} else {
+		for i, part := range parts {
+			if i > 0 {
+				part = "diff --git " + part
+			}
+			blocks = append(blocks, api.ReviewBlock{Source: workingFileSource(source, patchFiles[i]), VisibleText: part})
+		}
+	}
+	if partialHeader != "" {
+		blocks = append(blocks, api.ReviewBlock{Source: source, VisibleText: partialHeader})
 	}
 	return blocks
 }

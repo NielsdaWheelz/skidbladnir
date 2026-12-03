@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
@@ -29,13 +28,11 @@ func (g *Gateway) selectedWorkspaceFile(ctx context.Context, socket string, targ
 	if !validDiffWorkspace(worktree) || path == "." || !filepath.IsLocal(path) {
 		return "", review.ErrInvalid
 	}
-	blocks, _, err := g.checkout.CurrentDiff(ctx, workspace)
+	changed, err := g.checkout.HasCurrentFile(ctx, workspace, worktree, path)
 	if err != nil {
 		return "", err
 	}
-	if !slices.ContainsFunc(blocks, func(block api.ReviewBlock) bool {
-		return block.Source.Worktree == worktree && block.Source.NewPath == path
-	}) {
+	if !changed {
 		return "", review.ErrStale
 	}
 	return workdir.WorkspaceFile(worktree, path)

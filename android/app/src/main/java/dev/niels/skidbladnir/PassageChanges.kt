@@ -177,15 +177,18 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
     var visual by remember(pick, read, retry) { mutableStateOf(false) }
     val shown = page
     val rows = shown?.blocks.orEmpty()
-    val currentBlock = if (read.checkout && read.file == null)
-        selected?.let { path -> rows.firstOrNull { it.source.word("newPath") == path || it.source.word("oldPath") == path } } ?: rows.firstOrNull()
-    else null
+    val currentBlock = if (read.checkout && read.file == null) {
+        val path = selected ?: rows.firstNotNullOfOrNull { it.source.word("newPath") ?: it.source.word("oldPath") }
+        path?.let { name ->
+            rows.lastOrNull { it.source.word("newPath") == name } ?: rows.lastOrNull { it.source.word("oldPath") == name }
+        } ?: rows.firstOrNull()
+    } else null
     val nativeFiles = remember(rows, pick.liveWorkspace, read.checkout) {
         if (read.checkout) emptyList() else rows.flatMap { it.nativeFiles(pick.liveWorkspace) }.distinct()
     }
     val currentFile = read.file ?: currentBlock?.currentFile() ?: nativeFiles.firstOrNull { it.path == selected } ?: nativeFiles.firstOrNull()
     val choices = when {
-        currentBlock != null -> rows.mapNotNull { it.source.word("newPath") ?: it.source.word("oldPath") }
+        currentBlock != null -> rows.mapNotNull { it.source.word("newPath") ?: it.source.word("oldPath") }.distinct()
         nativeFiles.size > 1 -> nativeFiles.map { it.path }
         else -> emptyList()
     }
@@ -272,7 +275,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         if (shown.gaps.isNotEmpty() || shown.omittedBefore) {
                             Text("Earlier agent edits may be missing", color = Gold)
                         }
-                        if (shown.clippedAfter && (read.file != null || read.checkout && shown.newerCursor == null)) {
+                        if (shown.clippedAfter && read.checkout) {
                             val size = shown.filePreview?.length?.let { NumberFormat.getIntegerInstance().format(it) }
                             Text(if (read.file == null) "Checkout diff truncated" else
                                 "Showing the first 1 MiB of " + (size?.let { "$it bytes" } ?: "this file"), color = Gold)
