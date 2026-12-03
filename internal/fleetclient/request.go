@@ -47,6 +47,7 @@ type Request struct {
 	ResumeFrom       string
 	ExpectedAccount  string
 	HistoryScope     string
+	UsageLimits      bool
 	WorkID           string
 	Prompt           *api.ReviewBindingItem
 	ReviewForeground *api.PeerForeground

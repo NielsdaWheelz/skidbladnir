@@ -169,7 +169,7 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		if request.WorkID != "" {
 			return client.managedWorkPage(ctx, resolved.ref, request)
 		}
-		return client.info(ctx, resolved, request.Explain)
+		return client.info(ctx, resolved, request)
 	}
 	switch request.Operation {
 	case "answer":
@@ -445,7 +445,8 @@ func (client *Client) resolve(ctx context.Context, request Request) (resolved, *
 
 // info is the resolved row with its display context; explain replaces its
 // status with one fresh sample and that sample's evidence.
-func (client *Client) info(ctx context.Context, resolved resolved, explain bool) Result {
+func (client *Client) info(ctx context.Context, resolved resolved, request Request) Result {
+	explain := request.Explain
 	observed := resolved.observed
 	if observed.Session.Connection != nil {
 		rows := []Session{observed.Session}
@@ -472,10 +473,30 @@ func (client *Client) info(ctx context.Context, resolved resolved, explain bool)
 	}
 	if observed.Session.Agent != nil {
 		if view, err := client.managedView(ctx, resolved.ref, nil, ""); err == nil {
+			if request.UsageLimits {
+				target := view.Target
+				in := api.ReviewPageRequest{
+					Kind: "conversation", Latest: true, UsageLimits: true, Epoch: view.Epoch,
+					Conversation: &api.ReviewConversation{Provider: target.Foreground.Provider, Account: target.Account, Thread: target.Thread},
+					Target:       api.Target{TmuxID: resolved.ref.TmuxID, IdentityToken: resolved.ref.IdentityToken, PaneID: resolved.ref.PaneID},
+				}
+				var response ManagedView
+				if err := client.Review(ctx, resolved.ref.Machine, http.MethodPost, "/v1/review-pages", in, &response); err != nil {
+					return reviewFailure(err)
+				}
+				if response.UsageLimits == nil || response.Target == nil || *response.Target != *target || response.Epoch != view.Epoch ||
+					response.UsageLimits.Key != target.Profile || response.UsageLimits.Provider != target.Foreground.Provider {
+					return Failed("ReviewStale", "not_sent")
+				}
+				view.UsageLimits = response.UsageLimits
+			}
 			observed.Managed = &view
 		} else {
 			observed.ManagedError = reviewFailure(err).Error
 		}
+	}
+	if request.UsageLimits && observed.Managed == nil {
+		return Failed("ReviewSourceOffline", "not_sent")
 	}
 	return success(observed)
 }

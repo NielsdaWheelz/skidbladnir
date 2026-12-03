@@ -323,18 +323,51 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun chooseKeepHistory(keep: Boolean) {
         freshKey?.let { if (keep) keepFullHistory[it] = true else keepFullHistory.remove(it) }
     }
-    fun explicitCompactCommand(note: Boolean): Boolean {
+    fun plainComposer(note: Boolean): String? {
         val field = if (note) this.note else main
-        return attachments(note).isEmpty() && threadReferences(note).isEmpty() &&
-            field.segments.all { it.citation == null } &&
-            field.value.text.trimStart().takeWhile { !it.isWhitespace() }.equals("/compact", ignoreCase = true)
+        return field.value.text.takeIf {
+            attachments(note).isEmpty() && threadReferences(note).isEmpty() && field.segments.all { part -> part.citation == null }
+        }
+    }
+
+    fun explicitCompactCommand(note: Boolean): Boolean =
+        plainComposer(note)?.trimStart(Char::isPromptSpace)?.takeWhile { !it.isPromptSpace() }.equals("/compact", ignoreCase = true)
+
+    fun goalCommand(note: Boolean): Boolean =
+        plainComposer(note)?.trimStart(Char::isPromptSpace)?.takeWhile { !it.isPromptSpace() } == "/goal"
+
+    suspend fun conversationLimits(note: Boolean, typed: String): ProfileQuota {
+        val current = page ?: throw ReviewCallFailure(null, "Usage limits unavailable")
+        val target = current.target ?: throw ReviewCallFailure(null, "Usage limits unavailable")
+        val report = api.read<ConversationPage>(pane.lifetime.machine, "POST", listOf("review-pages"), buildJsonObject {
+            put("target", pane.wire())
+            put("kind", "conversation")
+            put("latest", true)
+            put("usageLimits", true)
+            put("conversation", productJson.encodeToJsonElement(current.conversation))
+            put("epoch", current.epoch ?: throw ReviewCallFailure(null, "Usage limits unavailable"))
+        })
+        val profile = report.usageLimits
+        if (profile == null || report.session != pane.lifetime || report.conversation != current.conversation ||
+            report.target != target || report.epoch != current.epoch || page?.target != target || page?.epoch != current.epoch ||
+            profile.key.encoded != target.word("profile") || !profile.provider.name.equals(current.conversation?.provider, ignoreCase = true)) {
+            throw ReviewCallFailure(null, "Usage limits unavailable for this account")
+        }
+        if (profile.state == QuotaReadState.Ready && plainComposer(note) == typed) clearShortcut(note)
+        return profile
+    }
+
+    private suspend fun clearShortcut(note: Boolean) {
+        if (note) editNote(TextFieldValue("")) else {
+            editMain(TextFieldValue(""))
+            flush(emptyList())
+        }
     }
 
     fun resumeCompaction(note: Boolean): ResumeCompaction? {
         val current = composerPage ?: return null
         if (freshKey == null || !note && freshArm != null) return null
-        val text = (if (note) this.note else main).value.text.trimStart()
-        if (text.takeWhile { !it.isWhitespace() }.equals("/compact", ignoreCase = true)) return null
+        if (explicitCompactCommand(note) || goalCommand(note)) return null
         return current.resumeCompaction
     }
     val providerSwitch get() = journal.providerSwitch
@@ -1407,6 +1440,13 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (receipt.state in setOf("applied", "refused", "failed", "interrupted", "invalid", "conflict")) {
             val opened = PassageFork.from(control, receipt, cwd)
             persist { copy(work = null, fork = opened ?: fork) }
+            control.feedbackDraft?.let { source ->
+                if (operation == "feedback.upload" && (receipt.state == "applied" || receipt.reason == "native_action_partial" && !receipt.nativeId.isNullOrBlank()) &&
+                    page?.target == control.target && page?.epoch == control.epoch &&
+                    (source.note || page?.editor?.revision == source.revision) && plainComposer(source.note) == source.text) {
+                    clearShortcut(source.note)
+                }
+            }
             workPending = null
         }
     }
@@ -1553,6 +1593,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val threads = send.request["threadReferences"] ?: noThreads
         val reservedThreads = delivery.input["threadReferences"] ?: noThreads
         val fresh = send.request.word("freshContext") == "true"
+        val goal = send.request.word("goalCommand") == "true"
+        if (delivery.input["goalCommand"] != send.request["goalCommand"] ||
+            receipt.state == "applied" && (!goal || receipt.nativeId.isNullOrEmpty()) ||
+            goal && receipt.state in setOf("accepted", "steered")) throw ReviewCallFailure(null, "goal receipt changed · check again")
         if (delivery.input["compactCommand"] != send.request["compactCommand"] || delivery.input["compactBeforeSend"] != send.request["compactBeforeSend"] ||
             (send.request["compactBeforeSend"] != null || delivery.input.word("compactCommand") == "true") && receipt.state == "steered") {
             throw ReviewCallFailure(null, "compaction receipt changed · check again")
@@ -1573,7 +1617,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if ((outboxEntry != null || parts != null || threads != noThreads || reservedThreads != noThreads ||
                 note && receipt.state == "queued") &&
             (listOf("target", "epoch", "scope", "mode", "attachments").any { delivery.input[it] != send.request[it] } ||
-                receipt.state == "queued" && send.request.word("mode") != "queue" && !fresh && delivery.input.word("compactCommand") != "true" ||
+                receipt.state == "queued" && send.request.word("mode") != "queue" && !fresh && !goal && delivery.input.word("compactCommand") != "true" ||
                 parts != null && parts != productJson.encodeToJsonElement((outboxEntry?.files ?: attachments(note)).map { it.descriptor }) ||
                 threads != reservedThreads)) {
             throw ReviewCallFailure(null, "delivery input changed · check again")
@@ -1585,12 +1629,14 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val current = (if (mode == "queue") composerPage else page) ?: throw ReviewCallFailure(null, "conversation not loaded")
         if (MANAGED_SESSION_PROTOCOL !in current.capabilities) throw ReviewCallFailure(null, "Reconnect to the live conversation to send")
         val compactCommand = explicitCompactCommand(scope == "note")
-        val fresh = scope == "main" && freshArm != null && !compactCommand
+        val goal = goalCommand(scope == "note")
+        if (goal && COMPOSER_GOAL_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null, "this session cannot run a typed /goal command")
+        val fresh = scope == "main" && freshArm != null && !compactCommand && !goal
         if (fresh && FRESH_CONTEXT_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null, "fresh context unavailable · cancel it to send")
         if (compactCommand && COMPOSER_COMPACTION_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null,
             "this session cannot run a typed /compact command")
         val operation = if (compactCommand) "queue" else mode
-        if (!current.offersDelivery(operation, fresh)) throw ReviewCallFailure(null,
+        if (!goal && !current.offersDelivery(operation, fresh)) throw ReviewCallFailure(null,
             current.unavailableModes[operation]?.modeUnavailableLabel() ?: "this agent does not offer $operation now")
         put("session", productJson.encodeToJsonElement(pane.lifetime))
         val target = current.target ?: throw ReviewCallFailure(null, "conversation not loaded")
@@ -1598,8 +1644,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         put("scope", scope); put("mode", mode); put("epoch", current.epoch ?: throw ReviewCallFailure(null, "conversation not loaded"))
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         if (fresh) put("freshContext", true)
+        if (goal) put("goalCommand", true)
         if (compactCommand) put("compactCommand", true)
-        if (!keepingHistory) resumeCompaction(scope == "note")?.let { put("compactBeforeSend", it.item) }
+        if (!keepingHistory && !goal) resumeCompaction(scope == "note")?.let { put("compactBeforeSend", it.item) }
         current.currentRoot?.let { put("observedRoot", it) }
         val note = scope == "note"
         if (!threadReferencesCurrent(note)) throw ReviewCallFailure(null, "Review the thread references in this draft")
@@ -1753,6 +1800,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     record(entry.copy(failure = "conversation changed"))
                     return null
                 }
+                if (request.word("goalCommand") == "true" && COMPOSER_GOAL_CAPABILITY !in current.capabilities) {
+                    record(entry.copy(failure = "this session cannot run a typed /goal command"))
+                    return null
+                }
                 if (request.word("compactCommand") == "true" && COMPOSER_COMPACTION_CAPABILITY !in current.capabilities) {
                     record(entry.copy(failure = "this session cannot run a typed /compact command"))
                     return null
@@ -1792,7 +1843,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             }
             val receipt = deliver(entry.send, submit = !previouslySubmitted, outboxEntry = entry)
             if (!receipt.settlesMessage) return null
-            if (receipt.state !in setOf("accepted", "queued")) {
+            if (receipt.state !in setOf("accepted", "queued", "applied")) {
                 record(entry.copy(failure = receipt.label("agent")))
                 return receipt
             }
@@ -1913,7 +1964,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             PendingSend(id, JsonObject(body + ("segments" to productJson.encodeToJsonElement(words)))).also { persist { copy(noteSend = it) } }
         }
         val receipt = deliver(send, submit = retained == null)
-        if (receipt.state in setOf("accepted", "steered", "queued")) {
+        if (receipt.state in setOf("accepted", "steered", "queued", "applied")) {
             val sent = productJson.decodeFromJsonElement<List<ReviewSegment>>(send.request.getValue("segments"))
             note.reset(diff(sent, note.segments)?.insert.orEmpty())
         }

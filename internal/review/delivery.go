@@ -10,7 +10,12 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
 
-var ErrDeliveryUnknown = errors.New("delivery unknown. inspect the destination.")
+var (
+	ErrDeliveryUnknown = errors.New("delivery unknown. inspect the destination.")
+	ErrSessionUsage    = errors.New("read allowance through the selected account usage panel")
+	ErrFeedbackConsent = errors.New("open the feedback control and review what will be shared")
+	ErrGoalResult      = errors.New("goal commands return a control receipt. observe the original action id")
+)
 
 func validTarget(t api.ReviewTarget) bool {
 	return sessions.ValidSessionRef(t.Session) && tmux.ValidID(t.PaneID, '%') &&
@@ -19,6 +24,9 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.GoalCommand && (!api.IsGoalCommand(input.Payload) || input.FreshContext || input.CompactBeforeSend != "" || input.Action != nil || input.SealedInput != nil || input.Automatic != "" || len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0) {
+		return ErrInvalid
+	}
 	if input.CompactCommand {
 		if !api.IsCompactCommand(input.Payload) || input.FreshContext || input.Action != nil || input.SealedInput != nil || input.Automatic != "" ||
 			len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || input.CompactBeforeSend != "" {
@@ -211,6 +219,7 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	input := api.ReviewInput{
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
+		GoalCommand:       req.GoalCommand,
 		OutputSchema:      req.OutputSchema,
 		Automatic:         req.Automatic,
 		ThreadReferences:  req.ThreadReferences,
@@ -218,9 +227,20 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
-	typedCompact := len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
-		len(req.OutputSchema) == 0 && req.Automatic == "" && api.IsCompactCommand(text)
-	if req.CompactCommand != typedCompact {
+	plain := len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
+		len(req.OutputSchema) == 0 && req.Automatic == ""
+	if plain {
+		if strings.EqualFold(api.TrimPromptText(text), "/usage-limits") {
+			return out, ErrSessionUsage
+		}
+		if _, feedback := api.ComposerFeedbackReason(text); feedback && req.Target.Foreground.Provider == "Codex" {
+			return out, ErrFeedbackConsent
+		}
+		if req.GoalCommand && req.WantResult {
+			return out, ErrGoalResult
+		}
+	}
+	if req.CompactCommand != (plain && api.IsCompactCommand(text)) || req.GoalCommand != (plain && api.IsGoalCommand(text)) {
 		return out, ErrInvalid
 	}
 	if err := validateInput(input); err != nil {
@@ -278,7 +298,7 @@ func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) 
 }
 
 func receiptMode(input api.ReviewInput) string {
-	if input.Action != nil {
+	if input.Action != nil || input.GoalCommand {
 		return "action"
 	}
 	if input.FreshContext || input.CompactBeforeSend != "" || input.CompactCommand {

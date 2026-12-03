@@ -156,7 +156,7 @@ class ReviewInputs:
             if entry["state"] != "claimed":
                 continue
             if entry.get("input_mode") and not (
-                entry.get("start_dispatched") or entry.get("steer_root")
+                entry.get("start_dispatched") or entry.get("steer_root") or entry.get("goal_dispatched")
             ):
                 entry.update(state="refused", reason="not_dispatched")
                 entry.pop("attachment_input", None)
@@ -567,7 +567,7 @@ class ReviewInputs:
             for ident, entry in self.entries.items()
             if entry.get("queued")
             and entry["state"] in ("queued", "claimed", "unknown")
-            and not (entry.get("goal_clear") and entry["state"] == "unknown")
+            and not ((entry.get("goal_clear") or entry.get("goal_control")) and entry["state"] == "unknown")
             and not entry.get("accepted_item")
         )
         return sorted(pending, key=lambda item: item[1]["queue_order"])
@@ -696,7 +696,7 @@ class ReviewInputs:
         if pending is None:
             return
         if (
-            state in ("accepted", "steered", "queued", "unknown")
+            state in ("accepted", "steered", "queued", "applied", "unknown")
             and self.editor["revision"] == pending["revision"]
         ):
             self.editor.update(revision=self.editor["revision"] + 1, segments=[], caret=0)

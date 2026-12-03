@@ -1,10 +1,11 @@
-"""Order a goal clear with the conversation's existing queue and native turn."""
+"""Resolve composer goals and order a selected clear with existing work."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from ._prompt_text import composer_command
 from .errors import AgentRuntimeError, UnsupportedCapability
 
 if TYPE_CHECKING:
@@ -65,6 +66,41 @@ def actions(worker: Worker) -> list[dict[str, Any]]:
     return rows
 
 
+def composer_action(worker: Worker, request: dict[str, Any]) -> dict[str, Any]:
+    """Bind the deliberately typed command to one of this writer's offered controls."""
+    _, argument = composer_command(request["brief"])
+    verb = argument.lower()
+    if verb in ("pause", "resume") and worker.provider.attachment_provider == "Claude":
+        raise UnsupportedCapability("Claude cannot pause or resume goals", reason="claude_goal_pause_unavailable")
+    offers = actions(worker)
+    operation = "goal.inspect" if verb in ("", "edit") else "goal.clear" if verb == "clear" else "goal.set"
+    arguments: dict[str, str] = {}
+    if operation == "goal.set":
+        if verb in ("pause", "resume"):
+            arguments = {"status": "paused" if verb == "pause" else "active"}
+        else:
+            arguments = {"objective": argument}
+    available = [
+        row for row in offers
+        if row["operation"] == operation and (
+            not row.get("reason")
+            or request["mode"] == "queue" and row["reason"] == "wait_for_current_turn"
+        )
+    ]
+    if operation == "goal.clear":
+        root = request.get("observed_root") if request["mode"] == "direct" else None
+        selected = next((row for row in available if row.get("_stop") and row["target"] == root), None)
+        if not selected:
+            selected = next((row for row in available if not row.get("_stop")), None)
+        if not selected and not any(row.get("kind") == "goal" for row in worker.provider.work()):
+            selected = next((row for row in offers if row["operation"] == "goal.inspect" and not row.get("reason")), None)
+    else:
+        selected = next(iter(available), None)
+    if selected is None:
+        raise UnsupportedCapability("The selected goal control is unavailable", reason="goal_control_unavailable")
+    return {**request, "operation": selected["operation"], "target_id": selected["target"], "arguments": arguments}
+
+
 async def enqueue(worker: Worker, request: dict[str, Any], offer: dict[str, Any]) -> None:
     action = request["action_id"]
     if request.get("arguments"):
@@ -123,6 +159,7 @@ async def apply(worker: Worker, action: str, entry: dict[str, Any]) -> None:
         worker._record(action, "refused", reason="goal_changed")
         return
     # A crash after this claim must never repeat an operation of uncertain effect.
+    entry["goal_dispatched"] = True
     worker.inputs.settle(action, "claimed")
     try:
         native = await worker.provider.clear_selected_goal(action, entry["goal_clear"])

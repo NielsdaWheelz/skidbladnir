@@ -118,11 +118,35 @@ func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
 
 const ReviewFreshContextCapability = "review-fresh-context/1"
 const ReviewComposerCompactionCapability = "review-composer-compaction/1"
+const ReviewComposerGoalCapability = "review-composer-goal/1"
 
 // IsCompactCommand recognizes a command only within plain, authored composer text.
 func IsCompactCommand(text string) bool {
-	words := strings.Fields(text)
-	return len(words) > 0 && strings.EqualFold(words[0], "/compact")
+	name, _ := composerCommand(text)
+	return strings.EqualFold(name, "/compact")
+}
+
+// IsGoalCommand uses the case-sensitive provider command name.
+func IsGoalCommand(text string) bool {
+	name, _ := composerCommand(text)
+	return name == "/goal"
+}
+
+// ComposerFeedbackReason recognizes the optional reason in an authored Codex command.
+func ComposerFeedbackReason(text string) (string, bool) {
+	name, argument := composerCommand(text)
+	return argument, strings.EqualFold(name, "/feedback")
+}
+
+func composerCommand(text string) (name, argument string) {
+	text = TrimPromptText(text)
+	if !strings.HasPrefix(text, "/") {
+		return "", ""
+	}
+	if i := strings.IndexFunc(text, promptSpace); i >= 0 {
+		return text[:i], TrimPromptText(text[i:])
+	}
+	return text, ""
 }
 
 // A peer workflow owns its frozen step through its enrolled machine and exact request.
@@ -132,6 +156,7 @@ type ReviewWorkflowSource struct {
 }
 
 type ReviewDeliveryRequest struct {
+	GoalCommand       bool   `json:"goalCommand,omitempty"`
 	CompactCommand    bool   `json:"compactCommand,omitempty"`
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
 
@@ -154,6 +179,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	GoalCommand       bool   `json:"goalCommand,omitempty"`
 	CompactCommand    bool   `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
 

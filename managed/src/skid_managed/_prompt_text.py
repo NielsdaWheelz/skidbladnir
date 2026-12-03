@@ -6,13 +6,25 @@ PROMPT_WIRE_LIMIT = 3 * 6 * PROMPT_LIMIT + 65_536
 # A returned delivery may additionally carry its original editable segments.
 PROMPT_RESPONSE_LIMIT = 5 * 6 * PROMPT_LIMIT + 65_536
 
+# ECMAScript WhiteSpace and LineTerminator.
+_SPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
 
 def trim_prompt(text: str) -> str:
-    """Strip exactly ECMAScript WhiteSpace and LineTerminator."""
-    return text.strip(
-        "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-        "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-    )
+    return text.strip(_SPACE)
+
+
+def composer_command(text: str) -> tuple[str, str]:
+    text = trim_prompt(text)
+    if not text.startswith("/"):
+        return "", ""
+    for index, character in enumerate(text):
+        if character in _SPACE:
+            return text[:index], trim_prompt(text[index:])
+    return text, ""
 
 
 def valid_prompt(text: str) -> bool:

@@ -21,6 +21,7 @@ type passageWorkRow struct {
 }
 
 type passageWorkPanel struct {
+	limits    []string
 	id        string
 	action    int
 	detail    string
@@ -29,7 +30,14 @@ type passageWorkPanel struct {
 	forkTrust bool
 }
 
+type passageFeedbackDraft struct {
+	Text     string `json:"text"`
+	Note     bool   `json:"note,omitempty"`
+	Revision int64  `json:"revision,omitempty"`
+}
+
 type passageWorkConfirmation struct {
+	feedback  *passageFeedbackDraft
 	offer     api.ReviewAvailableAction
 	target    api.ReviewTarget
 	epoch     string
@@ -38,10 +46,11 @@ type passageWorkConfirmation struct {
 }
 
 type passageWorkReceipt struct {
-	ID     string           `json:"id"`
-	Target api.ReviewTarget `json:"target"`
-	Epoch  string           `json:"epoch"`
-	Action api.ReviewAction `json:"action"`
+	Feedback *passageFeedbackDraft `json:"feedback,omitempty"`
+	ID       string                `json:"id"`
+	Target   api.ReviewTarget      `json:"target"`
+	Epoch    string                `json:"epoch"`
+	Action   api.ReviewAction      `json:"action"`
 }
 
 type passageWorkResult struct {
@@ -367,15 +376,19 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 		args["base_sha256"], _ = json.Marshal(confirm.queueBase)
 	}
 	action := api.ReviewAction{Operation: confirm.offer.Operation, TargetID: confirm.offer.Target, Arguments: args}
-	return p.startWorkControl(confirm.target, confirm.epoch, action)
+	return p.startConfirmedWork(confirm.target, confirm.epoch, action, confirm.feedback)
 }
 
 func (p *passageView) startWorkControl(target api.ReviewTarget, epoch string, action api.ReviewAction) tea.Cmd {
+	return p.startConfirmedWork(target, epoch, action, nil)
+}
+
+func (p *passageView) startConfirmedWork(target api.ReviewTarget, epoch string, action api.ReviewAction, feedback *passageFeedbackDraft) tea.Cmd {
 	if p.local.WorkReceipt != nil {
 		p.workNotice = "a control is pending · r checks its receipt"
 		return nil
 	}
-	pending := &passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action}
+	pending := &passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action, Feedback: feedback}
 	p.local.WorkReceipt = pending
 	if action.Operation == claudeMCPCallback {
 		// Recovery reads the receipt by id. Only the live submission needs the code.
@@ -422,10 +435,10 @@ func (p *passageView) workRequest(pending *passageWorkReceipt, submit bool) tea.
 	}
 }
 
-func (p *passageView) settleWork(result passageWorkResult) {
+func (p *passageView) settleWork(result passageWorkResult) tea.Cmd {
 	pending := p.local.WorkReceipt
 	if result.view != p || pending == nil || pending.ID != result.id {
-		return
+		return nil
 	}
 	if pending.Action.Operation == "message.edit" {
 		defer func() { p.notice = p.workNotice }()
@@ -434,7 +447,7 @@ func (p *passageView) settleWork(result passageWorkResult) {
 	receipt := result.receipt
 	if result.err != nil || receipt.ActionID != result.id || receipt.Target != pending.Target || receipt.Epoch != pending.Epoch {
 		p.workNotice = "control outcome unknown · r checks receipt"
-		return
+		return nil
 	}
 	switch receipt.State {
 	case "applied", "refused", "failed", "interrupted", "invalid", "conflict":
@@ -470,6 +483,11 @@ func (p *passageView) settleWork(result passageWorkResult) {
 			p.local.Fork = fork
 			p.local.WorkReceipt = pending
 			p.workNotice += " · could not save control receipt"
+		} else if src := pending.Feedback; src != nil && p.note == src.Note && p.plainComposerText() == src.Text &&
+			(src.Note || p.latest.Editor != nil && p.latest.Editor.Revision == src.Revision) &&
+			(receipt.State == "applied" || receipt.Reason == "native_action_partial" && receipt.NativeID != "") {
+			words, _ := p.editorText()
+			return p.changeEditor(0, passageDraftSize(*words), nil)
 		}
 	default:
 		p.workNotice = "control outcome " + displaytext.SingleLine(receipt.State) + " · r checks receipt"
@@ -484,6 +502,7 @@ func (p *passageView) settleWork(result passageWorkResult) {
 			p.workNotice = "saved fork " + receipt.SavedForkRoot + " · " + writer + " · r checks receipt"
 		}
 	}
+	return nil
 }
 
 func (p *passageView) paintWork(stage func(int, string)) {
@@ -506,7 +525,10 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		panel.confirm.form.paint(panel.confirm.offer, stage, end, p.textW)
 	} else if panel.detail != "" {
 		var paragraphs []string
-		if panel.detail == "goal" {
+		if panel.detail == "usage limits" {
+			stage(2, "usage limits")
+			paragraphs = panel.limits
+		} else if panel.detail == "goal" {
 			stage(2, "goal")
 			if workAt >= 0 && rows[workAt].work.Kind == "goal" {
 				goal := rows[workAt].work

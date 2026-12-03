@@ -32,6 +32,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 			in.Conversation != nil && in.Conversation.Provider != "" && in.Conversation.Account != "" && in.Conversation.Thread != "" &&
 			api.ValidUUID(in.Epoch) && api.ValidReviewWorkID(in.Prompt.Turn) && api.ValidReviewWorkID(in.Prompt.Item)
 	}
+	if in.UsageLimits && (in.Kind != "conversation" || !in.Latest || in.Conversation == nil || in.Conversation.Thread == "" || !api.ValidUUID(in.Epoch) || in.WorkID != "" || in.Since != "" || in.Detail != nil) {
+		return false
+	}
 	if in.PlanOffset != nil && (in.Detail == nil || *in.PlanOffset < 0 || *in.PlanOffset%api.ReviewPageSize != 0) {
 		return false
 	}
@@ -142,7 +145,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		return
 	}
 	if session.Agent == nil || session.Agent.WorkerSocket == "" || actor.Account == "" {
-		if in.Detail != nil || in.Prompt != nil {
+		if in.Detail != nil || in.Prompt != nil || in.UsageLimits {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -176,7 +179,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	case errors.Is(err, managedworker.ErrReviewUpstreamOffline):
 		writeError(w, errorReviewSourceOffline)
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, managedworker.ErrReviewViewOffline):
-		if in.Detail != nil {
+		if in.Detail != nil || in.UsageLimits {
 			writeError(w, errorReviewSourceOffline)
 			return
 		}
@@ -276,6 +279,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				out.AttachmentTypes = composition.Types
 				out.Capabilities = append(out.Capabilities, api.ReviewAttachmentsCapability)
 			}
+			if composition.ComposerGoal == api.ReviewComposerGoalCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewComposerGoalCapability)
+			}
 			if composition.ComposerCompaction == api.ReviewComposerCompactionCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewComposerCompactionCapability)
 			}
@@ -312,6 +318,13 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			}
 		}
 		out.Commands = view.Commands
+	}
+	if in.UsageLimits {
+		out.UsageLimits = g.conversationLimits(ctx, actor)
+		if out.UsageLimits == nil {
+			writeError(w, errorProfileUnknown)
+			return
+		}
 	}
 	current, closing, err := g.reviewActor(ctx, target)
 	if err != nil || current.Agent == nil || *current.Agent != *session.Agent || closing != before {

@@ -750,7 +750,7 @@ class CodexWorker:
         if not all(self.permits(operation) for operation in operations):
             raise UnsupportedCapability("Codex operation is unavailable under current settings")
         if controls.blocks_input(self) and any(
-            operation in ("send", "steer", "queue", "queue.recall", "goal.set", "goal.clear")
+            operation in ("send", "steer", "queue", "queue.recall", "goal.inspect", "goal.set", "goal.clear")
             for operation in operations
         ):
             raise UnsupportedCapability("a Codex session operation is in progress")
@@ -1907,6 +1907,62 @@ class CodexWorker:
         # Codex's correlated clear reply has no durable client action id.
         return None
 
+    async def inspect_goal(self, target: str) -> tuple[str, str]:
+        if target != self.thread.id or not self._goals_available:
+            raise UnsupportedCapability("Codex goals are unavailable")
+        self.require_permits("goal.inspect")
+        ids: list[int] = []
+        reply = await self.goal("get", {}, on_result_id=ids.append)
+        native = f"codex-rpc/{ids[0]}"
+        goal = reply["goal"]
+        if goal is None:
+            return native, "no goal is set"
+        if goal.get("status") not in GOAL_STATUSES or not isinstance(goal.get("objective"), str):
+            raise ProtocolDefect("Codex returned an unreadable goal status")
+        return native, f"{goal['status']} · {goal['objective']}"
+
+    async def change_composer_goal_status(self, target: str, status: str) -> tuple[str, str]:
+        native, report = await self.inspect_goal(target)
+        if self._goal is None:
+            return native, report
+        ids: list[int] = []
+        await self.goal("set", {"status": status}, on_result_id=ids.append, expected_goal=self._goal_key())
+        return f"codex-rpc/{ids[0]}", ""
+
+    async def replace_composer_goal(
+        self, target: str, objective: str, previous_cleared: Callable[[str], None]
+    ) -> str:
+        # A new composer objective starts its own goal. Editing in the goal form
+        # keeps the old goal's budget and accumulated usage.
+        if target != self.thread.id or not self._goals_available:
+            raise UnsupportedCapability("Codex goals are unavailable")
+        if not objective.strip() or len(objective) > 4_000:
+            raise InvalidAgentRequest("Codex goal objectives allow 1–4000 characters")
+        self.require_permits("goal.set")
+        await self.goal("get", {})
+        ids: list[int] = []
+        original = ""
+        if self._goal is not None:
+            await self.goal("clear", {}, on_result_id=ids.append, expected_goal=self._goal_key())
+            original = f"codex-rpc/{ids[-1]}"
+            previous_cleared(original)
+        try:
+            reply = await self.goal(
+                "set", {"objective": objective, "status": "active"},
+                expected_goal=["", ""], on_result_id=ids.append,
+            )
+        except (UnsupportedCapability, InvalidAgentRequest) as error:
+            if original:
+                raise IncompleteNativeAction(
+                    original, partial=True, reason="previous_goal_cleared_new_goal_refused"
+                ) from error
+            raise
+        if not isinstance(goal := reply.get("goal"), dict) or (
+            goal.get("objective") != objective or goal.get("status") != "active"
+        ):
+            raise ProtocolDefect("Codex did not confirm the new active objective")
+        return original or f"codex-rpc/{ids[-1]}"
+
     async def goal(
         self,
         verb: str,
@@ -2050,6 +2106,7 @@ class CodexWorker:
         if self._native_controls is not None and not self.busy() and (cwd := self.review_workspace):
             actions.append(_project_init.offer(self.thread_id, cwd))
         if self._goals_available:
+            actions.append({"operation": "goal.inspect", "label": "Read goal status", "target": self.thread.id, "forms": [{"fields": []}]})
             actions.append(
                 {
                     "operation": "goal.set",

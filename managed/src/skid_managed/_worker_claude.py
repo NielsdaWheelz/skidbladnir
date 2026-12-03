@@ -646,9 +646,9 @@ class ClaudeWorker:
         literal_slash = operation in ("send", "steer", "queue") and raw.lstrip().startswith("/")
         if literal_slash:
             name = raw.lstrip().split(None, 1)[0][1:]
-            # Only the gateway's plain composer command may compact. With extra context
-            # the signed client_composed envelope delivers its literal words to the model.
-            if name.casefold() != "compact" and (
+            # Explicit composer commands run through their own handler. Here the signed
+            # client_composed envelope delivers literal words, including quoted commands.
+            if name.casefold() not in ("compact", "goal") and (
                 name in self.commands or name in self.native_command_names
             ):
                 raise UnsupportedCapability("Use the dedicated control for this Claude command")
@@ -1185,13 +1185,25 @@ class ClaudeWorker:
         if operation in (
             "goal.set",
             "goal.clear",
-            "goal.inspect",
             "input.skill",
             "skills.reload",
             *SESSION_DIAGNOSTICS,
         ):
             return await run_command(self, operation, target_id, args, _STEER_CUSTODY_SECONDS)
         return await _claude_controls.apply(self, operation, target_id, args, on_native_reply)
+
+    async def inspect_goal(self, target: str) -> tuple[str, str]:
+        async with self.claude_controls.lock:
+            if not any(row["operation"] == "goal.inspect" and row["target"] == target and not row.get("reason")
+                       for row in command_actions(self)) or not self.permits("goal.inspect"):
+                raise UnsupportedCapability("Claude goal status is unavailable")
+            native, report = await self.command_report("goal", "", "goal.inspect")
+            if report == "No goal set. Usage: `/goal <condition>`":
+                return native, "no goal is set"
+            for label, status in (("Goal active: ", "active"), ("Goal paused: ", "paused")):
+                if report.startswith(label):
+                    return native, f"{status} · {report.removeprefix(label)}"
+            raise ProtocolDefect("Claude did not confirm its goal status")
 
     def goal_turn_stoppable(self) -> bool:
         # Claude interrupts the session. A second input already in native custody

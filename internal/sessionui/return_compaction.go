@@ -6,19 +6,23 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (p *passageView) explicitCompactCommand() bool {
+func (p *passageView) plainComposerText() string {
 	words, _ := p.editorText()
 	if len(*p.composerAttachments(p.note)) != 0 || len(*p.threadReferences(p.note)) != 0 {
-		return false
+		return ""
 	}
 	var text strings.Builder
 	for _, segment := range *words {
 		if segment.Text == nil {
-			return false
+			return ""
 		}
 		text.WriteString(*segment.Text)
 	}
-	return api.IsCompactCommand(text.String())
+	return text.String()
+}
+
+func (p *passageView) explicitCompactCommand() bool {
+	return api.IsCompactCommand(p.plainComposerText())
 }
 
 func (p *passageView) returnCompaction() (api.ReviewThreadRef, *api.ReviewResumeCompaction) {
@@ -26,11 +30,8 @@ func (p *passageView) returnCompaction() (api.ReviewThreadRef, *api.ReviewResume
 		p.latest.EnvironmentID == "" || p.latest.Conversation == nil || p.latest.ResumeCompaction == nil {
 		return api.ReviewThreadRef{}, nil
 	}
-	if words, _ := p.editorText(); len(*words) != 0 && (*words)[0].Text != nil {
-		first := strings.Fields(*(*words)[0].Text)
-		if len(first) > 0 && strings.EqualFold(first[0], "/compact") {
-			return api.ReviewThreadRef{}, nil
-		}
+	if plain := p.plainComposerText(); api.IsCompactCommand(plain) || api.IsGoalCommand(plain) {
+		return api.ReviewThreadRef{}, nil
 	}
 	return api.ReviewThreadRef{EnvironmentID: p.latest.EnvironmentID, ThreadID: p.latest.Conversation.Thread}, p.latest.ResumeCompaction
 }

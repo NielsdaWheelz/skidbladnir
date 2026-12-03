@@ -34,6 +34,7 @@ const (
 	passageJump
 	passageWorkLatest
 	passageQueueEdit
+	passageUsageLimits
 )
 
 type passageRendered struct{ view *passageView }
@@ -280,7 +281,26 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 	if r.kind == passageOlder || r.kind == passageNewer {
 		p.reading = false
 	}
-	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest || r.kind == passageQueueEdit) && r.window != p.windowGeneration {
+	if (r.kind == passageOlder || r.kind == passageNewer || r.kind == passageWorkLatest || r.kind == passageQueueEdit || r.kind == passageUsageLimits) && r.window != p.windowGeneration {
+		return nil
+	}
+	if r.kind == passageUsageLimits {
+		if p.work == nil || p.work.detail != "usage limits" {
+			return nil
+		}
+		profile := r.page.UsageLimits
+		if r.err != nil || profile == nil || r.page.Target == nil || p.latest.Target == nil ||
+			*r.page.Target != *p.latest.Target || r.page.Conversation == nil || r.req.Conversation == nil ||
+			*r.page.Conversation != *r.req.Conversation || r.req.Epoch != r.page.Epoch || p.latest.Epoch != r.page.Epoch ||
+			profile.Key != r.page.Target.Profile || profile.Provider != r.page.Target.Foreground.Provider {
+			p.work.limits = []string{"allowance unavailable for this account"}
+			return nil
+		}
+		p.work.limits = ConversationUsageLines(*profile, p.browser.now)
+		if profile.State == api.QuotaReady && strings.EqualFold(api.TrimPromptText(p.plainComposerText()), "/usage-limits") {
+			words, _ := p.editorText()
+			return p.changeEditor(0, passageDraftSize(*words), nil)
+		}
 		return nil
 	}
 	if r.req.Seek != nil {
@@ -880,7 +900,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		receipt := p.selectedPlanReceipt()
 		planSave := receipt != nil && receipt.ID == event.id
 		markdown := p.selectedMarkdownReceipt()
-		p.settleWork(event)
+		cmd := p.settleWork(event)
 		if markdown != nil && markdown.ID == event.id && event.view == p {
 			return p, p.finishMarkdownSave(markdown, event)
 		}
@@ -894,6 +914,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.notice = p.workNotice
 			}
 		}
+		return p, cmd
 	case passageQuestionStaged:
 		if event.view == p {
 			return p, p.finishQuestionUpload(event)

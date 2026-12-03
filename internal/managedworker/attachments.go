@@ -23,6 +23,7 @@ func ReviewAttachmentTarget(ctx context.Context, socket, thread, epoch string) (
 }
 
 type ReviewComposition struct {
+	ComposerGoal       string              `json:"composer_goal"`
 	ComposerCompaction string              `json:"composer_compaction"`
 	FreshContext       string              `json:"fresh_context"`
 	ExecutionBackend   string              `json:"execution_backend"`

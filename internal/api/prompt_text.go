@@ -17,8 +17,12 @@ const PromptWireLimit = 3*6*PromptTextLimit + RequestBodyLimit
 // A refused or withdrawn delivery can return the original editable segments as well.
 const PromptResponseLimit = 5*6*PromptTextLimit + RequestBodyLimit
 
+func promptSpace(r rune) bool {
+	return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r)
+}
+
 func TrimPromptText(text string) string {
-	return strings.TrimFunc(text, func(r rune) bool { return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r) })
+	return strings.TrimFunc(text, promptSpace)
 }
 
 func PromptTextLength(text string) int {

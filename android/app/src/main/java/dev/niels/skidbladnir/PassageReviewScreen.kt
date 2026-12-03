@@ -79,6 +79,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         if (!busy) { busy = true; scope.launch { try { guarded(report, block) } finally { busy = false } } }
     }
     var workShown by rememberSaveable { mutableStateOf(false) }
+    var workShortcut by rememberSaveable(reader.pane) { mutableStateOf<String?>(null) }
+    fun openWork(control: WorkControl? = null) {
+        workShortcut = control?.let { productJson.encodeToString(WorkControl.serializer(), it) }
+        workShown = true
+    }
     var composer by rememberSaveable { mutableStateOf(reader.composer) }
     var question by remember(target.lifetime) { mutableStateOf<ChildQuestion?>(null) }
     var showProviders by remember(drafts) { mutableStateOf(false) }
@@ -251,7 +256,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val workAvailable = reader.latest.hasWork() || drafts.workPending != null || drafts.fork != null || rootChanges != null
     Column(modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { event ->
         if (workAvailable && event.isAltPressed && event.key == Key.W) {
-            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) workShown = true
+            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) openWork()
             true
         } else false
     }) {
@@ -299,7 +304,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                     else showProviders = true
                 }) { Text(if (drafts.providerSwitch == null) "Provider" else "Check switch") }
             }
-            if (workAvailable) TextButton(onClick = { workShown = true }) { Text("Work") }
+            if (workAvailable) TextButton(onClick = { openWork() }) { Text("Work") }
             if (readerChanges != null) TextButton(onClick = { changes = readerChanges }) { Text("Changes") }
             if (readerChanges?.hostEditor == true && readerChanges.liveWorkspace != null && readerChanges.target != null && page?.workId == null) {
                 TextButton(enabled = !busy && drafts.workPending == null, onClick = {
@@ -513,6 +518,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         else ComposerPanel(drafts, composer, name, busy || drafts.readingAttachment, reader.workCurrent, onComposer = { composer = it },
             act = act, jump = ::jump, onAttachmentPick = onAttachmentPick,
             onWorkspacePick = openWorkspacePicker, onThreadPick = openThreadPicker, onSideChat = openSideChat,
+            onFeedback = ::openWork,
             onHistory = ::openHistory.takeIf { workspaceCurrent() && composer == Composer.Main && drafts.inputHistoryPick() != null },
             cwd = reader.latest?.workspaceCwd?.takeIf { workspaceCurrent() && it.isNotBlank() },
             fieldFocus = Modifier.focusRequester(composerFocus).onFocusChanged { reader.composerFocused = it.isFocused },
@@ -588,7 +594,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
     if (workShown) PassageWorkDialog(reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
         host = controller.machineLabel(target.machineHandle), openFork = { controller.openClaimedFork(target, it) },
-        rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it },
+        rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it }, opening = workShortcut,
         openOutput = { workId, selected -> act {
             try {
                 reader.openWorkOutput(workId, selected, Caller(scroll.value, composer))
@@ -802,7 +808,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
 @Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
     onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
-    onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, escape: () -> Unit) {
+    onSideChat: (suspend (SideChatCommand?) -> Unit)?, onHistory: (() -> Unit)?, cwd: String?, fieldFocus: Modifier, onFeedback: ((WorkControl) -> Unit)? = null, escape: () -> Unit) {
     val page = drafts.composerPage
     val modes = if (live) page?.modes.orEmpty() else page?.modes.orEmpty().filter { it == "queue" }
     val unavailable = if (live) page?.unavailableModes.orEmpty() else emptyMap()
@@ -816,13 +822,21 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val unsettled = if (note) drafts.notePending else drafts.mainPending && !heldMain
     val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
+    val plain = drafts.plainComposer(note)
+    val trimmed = plain?.trim(Char::isPromptSpace).orEmpty()
+    val command = trimmed.takeWhile { !it.isPromptSpace() }
+    val usageCommand = trimmed.equals("/usage-limits", ignoreCase = true)
+    val feedbackCommand = page?.conversation?.provider.equals("Codex", ignoreCase = true) && command.equals("/feedback", ignoreCase = true)
+    var report by remember(drafts, page?.epoch) { mutableStateOf<ProfileQuota?>(null) }
     val clearCommand = !note && !unsettled && drafts.isClearCommand()
+    val goalCommand = drafts.goalCommand(note)
     val compactCommand = drafts.explicitCompactCommand(note)
-    val fresh = !note && (if (heldMain) drafts.queuedMain?.send?.freshArm else drafts.freshArm) != null && !compactCommand
+    val fresh = !note && (if (heldMain) drafts.queuedMain?.send?.freshArm else drafts.freshArm) != null && !compactCommand && !goalCommand
     val resumeCompaction = if (live && !heldMain && !clearCommand && !sideCommand) drafts.resumeCompaction(note) else null
     val directLabel = when {
         clearCommand -> "Start fresh on next message"
         sideCommand -> "Open side chat"
+        goalCommand -> "Run goal command"
         resumeCompaction != null && !drafts.keepingHistory -> "Compact and send"
         fresh && !page?.currentRoot.isNullOrEmpty() -> "Queue fresh turn"
         page?.currentRoot.isNullOrEmpty() -> "Send"
@@ -834,6 +848,20 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     var queuedPreview by remember(drafts, composer) { mutableStateOf<String?>(null) }
     var sendingFiles by remember { mutableStateOf(false) }
     val send: (String) -> Unit = { mode -> act {
+        if (usageCommand) {
+            report = drafts.conversationLimits(note, requireNotNull(plain))
+            return@act
+        }
+        if (feedbackCommand) {
+            val offer = page?.availableActions?.singleOrNull { it.operation == "feedback.upload" && it.reason == null }
+            val target = page?.target
+            val epoch = page?.epoch
+            if (offer == null || target == null || epoch == null || onFeedback == null) outcome = "Feedback unavailable for this Codex session"
+            else onFeedback(WorkControl(reviewId(), target, epoch, offer,
+                arguments = buildJsonObject { put("reason", trimmed.drop(command.length).trim(Char::isPromptSpace)) },
+                feedbackDraft = FeedbackDraft(requireNotNull(plain), note, page.editor?.revision)))
+            return@act
+        }
         if (clearCommand) {
             drafts.submitClear()
             outcome = null
@@ -865,12 +893,21 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         (!compactCommand || COMPOSER_COMPACTION_CAPABILITY in page.capabilities) &&
         files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
     val direct = { send("direct") }.takeIf { live && canSend &&
-        if (clearCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
-    val queue = { send("queue") }.takeIf { canSend && !sideCommand && !clearCommand && supports("queue") }
+        if (goalCommand) page?.capabilities?.contains(COMPOSER_GOAL_CAPABILITY) == true else if (clearCommand || usageCommand || feedbackCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
+    val queue = { send("queue") }.takeIf { canSend && !usageCommand && !feedbackCommand && !sideCommand && !clearCommand && supports("queue") }
     val density = LocalDensity.current
     val imeHeight = WindowInsets.ime.getBottom(density)
     val compact = imeHeight > 0 && LocalWindowInfo.current.containerSize.height - imeHeight < with(density) { 600.dp.roundToPx() }
     var showMore by remember(compact) { mutableStateOf(false) }
+    report?.let { profile ->
+        AlertDialog(onDismissRequest = { report = null }, title = { Text("Usage limits") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(profile.label)
+                if (profile.state == QuotaReadState.Ready) AccountAllowanceWindows(profile, java.time.Instant.now())
+                else Text("Allowance unavailable for this account")
+            } }, confirmButton = { TextButton(onClick = { report = null }) { Text("Done") } })
+    }
+
     Column(Modifier.fillMaxWidth().background(RaisedSurface).padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = !note, onClick = { onComposer(Composer.Main) },

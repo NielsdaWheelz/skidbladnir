@@ -192,21 +192,13 @@ async def run_command(
     else:
         if args:
             raise InvalidAgentRequest("Reading or clearing a Claude goal takes no arguments")
-        name, argument = "goal", "" if operation == "goal.inspect" else "clear"
+        name, argument = "goal", "clear"
     async with worker.claude_controls.lock:
         if not any(
             a["operation"] == operation and a["target"] == target and not a.get("reason")
             for a in command_actions(worker)
         ):
             raise UnsupportedCapability("This Claude command is unavailable")
-        if operation == "goal.inspect":
-            identifier, report = await worker.command_report(name, argument, operation)
-            if not (
-                report == "No goal set. Usage: `/goal <condition>`"
-                or report.startswith(("Goal active: ", "Goal paused: "))
-            ):
-                raise UnsupportedCapability("Claude did not confirm its goal status")
-            return identifier
         previous = selected_goal(worker)
         if expected_goal is not None and previous != expected_goal:
             raise UnsupportedCapability("the selected goal changed", reason="goal_changed")

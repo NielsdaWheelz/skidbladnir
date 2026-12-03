@@ -20,6 +20,12 @@ func reviewError(w http.ResponseWriter, err error) {
 		writeError(w, errorManagedSessionProtocol)
 	case errors.Is(err, managedworker.ErrAttachmentUnavailable):
 		writeError(w, apiError{api.Error{Code: "ReviewAttachmentsUnavailable", Message: err.Error()}, http.StatusConflict})
+	case errors.Is(err, review.ErrSessionUsage):
+		writeError(w, apiError{api.Error{Code: "UseSessionUsageLimits", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrFeedbackConsent):
+		writeError(w, apiError{api.Error{Code: "FeedbackConsentRequired", Message: err.Error()}, http.StatusUnprocessableEntity})
+	case errors.Is(err, review.ErrGoalResult):
+		writeError(w, apiError{api.Error{Code: "ObserveGoalControl", Message: err.Error()}, http.StatusUnprocessableEntity})
 	case errors.Is(err, review.ErrDeliveryUnknown):
 		w.(*trackedResponseWriter).dispatch = "unknown"
 		writeError(w, apiError{api.Error{Code: "ReviewDeliveryUnknown", Message: err.Error()}, http.StatusBadGateway})

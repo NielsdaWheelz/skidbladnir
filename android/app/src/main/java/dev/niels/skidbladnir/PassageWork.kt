@@ -15,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val MANAGED_SESSION_PROTOCOL = "managed-session/2"
+internal const val COMPOSER_GOAL_CAPABILITY = "review-composer-goal/1"
 internal const val COMPOSER_COMPACTION_CAPABILITY = "review-composer-compaction/1"
 internal const val FRESH_CONTEXT_CAPABILITY = "review-fresh-context/1"
 
@@ -139,8 +140,9 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
     }
 }
 
+@Serializable internal data class FeedbackDraft(val text: String, val note: Boolean, val revision: Long?)
 @Serializable internal data class WorkControl(
-    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null, val queuedMessage: QueuedMessage? = null,
+    val id: String, val target: JsonObject, val epoch: String, val offer: ReviewAvailableAction, val arguments: JsonObject? = null, val queuedMessage: QueuedMessage? = null, val feedbackDraft: FeedbackDraft? = null,
 ) {
     fun body() = buildJsonObject {
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
@@ -169,7 +171,7 @@ private fun WorkActionButton(offer: ReviewAvailableAction, enabled: Boolean, ope
 internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts, busy: Boolean,
     act: (suspend () -> Unit) -> Unit, cwd: String, host: String, openFork: suspend (PassageFork) -> Unit,
     rootChanges: PassageChanges?, activePane: PaneRef, openChanges: (PassageChanges) -> Unit,
-    openOutput: (String, ConversationPage) -> Unit, onDismiss: () -> Unit) {
+    openOutput: (String, ConversationPage) -> Unit, opening: String? = null, onDismiss: () -> Unit) {
     val page = reader.latest
     val rows = page.workWithTargets().tree()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -177,9 +179,9 @@ internal fun PassageWorkDialog(reader: ConversationReader, drafts: SessionDrafts
     var confirming by rememberSaveable(reader.pane, stateSaver = Saver<WorkControl?, String>(
         save = { control -> control?.takeUnless { it.offer.isMcpCallback }?.let { productJson.encodeToString(WorkControl.serializer(), it) } },
         restore = { productJson.decodeFromString(WorkControl.serializer(), it) },
-    )) { mutableStateOf<WorkControl?>(null) }
+    )) { mutableStateOf(opening?.let { productJson.decodeFromString(WorkControl.serializer(), it) }) }
     val form = confirming?.let { action ->
-        rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer, action.queuedMessage?.let { mapOf("text" to it.text) }.orEmpty()) }
+        rememberSaveable(action.id, saver = ActionFormState.saver(action.offer)) { ActionFormState(action.offer, action.queuedMessage?.let { mapOf("text" to it.text) } ?: action.arguments?.word("reason")?.let { mapOf("reason" to it) }.orEmpty()) }
     }
     val active = rows.firstOrNull { it.work.id == selected }?.work
     val pending = drafts.workPending

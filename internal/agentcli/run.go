@@ -157,7 +157,8 @@ var commandHelp = [...]struct{ name, text string }{
   --unassigned filter what was found. an unavailable machine is listed as
   unavailable and the partial list exits 1.
 `},
-	{"info", `skid info HANDLE [--explain]
+	{"info", `skid info HANDLE [--explain] [--usage-limits]
+  --usage-limits reads the allowance for this conversation’s selected account.
 skid info HANDLE --work-id ID --conversation JSON [--epoch UUID]
 skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   the selected prompt reports whether it can be returned to the current draft.
@@ -497,7 +498,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--usage-limits", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs", "--no-worktree-repos":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
@@ -576,6 +577,7 @@ func parse(args []string) (command, error) {
 	result.delegate = values.has("--delegate")
 	result.request.TerminalOnly = values.has("--terminal-only")
 	result.request.Explain = values.has("--explain")
+	result.request.UsageLimits = values.has("--usage-limits")
 	result.request.ParentHandle = values["--parent"]
 	result.request.State = values["--state"]
 	result.request.Machine = values["--machine"]
@@ -952,7 +954,7 @@ func parse(args []string) (command, error) {
 	if request.MachineID.String() != "" && operation != "start" && operation != "result" && operation != "ack" && operation != "reference-read" && operation != "history" {
 		return result, invalid
 	}
-	if request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
+	if request.UsageLimits && (operation != "info" || request.WorkID != "") || request.TerminalOnly && operation != "close" || request.Explain && operation != "info" || (request.State != "" || request.WaitTimeout != 0) && operation != "wait" {
 		return result, errors.New("option not supported by command")
 	}
 	if operation == "wait" {
@@ -1663,6 +1665,9 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		fmt.Fprintf(stdout, "target: %s on %s\n", value.Session.TerminalHandle, value.Label)
 		if operation != "info" {
 			fmt.Fprintf(stdout, "created %s\nenter with: skid enter %s --machine %s\n", value.Session.Name, value.Session.TerminalHandle, machineArgument(value.Label))
+		} else if value.Managed != nil && value.Managed.UsageLimits != nil {
+			fmt.Fprintln(stdout, "usage limits")
+			fmt.Fprintln(stdout, strings.Join(sessionui.ConversationUsageLines(*value.Managed.UsageLimits, time.Now()), "\n"))
 		} else {
 			row := value.Session
 			current := row.Execution
@@ -1815,6 +1820,12 @@ func reportFailure(writer io.Writer, failure fleetclient.Failure, request fleetc
 		fmt.Fprintln(writer, message)
 	}
 	switch failure.Code {
+	case "ObserveGoalControl":
+		fmt.Fprintln(writer, "omit --want-result for /goal, then observe its control receipt with the original id")
+	case "UseSessionUsageLimits":
+		fmt.Fprintln(writer, "use skid info HANDLE --usage-limits to read this account’s allowance")
+	case "FeedbackConsentRequired":
+		fmt.Fprintln(writer, "open the session’s feedback control to review what will be shared")
 	case "handle_ambiguous":
 		fmt.Fprintln(writer, "use --machine HOST to choose the host")
 	case "inventory_incomplete":

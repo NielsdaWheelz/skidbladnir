@@ -342,7 +342,7 @@ def qualification_checker(
                 if settings.get("default_mode_request_user_input") == "true":
                     operations |= {"request.answer.question-default.root", "request.answer.question-default.child"}
                 if settings.get("goals") == "true" and settings.get("goal_readable") is True:
-                    operations |= {"goal.set", "goal.clear"}
+                    operations |= {"goal.inspect", "goal.set", "goal.clear"}
                 operations |= {
                     "settings.update",
                     "thread.fork",

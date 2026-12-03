@@ -59,7 +59,7 @@ from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
 from ._input_history import InputBindings, TimedInput, read_admissions, read_history
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
-from ._prompt_text import PROMPT_RESPONSE_LIMIT, PROMPT_WIRE_LIMIT, trim_prompt, valid_prompt
+from ._prompt_text import PROMPT_RESPONSE_LIMIT, PROMPT_WIRE_LIMIT, composer_command, trim_prompt, valid_prompt
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
 from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
@@ -148,10 +148,27 @@ class Outcome:
 
 
 def _compact_instructions(text: str) -> str | None:
-    words = text.strip().split(maxsplit=1)
-    if not words or words[0].casefold() != "/compact":
-        return None
-    return words[1] if len(words) == 2 else ""
+    name, argument = composer_command(text)
+    return argument if name.casefold() == "/compact" else None
+
+
+def _valid_composer_command(request: dict[str, Any]) -> bool:
+    flags = request.keys() & {"compact_command", "goal_command"}
+    if not flags:
+        return True
+    if len(flags) != 1 or request.get("scope") not in ("main", "note") or any(
+        request.get(key) for key in (
+            "sealed_input", "output_schema", "automatic", "attachments", "thread_references",
+            "compact_before_send", "fresh_context",
+        )
+    ):
+        return False
+    text = request.get("brief")
+    if not isinstance(text, str):
+        return False
+    if "compact_command" in flags:
+        return request["compact_command"] is True and _compact_instructions(text) is not None
+    return request["goal_command"] is True and composer_command(text)[0] == "/goal"
 
 
 class Provider(Protocol):
@@ -179,6 +196,7 @@ class Provider(Protocol):
     async def stop_goal_turn(self, root: str, goal: list[Any]) -> str: ...
     async def clear_selected_goal(self, action: str, goal: list[Any]) -> str: ...
     async def goal_clear_receipt(self, action: str, goal: list[Any]) -> str | None: ...
+    async def inspect_goal(self, target: str) -> tuple[str, str]: ...
     @property
     def thread_id(self) -> str: ...
     @property
@@ -550,14 +568,16 @@ class Worker:
             )
             return
         segments = self.editor.editor["segments"]
-        compact = (
-            not self.editor.editor.get("threadReferences")
-            and all(set(segment) == {"text"} for segment in segments)
-            and _compact_instructions("".join(segment["text"] for segment in segments)) is not None
-        )
+        command = ""
+        if not self.editor.editor.get("threadReferences") and all(set(part) == {"text"} for part in segments):
+            name, _ = composer_command("".join(part["text"] for part in segments))
+            if name.casefold() == "/compact":
+                command = "compactCommand"
+            elif name == "/goal":
+                command = "goalCommand"
         controls = self._review_controls()
-        operation = "queue" if compact else mode
-        if operation not in controls["available_modes"]:
+        operation = "queue" if command == "compactCommand" else mode
+        if (command != "goalCommand" or mode == "queue") and operation not in controls["available_modes"]:
             self.terminal.show(
                 "send unavailable · " + controls["unavailable_modes"][operation].replace("_", " ")
             )
@@ -574,9 +594,9 @@ class Worker:
         else:
             action = str(uuid4())
             self.editor.prepare(action, mode, root)
-        self.tty_submission = asyncio.create_task(self._submit_main(action, mode, root, compact))
+        self.tty_submission = asyncio.create_task(self._submit_main(action, mode, root, command))
 
-    async def _submit_main(self, action: str, mode: str, root: str, compact: bool) -> None:
+    async def _submit_main(self, action: str, mode: str, root: str, command: str) -> None:
         try:
             if not self.input_key:
                 self.terminal.show("gateway offline · draft kept")
@@ -591,12 +611,14 @@ class Worker:
                     "mode": mode,
                     "editorRevision": pending["revision"],
                     "observedRoot": root,
-                    **({"compactCommand": True} if compact else {}),
+                    **({command: True} if command else {}),
                 },
             )
             if receipt["state"] == "refused":
                 self.editor.abandon_pending(action)
                 self.terminal.show(f"send refused · {receipt.get('reason', 'draft kept')}")
+            elif receipt["state"] == "applied" and command == "goalCommand":
+                self.terminal.show(receipt.get("reason") or "goal command applied")
             elif receipt["state"] == "queued":
                 self.terminal.show("queued for next turn")
             elif receipt["state"] == "unknown":
@@ -781,7 +803,7 @@ class Worker:
                 action
                 for action, entry in self.inputs.entries.items()
                 if entry.get("queued")
-                and not entry.get("goal_clear")
+                and not (entry.get("goal_clear") or entry.get("goal_control"))
                 and entry["state"] == "unknown"
                 and not entry.get("accepted_item")
             ),
@@ -878,6 +900,20 @@ class Worker:
                     continue
                 if entry.get("goal_clear"):
                     await _goal_delivery.apply(self, action, entry)
+                    continue
+                if control := entry.get("goal_control"):
+                    if (entry["thread"] != self.conversation.public or control["thread"] != self.provider.thread_id
+                        or entry.get("input_account") != self.input_account):
+                        self._record(action, "refused", reason="target_changed")
+                        continue
+                    self.inputs.settle(action, "claimed")
+                    await self._apply_review_action({
+                        **control, "action_id": action, "epoch": self.editor.epoch, "goal_command": True,
+                    }, entry)
+                    if entry["state"] == "unknown":
+                        self.inputs.data["queue_paused"] = True
+                        self.inputs.save()
+                    self.terminal.changed()
                     continue
                 digest = entry["payload_sha256"]
                 if entry["thread"] != self.conversation.public:
@@ -1121,7 +1157,7 @@ class Worker:
                 return
             self.queue_held_for_restart = False
             self.inputs.data["queue_paused"] = operation == "queue.pause"
-        elif original.get("state") != "queued" or original.get("goal_clear") and operation != "queue.remove":
+        elif original.get("state") != "queued" or (original.get("goal_clear") or original.get("goal_control")) and operation != "queue.remove":
             self.inputs.settle(action, "refused", reason="queue_changed")
             return
         elif operation == "queue.edit":
@@ -1135,7 +1171,8 @@ class Worker:
                 and not original.get("attachment_input")
                 and not original.get("automatic")
                 and "output_schema" not in original
-                and (_compact_instructions(text) is not None) != ("compact_thread" in original)
+                and ((_compact_instructions(text) is not None) != ("compact_thread" in original)
+                     or composer_command(text)[0] == "/goal")
             ):
                 self.inputs.settle(action, "refused", reason="queue_command_changed")
                 return
@@ -1218,7 +1255,7 @@ class Worker:
         if not pending:
             return ""
         ident, entry = pending[-1]
-        if entry.get("goal_clear") or entry.get("recalling") or (
+        if entry.get("goal_clear") or entry.get("goal_control") or entry.get("recalling") or (
             entry["state"] != "queued" and "queue.recall" not in self.qualified_operations
         ):
             return ""
@@ -1330,7 +1367,7 @@ class Worker:
             work.append(
                 {
                     "id": ident,
-                    "kind": "queued goal clear" if entry.get("goal_clear") else "queued input",
+                    "kind": "queued goal clear" if entry.get("goal_clear") else "queued goal command" if entry.get("goal_control") else "queued input",
                     "state": (
                         "paused"
                         if entry["state"] == "queued" and (self.queue_held_for_restart or self.inputs.data.get("queue_paused"))
@@ -1394,7 +1431,7 @@ class Worker:
                 )
                 for ident, entry in self.inputs.queued():
                     if entry["state"] == "queued":
-                        operations = ("queue.remove",) if entry.get("goal_clear") else ("queue.edit", "queue.remove", "queue.send_now")
+                        operations = ("queue.remove",) if entry.get("goal_clear") or entry.get("goal_control") else ("queue.edit", "queue.remove", "queue.send_now")
                         for operation in operations:
                             offers.append(
                                 describe_action(
@@ -1488,6 +1525,36 @@ class Worker:
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
             return self.inputs.receipt(entry)
+        if request.get("goal_command"):
+            if not self.can_receive or self.closed.is_set():
+                self.inputs.settle(action, "refused", reason="target_changed")
+                return self.inputs.receipt(entry)
+            try:
+                request = _goal_delivery.composer_action(self, request)
+            except UnsupportedCapability as error:
+                self.inputs.settle(action, "refused", reason=error.reason)
+                return self.inputs.receipt(entry)
+            # Freeze the native owner and offered action alongside the original input.
+            entry["goal_control"] = {key: request[key] for key in ("thread", "operation", "target_id", "arguments")}
+            if request["mode"] == "queue" and request["operation"] != "goal.clear":
+                if (self.retiring or request["thread"] != self.provider.thread_id
+                    or request["epoch"] != self.editor.epoch or "queue" not in self.qualified_operations
+                    or request["operation"] not in self.qualified_operations):
+                    self.inputs.settle(action, "refused", reason="control_unavailable")
+                else:
+                    entry["queue_text"] = request["brief"]
+                    self.inputs.admit_queue(action, request["brief"])
+                    self.terminal.changed()
+                    self._wake_queue()
+                return self.inputs.receipt(entry)
+            self.inputs.save()
+        return await self._apply_review_action(request, entry, before_compact_write)
+
+    async def _apply_review_action(
+        self, request: dict[str, Any], entry: dict[str, Any],
+        before_compact_write: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        action = request["action_id"]
         operation = request["operation"]
         target = request.get("target_id", "")
         if not isinstance(target, str):
@@ -1630,7 +1697,7 @@ class Worker:
             is None
         ):
             self.inputs.settle(action, "refused", reason="control_unavailable")
-        elif offer.get("_queued_goal"):
+        elif offer.get("_queued_goal") or (operation == "goal.clear" and request.get("goal_command") and request.get("mode") == "queue"):
             await _goal_delivery.enqueue(self, request, offer)
         elif operation in (
             "thread.archive",
@@ -1702,7 +1769,34 @@ class Worker:
                         ):
                             self.inputs.data["queue_paused"] = True
                             self.inputs.save()
-                        if before_compact_write is not None:
+                        if request.get("goal_command"):
+                            entry["goal_dispatched"] = True
+                            self.inputs.save()
+                        status_report = ""
+                        if operation == "goal.inspect":
+                            if arguments:
+                                raise InvalidAgentRequest("Goal status takes no arguments")
+                            native, status_report = await self.provider.inspect_goal(target)
+                        elif (
+                            request.get("goal_command") and operation == "goal.set"
+                            and self.provider.attachment_provider == "Codex"
+                        ):
+                            from ._worker_codex import CodexWorker
+
+                            if not isinstance(self.provider, CodexWorker):
+                                raise UnsupportedCapability("Codex goals are unavailable")
+                            if "objective" in arguments:
+                                def record_clear(witness: str) -> None:
+                                    entry["previous_goal_cleared"] = True
+                                    record_native_reply(witness)
+                                native = await self.provider.replace_composer_goal(
+                                    target, arguments["objective"], record_clear
+                                )
+                            else:
+                                native, status_report = await self.provider.change_composer_goal_status(
+                                    target, arguments["status"]
+                                )
+                        elif before_compact_write is not None:
                             from . import _claude_controls
                             from ._worker_claude import ClaudeWorker
 
@@ -1736,6 +1830,8 @@ class Worker:
                         reason = (
                             SESSION_DIAGNOSTIC_STARTED if operation in SESSION_DIAGNOSTICS else ""
                         )
+                        if status_report:
+                            reason = " ".join(status_report.split()).encode()[:220].decode("utf-8", "ignore")
                 except IncompleteNativeAction as error:
                     native, state, reason = error.native_id, "failed", error.reason
                 if native or not initializes_project or state != "unknown":
@@ -1768,7 +1864,8 @@ class Worker:
                 else:
                     self.inputs.settle(action, "unknown", reason="outcome_unconfirmed")
             except Exception:
-                self.inputs.settle(action, "unknown", reason="outcome_unconfirmed")
+                reason = "previous_goal_cleared_new_goal_unconfirmed" if entry.get("previous_goal_cleared") else "outcome_unconfirmed"
+                self.inputs.settle(action, "unknown", reason=reason)
             else:
                 self.inputs.settle(action, state, reason=reason)
             finally:
@@ -1790,6 +1887,9 @@ class Worker:
         if entry.get("goal_clear"):
             if entry["state"] == "unknown" and entry["thread"] == self.conversation.public:
                 await _goal_delivery.observe(self, action, entry)
+            return
+        if entry.get("goal_control"):
+            # Model turns cannot establish the outcome of a native goal operation.
             return
         if (
             entry.get("limit_change")
@@ -1965,6 +2065,8 @@ class Worker:
             return "compaction_history_unavailable"
 
     async def _review_input(self, request: dict[str, Any]) -> dict[str, Any]:
+        if request.get("goal_command"):
+            return await self._review_action(request)
         action, mode = request["action_id"], request["mode"]
         entry, fresh = self.inputs.reserve(self._journal_request(request))
         if not fresh:
@@ -3058,6 +3160,7 @@ class Worker:
                             workspace=workspace,
                             fresh_context="review-fresh-context/1",
                             composer_compaction="review-composer-compaction/1",
+                            composer_goal="review-composer-goal/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )
@@ -3416,6 +3519,7 @@ class Worker:
                         "fresh_context",
                         "compact_before_send",
                         "compact_command",
+                        "goal_command",
                         "scope",
                         "epoch",
                         "sealed_input",
@@ -3475,24 +3579,7 @@ class Worker:
                         and not request.get("attachments")
                         and not request.get("thread_references")
                     )
-                    and (
-                        "compact_command" not in request
-                        or request["compact_command"] is True
-                        and _compact_instructions(request["brief"]) is not None
-                        and request.get("scope") in ("main", "note")
-                        and not any(
-                            request.get(key)
-                            for key in (
-                                "sealed_input",
-                                "output_schema",
-                                "automatic",
-                                "attachments",
-                                "thread_references",
-                                "compact_before_send",
-                                "fresh_context",
-                            )
-                        )
-                    )
+                    and _valid_composer_command(request)
                     and isinstance(request.get("want_result", False), bool)
                     and isinstance(request.get("fresh_context", False), bool)
                     and (

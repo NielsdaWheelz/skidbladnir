@@ -306,13 +306,13 @@ def dormant_ledgers(results: Path, owner: dict[str, Any]) -> list[ReviewInputs]:
 
 
 def _archive_inputs(ledger: ReviewInputs, active: str | None) -> dict[str, dict]:
-    # The worker holds its event loop here. Both dispatch flags are durable before native I/O.
+    # The worker holds its event loop here. Dispatch is recorded before native I/O.
     inputs = {}
     for action, entry in ledger.entries.items():
         preparing = (
             (entry.get("input_mode") and entry["state"] in ("claimed", "queued")
              or entry.get("queued") and entry["state"] == "queued")
-            and not (entry.get("start_dispatched") or entry.get("steer_root") or entry.get("accepted_item"))
+            and not (entry.get("start_dispatched") or entry.get("steer_root") or entry.get("goal_dispatched") or entry.get("accepted_item"))
         )
         admitted = (
             active and entry.get("actual_root") == active and entry.get("accepted_item")
@@ -341,7 +341,7 @@ def _archive_ledger(ledger: ReviewInputs, inputs: dict[str, dict]) -> None:
             continue
         if bound.get("actual_root"):
             _seal_archived_result(ledger.path.parent, ident, bound)
-        elif not (entry.get("accepted_item") or entry.get("start_dispatched") or entry.get("steer_root")) and (
+        elif not (entry.get("accepted_item") or entry.get("start_dispatched") or entry.get("steer_root") or entry.get("goal_dispatched")) and (
             entry["state"] in ("claimed", "queued") or entry.get("reason") == "not_dispatched"
         ):
             staged = entry.get("attachment_input", {})

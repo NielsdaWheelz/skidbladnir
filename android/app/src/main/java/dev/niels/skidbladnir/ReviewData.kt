@@ -23,9 +23,11 @@ private const val PROMPT_REQUEST_BYTES = 3 * 6 * PROMPT_CHARS + REVIEW_REQUEST_B
 private const val PROMPT_RESPONSE_BYTES = 5 * 6 * PROMPT_CHARS + REVIEW_REQUEST_BYTES
 internal const val PROMPT_LIMIT_NOTICE = "Message limit is 120,000 characters after expanding quotes"
 
+internal fun Char.isPromptSpace(): Boolean = this == '\uFEFF' || this in '\t'..'\r' || Character.isSpaceChar(this)
+
 internal fun promptProblem(text: String): String? = when {
     '\u0000' in text -> "Remove the null character from the message"
-    text.trim { it == '\uFEFF' || it in '\t'..'\r' || Character.isSpaceChar(it) }.length > PROMPT_CHARS -> PROMPT_LIMIT_NOTICE
+    text.trim(Char::isPromptSpace).length > PROMPT_CHARS -> PROMPT_LIMIT_NOTICE
     else -> null
 }
 
@@ -149,6 +151,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val availableActions: List<ReviewAvailableAction> = emptyList(),
     val commands: List<ReviewCommand> = emptyList(),
     val readRevision: String? = null,
+    val usageLimits: ProfileQuota? = null,
 )
 
 internal fun ConversationPage.interactions() = pendingInteractions.ifEmpty { listOfNotNull(interaction) }
@@ -163,6 +166,8 @@ internal fun String.modeUnavailableLabel() = when (this) {
     "queue_unverified" -> "queueing is unverified for this build"
     "previous_queue_unconfirmed" -> "previous queue outcome is unknown"
     "session_unavailable" -> "session is unavailable"
+    "claude_goal_pause_unavailable" -> "claude goals cannot pause or resume · use /goal clear"
+    "goal_control_unavailable" -> "this session has no available goal control for that request"
     "compaction_instructions_unsupported" -> "codex accepts /compact without instructions"
     "compaction_history_unavailable" -> "conversation history unavailable · reconnect to compact"
     "queue_command_changed" -> "recall this message to change it into a different command"
@@ -178,7 +183,7 @@ internal fun String.modeUnavailableLabel() = when (this) {
     val state: String, val epoch: String? = null, val actualRoot: String? = null, val reason: String? = null,
     val acceptedItem: String? = null, val nativeId: String? = null, val savedForkRoot: String? = null) {
     val settlesMessage: Boolean get() = state in setOf(
-        "accepted", "steered", "queued", "refused", "failed", "interrupted", "invalid", "conflict",
+        "applied", "accepted", "steered", "queued", "refused", "failed", "interrupted", "invalid", "conflict",
     )
     val queueRecalled: Boolean get() = state == "interrupted" && reason == "queue_recalled"
 
@@ -193,7 +198,7 @@ internal fun String.modeUnavailableLabel() = when (this) {
             "unknown" -> "delivery unknown · inspect $destination"
             "refused" -> "refused by $destination"
             "claimed" -> "delivery claimed · awaiting outcome"
-            "applied" -> "applied by $destination"
+            "applied" -> reason ?: "applied by $destination"
             "failed" -> "delivery failed"
             "interrupted" -> "delivery interrupted"
             "invalid" -> "invalid request"

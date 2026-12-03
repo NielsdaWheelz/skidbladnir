@@ -95,6 +95,10 @@ func (p *passageView) submitClear(words []api.ReviewSegment) tea.Cmd {
 }
 
 func (p *passageView) supportsDelivery(mode string) bool {
+	if api.IsGoalCommand(p.plainComposerText()) {
+		return slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability) &&
+			(mode != "queue" || slices.Contains(p.latest.Modes, "queue"))
+	}
 	if mode == "direct" && (p.explicitCompactCommand() || p.freshArm().id != "" && p.latest.CurrentRoot != "") {
 		mode = "queue"
 	}

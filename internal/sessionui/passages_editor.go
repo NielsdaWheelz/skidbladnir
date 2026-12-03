@@ -707,6 +707,10 @@ func modeUnavailableLabel(reason string) string {
 		return "previous queue outcome is unknown"
 	case "session_unavailable":
 		return "session is unavailable"
+	case "claude_goal_pause_unavailable":
+		return "claude goals cannot pause or resume · use /goal clear"
+	case "goal_control_unavailable":
+		return "this session has no available goal control for that request"
 	case "compaction_instructions_unsupported":
 		return "codex accepts /compact without instructions"
 	case "compaction_history_unavailable":
@@ -837,17 +841,53 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	if p.clearCommand(*current) {
 		return p.submitClear(*current)
 	}
+	plain := api.TrimPromptText(p.plainComposerText())
+	if strings.EqualFold(plain, "/usage-limits") && p.browser != nil && p.latest.Conversation != nil {
+		p.work = &passageWorkPanel{detail: "usage limits", limits: []string{"reading account allowance…"}}
+		req := pageRequest(p.ref, "conversation", nil, "")
+		req.UsageLimits, req.Latest, req.Conversation, req.Epoch = true, true, p.latest.Conversation, p.latest.Epoch
+		return p.readPage(passageUsageLimits, req)
+	}
+	if reason, feedback := api.ComposerFeedbackReason(plain); feedback &&
+		p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "codex") {
+		if p.local.WorkReceipt != nil {
+			p.notice = "inspect the pending control first"
+			return nil
+		}
+		for _, offer := range p.latest.AvailableActions {
+			if offer.Operation != "feedback.upload" || offer.Reason != "" {
+				continue
+			}
+			source := &passageFeedbackDraft{Text: p.plainComposerText(), Note: p.note}
+			if !p.note && p.latest.Editor != nil {
+				source.Revision = p.latest.Editor.Revision
+			}
+			p.openWork()
+			p.work.confirm = &passageWorkConfirmation{
+				offer: offer, target: *p.latest.Target, epoch: p.latest.Epoch, feedback: source,
+				form: passageActionForm{values: map[string]string{"reason": reason}, caret: len(reason)},
+			}
+			return nil
+		}
+		p.notice = "feedback unavailable for this codex session"
+		return nil
+	}
+	typedGoal := api.IsGoalCommand(plain)
 	typedCompact := p.explicitCompactCommand()
 	if typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewComposerCompactionCapability) {
 		p.notice = "this session cannot run a typed /compact command"
 		return nil
 	}
 	arm := p.freshArm()
-	if arm.id != "" && !typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
+	if arm.id != "" && !typedGoal && !typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		p.notice = "fresh context unavailable · option+c cancels"
 		return nil
 	}
 	if !p.supportsDelivery(mode) {
+		if typedGoal && !slices.Contains(p.latest.Capabilities, api.ReviewComposerGoalCapability) {
+			p.notice = "this session cannot run a typed /goal command"
+			return nil
+		}
 		p.notice = cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes[mode]), "this session cannot send in that mode")
 		return nil
 	}
@@ -876,8 +916,8 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
-		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact,
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact}
+		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact, GoalCommand: typedGoal,
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact && !typedGoal}
 	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
@@ -944,7 +984,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 	receipt := msg.delivery.Receipt
 	delivery := p.local.Delivery
-	if msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
+	if msg.delivery.Input.GoalCommand != delivery.GoalCommand || receipt.State == "applied" && (!delivery.GoalCommand || receipt.NativeID == "") ||
+		delivery.GoalCommand && (receipt.State == "accepted" || receipt.State == "steered") ||
+		msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
 		(delivery.FreshContext || delivery.CompactBeforeSend != "" || msg.delivery.Input.CompactCommand) && receipt.State == "steered" {
 		p.notice = "delivery context changed · inspect " + p.name
 		return
@@ -961,14 +1003,14 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			input.Scope != delivery.Scope || input.Mode != delivery.Mode ||
 			!slices.Equal(input.Attachments, delivery.Attachments) ||
 			!slices.Equal(input.ThreadReferences, delivery.ThreadReferences) ||
-			receipt.State == "queued" && delivery.Mode != "queue" && !delivery.FreshContext && !input.CompactCommand) {
+			receipt.State == "queued" && delivery.Mode != "queue" && !delivery.FreshContext && !input.CompactCommand && !input.GoalCommand) {
 		p.notice = "delivery input changed · inspect " + p.name
 		return
 	}
 	before, wasNote := p.local, p.note
 	var released []passageAttachment
 	switch receipt.State {
-	case "accepted", "steered", "queued":
+	case "accepted", "steered", "queued", "applied":
 		files := p.composerAttachments(delivery.Scope == "note")
 		if receipt.State == "queued" && (len(delivery.ThreadReferences) != 0 || len(delivery.Attachments) != 0 || delivery.Scope == "note") {
 			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
@@ -987,7 +1029,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision = p.local.Delivery.EditorRevision
 		}
-		if receipt.State == "queued" {
+		if receipt.State == "applied" {
+			p.notice = cmp.Or(receipt.Reason, "goal command applied")
+		} else if receipt.State == "queued" {
 			p.notice = "queued for next turn"
 		} else if receipt.Reason == "next_turn" {
 			p.notice = "sent as the next turn"
