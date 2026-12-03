@@ -34,9 +34,6 @@ func (g *Gateway) runSettlements(ctx context.Context) {
 }
 
 func settlementTime(c sessions.SettlementCandidate, p hostconfig.SettlementPolicy, pr *checkout.SettlementPR, known bool, now time.Time) string {
-	if p.AfterDays == 0 && !p.OnMerge {
-		return ""
-	}
 	if pr != nil {
 		resuming, err := time.Parse(time.RFC3339Nano, c.Snapshot.Resuming)
 		if err != nil {
@@ -61,6 +58,10 @@ func settlementTime(c sessions.SettlementCandidate, p hostconfig.SettlementPolic
 }
 
 func (g *Gateway) settleIdleConversations(ctx context.Context, branches map[settlementBranch]settlementObservation) error {
+	local, _ := g.fleet.Watch()
+	if !local.Settings.AutoSettle.SettlementEnabled(local.Name) {
+		return nil
+	}
 	for key, obs := range branches {
 		// Recheck open and absent results within five minutes. A terminal result
 		// is only shared in this sweep so a later open PR cannot inherit it.
@@ -79,9 +80,6 @@ func (g *Gateway) settleIdleConversations(ctx context.Context, branches map[sett
 			}
 			local, _ := g.fleet.Watch()
 			policy := local.Settings.AutoSettle.Policy(local.Name, c.Project)
-			if policy.AfterDays == 0 && !policy.OnMerge {
-				continue
-			}
 			obs := settlementObservation{known: c.Branch != nil && *c.Branch == ""}
 			// Inactivity can settle without a forge lookup when no PR protection applies.
 			if c.Branch != nil && *c.Branch != "" && settlementTime(c, policy, nil, false, time.Now()) == "" && g.checkout != nil {
@@ -94,6 +92,9 @@ func (g *Gateway) settleIdleConversations(ctx context.Context, branches map[sett
 				}
 			}
 			local, _ = g.fleet.Watch()
+			if !local.Settings.AutoSettle.SettlementEnabled(local.Name) {
+				return nil
+			}
 			c.Snapshot.SettledAt = settlementTime(c, local.Settings.AutoSettle.Policy(local.Name, c.Project), obs.pr, obs.known, time.Now())
 			if c.Snapshot.SettledAt == "" {
 				continue

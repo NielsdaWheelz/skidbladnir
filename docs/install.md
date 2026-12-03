@@ -276,7 +276,7 @@ spaces together.
 
 idle saved conversations settle after seven days by default. a pull request on the thread’s branch can settle it when it closes or merges after the latest user input. pinned, snoozed, exempt or busy threads stay in place. choose **never auto-settle** in the conversation lifecycle menu to exempt one thread.
 
-set `auto_settle.after_days` to 1–90 days or `off`. `on_merge` defaults to true. `keep_pull_requests` defaults to false and protects threads with a pull request from inactivity. each setting inherits from the fleet, then the machine, then the project. a machine-specific project takes precedence.
+set `auto_settle.after_days` to 1–90 days or `off`. `on_merge` defaults to true. `keep_pull_requests` defaults to false and protects threads with a pull request from inactivity. each setting inherits from the fleet, then the machine, then the project. a machine-specific project takes precedence. when every scope has both inactivity and merge disabled, automatic settlement stops. while enabled anywhere on the host, a recently closed unmerged pull request can settle its thread.
 
 ```yaml
 auto_settle:

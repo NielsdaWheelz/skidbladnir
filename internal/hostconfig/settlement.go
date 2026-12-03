@@ -96,3 +96,20 @@ func (s *SettlementSettings) Policy(machine, project string) SettlementPolicy {
 	}
 	return p
 }
+
+// The service runs when any effective scope enables inactivity or merge checks.
+// While running, a closed (unmerged) PR can settle a thread in every project.
+func (s *SettlementSettings) SettlementEnabled(machine string) bool {
+	enabled := func(project string) bool { p := s.Policy(machine, project); return p.AfterDays > 0 || p.OnMerge }
+	if enabled("") {
+		return true
+	}
+	for _, projects := range []map[string]SettlementRule{s.Projects, s.Machines[strings.ToLower(machine)].Projects} {
+		for project := range projects {
+			if enabled(project) {
+				return true
+			}
+		}
+	}
+	return false
+}
