@@ -31,8 +31,13 @@ type passagePlanDownloaded struct {
 }
 
 func (p *passageView) detailLabel() string {
-	if block := p.selectedDetailBlock(); block != nil && block.IsProposedPlan() {
-		return "proposed plan"
+	if b := p.selectedDetailBlock(); b != nil {
+		if b.IsProposedPlan() {
+			return "proposed plan"
+		}
+		if len(b.Figures) > 0 {
+			return fmt.Sprintf("item details · %d %s", len(b.Figures), figureCountLabel(b.Figures))
+		}
 	}
 	return "item details"
 }
