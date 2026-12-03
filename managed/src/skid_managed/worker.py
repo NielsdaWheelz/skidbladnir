@@ -2859,6 +2859,10 @@ class Worker:
                         for k in ("state", "draft", "interaction", "attention")
                         if k in controls
                     }
+                    if pending := controls.get("pending_interaction"):
+                        response.update(thread=controls["thread"], epoch=controls["epoch"], pending_interaction={
+                            k: pending[k] for k in ("kind", "id", "request_id") if k in pending
+                        })
                 case {
                     "op": "managed-editor",
                     "edit_id": str(edit_id),

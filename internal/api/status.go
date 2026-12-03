@@ -3,11 +3,26 @@ package api
 // TerminalStatus describes one managed-worker observation, or the reason
 // the worker's state is unknown. Activity and interaction do not settle work.
 type TerminalStatus struct {
-	Activity    Activity     `json:"activity"`
-	Interaction Interaction  `json:"interaction"`
-	Source      StatusSource `json:"source"`
-	Reason      StatusReason `json:"reason"`
-	Attention   Attention    `json:"attention,omitzero"`
+	Activity    Activity        `json:"activity"`
+	Interaction Interaction     `json:"interaction"`
+	Source      StatusSource    `json:"source"`
+	Reason      StatusReason    `json:"reason"`
+	Attention   Attention       `json:"attention,omitzero"`
+	Decision    PendingDecision `json:"decision,omitzero"`
+}
+
+// PendingDecision addresses one provider request without publishing its prompt or choices.
+type PendingDecision struct {
+	Account   string `json:"account"`
+	Thread    string `json:"thread"`
+	Epoch     string `json:"epoch"`
+	ID        string `json:"id"`
+	RequestID string `json:"requestId,omitempty"`
+}
+
+func (d PendingDecision) Valid() bool {
+	return ValidSHA256(d.Account) && ValidReviewWorkID(d.Thread) && ValidUUID(d.Epoch) &&
+		ValidReviewWorkID(d.ID) && (d.RequestID == "" || ValidReviewWorkID(d.RequestID))
 }
 
 type Activity string
@@ -64,6 +79,9 @@ const (
 // Valid checks the closed public status contract before a client acts on it.
 func (status TerminalStatus) Valid() bool {
 	attention := status.Attention
+	if status.Decision != (PendingDecision{}) && (!status.Decision.Valid() || !status.Interaction.Request()) {
+		return false
+	}
 	switch status.Reason {
 	case ReasonRecognized:
 		return status.Source == SourceTerminal &&

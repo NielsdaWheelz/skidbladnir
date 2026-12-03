@@ -389,7 +389,7 @@ internal class SkidbladnirController(
     private var conversationRead: Job? = null
     private var fleetWatch: Job? = null
     private var pendingFleetScan: String? = null
-    private class SessionOpen(val key: NotificationKey, val managed: Boolean?) {
+    private class SessionOpen(val key: NotificationKey, val managed: Boolean?, val decision: NotificationDecision?) {
         var read: Job? = null
     }
     private var sessionOpen: SessionOpen? = null
@@ -1609,18 +1609,18 @@ internal class SkidbladnirController(
         previous?.read?.cancel()
     }
 
-    fun openNotificationReference(ref: String) {
+    fun openNotificationReference(ref: String, decision: NotificationDecision?) {
         val key = notificationReference(ref) ?: return
         claimNavigation()
         if (activeForge()?.quota?.spending != null) {
             notificationFailure("A usage reset is in progress. Open the terminal after the result arrives.")
             return
         }
-        openSessionReference(key, managed = null)
+        openSessionReference(key, managed = if (decision == null) null else true, decision = decision)
     }
 
-    private fun openSessionReference(key: NotificationKey, managed: Boolean?) {
-        sessionOpen = SessionOpen(key, managed)
+    private fun openSessionReference(key: NotificationKey, managed: Boolean?, decision: NotificationDecision? = null) {
+        sessionOpen = SessionOpen(key, managed, decision)
         if (foreground != null && state != SkidbladnirUiState.Booting) resolveSessionOpen()
     }
 
@@ -1631,21 +1631,47 @@ internal class SkidbladnirController(
         val read = machine?.let {
             machines.read(handle) { result ->
                 if (sessionOpen !== open) return@read
-                sessionOpen = null
-                when (result) {
-                    is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
-                    is GatewayResult.Success -> {
-                        val session = result.value.sessions.singleOrNull {
-                            it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
-                                (open.managed == null || it.activePaneId == open.key.paneId && it.managed == open.managed)
-                        }
-                        if (session == null) notificationFailure("that session lifetime is no longer available.")
-                        else {
+                try {
+                    when (result) {
+                        is GatewayResult.Failure -> notificationFailure(machineError(machine, result.failure))
+                        is GatewayResult.Success -> {
+                            val session = result.value.sessions.singleOrNull {
+                                it.tmuxId == open.key.tmuxId && it.identityToken == open.key.identityToken &&
+                                    it.activePaneId == open.key.paneId && (open.managed == null || it.managed == open.managed)
+                            }
+                            if (session == null) {
+                                notificationFailure("That pane is no longer available.")
+                                return@read
+                            }
+                            open.decision?.let { decision ->
+                                val reader = reader(SessionTarget(handle, session))
+                                val prompt = reader.noticeRequest(session.agent!!.provider, decision)
+                                if (sessionOpen !== open) return@read
+                                if (prompt == null) {
+                                    notificationFailure("This request is no longer pending.")
+                                    return@read
+                                }
+                                reader.notificationPrompt = prompt
+                            }
                             inspectingClose = null
-                            if (open.managed == true) enterTerminal(handle, session, rawPane = null)
-                            else enterTerminal(handle, session)
+                            when {
+                                open.managed == true || open.managed == null && session.managed ->
+                                    enterTerminal(handle, session, rawPane = null)
+                                open.managed == null -> {
+                                    val raw = session.rawPanes.singleOrNull { it.paneId == open.key.paneId }
+                                    if (raw == null) notificationFailure("That pane is no longer available.")
+                                    else enterTerminal(handle, session, rawPane = raw)
+                                }
+                                else -> enterTerminal(handle, session)
+                            }
                         }
                     }
+                } catch (e: ReviewCallFailure) {
+                    if (sessionOpen === open) notificationFailure(e.message.orEmpty())
+                } catch (_: IllegalArgumentException) {
+                    if (sessionOpen === open) notificationFailure("Could not read the pending request.")
+                } finally {
+                    if (sessionOpen === open) sessionOpen = null
                 }
             }
         }

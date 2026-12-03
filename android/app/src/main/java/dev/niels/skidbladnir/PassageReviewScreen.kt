@@ -420,7 +420,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 attempts.any { it.id == prompt.id } || feedback?.resolved == true && feedback.id == prompt.id
             }
             key(actor, page.epoch, managed) {
-                InteractionPrompts(prompts, drafts, enabled = !busy && !drafts.readingAttachment && reader.workCurrent, managed = managed,
+                InteractionPrompts(prompts, drafts, reader, enabled = !busy && !drafts.readingAttachment && reader.workCurrent, managed = managed,
                     pickFile = onAttachmentPick, act = act) { prompt, answer, note, files ->
                     act {
                         val current = reader.latest
@@ -564,10 +564,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }
 }
 
-@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, drafts: SessionDrafts, enabled: Boolean, managed: Boolean,
+@Composable private fun InteractionPrompts(prompts: List<ReviewInteraction>, drafts: SessionDrafts, reader: ConversationReader, enabled: Boolean, managed: Boolean,
     pickFile: (ReviewAttachmentPick) -> Unit, act: (suspend () -> Unit) -> Unit,
     answer: (ReviewInteraction, String, String, List<PickedAttachment>) -> Unit) {
-    if (prompts.isEmpty()) return
+    if (prompts.isEmpty() && reader.notificationPrompt == null) return
     var open by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var fingerprint by rememberSaveable { mutableStateOf<String?>(null) }
@@ -586,6 +586,17 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         selected = request.id
         fingerprint = fresh
     }
+    val notification = reader.notificationPrompt
+    LaunchedEffect(notification) {
+        if (notification != null) {
+            if (notification in prompts) {
+                select(notification)
+                open = true
+            } else reader.notice = "This request is no longer pending."
+            reader.notificationPrompt = null
+        }
+    }
+    if (prompts.isEmpty()) return
     val returned = drafts.returnedQuestion
     LaunchedEffect(returned) {
         val pick = returned ?: return@LaunchedEffect

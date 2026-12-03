@@ -34,9 +34,9 @@ func terminalStatus(session sessions.Session) (api.TerminalStatus, bool) {
 	}
 }
 
-func observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, explain bool) api.Inspect {
+func observe(ctx context.Context, session sessions.Session, target *api.ReviewTarget, review, explain bool) api.Inspect {
 	var inspected api.Inspect
-	if target != nil {
+	if review && target != nil {
 		inspected.Review = &api.ReviewControls{Target: *target, Activity: "unknown", AvailableModes: []string{}}
 	}
 	if explain {
@@ -48,7 +48,7 @@ func observe(ctx context.Context, session sessions.Session, target *api.ReviewTa
 	}
 
 	op := "status"
-	eligible := target != nil && target.Profile != ""
+	eligible := review && target != nil && target.Profile != ""
 	if eligible {
 		op = "review-controls"
 	}
@@ -59,6 +59,12 @@ func observe(ctx context.Context, session sessions.Session, target *api.ReviewTa
 		return inspected
 	}
 	inspected.TerminalStatus = workerStatus(value)
+	if p := value.PendingInteraction; target != nil && p != nil && inspected.TerminalStatus.Interaction.Request() && p.Kind == value.Interaction {
+		decision := api.PendingDecision{Account: target.Account, Thread: value.Thread, Epoch: value.Epoch, ID: p.ID, RequestID: p.RequestID}
+		if decision.Valid() {
+			inspected.TerminalStatus.Decision = decision
+		}
+	}
 	available := inspected.TerminalStatus.Source != api.SourceUnavailable
 	if explain && (available || inspected.TerminalStatus.Attention.Kind != "") {
 		inspected.Diagnostics.Rules = []string{"worker.status"}
@@ -144,5 +150,5 @@ func (service *Service) TerminalInspect(parent context.Context, target sessions.
 		bound, accountErr = service.ReviewTarget(machine, session)
 		actor = &bound
 	}
-	return observe(ctx, session, actor, explain), accountErr
+	return observe(ctx, session, actor, review, explain), accountErr
 }

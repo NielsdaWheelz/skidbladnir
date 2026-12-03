@@ -34,9 +34,10 @@ type record struct {
 }
 
 type cause struct {
-	Kind         string          `json:"kind"` // ready | action
-	Request      api.Interaction `json:"request,omitempty"`
-	LegacyNotice string          `json:"notice,omitempty"` // persisted by the screen observer
+	Kind         string              `json:"kind"` // ready | action
+	Decision     api.PendingDecision `json:"decision,omitzero"`
+	Request      api.Interaction     `json:"request,omitempty"`
+	LegacyNotice string              `json:"notice,omitempty"` // persisted by the screen observer
 }
 
 // valid checks records read from disk, including causes from the screen observer.
@@ -45,6 +46,9 @@ func (r record) valid() bool {
 		return false
 	}
 	c := r.Cause
+	if c != nil && c.Decision != (api.PendingDecision{}) && (c.Kind != "action" || !c.Decision.Valid()) {
+		return false
+	}
 	if c == nil || c.Kind == "ready" && c.Request == "" && c.LegacyNotice == "" {
 		return true
 	}
@@ -138,7 +142,7 @@ func observe(previous record, present bool, ref fleetclient.Reference, session f
 		}
 		var successor *cause
 		if status.Interaction.Request() {
-			successor = &cause{Kind: "action", Request: status.Interaction}
+			successor = &cause{Kind: "action", Request: status.Interaction, Decision: status.Decision}
 			qualified = true
 		} else if settled && next.Phase == ready {
 			successor = &cause{Kind: "ready"}
@@ -168,6 +172,7 @@ func project(rec record, s seen) attention.Session {
 	if c == nil || rec.AttentionEpisode == rec.HandledEpisode || c.Kind == "ready" && rec.ReadyGeneration <= rec.AckedReadyGeneration {
 		return row
 	}
+	row.Decision = c.Decision
 	row.Title, row.Body, row.Episode, row.Delivery = displaytext.SingleLine(s.name), c.text(), rec.AttentionEpisode, attention.Keep
 	if terminal && (c.Kind == "ready" && pending || c.Kind == "action" && c.Request == s.status.Interaction) {
 		row.Delivery = attention.Post

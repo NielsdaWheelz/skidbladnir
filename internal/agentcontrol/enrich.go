@@ -68,6 +68,7 @@ func (service *Service) EnrichCreated(parent context.Context, created sessions.S
 }
 
 func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Session) sessions.Session {
+	var actor *api.ReviewTarget
 	if row.Agent != nil {
 		target, err := service.ReviewTarget("", row)
 		if err != nil || row.ForegroundFailed() || row.Connection != nil ||
@@ -81,8 +82,10 @@ func (service *Service) enrichInventoryRow(ctx context.Context, row sessions.Ses
 			}
 			row.TerminalStatus = workerObservationFailure(ctx, err)
 			return row
+		} else {
+			actor = &target
 		}
 	}
-	row.TerminalStatus = observe(ctx, row, nil, false).TerminalStatus
+	row.TerminalStatus = observe(ctx, row, actor, false, false).TerminalStatus
 	return row
 }

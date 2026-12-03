@@ -111,6 +111,7 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
 
     private val pollLock = Mutex()
     private var refreshWindow = false
+    var notificationPrompt by mutableStateOf<ReviewInteraction?>(null)
     var workCurrent by mutableStateOf(false)
         private set
     var latest by mutableStateOf<ConversationPage?>(null)
@@ -171,6 +172,14 @@ internal class ConversationReader(private val api: ReviewGateway, val pane: Pane
     }
 
     fun park() { workCurrent = false }
+
+    suspend fun noticeRequest(provider: AgentProvider, decision: NotificationDecision): ReviewInteraction? {
+        poll(expected = ReviewConversation(provider.name, decision.account, decision.thread), fullPage = true)
+        val page = latest ?: return null
+        if (!workCurrent || page.epoch != decision.epoch || page.target?.word("account") != decision.account ||
+            page.target.word("thread") != decision.thread || MANAGED_SESSION_PROTOCOL !in page.capabilities) return null
+        return page.interactions().singleOrNull { it.id == decision.id && it.requestId.orEmpty() == decision.requestId.orEmpty() }
+    }
 
     suspend fun poll(expected: ReviewConversation? = latest?.conversation, fullPage: Boolean = false) = pollLock.withLock {
         val prior = latest

@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
         val captured = notificationClick(intent) ?: return
         val owner = applicationContext.notificationOwner()
         owner.scope.launch { owner.handled(captured.slot, captured.episode) }
-        controller.openNotificationReference(captured.ref)
+        controller.openNotificationReference(captured.ref, captured.decision)
         // Intent consumption prevents task recreation from replaying a prior click.
         intent.action = Intent.ACTION_MAIN
         intent.removeExtra("skid.reference")
