@@ -2478,17 +2478,14 @@ class Worker:
             detail = self.view.history.item_detail(selection)
             if detail is None:
                 return {"state": "position_unavailable"}
-            from ._proposed_plan import export_page, plan_block
-
             if "plan_offset" in request:
+                from ._proposed_plan import export_page
+
                 try:
                     chunk = export_page(detail, selection, request["plan_offset"])
                 except ValueError:
                     return {"state": "position_unavailable"}
                 detail = {**detail, "visibleText": "", "planExport": chunk}
-            elif plan_block(detail):
-                # The detail popup shows a bounded preview. Export requests read all original bytes.
-                detail = {**detail, "visibleText": visible_text(detail["visibleText"][:8192])}
             return {
                 "state": "page",
                 "thread": thread,

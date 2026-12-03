@@ -320,18 +320,26 @@ func (client *Client) managedView(ctx context.Context, ref Reference, expected *
 	if out.Editor != nil {
 		out.ManagedView.RecalledInput = out.Editor.RecalledInput
 	}
-	if err == nil {
-		for _, block := range out.Blocks {
-			if block.IsProposedPlan() && block.Detail.Valid() && api.ValidSHA256(block.Detail.Revision) {
-				preview := []rune(block.VisibleText)
-				if len(preview) > 160 {
-					preview = append(preview[:160], '…')
-				}
-				out.ProposedPlans = append(out.ProposedPlans, ManagedProposedPlan{Detail: *block.Detail, Preview: string(preview)})
-			}
-		}
+	if err != nil {
+		return out.ManagedView, err
 	}
-	return out.ManagedView, err
+	seen := make(map[api.ReviewItemDetail]bool)
+	for _, block := range out.Blocks {
+		if !block.IsProposedPlan() || !block.Detail.Valid() || !api.ValidSHA256(block.Detail.Revision) || seen[*block.Detail] {
+			continue
+		}
+		seen[*block.Detail] = true
+		text := block.VisibleText
+		if block.StartByte > 0 {
+			text = "…" + text
+		}
+		preview := []rune(text)
+		if len(preview) > 160 {
+			preview = append(preview[:160], '…')
+		}
+		out.ProposedPlans = append(out.ProposedPlans, ManagedProposedPlan{Detail: *block.Detail, Preview: string(preview)})
+	}
+	return out.ManagedView, nil
 }
 
 type managedPage struct {
