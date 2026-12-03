@@ -146,7 +146,7 @@ func workflowStart(r api.ReviewReceipt, err error) (stepTurn, error) {
 		}
 	}
 	if err == nil {
-		err = fmt.Errorf("workflow input is %s: %s", r.State, r.Reason)
+		err = fmt.Errorf("%w: workflow input is %s: %s", review.ErrDeliveryUnknown, r.State, r.Reason)
 	}
 	return stepTurn{}, err
 }
@@ -278,6 +278,11 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 			return nil, errors.New("the requested workflow launch settings are unavailable")
 		}
 		task.Scope, task.ThreadMode = scope, "new_thread"
+	}
+	if origin != "" {
+		if err := g.reviews.BindWorkflowStart(id, source); err != nil {
+			return nil, err
+		}
 	}
 	target, c, err := g.scheduleDestination(ctx, task)
 	if errors.Is(err, errScheduleLaunchRefused) {

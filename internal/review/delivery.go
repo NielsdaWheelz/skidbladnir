@@ -133,6 +133,24 @@ func (d *document) reserved(id string) bool {
 	return false
 }
 
+// BindWorkflowStart freezes the authenticated step before opening a destination.
+// The native input receipt binds later, after the worker and its epoch are known.
+func (s *Store) BindWorkflowStart(id string, source api.ReviewWorkflowSource) error {
+	return s.read(func(d *document) error {
+		if stored, exists := d.WorkflowStarts[id]; exists {
+			if stored != source {
+				return ErrStale
+			}
+			return nil
+		}
+		if d.WorkflowStarts == nil {
+			d.WorkflowStarts = make(map[string]api.ReviewWorkflowSource)
+		}
+		d.WorkflowStarts[id] = source
+		return s.write(d)
+	})
+}
+
 // Reserve freezes the editor segments and exact destination before any effect.
 func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out api.ReviewDelivery, err error) {
 	if !api.ValidUUID(id) || (req.Scope != "main" && req.Scope != "note") ||

@@ -12,8 +12,10 @@ import (
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
 const workflowAgentPath = "/v1/host/workflow-agent/"
@@ -51,21 +53,32 @@ func (g *Gateway) linkedWorkflowAgent(ctx context.Context, environment, op strin
 		return nil, errors.New("the workflow machine is no longer linked")
 	}
 	body := workflowPeerInput{Source: local.Machine, Input: input}
-	current := local
-	var response json.RawMessage
-	for attempt := 0; ; attempt++ {
+	linked := func() (fleet.Target, bool) {
+		current, _ := g.fleet.Watch()
 		target := current.Target(environment)
-		if target.Origin == "" || current.Computer(environment) != member || current.DeviceID != local.DeviceID || current.FleetID != local.FleetID {
+		return target, target.Origin != "" && current.Computer(environment) == member && current.DeviceID == local.DeviceID && current.FleetID == local.FleetID
+	}
+	for attempt := 0; ; attempt++ {
+		target, ok := linked()
+		if !ok {
 			return nil, errors.New("the workflow link changed")
 		}
+		var response json.RawMessage
+		var result any
 		err := fleet.Call(ctx, target, http.MethodPost, workflowAgentPath+op, body, &response)
 		if err == nil {
-			break
+			if target, ok = linked(); !ok {
+				return nil, errors.New("the workflow link changed")
+			}
+			result, err = g.workflowPeerResponse(ctx, target, body, environment, op, response)
+			if _, ok := linked(); !ok {
+				return nil, errors.New("the workflow link changed")
+			}
+			if err == nil {
+				return result, nil
+			}
 		}
-		// A dropped reply can follow an accepted input. Repeat the same native
-		// binding after a transport failure. An explicit refusal is final.
-		var network net.Error
-		if attempt == 5 || !errors.As(err, &network) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		if attempt == 5 || !temporaryWorkflowPeerError(err) {
 			return nil, fmt.Errorf("linked workflow %s on %s: %w", op, environment, err)
 		}
 		select {
@@ -73,12 +86,36 @@ func (g *Gateway) linkedWorkflowAgent(ctx context.Context, environment, op strin
 			return nil, ctx.Err()
 		case <-time.After(2 * time.Second << attempt):
 		}
-		current, _ = g.fleet.Watch()
 	}
-	current, _ = g.fleet.Watch()
-	if current.Computer(environment) != member || current.DeviceID != local.DeviceID || current.FleetID != local.FleetID {
-		return nil, errors.New("the workflow link changed")
+}
+
+func temporaryWorkflowPeerError(err error) bool {
+	var response *fleet.Error
+	var page *fleetclient.Failure
+	var network net.Error
+	var host *sessions.Error
+	transientStatus := func(code int) bool {
+		switch code {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
 	}
+	switch {
+	case errors.As(err, &response):
+		return transientStatus(response.Status)
+	case errors.As(err, &page):
+		return page.Code == "unavailable" || transientStatus(page.HTTPStatus)
+	case errors.As(err, &host):
+		return host.Code == sessions.ErrorTerminalServiceUnavailable
+	}
+	return errors.Is(err, sessions.ErrConversationTransition) || errors.Is(err, review.ErrDeliveryUnknown) ||
+		errors.Is(err, review.ErrResultPending) || errors.Is(err, context.Canceled) || errors.As(err, &network) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func (g *Gateway) workflowPeerResponse(ctx context.Context, target fleet.Target, body workflowPeerInput, environment, op string, response json.RawMessage) (any, error) {
+	input := body.Input
 	switch op {
 	case "start":
 		var request struct{ Key, Thread string }
@@ -86,7 +123,7 @@ func (g *Gateway) linkedWorkflowAgent(ctx context.Context, environment, op strin
 		if json.Unmarshal(input, &request) != nil || json.Unmarshal(response, &turn) != nil || turn.Environment != environment {
 			return nil, review.ErrStale
 		}
-		key := local.Machine + "\x00" + request.Key
+		key := body.Source + "\x00" + request.Key
 		expected := request.Thread
 		if expected == "" {
 			expected = workflowID("birth", key)
@@ -120,7 +157,7 @@ func (g *Gateway) linkedWorkflowAgent(ctx context.Context, environment, op strin
 		}
 		// Use the paged result read for any size of answer. That route authenticates
 		// every page and verifies the original input, byte count and sha256.
-		result, err := g.peers.ReadManagedResult(ctx, current.Target(environment), request.Turn.TurnID)
+		result, err := g.peers.ReadManagedResult(ctx, target, request.Turn.TurnID)
 		if err != nil {
 			return nil, err
 		}
@@ -190,7 +227,11 @@ func (g *Gateway) hostWorkflowAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusConflict, api.Error{Code: "WorkflowAgentUnavailable", Message: err.Error()}, nil)
+		status := http.StatusConflict
+		if temporaryWorkflowPeerError(err) {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, api.Error{Code: "WorkflowAgentUnavailable", Message: err.Error()}, nil)
 		return
 	}
 	if turn, ok := result.(stepTurn); ok {

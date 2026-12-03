@@ -63,10 +63,11 @@ type InputClaim struct {
 }
 
 type document struct {
-	AsideLaunches map[string]api.ReviewAsideChild
-	Revision      uint64
-	Reviews       map[string]*collection
-	Inputs        map[string]InputClaim
+	WorkflowStarts map[string]api.ReviewWorkflowSource `json:",omitempty"`
+	AsideLaunches  map[string]api.ReviewAsideChild
+	Revision       uint64
+	Reviews        map[string]*collection
+	Inputs         map[string]InputClaim
 	// Key presence fences deleted home identities. Only aside-result/ keys retain an acknowledgement fingerprint.
 	Retired map[string]string
 }

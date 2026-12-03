@@ -135,7 +135,7 @@ func (g *Gateway) scheduleDestination(ctx context.Context, task automation.Task)
 		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: %s", errScheduleLaunchRefused, birth.Reason)
 	}
 	if birth.Target == nil || (birth.State != "created" && birth.State != "reattached") {
-		return api.ReviewTarget{}, managedworker.Response{}, errors.New("schedule destination could not be confirmed")
+		return api.ReviewTarget{}, managedworker.Response{}, fmt.Errorf("%w: schedule destination could not be confirmed", review.ErrDeliveryUnknown)
 	}
 	return g.scheduledTarget(ctx, *birth.Target, scope)
 }

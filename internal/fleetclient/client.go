@@ -28,6 +28,7 @@ const (
 )
 
 type Failure struct {
+	HTTPStatus        int                     `json:"-"`
 	fromGateway       bool                    // decoded from an error response to this request
 	ParentEditAborted bool                    `json:"-"` // the child returned a durable abort for this exact edit
 	ReviewEditor      *api.ReviewEditorResult `json:"-"`
@@ -658,13 +659,14 @@ func (client *Client) exchange(ctx context.Context, target peer, operation strin
 	}
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		return nil, Failed("protocol_error", dispatch).Error
+		return nil, &Failure{Code: "protocol_error", Dispatch: dispatch, HTTPStatus: response.StatusCode}
 	}
 	if response.StatusCode != route.status {
 		if failure := decodeFailure(operation, encoded, dispatch, target.Machine); failure != nil {
+			failure.HTTPStatus = response.StatusCode
 			return nil, failure
 		}
-		return nil, Failed("protocol_error", dispatch).Error
+		return nil, &Failure{Code: "protocol_error", Dispatch: dispatch, HTTPStatus: response.StatusCode}
 	}
 	return encoded, nil
 }
