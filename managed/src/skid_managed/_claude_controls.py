@@ -2050,29 +2050,29 @@ def fork_saved(sdk: Any, history: Any, files: QuestionFiles, last_turn: str = ""
                 break
         else:
             raise UnsupportedCapability("Claude SDK did not read the active fork ancestry")
-    with files.fork(source) as pin:
-        try:
-            result = sdk.fork_session(source, cwd, up_to_message_id=tip)
-        except (OSError, ValueError):
-            raise SdkUnavailable("Claude could not confirm creating the local fork") from None
-        branch = result.session_id
-        if not _native_id(branch) or branch == source:
-            raise ProtocolDefect("Claude did not return a distinct local fork ID")
-        saved = sdk.get_session_info(branch, cwd)
-        messages = sdk.get_session_messages(branch, cwd)
-        if (
-            saved is None
-            or saved.session_id != branch
-            or [(row.type, row.message) for row in messages]
-            != [(row.type, row.message) for row in before]
-        ):
-            raise ProtocolDefect("Claude did not verify the saved fork contents")
-        files.finish_fork(
-            pin,
-            branch,
-            {left.uuid: right.uuid for left, right in zip(before, messages, strict=True)},
-        )
-        return branch
+    pin = files.begin_fork(source)
+    try:
+        result = sdk.fork_session(source, cwd, up_to_message_id=tip)
+    except (OSError, ValueError):
+        raise SdkUnavailable("Claude could not confirm creating the local fork") from None
+    branch = result.session_id
+    if not _native_id(branch) or branch == source:
+        raise ProtocolDefect("Claude did not return a distinct local fork ID")
+    saved = sdk.get_session_info(branch, cwd)
+    messages = sdk.get_session_messages(branch, cwd)
+    if (
+        saved is None
+        or saved.session_id != branch
+        or [(row.type, row.message) for row in messages]
+        != [(row.type, row.message) for row in before]
+    ):
+        raise ProtocolDefect("Claude did not verify the saved fork contents")
+    files.finish_fork(
+        pin,
+        branch,
+        {left.uuid: right.uuid for left, right in zip(before, messages, strict=True)},
+    )
+    return branch
 
 
 async def _edit_saved_metadata(

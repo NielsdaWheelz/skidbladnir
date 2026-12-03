@@ -105,8 +105,7 @@ class QuestionFiles:
                 )
             }
 
-    @contextmanager
-    def fork(self, source: str) -> Iterator[str]:
+    def begin_fork(self, source: str) -> str:
         # A competing cut may settle while native is materializing the child. Its
         # paths stay in custody even if the native reply or this process is lost.
         pin = "fork/" + str(uuid4())
@@ -120,11 +119,9 @@ class QuestionFiles:
                 FROM owners WHERE account=? AND native=?""",
                 (pin, self.account, source),
             )
-        try:
-            yield pin
-        except BaseException:
-            self.uncertain_fork(pin)
-            raise
+        # A timed-out request may still fork after its caller stops waiting. Keep
+        # observing submitted answers until the native outcome or generation is known.
+        return pin
 
     def copying_files(self, pin: str) -> bool:
         with closing(sqlite3.connect(self.path)) as db:
@@ -147,12 +144,6 @@ class QuestionFiles:
                 )
             db.execute("DELETE FROM forks WHERE id=? AND account=?", (pin, self.account))
             self._drop(db, pin, lambda _: True)
-
-    def uncertain_fork(self, pin: str) -> None:
-        # Keep precisely what this unobserved copy might hold; future submissions
-        # can never enter a closed attempt.
-        with self._write() as db:
-            db.execute("DELETE FROM forks WHERE id=? AND account=?", (pin, self.account))
 
     def cut(self, native: str, removed: Callable[[str], bool]) -> None:
         if self.path.exists():

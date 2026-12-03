@@ -2286,141 +2286,141 @@ async def _fork(
     if destination and isinstance(roots, list):
         roots = [destination if root == native.get("cwd") else root for root in roots]
     files = worker.terminal.question_files
-    with files.fork(thread_id) as pin:
-        response = _object(
-            await worker.client.request(
-                "thread/fork",
-                {
-                    "threadId": thread_id,
-                    "excludeTurns": True,
+    pin = files.begin_fork(thread_id)
+    response = _object(
+        await worker.client.request(
+            "thread/fork",
+            {
+                "threadId": thread_id,
+                "excludeTurns": True,
+                **(
+                    {"attachToSource": True, "threadSource": _SIDE_SOURCE}
+                    if side
+                    else {"deferGoalContinuation": True}
+                ),
+                "cwd": destination or native.get("cwd"),
+                "model": native.get("model"),
+                "modelProvider": native.get("modelProvider"),
+                "serviceTier": native.get("serviceTier"),
+                "approvalPolicy": native.get("approvalPolicy"),
+                "approvalsReviewer": native.get("approvalsReviewer"),
+                "runtimeWorkspaceRoots": roots,
+                **({"permissions": permission} if permission else {"sandbox": mode}),
+                "config": {
+                    "thread_unload_delay_secs": 0,
                     **(
-                        {"attachToSource": True, "threadSource": _SIDE_SOURCE}
-                        if side
-                        else {"deferGoalContinuation": True}
+                        {"model_reasoning_effort": native["reasoningEffort"]}
+                        if native.get("reasoningEffort")
+                        else {}
                     ),
-                    "cwd": destination or native.get("cwd"),
-                    "model": native.get("model"),
-                    "modelProvider": native.get("modelProvider"),
-                    "serviceTier": native.get("serviceTier"),
-                    "approvalPolicy": native.get("approvalPolicy"),
-                    "approvalsReviewer": native.get("approvalsReviewer"),
-                    "runtimeWorkspaceRoots": roots,
-                    **({"permissions": permission} if permission else {"sandbox": mode}),
-                    "config": {
-                        "thread_unload_delay_secs": 0,
-                        **(
-                            {"model_reasoning_effort": native["reasoningEffort"]}
-                            if native.get("reasoningEffort")
-                            else {}
-                        ),
-                    },
-                    **args,
                 },
-                on_write=lambda: worker.require_permits(operation),
-            )
+                **args,
+            },
+            on_write=lambda: worker.require_permits(operation),
         )
-        fork = _object(response.get("thread"))
-        fork_id = _id(fork.get("id"))
-        if fork_id == thread_id:
-            raise ProtocolDefect("Codex returned the source as its fork")
-        try:
-            if (
-                fork.get("forkedFromId") != thread_id
-                or fork.get("ephemeral") is not False
-                or (
-                    side
-                    and (
-                        fork.get("attachedToThreadId") != thread_id
-                        or fork.get("threadSource") != _SIDE_SOURCE
-                        or fork.get("historyMode") != "paginated"
-                    )
+    )
+    fork = _object(response.get("thread"))
+    fork_id = _id(fork.get("id"))
+    if fork_id == thread_id:
+        raise ProtocolDefect("Codex returned the source as its fork")
+    try:
+        if (
+            fork.get("forkedFromId") != thread_id
+            or fork.get("ephemeral") is not False
+            or (
+                side
+                and (
+                    fork.get("attachedToThreadId") != thread_id
+                    or fork.get("threadSource") != _SIDE_SOURCE
+                    or fork.get("historyMode") != "paginated"
                 )
-            ):
-                raise ProtocolDefect("Codex did not prove the requested fork lineage")
-            if isinstance(selected, str):
-                latest = _object(
-                    await worker.client.request(
-                        "thread/turns/list",
-                        {
-                            "threadId": fork_id,
-                            "itemsView": "notLoaded",
-                            "sortDirection": "desc",
-                            "limit": 1,
-                        },
-                    )
-                )
-                if not latest.get("data") or latest["data"][0].get("id") != selected:
-                    raise ProtocolDefect("Codex did not confirm the last turn of the saved fork")
-            if response.get("runtimeWorkspaceRoots") != roots or any(
-                response.get(key) != native.get(key)
-                for key in (
-                    "sandbox",
-                    "approvalPolicy",
-                    "approvalsReviewer",
-                    "activePermissionProfile",
-                )
-            ):
-                raise ProtocolDefect("Codex reported a different fork authority")
-            if destination and (
-                response.get("cwd") != destination or fork.get("cwd") != destination
-            ):
-                raise ProtocolDefect("Codex did not report the selected working directory")
-            if side:
-                # Preserve the native side-chat markers so the TUI can discover the saved child.
+            )
+        ):
+            raise ProtocolDefect("Codex did not prove the requested fork lineage")
+        if isinstance(selected, str):
+            latest = _object(
                 await worker.client.request(
-                    "thread/inject_items",
+                    "thread/turns/list",
                     {
                         "threadId": fork_id,
-                        "items": [
-                            {
-                                "type": "message",
-                                "role": "developer",
-                                "content": [
-                                    {
-                                        "type": "input_text",
-                                        "text": f"<side_conversation>{_SIDE_POLICY}</side_conversation>",
-                                    },
-                                ],
-                            },
-                            {
-                                "type": "message",
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "type": "input_text",
-                                        "text": (
-                                            "Side conversation boundary.\n\n"
-                                            "Everything above is inherited reference context. Wait for the first "
-                                            "side-chat question and answer only instructions after this boundary."
-                                        ),
-                                    },
-                                ],
-                            },
-                        ],
+                        "itemsView": "notLoaded",
+                        "sortDirection": "desc",
+                        "limit": 1,
                     },
-                    on_write=lambda: worker.require_permits("thread.side"),
                 )
-        except UnsupportedCapability:
-            # The child already exists. A failed boundary write cannot settle as a refusal.
-            raise AgentRuntimeError(
-                "Codex created the side thread but its boundary could not be verified",
-                code="codex_side_boundary_unconfirmed",
-            ) from None
-        finally:
-            # A separate app-server cannot resume while this one still owns the writer.
-            # Unsubscribing starts the idle unload. Wait for native teardown before returning the ID.
-            async with asyncio.timeout(5):
-                while True:
-                    released = _object(
-                        await worker.client.request("thread/unsubscribe", {"threadId": fork_id})
-                    )
-                    if released.get("status") == "notLoaded":
-                        break
-                    if released.get("status") not in ("unsubscribed", "notSubscribed"):
-                        raise ProtocolDefect("Codex did not report the fork writer state")
-                    await asyncio.sleep(0.05)
-        await retain_fork_files(worker.client, files, pin, fork_id)
-        return fork_id
+            )
+            if not latest.get("data") or latest["data"][0].get("id") != selected:
+                raise ProtocolDefect("Codex did not confirm the last turn of the saved fork")
+        if response.get("runtimeWorkspaceRoots") != roots or any(
+            response.get(key) != native.get(key)
+            for key in (
+                "sandbox",
+                "approvalPolicy",
+                "approvalsReviewer",
+                "activePermissionProfile",
+            )
+        ):
+            raise ProtocolDefect("Codex reported a different fork authority")
+        if destination and (
+            response.get("cwd") != destination or fork.get("cwd") != destination
+        ):
+            raise ProtocolDefect("Codex did not report the selected working directory")
+        if side:
+            # Preserve the native side-chat markers so the TUI can discover the saved child.
+            await worker.client.request(
+                "thread/inject_items",
+                {
+                    "threadId": fork_id,
+                    "items": [
+                        {
+                            "type": "message",
+                            "role": "developer",
+                            "content": [
+                                {
+                                    "type": "input_text",
+                                    "text": f"<side_conversation>{_SIDE_POLICY}</side_conversation>",
+                                },
+                            ],
+                        },
+                        {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "input_text",
+                                    "text": (
+                                        "Side conversation boundary.\n\n"
+                                        "Everything above is inherited reference context. Wait for the first "
+                                        "side-chat question and answer only instructions after this boundary."
+                                    ),
+                                },
+                            ],
+                        },
+                    ],
+                },
+                on_write=lambda: worker.require_permits("thread.side"),
+            )
+    except UnsupportedCapability:
+        # The child already exists. A failed boundary write cannot settle as a refusal.
+        raise AgentRuntimeError(
+            "Codex created the side thread but its boundary could not be verified",
+            code="codex_side_boundary_unconfirmed",
+        ) from None
+    finally:
+        # A separate app-server cannot resume while this one still owns the writer.
+        # Unsubscribing starts the idle unload. Wait for native teardown before returning the ID.
+        async with asyncio.timeout(5):
+            while True:
+                released = _object(
+                    await worker.client.request("thread/unsubscribe", {"threadId": fork_id})
+                )
+                if released.get("status") == "notLoaded":
+                    break
+                if released.get("status") not in ("unsubscribed", "notSubscribed"):
+                    raise ProtocolDefect("Codex did not report the fork writer state")
+                await asyncio.sleep(0.05)
+    await retain_fork_files(worker.client, files, pin, fork_id)
+    return fork_id
 
 
 async def _change_cwd(worker: CodexWorker, args: _Args) -> str:

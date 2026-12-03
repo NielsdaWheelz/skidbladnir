@@ -298,18 +298,18 @@ class CodexWorker:
                         raise SessionMismatch("Codex resumed a different conversation")
                 elif fork_from:
                     files = terminal.question_files
-                    with files.fork(fork_from) as pin:
-                        thread = await client.thread_fork(
-                            fork_from, **settings, deferGoalContinuation=True, excludeTurns=True
-                        )
-                        metadata = thread.settings.get("thread")
-                        if (
-                            thread.id == fork_from
-                            or not isinstance(metadata, dict)
-                            or metadata.get("forkedFromId") != fork_from
-                        ):
-                            raise ProtocolDefect("Codex did not confirm the selected fork parent")
-                        await controls.retain_fork_files(client, files, pin, thread.id)
+                    pin = files.begin_fork(fork_from)
+                    thread = await client.thread_fork(
+                        fork_from, **settings, deferGoalContinuation=True, excludeTurns=True
+                    )
+                    metadata = thread.settings.get("thread")
+                    if (
+                        thread.id == fork_from
+                        or not isinstance(metadata, dict)
+                        or metadata.get("forkedFromId") != fork_from
+                    ):
+                        raise ProtocolDefect("Codex did not confirm the selected fork parent")
+                    await controls.retain_fork_files(client, files, pin, thread.id)
                 else:
                     thread = await client.thread_start(
                         **settings,
