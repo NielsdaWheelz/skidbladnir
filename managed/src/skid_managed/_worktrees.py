@@ -42,6 +42,7 @@ def _prepare(
     base_ref,
     start_from_origin,
     tracked_roots,
+    require_current_branch,
 ):
     record = _record(results, socket_name, launch_id)
     record.parent.mkdir(mode=0o700, exist_ok=True)
@@ -83,6 +84,7 @@ def _prepare(
                 start_from_origin,
                 launch_id,
                 tracked_roots,
+                require_current_branch,
             )
             if os.path.lexists(plan["root"]):
                 raise LaunchRefused("worktree_selection_changed")
@@ -146,6 +148,7 @@ async def prepare(
     base_ref=None,
     start_from_origin=False,
     tracked_roots=(),
+    require_current_branch=False,
 ) -> Path:
     try:
         return await asyncio.to_thread(
@@ -162,13 +165,17 @@ async def prepare(
             base_ref,
             start_from_origin,
             tracked_roots,
+            require_current_branch,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise LaunchRefused("worktree_setup_required") from error
 
 
 def external_roots(results, socket_name, launch_id):
-    row = json.loads(_record(results, socket_name, launch_id).read_bytes())
+    return _external_roots(json.loads(_record(results, socket_name, launch_id).read_bytes()))
+
+
+def _external_roots(row):
     cwd = Path(row["cwd"])
     return [
         p
@@ -177,22 +184,36 @@ def external_roots(results, socket_name, launch_id):
     ]
 
 
-def attachment(results, app_thread, cwd):
+def _attached_row(results, app_thread, cwd):
     for path in (results / "checkouts").glob("*.json"):
         row = json.loads(path.read_bytes())
         if row.get("thread") == app_thread and row["state"] == "bound" and row["cwd"] == str(cwd):
             layout.revision(row)
-            first = next((m for m in layout.members(row) if m["root"] == row["cwd"]), None)
-            branch = (
-                _git(cwd, "symbolic-ref", "--short", "HEAD")
-                if first
-                else row.get("branch", "skid/" + row["launchId"])
-            )
-            return dict(
-                projectWorkspaceRoot=row.get("project", row["source"]),
-                branch=branch,
-                worktreePath=row["cwd"],
-            )
+            return row
+    return None
+
+
+def attached_roots(results, app_thread, cwd):
+    row = _attached_row(results, app_thread, cwd)
+    return _external_roots(row) if row else []
+
+
+def attachment(results, app_thread, cwd):
+    row = _attached_row(results, app_thread, cwd)
+    if row:
+        repo = next(
+            (Path(m["root"]) for m in layout.members(row) if cwd.is_relative_to(m["root"])), None
+        )
+        branch = (
+            _git(repo, "symbolic-ref", "--short", "HEAD")
+            if repo
+            else row.get("branch", "skid/" + row["launchId"])
+        )
+        return dict(
+            projectWorkspaceRoot=row.get("project", row["source"]),
+            branch=branch,
+            worktreePath=row["cwd"],
+        )
     return None
 
 

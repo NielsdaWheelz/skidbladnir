@@ -135,7 +135,17 @@ def repository_base(repo, preferred):
     return optional_git(repo, "symbolic-ref", "--short", "HEAD") or "HEAD"
 
 
-def plan(results, source, selection, branch, base_ref, start_from_origin, launch_id, tracked_roots):
+def plan(
+    results,
+    source,
+    selection,
+    branch,
+    base_ref,
+    start_from_origin,
+    launch_id,
+    tracked_roots,
+    require_current_branch,
+):
     top = optional_git(source, "rev-parse", "--show-toplevel")
     project = Path(top).resolve() if top else source
     tracked = discover(project)
@@ -177,6 +187,8 @@ def plan(results, source, selection, branch, base_ref, start_from_origin, launch
     ):
         raise LaunchRefused("invalid_worktree_branch")
     local_branch = (optional_git(project, "symbolic-ref", "--short", "HEAD") if top else "") or ""
+    if require_current_branch and top and not base_ref and not local_branch:
+        raise LaunchRefused("worktree_base_required")
     preferred = base_ref or local_branch or "HEAD"
     members = []
     candidates = ([project] if top else []) + sorted(set(selected), key=lambda p: (len(p.parts), p))

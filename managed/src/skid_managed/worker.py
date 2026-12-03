@@ -2112,7 +2112,7 @@ class Worker:
             for row in self.provider.work()
         )
 
-    def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
+    async def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
         from ._conversations import handoff
 
         app = self.conversation.public
@@ -2129,6 +2129,20 @@ class Worker:
             return {"state": "blocked", "reason": "target_changed"}
         if self.retiring:
             return {"state": "blocked", "reason": "draining"}
+        move = transfer.get("request", {}).get("worktree")
+        initiating = transfer.get("initiatingRoot")
+        if move and initiating and self.provider.root_id:
+            if self.provider.root_id != initiating or self.session_background_work():
+                return {"state": "blocked", "reason": "work_changed"}
+            # A retry joins the same native stop. Never interrupt a later turn.
+            if self.inputs.data.get("worktree_interrupt") != ident:
+                self.inputs.data["worktree_interrupt"] = ident
+                self.inputs.save()
+                try:
+                    await self.provider.interrupt(initiating)
+                except ValueError:
+                    pass  # The selected turn can complete before the native request.
+            return {"state": "waiting"}
         reason = self._retirement_blocker(ident)
         if reason == "unacknowledged_result" and all(
             not entry.get("want_result")
@@ -2141,9 +2155,13 @@ class Worker:
         if self.provider.input_blocked() or self.session_background_work():
             reason = "work_pending"
         if reason:
+            if move and initiating and reason == "work_pending" and self.turn and not self.provider.root_id:
+                return {"state": "waiting"}
             return {"state": "blocked", "reason": reason}
         self.conversation.history.freeze(ident, self.inputs.editor)
         receipt = {"id": ident, "thread": app, "epoch": epoch, "state": "stopping"}
+        if move:
+            receipt["resumeNative"] = not AppHistory.empty_visit(self.results, self.conversation.row)
         replace_file(self.results / f"handoff-stop-{ident}.json", json.dumps(receipt).encode())
         self.retiring = ident
         return receipt
@@ -2560,7 +2578,7 @@ class Worker:
                     and _valid_uuid(ident)
                     and request.keys() == {"op", "session_protocol", "id", "thread", "epoch"}
                 ):
-                    response = self._stop_for_handoff(ident, thread, epoch)
+                    response = await self._stop_for_handoff(ident, thread, epoch)
                     if response["state"] == "stopping":
                         self.closed.set()
                 case {"op": "session-retire-status"} if request.keys() == {"op"}:
@@ -3295,17 +3313,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             provider=options.provider,
             account=worker.input_account,
         )
-        options.add_dir = list(
-            dict.fromkeys(
-                [
-                    *options.add_dir,
-                    *_worktrees.external_roots(options.results, options.socket.name, generation),
-                ]
-            )
-        )
-        if refusal := _check_additional_directories(options):
-            raise LaunchRefused(refusal)
-        worker.additional_directories = tuple(map(str, options.add_dir))
         if options.provider == "claude":
             from ._claude_trust import workspace_trusted
 
@@ -3334,6 +3341,19 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             binding.parent = options.fork_from
     except (OSError, ValueError, KeyError):
         raise LaunchRefused("conversation_changed") from None
+    if options.worktree:
+        mapped = _worktrees.external_roots(options.results, options.socket.name, generation)
+    elif requested or saved or binding.switch:
+        mapped = _worktrees.attached_roots(options.results, binding.public, cwd)
+    else:
+        mapped = []
+    if mapped:
+        options.add_dir = list(dict.fromkeys([*options.add_dir, *mapped]))
+        if "session.add_dirs" not in qualified:
+            raise LaunchRefused("additional_directories_unverified")
+        if refusal := _check_additional_directories(options):
+            raise LaunchRefused(refusal)
+        worker.additional_directories = tuple(map(str, options.add_dir))
     replace_empty = False
     if (
         resume and binding.row and not options.fork_from
@@ -3397,7 +3417,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             provider.page, adopted=bool(resume or options.fork_from or binding.parent)
         )
         worker.view.history = binding.history
-        if options.worktree or binding.worktree_move:
+        if options.worktree or binding.worktree_source is not None:
             _worktrees.bind(
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id
             )
@@ -3446,6 +3466,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     options.sandbox,
                     resume,
                     additional_dirs=tuple(options.add_dir),
+                    moving=bool(binding.worktree_source and resume and not fresh),
                     fork_from=initial_fork,
                     fork_cwd=source_cwd,
                     restore_archive=bool(restore) and not fresh,
@@ -3492,6 +3513,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 saved_modes=saved_modes,
                 fork_from=initial_fork,
                 fork_cwd=source_cwd,
+                move_from=binding.worktree_source if resume and not fresh else None,
                 on_workspace=os.chdir,
                 session_home=session_home,
             ) as provider:
@@ -3517,7 +3539,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                             "fresh context opened with different provider settings"
                         )
                     binding.start_fresh(action, provider.thread_id)
-                    if options.worktree or binding.worktree_move:
+                    if options.worktree or binding.worktree_source is not None:
                         _worktrees.bind(
                             options.results,
                             options.socket.name,
