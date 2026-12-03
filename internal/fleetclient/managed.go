@@ -400,8 +400,15 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if len(request.ThreadRecords) != 0 {
 		threadReferences = request.ThreadRecords
 	}
-	if request.Operation == "send" && !api.ValidPromptText(request.Text) {
-		return Failed("input_limit", "not_sent")
+	originalText := request.Text
+	if request.Operation == "send" {
+		if !api.ValidPromptString(request.Text) {
+			return Failed("invalid_input", "not_sent")
+		}
+		request.Text = api.FitPromptText(request.Text)
+		if !api.ValidPromptText(request.Text) {
+			return Failed("input_limit", "not_sent")
+		}
 	}
 	var compactCommand bool
 	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 {
@@ -497,7 +504,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				request.Mode, request.FreshContext = prior.Input.Mode, prior.Input.FreshContext
 				request.CompactBeforeSend = prior.Input.CompactBeforeSend
 				compactCommand = prior.Input.CompactCommand
-			} else if prior.Input.Payload != request.Text || prior.Input.Mode != request.Mode ||
+			} else if prior.Input.Payload != request.Text && prior.Input.Payload != originalText || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
 				prior.Input.CompactBeforeSend != request.CompactBeforeSend || prior.Input.CompactCommand != compactCommand ||
 				!slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||

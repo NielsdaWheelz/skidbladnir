@@ -29,6 +29,19 @@ func PromptTextLength(text string) int {
 	return n
 }
 
+func ValidPromptString(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsRune(text, 0)
+}
+
 func ValidPromptText(text string) bool {
-	return utf8.ValidString(text) && !strings.ContainsRune(text, 0) && PromptTextLength(TrimPromptText(text)) <= PromptTextLimit
+	return ValidPromptString(text) && PromptTextLength(TrimPromptText(text)) <= PromptTextLimit
+}
+
+// Keep the exact bytes of existing requests. A newly supported over-length
+// draft may discard its surrounding whitespace before JSON encoding.
+func FitPromptText(text string) string {
+	if PromptTextLength(text) > PromptTextLimit {
+		return TrimPromptText(text)
+	}
+	return text
 }

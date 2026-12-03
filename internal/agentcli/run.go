@@ -1208,6 +1208,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			var action api.ReviewAction
 			valid = strictjson.Decode(text, &action) == nil && action.Operation != "" && (valid || action.Operation == "queue.edit")
 		case "send", "reply", "start":
+			if !api.ValidPromptString(parsed.request.Text) {
+				return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
+			}
 			if !api.ValidPromptText(parsed.request.Text) {
 				return render(parsed, fleetclient.Failed("input_limit", "not_sent"), stdout, stderr)
 			}

@@ -202,6 +202,9 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	} else if text, markers, err = renderSegments(req.Segments); err != nil {
 		return out, err
 	}
+	if req.Automatic == "" && len(markers) == 0 {
+		text = api.FitPromptText(text)
+	}
 	input := api.ReviewInput{
 		CompactBeforeSend: req.CompactBeforeSend,
 		CompactCommand:    req.CompactCommand,
