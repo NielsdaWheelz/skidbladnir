@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -25,7 +24,10 @@ type passageAppClosed struct {
 }
 
 func localAppViewerAvailable() bool {
-	return runtime.GOOS == "darwin" && visualDesktopAvailable()
+	if runtime.GOOS == "linux" && (os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != "") {
+		return false
+	}
+	return (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && visualDesktopAvailable()
 }
 
 func (p *passageView) selectedApp() *api.ReviewMCPApp {
@@ -101,6 +103,14 @@ func viewMCPApp(ctx context.Context, client *fleetclient.Client, machine string,
 		return err
 	}
 	manifest["scope"] = scope
+	var files linuxAppFiles
+	if runtime.GOOS == "linux" {
+		files.chooser = linuxAppSaveChooser()
+		manifest["linuxBrowser"], err = json.Marshal(map[string]bool{"save": files.chooser != ""})
+		if err != nil {
+			return err
+		}
+	}
 	snapshot, err = json.Marshal(manifest)
 	if err != nil {
 		return err
@@ -143,6 +153,12 @@ func viewMCPApp(ctx context.Context, client *fleetclient.Client, machine string,
 		if method == "open" {
 			return snapshot, nil
 		}
+		if method == "client/choose-file" || method == "client/commit-file" {
+			return files.handle(ctx, method, params, func() error {
+				var reply json.RawMessage
+				return request(ctx, "app/authorize", map[string]any{}, &reply)
+			})
+		}
 		var result json.RawMessage
 		err := request(ctx, method, params, &result)
 		return result, err
@@ -151,5 +167,8 @@ func viewMCPApp(ctx context.Context, client *fleetclient.Client, machine string,
 		return err
 	}
 	defer closePage()
-	return exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), "mcp-app", displaytext.SingleLine(doc.Title), path, url).Run()
+	if runtime.GOOS == "linux" {
+		path = url // xdg opens only the trusted loopback shell.
+	}
+	return openLocalVisual(ctx, "mcp-app", displaytext.SingleLine(doc.Title), path, url)
 }

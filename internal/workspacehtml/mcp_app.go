@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"runtime"
 )
 
 //go:embed assets/mcp-app-host.js
@@ -36,21 +37,39 @@ func OpenApp(ctx context.Context, name, file string, call AppRequest) (string, f
 	return open(ctx, name, file, nil, call)
 }
 
+func appClipboardPolicy(path string) string {
+	if runtime.GOOS == "linux" && path == "" {
+		return ", clipboard-write=(self)"
+	}
+	return ", clipboard-write=()"
+}
+
 func serveAppRPC(ctx context.Context, w http.ResponseWriter, r *http.Request, origin string, call AppRequest) {
 	if r.Method != http.MethodPost || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
 		http.Error(w, "app request refused", http.StatusForbidden)
 		return
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	limit := int64(256 << 10)
+	chooseFile := runtime.GOOS == "linux" && r.URL.RawQuery == "choose-file"
+	if chooseFile {
+		// Only reviewed file bytes use this larger envelope (base64 plus the suggested name).
+		limit = ((25<<20)+2)/3*4 + 4096
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var req struct {
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params"`
 	}
-	if err != nil || json.Unmarshal(data, &req) != nil {
+	if err != nil || json.Unmarshal(data, &req) != nil || chooseFile != (req.Method == "client/choose-file") {
 		http.Error(w, "invalid app request", 400)
 		return
 	}
 	switch req.Method {
+	case "client/choose-file", "client/commit-file":
+		if runtime.GOOS != "linux" {
+			http.Error(w, "method unavailable", 400)
+			return
+		}
 	case "open", "resources/read", "tools/info", "tools/call", "app/authorize", "ui/message", "ui/update-model-context":
 	default:
 		http.Error(w, "method unavailable", 400)

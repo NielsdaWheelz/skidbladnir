@@ -21,7 +21,7 @@
         native.postMessage(JSON.stringify({id, method, params}));
       });
     }
-    const response = await fetch("rpc", {method:"POST", headers:{"Content-Type":"application/json"},
+    const response = await fetch(method === "client/choose-file" ? "rpc?choose-file" : "rpc", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({method, params})});
     if (!response.ok) throw new Error((await response.text()).trim() || "App request failed");
     return response.json();
@@ -60,11 +60,12 @@
       if (method === "ui/initialize") {
         call ??= await request("open");
         started = true;
-        if (actions.clipboardGranted(call)) port.postMessage({clipboard:true});
+        const clipboard = await actions.clipboardGranted(call);
+        if (clipboard) port.postMessage({clipboard:true});
         post({id, result:{protocolVersion:"2026-01-26",hostInfo:{name:"skid",version:"1"},
           hostCapabilities:{serverResources:{},serverTools:{},openLinks:{},message:{text:{}},
-            updateModelContext:{text:{},structuredContent:{}}, ...(actions.nativeFiles ? {downloadFile:{}} : {}),
-            sandbox:actions.clipboardGranted(call) ? {permissions:{clipboardWrite:{}}} : {}},
+            updateModelContext:{text:{},structuredContent:{}}, ...(actions.canSave(call) ? {downloadFile:{}} : {}),
+            sandbox:clipboard ? {permissions:{clipboardWrite:{}}} : {}},
           hostContext:{styles:{variables:{}},containerDimensions:{width:frame.clientWidth,height:frame.clientHeight},displayMode:"fullscreen",availableDisplayModes:["fullscreen"],
             platform:native?"mobile":"desktop",locale:navigator.language,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,theme:matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"}}});
       } else if (method === "ping") post({id, result:{}});

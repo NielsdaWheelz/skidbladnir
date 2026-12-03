@@ -101,7 +101,7 @@ func open(ctx context.Context, name, file string, readDependency func(context.Co
 		h.Set("X-Content-Type-Options", "nosniff")
 		permissions := "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()"
 		if app != nil {
-			permissions += ", clipboard-write=()"
+			permissions += appClipboardPolicy(path)
 		}
 		h.Set("Permissions-Policy", permissions)
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")

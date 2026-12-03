@@ -6,7 +6,15 @@ function localMCPActions(frame, request, checkDocument) {
   const utf8 = new TextEncoder();
   const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const refuse = message => { throw new LocalAppRefusal(message); };
-  const clipboardGranted = call => nativeFiles && object(call?.permissions?.clipboardWrite);
+  const linuxBrowser = call => !nativeFiles && object(call?.linuxBrowser);
+  const canSave = call => nativeFiles || (linuxBrowser(call) && call.linuxBrowser.save === true);
+  async function clipboardGranted(call) {
+    if (!object(call?.permissions?.clipboardWrite)) return false;
+    if (nativeFiles) return true;
+    if (!linuxBrowser(call) || typeof navigator.clipboard?.write !== "function" || typeof ClipboardItem !== "function") return false;
+    try { return (await navigator.permissions.query({name:"clipboard-write"})).state !== "denied"; }
+    catch { return true; } // Some browsers check clipboard permission at the user gesture.
+  }
   let asking = false, saving = false;
   // The platform chooser may outlive the source. Check again when it returns a destination.
   window.skidAppMaySave = async () => {
@@ -15,7 +23,7 @@ function localMCPActions(frame, request, checkDocument) {
     catch { return false; }
   };
 
-  async function consent(call, label, detail, preview) {
+  async function consent(call, label, detail, preview, onApprove) {
     if (asking || !document.querySelector("#page").checked) refuse("App request unavailable here");
     if (!call?.scope?.thread || !call.scope.machine || !call.scope.appId) refuse("Original app target unavailable");
     asking = true;
@@ -47,10 +55,17 @@ function localMCPActions(frame, request, checkDocument) {
     if (preview) button("Preview", async event => {
       const b = event.currentTarget;
       b.disabled = true;
-      try { await preview(); } catch { b.textContent = "Preview unavailable"; }
+      try {
+        const text = await preview();
+        if (typeof text === "string") body.textContent = detail + "\n\n" + text;
+      } catch { b.textContent = "Preview unavailable"; }
       finally { b.disabled = false; }
     });
-    button(label, () => dialog.close("approved"));
+    let approval;
+    button(label, () => {
+      if (onApprove) approval = onApprove().then(() => true, () => false);
+      dialog.close("approved");
+    });
     dialog.append(title, source, origin, body, buttons);
     document.body.append(dialog);
     try {
@@ -59,7 +74,9 @@ function localMCPActions(frame, request, checkDocument) {
         dialog.showModal();
       });
       if (dialog.returnValue !== "approved") refuse("Declined by user");
-      await checkDocument();
+      if (approval) {
+        if (!await approval) refuse("Clipboard write unavailable");
+      } else await checkDocument();
     } finally {
       dialog.remove();
       asking = false;
@@ -77,8 +94,16 @@ function localMCPActions(frame, request, checkDocument) {
   }
 
   async function copy(call, text) {
-    if (!clipboardGranted(call) || typeof text !== "string" || utf8.encode(text).length > 256 * 1024)
+    if (!await clipboardGranted(call) || typeof text !== "string" || utf8.encode(text).length > 256 * 1024)
       refuse("Clipboard write unavailable");
+    if (linuxBrowser(call)) {
+      await consent(call, "Copy", text, null, async () => {
+        // Begin the browser write on the trusted click. Supply bytes only after the live grant and document checks.
+        const blob = authorize().then(() => new Blob([text], {type:"text/plain"}));
+        await navigator.clipboard.write([new ClipboardItem({"text/plain":blob})]);
+      });
+      return;
+    }
     await consent(call, "Copy", text);
     await authorize();
     await local("client/copy-text", {text});
@@ -152,18 +177,33 @@ function localMCPActions(frame, request, checkDocument) {
         "Clear this app’s context for future messages and steers.");
       await request(method, update);
     } else if (method === "ui/download-file") {
-      if (!nativeFiles || !Array.isArray(params.contents) || !params.contents.length) refuse("File save unavailable");
+      if (!canSave(call) || !Array.isArray(params.contents) || !params.contents.length) refuse("File save unavailable");
       const files = params.contents.map(download);
       let saved = 0;
       try {
         for (const file of files) {
           const {size, ...bytes} = await fileBytes(file);
           const detail = [bytes.name, bytes.mimeType, size + " bytes", file.embedded ? "Embedded in this request" : file.data.uri].join("\n");
-          await consent(call, "Save", detail, async () => { await authorize(); await local("client/open-file", bytes); });
+          await consent(call, "Save", detail, async () => {
+            await authorize();
+            if (!linuxBrowser(call)) return local("client/open-file", bytes);
+            const head = Uint8Array.from(atob(bytes.data.slice(0, 4096)), c => c.charCodeAt(0));
+            const sample = bytes.mimeType.startsWith("text/") || bytes.mimeType === "application/json"
+              ? new TextDecoder().decode(head) : Array.from(head, n => n.toString(16).padStart(2,"0")).join(" ");
+            return sample + (size > head.length ? "\n… (preview truncated)" : "");
+          });
           await authorize();
           if (saving) refuse("A file save is already open");
           saving = true;
-          try { await local("client/save-file", bytes); saved++; }
+          try {
+            if (linuxBrowser(call)) {
+              const selection = await request("client/choose-file", {name:bytes.name, data:bytes.data});
+              if (!selection?.ticket) refuse("Local save cancelled or unavailable");
+              await authorize();
+              await request("client/commit-file", {ticket:selection.ticket});
+            } else await local("client/save-file", bytes);
+            saved++;
+          }
           finally { saving = false; }
         }
       } catch (e) {
@@ -182,6 +222,6 @@ function localMCPActions(frame, request, checkDocument) {
     } else return false;
     return true;
   }
-  return {handle, copy, clipboardGranted, nativeFiles};
+  return {handle, copy, clipboardGranted, canSave};
 }
 class LocalAppRefusal extends Error {}
