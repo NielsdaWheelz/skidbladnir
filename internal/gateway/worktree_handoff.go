@@ -64,6 +64,15 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 	if err != nil {
 		return err
 	}
+	dest := filepath.Join(dir, "settled")
+	receipt := filepath.Join(dest, id+".receipt")
+	// Settlement commits when the receipt is durably written. A restart
+	// between that write and archiving the request must keep its decision.
+	if _, err := os.Stat(receipt); err == nil {
+		return os.Rename(path, filepath.Join(dest, id+".json"))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	var petition struct {
 		ID                 string  `json:"id"`
 		Thread             string  `json:"thread"`
@@ -93,8 +102,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		if err != nil {
 			return err
 		}
-		dest := filepath.Join(dir, "settled")
-		if err = privatefile.WriteFile(filepath.Join(dest, id+".receipt"), data); err != nil {
+		if err = privatefile.WriteFile(receipt, data); err != nil {
 			return err
 		}
 		return os.Rename(path, filepath.Join(dest, id+".json"))
