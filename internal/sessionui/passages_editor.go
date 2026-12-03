@@ -1065,9 +1065,14 @@ func (p *passageView) editKey(key tea.KeyPressMsg) tea.Cmd {
 		return p.submit("queue")
 	case "ctrl+r":
 		if len(p.local.FollowUp) > 0 && p.local.WaitRevision == 0 && p.local.Delivery == nil {
-			tail := p.local.FollowUp
+			tail, caret := p.local.FollowUp, p.local.FollowCaret
+			expected := passageJoin(slices.Concat(*segments, tail))
 			p.local.FollowUp, p.local.FollowCaret = nil, 0
-			return p.changeEditor(size, size, tail)
+			cmd := p.changeEditor(size, size, tail)
+			if !slices.EqualFunc(*segments, expected, passageSameSegment) {
+				p.local.FollowUp, p.local.FollowCaret = tail, caret
+			}
+			return cmd
 		}
 		if p.local.Conflict && p.latest.Editor != nil {
 			return p.reapplyEditor()
