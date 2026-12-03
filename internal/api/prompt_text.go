@@ -14,6 +14,9 @@ const PromptTextLimit = 120_000
 // The worker also receives the expanded provider text beside those source segments.
 const PromptWireLimit = 3*6*PromptTextLimit + RequestBodyLimit
 
+// The private command includes the admitted input and its independently bounded source record.
+const PromptWorkerWireLimit = 2*PromptWireLimit + RequestBodyLimit
+
 // A refused or withdrawn delivery can return the original editable segments as well.
 const PromptResponseLimit = 5*6*PromptTextLimit + RequestBodyLimit
 

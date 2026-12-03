@@ -61,7 +61,7 @@ from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._project_init import OPERATION as PROJECT_INIT
 from ._prompt_text import (
     PROMPT_RESPONSE_LIMIT,
-    PROMPT_WIRE_LIMIT,
+    PROMPT_WORKER_WIRE_LIMIT,
     composer_command,
     trim_prompt,
     valid_prompt,
@@ -89,7 +89,7 @@ from .errors import (
 )
 
 _BRIEF_BYTES = 32 * 1024
-_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WIRE_LIMIT, _workspace_write.MARKDOWN_WIRE_LIMIT)
+_WIRE_BYTES = max(6 * MAX_CHARS + 2048, PROMPT_WORKER_WIRE_LIMIT, _workspace_write.MARKDOWN_WIRE_LIMIT)
 type OutcomeState = Literal["answered", "failed", "interrupted", "unknown"]
 
 

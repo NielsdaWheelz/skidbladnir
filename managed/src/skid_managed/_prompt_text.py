@@ -3,6 +3,8 @@
 PROMPT_LIMIT = 120_000
 # Escaped source anchors, citation text and the expanded prompt travel together.
 PROMPT_WIRE_LIMIT = 3 * 6 * PROMPT_LIMIT + 65_536
+# A private command can carry the admitted input and its original editable source.
+PROMPT_WORKER_WIRE_LIMIT = 2 * PROMPT_WIRE_LIMIT + 65_536
 # A returned delivery may additionally carry its original editable segments.
 PROMPT_RESPONSE_LIMIT = 5 * 6 * PROMPT_LIMIT + 65_536
 

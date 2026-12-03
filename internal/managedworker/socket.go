@@ -461,7 +461,7 @@ func call(ctx context.Context, path string, request, result any, limit int64) er
 			maximum = api.QuestionAnswerWireLimit
 		case cmd.Op == "managed-editor" || cmd.Op == "managed-editor-receipt" || cmd.Op == "review-action" && cmd.Operation == "queue.edit" ||
 			cmd.Op == "review-input" && cmd.Automatic == "" && (cmd.Scope == "main" || cmd.Scope == "note"):
-			maximum = api.PromptWireLimit
+			maximum = api.PromptWorkerWireLimit
 		case cmd.Op == "review-input" && cmd.Automatic == api.WorktreeContinuation:
 			maximum = api.WorktreeContinuationWireLimit
 		}

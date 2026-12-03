@@ -79,7 +79,10 @@ func validateInput(input api.ReviewInput) error {
 		switch action.Operation {
 		case "queue.edit":
 			var text string
-			if err := json.Unmarshal(action.Arguments["text"], &text); err == nil && !api.ValidPromptText(text) {
+			if err := json.Unmarshal(action.Arguments["text"], &text); err != nil || !api.ValidPromptString(text) {
+				return ErrInvalid
+			}
+			if !api.ValidPromptText(text) {
 				return ErrOversize
 			}
 			limit = api.PromptWireLimit
