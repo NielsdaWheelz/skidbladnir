@@ -1036,7 +1036,16 @@ func parse(args []string) (command, error) {
 	}
 	switch operation {
 	case "switch":
-		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) || request.CWD != "" || request.Observe && (request.Profile != "" || request.Model != nil || request.Effort != nil) || !request.Observe && request.Profile == "" && !request.NewWorktree || request.NewWorktree && (request.WorktreeBranch == "" || request.Profile != "" || request.Model != nil || request.Effort != nil) {
+		changingProvider := request.Profile != "" || request.Model != nil || request.Effort != nil
+		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) || request.CWD != "" {
+			return result, invalid
+		}
+		switch {
+		case request.NewWorktree && (request.WorktreeBranch == "" || changingProvider):
+			return result, invalid
+		case request.Observe && changingProvider:
+			return result, invalid
+		case !request.Observe && !request.NewWorktree && request.Profile == "":
 			return result, invalid
 		}
 	case "side-chat":

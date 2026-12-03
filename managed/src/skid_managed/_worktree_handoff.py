@@ -36,11 +36,21 @@ def main(argv: list[str]) -> None:
         try:
             if _worktrees.attachment(args.results, args.thread, args.cwd):
                 raise LaunchRefused("already_in_worktree")
-            cwd = asyncio.run(_worktrees.prepare(
-                args.results, args.socket, args.id, args.cwd, provider=args.provider,
-                account=account, branch=move["branch"], base_ref=move.get("baseRef"),
-                start_from_origin=move.get("startFromOrigin", True), tracked_roots=args.track, require_current_branch=True,
-            ))
+            cwd = asyncio.run(
+                _worktrees.prepare(
+                    args.results,
+                    args.socket,
+                    args.id,
+                    args.cwd,
+                    provider=args.provider,
+                    account=account,
+                    branch=move["branch"],
+                    base_ref=move.get("baseRef"),
+                    start_from_origin=move.get("startFromOrigin", True),
+                    tracked_roots=args.track,
+                    require_current_branch=True,
+                )
+            )
             if args.provider == "claude":
                 os.environ["CLAUDE_CONFIG_DIR"] = str(args.account_home)
             try:
