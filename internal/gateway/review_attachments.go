@@ -44,6 +44,8 @@ func (g *Gateway) reviewAttachment(w http.ResponseWriter, r *http.Request) {
 			})
 			if status.Thread != req.Target.Thread || status.Epoch != req.Epoch || !accepts {
 				err = review.ErrStale
+			} else if req.Attachment.Window != (api.CapturedWindow{}) {
+				_, err = attachmentTypes(r.Context(), socket, req.Target.Thread, req.Epoch)
 			}
 		}
 	} else if err == nil {
