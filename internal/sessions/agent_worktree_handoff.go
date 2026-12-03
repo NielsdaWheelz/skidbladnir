@@ -104,8 +104,12 @@ func (m *Manager) WorktreeMoveResult(out api.AgentSwitchReceipt) (map[string]any
 	if p.ChosenBaseRef != "" {
 		result["baseRef"], result["startedFromOrigin"] = p.ChosenBaseRef, p.StartedFromOrigin
 	}
-	if p.Base != "" {
-		result["baseOid"] = p.Base
+	// A plain project can contain several independent repository bases.
+	for _, member := range p.Repositories {
+		if member.Source == p.Project {
+			result["baseOid"] = member.Base
+			break
+		}
 	}
 	setup := "no-script"
 	if enabled := out.Request.Worktree.RunSetupScript; enabled != nil && !*enabled {
