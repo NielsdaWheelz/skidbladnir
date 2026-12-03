@@ -127,7 +127,21 @@ func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt strin
 				return launchDraftSaved{err: err}
 			}
 		}
-		err := writeLaunchJSON(filepath.Join(dir, "draft.json"), draft)
+		path := filepath.Join(dir, "draft.json")
+		err := writeLaunchJSON(path, draft)
+		if err != nil {
+			// A directory sync can fail after the journal rename. Preserve
+			// the same admitted identities if the complete record is visible.
+			data, readErr := privatefile.ReadAll(path)
+			if errors.Is(readErr, os.ErrNotExist) {
+				_ = os.RemoveAll(dir)
+			} else if readErr == nil {
+				expected, _ := json.Marshal(draft)
+				if string(data) == string(expected) {
+					err = privatefile.Sync(path)
+				}
+			}
+		}
 		return launchDraftSaved{draft, background, err}
 	}
 }
@@ -148,6 +162,8 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 			return recoveredLaunches{err: err}
 		}
 		var drafts []launchDraft
+		var latest *launchDraft
+		var unreadable error
 		for _, d := range dirs {
 			if !d.IsDir() || !api.ValidUUID(d.Name()) {
 				continue
@@ -158,12 +174,22 @@ func (m *model) recoverDraftLaunches() tea.Cmd {
 			}
 			var draft launchDraft
 			if err != nil || json.Unmarshal(data, &draft) != nil || draft.ID != d.Name() {
-				return recoveredLaunches{err: errors.New("cannot read a saved launch")}
+				unreadable = errors.New("one saved launch could not be read")
+				continue
 			}
-			drafts = append(drafts, draft)
+			if draft.Complete {
+				if latest == nil || draft.Created.After(latest.Created) {
+					latest = &draft
+				}
+			} else {
+				drafts = append(drafts, draft)
+			}
+		}
+		if latest != nil {
+			drafts = append(drafts, *latest)
 		}
 		slices.SortFunc(drafts, func(a, b launchDraft) int { return a.Created.Compare(b.Created) })
-		return recoveredLaunches{drafts: drafts}
+		return recoveredLaunches{drafts: drafts, err: unreadable}
 	}
 }
 
@@ -261,6 +287,9 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 				row.LaunchID = newUUID()
 			}
 			row.InputID = newUUID()
+			// A refused input made no admission. Recheck the writer's
+			// current epoch, requiring the exact original public thread.
+			row.Epoch = ""
 			if saved := save("pending", ""); saved.row.Reason != "" {
 				return saved
 			}
@@ -296,7 +325,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 	}
 	if d.Prompt != "" || len(d.Files) > 0 {
 		if row.Epoch == "" {
-			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request)
+			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request, row.Target.Thread)
 			if err != nil {
 				return pending(err.Error())
 			}
@@ -369,7 +398,6 @@ func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
 	case recoveredLaunches:
 		if v.err != nil {
 			m.fail(v.err.Error())
-			return nil, true
 		}
 		var cmds []tea.Cmd
 		for _, d := range v.drafts {

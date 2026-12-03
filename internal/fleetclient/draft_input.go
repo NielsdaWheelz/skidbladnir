@@ -8,14 +8,14 @@ import (
 
 // DraftInputTarget pins the observed receiver before the first input. A cold
 // observer can then read its delivery even after that worker has closed.
-func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api.AgentLaunchRequest) (api.ReviewTarget, string, error) {
+func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api.AgentLaunchRequest, thread string) (api.ReviewTarget, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	view, err := c.managedView(ctx, ref, nil, "")
 	if err != nil {
 		return api.ReviewTarget{}, "", err
 	}
-	if view.Target.Account != choice.ExpectedAccount || view.Target.Profile != choice.Profile {
+	if view.Target.Account != choice.ExpectedAccount || view.Target.Profile != choice.Profile || thread != "" && view.Target.Thread != thread {
 		return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
 	}
 	return *view.Target, view.Epoch, nil
