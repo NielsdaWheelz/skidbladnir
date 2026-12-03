@@ -158,6 +158,10 @@ private fun PreferenceEditor(
                 catalogueProblem = failure.message ?: "Model catalogue unavailable."
             }
         }
+        fun selectModel(name: String) {
+            if (name != choice.model) selection = choice.copy(model = name,
+                effort = modelEfforts[name].takeIf { active?.matches(profile) == true }.orEmpty())
+        }
         var open by remember { mutableStateOf(false) }
         var typeModel by remember(choice.profile, choice.account) { mutableStateOf(false) }
         Box {
@@ -165,8 +169,7 @@ private fun PreferenceEditor(
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for (name in (listOf("") + models).distinct()) {
                     DropdownMenuItem(text = { Text(name.ifEmpty { "Provider default" }) }, onClick = {
-                        if (name != choice.model) selection = choice.copy(model = name,
-                            effort = modelEfforts[name].takeIf { active?.matches(profile) == true }.orEmpty())
+                        selectModel(name)
                         typeModel = false
                         open = false
                     })
@@ -175,7 +178,7 @@ private fun PreferenceEditor(
             }
         }
         if (typeModel) {
-            OutlinedTextField(value = choice.model, onValueChange = { selection = choice.copy(model = it, effort = "") },
+            OutlinedTextField(value = choice.model, onValueChange = ::selectModel,
                 label = { Text("Native model name") }, singleLine = true, enabled = editable, modifier = Modifier.fillMaxWidth())
         }
         catalogueProblem?.let { Text(it, color = Muted) }

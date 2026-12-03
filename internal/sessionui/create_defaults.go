@@ -23,10 +23,10 @@ type draftDefaults struct {
 }
 
 type newThreadEditor struct {
-	scope, field                       int
-	profile, model, effort, permission string
-	waiting                            bool
-	models                             []string
+	scope, field                                int
+	profile, account, model, effort, permission string
+	waiting                                     bool
+	models                                      []string
 }
 
 type defaultsRead struct {
@@ -117,11 +117,11 @@ func (m *model) newThreadLabel() string {
 		return "choose an enrolled profile"
 	}
 	model, effort := s.Model, s.Effort
-	if m.form.modelChoice != nil {
-		model = *m.form.modelChoice
-	}
-	if m.form.effortChoice != nil {
-		effort = *m.form.effortChoice
+	if options := m.form.options; options != nil {
+		if options.Profile != s.Profile || options.Account != s.Account {
+			return "profile account changed · ctrl-e to select again"
+		}
+		model, effort = options.Model, options.Effort
 	}
 	permission := v.page.Effective.Permission
 	if m.form.parent != nil {
@@ -146,7 +146,7 @@ func (m *model) settleDefaults(r defaultsRead) tea.Cmd {
 		}
 		if r.saved {
 			m.form.launch.profile = ""
-			m.form.modelChoice, m.form.effortChoice = nil, nil
+			m.form.options = nil
 			return m.loadNewThreadDefaults()
 		}
 		if r.forProfile == r.editor.profile {
@@ -184,18 +184,21 @@ func (m *model) seedDefaultEditor() {
 	case 2:
 		prefs = v.page.Environment
 	}
-	e.profile, e.model, e.effort, e.models = "", "", "", nil
+	e.profile, e.account, e.model, e.effort, e.models = "", "", "", "", nil
 	if s := prefs.Selection; s != nil {
-		e.profile, e.model, e.effort = s.Profile, s.Model, s.Effort
+		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
 	}
 	e.permission = prefs.Permission
-	if e.scope == 0 {
-		if m.form.modelChoice != nil {
-			e.model = *m.form.modelChoice
-		}
-		if m.form.effortChoice != nil {
-			e.effort = *m.form.effortChoice
-		}
+	if options := m.form.options; e.scope == 0 && options != nil && e.profile == options.Profile && e.account == options.Account {
+		e.model, e.effort = options.Model, options.Effort
+	}
+}
+
+func (v *draftDefaults) chooseModel(model string) {
+	e := v.editor
+	e.model, e.effort = model, ""
+	if s := v.page.Effective.Selection; s != nil && s.Profile == e.profile && s.Account == e.account {
+		e.effort = v.page.ModelEfforts[model]
 	}
 }
 
@@ -206,8 +209,7 @@ func (m *model) editDefaultsText(change func(string) string) {
 	}
 	switch e.field {
 	case 2:
-		e.model = change(e.model)
-		e.effort = ""
+		m.form.defaults.chooseModel(change(e.model))
 	case 3:
 		e.effort = change(e.effort)
 	}
@@ -237,11 +239,16 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 			}
 		}
 		e.profile = cycleChoice(options, e.profile, dir)
+		e.account = ""
+		for _, p := range peer.Profiles {
+			if p.Key == e.profile {
+				e.account = p.AccountScope
+			}
+		}
 		e.model, e.effort, e.models = "", "", nil
 	case 2:
 		if len(e.models) > 0 {
-			e.model = cycleChoice(append([]string{""}, e.models...), e.model, dir)
-			e.effort = ""
+			v.chooseModel(cycleChoice(append([]string{""}, e.models...), e.model, dir))
 		}
 	case 4:
 		e.permission = cycleChoice(append([]string{""}, api.PermissionLabels[:]...), e.permission, dir)
@@ -260,7 +267,7 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 			return nil
 		}
 		for _, p := range peer.Profiles {
-			if p.Key == e.profile && p.Managed && api.ValidSHA256(p.AccountScope) {
+			if p.Key == e.profile && p.Managed && p.AccountScope == e.account && api.ValidSHA256(e.account) {
 				s = &api.NewThreadSelection{Profile: p.Key, Provider: p.Provider, Account: p.AccountScope, Model: e.model, Effort: e.effort}
 			}
 		}
@@ -274,10 +281,7 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 	}
 	if e.scope == 0 {
 		m.form.launch.profile = e.profile
-		m.form.modelChoice, m.form.effortChoice = nil, nil
-		if s != nil {
-			m.form.modelChoice, m.form.effortChoice = &s.Model, &s.Effort
-		}
+		m.form.options = s
 		return m.loadNewThreadDefaults()
 	}
 	cwd := v.cwd
@@ -320,13 +324,13 @@ func (m *model) newThreadEditorKeys() []key {
 		{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor},
 		{keys: []string{"backspace"}, act: (*model).backspace},
 	}
-	switch e.field {
-	case 0, 1, 4:
+	if e.field == 0 || e.field == 1 || e.field == 4 || (e.field == 2 && len(e.models) > 0) {
 		keys = append(keys,
 			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
 			key{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
 		)
-	case 2, 3:
+	}
+	if e.field == 2 || e.field == 3 {
 		keys = append(keys, key{keys: []string{"ctrl+u"}, show: "ctrl-u", label: "clear", rank: 3, act: func(*model) tea.Cmd { m.editDefaultsText(func(string) string { return "" }); return nil }})
 	}
 	if e.field == 2 && e.profile != "" {
@@ -335,7 +339,7 @@ func (m *model) newThreadEditorKeys() []key {
 			if peer == nil {
 				return nil
 			}
-			i := slices.IndexFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == e.profile })
+			i := slices.IndexFunc(peer.Profiles, func(p api.Profile) bool { return p.Key == e.profile && p.AccountScope == e.account })
 			if i < 0 {
 				return nil
 			}

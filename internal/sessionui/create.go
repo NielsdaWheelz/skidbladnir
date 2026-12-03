@@ -39,24 +39,24 @@ const (
 )
 
 type createDraft struct {
-	defaults                  *draftDefaults
-	modelChoice, effortChoice *string
-	send                      *createPrompt
-	machine                   fleetclient.Machine
-	name, directory, group    string
-	additionalDirectory       string
-	additionalDirectories     []string
-	trustAdditionalDirs       bool
-	launch                    launchChoice
-	scratch                   bool
-	newWorktree               bool
-	retained                  *retainedSelection
-	agentLaunch               *fleetclient.Request
-	trust                     *createTrust
-	trustOffset               int
-	inspection                fleetclient.Ref
-	parent                    *api.SessionRef
-	parentQuery               string
+	defaults               *draftDefaults
+	options                *api.NewThreadSelection
+	send                   *createPrompt
+	machine                fleetclient.Machine
+	name, directory, group string
+	additionalDirectory    string
+	additionalDirectories  []string
+	trustAdditionalDirs    bool
+	launch                 launchChoice
+	scratch                bool
+	newWorktree            bool
+	retained               *retainedSelection
+	agentLaunch            *fleetclient.Request
+	trust                  *createTrust
+	trustOffset            int
+	inspection             fleetclient.Ref
+	parent                 *api.SessionRef
+	parentQuery            string
 }
 
 type launchChoice struct {
@@ -263,11 +263,16 @@ func (m *model) draftRequest() (fleetclient.Request, string, int) {
 		}
 		request.ExpectedAccount = v.page.Effective.Selection.Account
 		request.DefaultsRevision = v.page.DefaultsRevision
-		request.Model, request.Effort = m.form.modelChoice, m.form.effortChoice
+		if options := m.form.options; options != nil {
+			if options.Account != request.ExpectedAccount || options.Profile != v.page.Effective.Selection.Profile {
+				return fleetclient.Request{}, "the selected profile account changed · review new-thread settings", formLaunch
+			}
+			request.Model, request.Effort = &options.Model, &options.Effort
+		}
 	}
 	if len(m.form.additionalDirectories) != 0 || m.form.additionalDirectory != "" {
 		scope, _ := m.retainedScope()
-		if scope.account == "" {
+		if scope.account == "" || (request.ExpectedAccount != "" && request.ExpectedAccount != scope.account) {
 			return fleetclient.Request{}, "the selected profile account is unavailable", formLaunch
 		}
 		request.ExpectedAccount = scope.account
@@ -424,7 +429,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 				m.form.retained = nil
 			}
 			m.form.launch = launch
-			m.form.modelChoice, m.form.effortChoice = nil, nil
+			m.form.options = nil
 			return m.loadNewThreadDefaults()
 		}
 	case formMachine:
@@ -444,7 +449,7 @@ func (m *model) chooseForm(direction int) tea.Cmd {
 			}
 			m.defaultDirectories()
 			m.inform("")
-			m.form.modelChoice, m.form.effortChoice = nil, nil
+			m.form.options = nil
 			return m.loadNewThreadDefaults()
 		}
 	}
