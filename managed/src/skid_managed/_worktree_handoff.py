@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 
 from . import _worktrees
@@ -40,7 +41,16 @@ def main(argv: list[str]) -> None:
                 account=account, branch=move["branch"], base_ref=move.get("baseRef"),
                 start_from_origin=move.get("startFromOrigin", True), tracked_roots=args.track, require_current_branch=True,
             ))
-            roots = _worktrees.external_roots(args.results, args.socket, args.id)
+            if args.provider == "claude":
+                os.environ["CLAUDE_CONFIG_DIR"] = str(args.account_home)
+            try:
+                roots = _worktrees.external_roots(
+                    args.results, args.socket, args.id, check_trust=args.provider == "claude"
+                )
+            except LaunchRefused:
+                if not _worktrees.discard(args.results, args.socket, args.id):
+                    raise LaunchRefused(f"worktree retained at {cwd}: trust unavailable") from None
+                raise
             reply = {"state": "allocated", "cwd": str(cwd), "directories": list(map(str, roots))}
         except LaunchRefused as error:
             reply = {"state": "refused", "reason": error.code}

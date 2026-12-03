@@ -35,6 +35,7 @@ type conversationHandoff struct {
 	Request           api.AgentSwitchRequest `json:"request"`
 	Owner             agentWriter            `json:"owner"`
 	Directories       []string               `json:"directories,omitempty"`
+	SourceGroup       string                 `json:"sourceGroup,omitempty"`
 	SourceEditorID    string                 `json:"sourceEditorId,omitempty"`
 	InitiatingRoot    string                 `json:"initiatingRoot,omitempty"`
 	Model             *string                `json:"model,omitempty"`
@@ -234,7 +235,11 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		if controls.Editor == nil || !api.ValidUUID(controls.Editor.ID) {
 			return h, errors.New("the source editor changed")
 		}
-		h.SourceEditorID = controls.Editor.ID
+		session, err := m.ResolveTerminal(ctx, TerminalTarget(*h.Owner.Target))
+		if err != nil {
+			return h, err
+		}
+		h.SourceGroup, h.SourceEditorID = session.Group.String(), controls.Editor.ID
 		h.InitiatingRoot, h.SourceDirectories = initiatingRoot, controls.AdditionalDirectories
 		if controls.Model != "" {
 			h.Model = &controls.Model
@@ -387,11 +392,15 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 		return api.AgentSwitchReceipt{}, err
 	}
 	if h.Phase == "released" {
-		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account, AdditionalDirectories: h.Directories}
+		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account}
 		if request.Worktree != nil {
 			launch.Model, launch.Effort = h.Model, h.Effort
 		}
-		birth, err := m.launchAgent(ctx, id, launch, group.Label{}, "", "", nil, "", "", &h)
+		label, err := group.Parse(h.SourceGroup)
+		if err != nil {
+			return h.receipt(), err
+		}
+		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h)
 		if err != nil {
 			return h.receipt(), err
 		}

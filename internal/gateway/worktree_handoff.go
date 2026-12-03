@@ -191,6 +191,16 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	if prior.Target.Thread != out.Thread || prior.Target.Account != out.Request.From.Account || prior.ActionID != out.ContinuationID {
 		return errors.New("worktree continuation receipt changed")
 	}
+	home := api.SessionRef{Machine: g.machine.String(), TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken}
+	delivery, err := g.reviews.DeliveryForWrite(home.Handle(), out.ContinuationID)
+	if err != nil {
+		return err
+	}
+	in := delivery.Input
+	if delivery.Digest != prior.Digest || in.Target != prior.Target || in.Target.Session != home || in.Target.PaneID != out.Target.PaneID ||
+		in.Mode != "queue" || in.Scope != "note" || in.Payload != move.ContinuationPrompt || len(in.Attachments) != 0 || len(in.ThreadReferences) != 0 || in.Action != nil {
+		return errors.New("worktree continuation id belongs to another message")
+	}
 	// An uncertain delivery remains observable under its original input id.
 	return os.Remove(path)
 }
