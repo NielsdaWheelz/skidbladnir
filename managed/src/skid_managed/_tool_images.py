@@ -76,8 +76,8 @@ def without_image_data(value: object) -> object:
             if isinstance(source := value.get("source"), dict):
                 return {**value, "source": {k: v for k, v in source.items() if k != "data"}}
             return {k: v for k, v in value.items() if k != "data"}
-        if isinstance(value.get("content"), list):
-            return {**value, "content": without_image_data(value["content"])}
+        # Structured MCP results can nest a second typed copy anywhere in their metadata.
+        return {key: without_image_data(part) for key, part in value.items()}
     return value
 
 
