@@ -81,9 +81,9 @@ func (m *model) loadDraftModels() tea.Cmd {
 	}
 	p.field, p.waiting, p.notice = "models", true, ""
 	profiles := slices.Clone(peer.Profiles)
-	client, host := m.client, peer.Machine
+	client, host, parent := m.client, peer.Machine, m.ctx
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 		defer cancel()
 		result := draftPromptRead{owner: p, models: []draftModel{}}
 		for _, profile := range profiles {
@@ -218,15 +218,16 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 	}
 	p.waiting, p.background, p.notice = true, background || isolated, ""
 	base := strings.TrimSpace(p.base)
+	parent, client := m.ctx, m.client
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 		res := draftPromptRead{owner: p}
 		for _, t := range targets {
 			member := request
 			member.ID, member.Profile, member.ExpectedAccount = newUUID(), t.profile, t.account
 			if isolated {
-				opts, err := m.client.AsideModels(ctx, scope.machine, t.profile, t.account)
+				opts, err := client.AsideModels(ctx, scope.machine, t.profile, t.account)
 				if err != nil || !slices.Contains(opts, t.model) {
 					res.problem = "selected model is no longer ready · " + t.profile + " · " + t.model
 					return res
@@ -234,7 +235,7 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 				member.Model, member.RequireGitProject, member.NewWorktree = new(t.model), true, true
 			}
 			if member.NewWorktree && base != "" {
-				out := m.client.Worktrees(ctx, scope.machine, api.AgentWorktreesRequest{Profile: t.profile, Account: t.account, CWD: request.CWD, InspectBaseRef: &base})
+				out := client.Worktrees(ctx, scope.machine, api.AgentWorktreesRequest{Profile: t.profile, Account: t.account, CWD: request.CWD, InspectBaseRef: &base})
 				if !out.OK {
 					res.problem = "could not inspect the selected git project · " + out.Error.Code
 					return res
@@ -303,7 +304,12 @@ func (m *model) initialPromptKeys() []key {
 			return nil
 		}}}
 	}
-	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(*model) tea.Cmd {
+	back := key{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+		if p.field == "status" {
+			for _, run := range m.launches {
+				run.open = false
+			}
+		}
 		if p.field == "" {
 			p.open = false
 		} else {
@@ -333,7 +339,8 @@ func (m *model) initialPromptKeys() []key {
 				}
 				return nil
 			}},
-			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }}}
+			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }},
+			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "clear models", rank: 4, act: func(*model) tea.Cmd { p.selected = nil; return nil }}}
 	case "file":
 		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "select file", rank: 1, act: (*model).pickDraftFile},
 			{keys: []string{"right"}, show: "→", label: "file type", rank: 2, act: func(*model) tea.Cmd {
@@ -350,8 +357,12 @@ func (m *model) initialPromptKeys() []key {
 	case "base":
 		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "keep base", rank: 1, act: func(*model) tea.Cmd { p.field = ""; return nil }}}
 	}
-	return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "send", rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
-		{keys: []string{"ctrl+b"}, show: "ctrl-b", label: "send and open next draft", rank: 2, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(true) }},
+	sendLabel := "send"
+	if len(p.selected) > 0 {
+		sendLabel = "start isolated models"
+	}
+	return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: sendLabel, rank: 1, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(false) }},
+		{keys: []string{"ctrl+b", "f6"}, show: "F6", label: "send + next draft", rank: 2, act: func(m *model) tea.Cmd { return m.submitInitialPrompt(true) }},
 		{keys: []string{"ctrl+t"}, show: "ctrl-t", label: "isolated models", rank: 3, act: (*model).loadDraftModels},
 		{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "attach file", rank: 4, act: func(*model) tea.Cmd { p.field = "file"; return nil }},
 		{keys: []string{"ctrl+g"}, show: "ctrl-g", label: "base branch", rank: 5, act: func(*model) tea.Cmd { p.field = "base"; return nil }},
@@ -382,9 +393,19 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		status := m.draftLaunchStatus()
 		room := max(1, capacity-1)
 		pos := max(0, min(len(status)-room, p.row-room+1))
-		add("submitted sessions", true)
+		if len(status) == 0 {
+			add("no submitted sessions", true)
+			break
+		}
+		add(fmt.Sprintf("submitted sessions · %d/%d", p.row+1, len(status)), true)
 		for i := pos; i < min(len(status), pos+room); i++ {
-			add(status[i], i == p.row)
+			if i == p.row {
+				for _, text := range wrapped("› "+status[i], width) {
+					add(text, true)
+				}
+			} else {
+				add(status[i], false)
+			}
 		}
 	case "file":
 		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
@@ -395,7 +416,10 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		add("base branch · "+cmp.Or(p.base, "…"), true)
 	default:
 		add("initial message", true)
-		for _, text := range wrappedParagraphs(strings.Split(cmp.Or(p.text, "…"), "\n"), width) {
+		for _, text := range wrapped("ctrl-a attach · ctrl-t models · ctrl-g base", width) {
+			add(text, false)
+		}
+		for _, text := range wrapped(cmp.Or(p.text, "…"), width) {
 			add(text, false)
 		}
 		if len(p.files) > 0 {
