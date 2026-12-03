@@ -2,12 +2,19 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
@@ -74,7 +81,7 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 		return nil
 	}
 	failure := controls.Lifecycle.UsageLimit
-	if failure.NativeThread != c.Native || failure.RunID != c.RunID || failure.ResetsAt != c.ResetAt || failure.RequestID != c.RequestID || failure.RecoveryState != "armed" {
+	if failure.NativeThread != c.Native || failure.RunID != c.RunID || failure.ResetsAt != c.ResetAt || failure.RequestID != c.RequestID || failure.RecoveryState != "armed" || !api.ValidUUID(failure.RetryID) {
 		return nil
 	}
 	for _, work := range controls.Work {
@@ -90,8 +97,18 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 	if err != nil {
 		return err
 	}
+	route := usageRetryRoute{Arm: c.RequestID, Retry: failure.RetryID, Run: c.RunID, Reset: c.ResetAt, Socket: socket, Target: target, Epoch: controls.Epoch}
+	data, err := api.EncodeJSON(route)
+	if err != nil {
+		return err
+	}
+	path := g.usageRetryPath(route.Retry)
+	if err := privatefile.WriteFile(path, data); err != nil {
+		return err
+	}
+	receipt := route.receipt(data)
 	reply, err := managedworker.Call(ctx, socket, managedworker.Request{
-		Op: "usage-limit-due", SessionProtocol: api.ManagedSessionProtocol, Thread: target.Thread, Epoch: controls.Epoch, ID: c.RequestID,
+		Op: "usage-limit-due", SessionProtocol: api.ManagedSessionProtocol, Thread: target.Thread, Epoch: controls.Epoch, ID: c.RequestID, Digest: receipt.Digest,
 	})
 	if err != nil {
 		return err
@@ -100,9 +117,74 @@ func (g *Gateway) resumeAtReset(ctx context.Context, c sessions.UsageRecoveryCan
 	case "held", "changed":
 		return nil
 	case "claimed", "applied", "unknown", "refused":
-		if reply.ID == c.RequestID && reply.ActionID == failure.RetryID && api.ValidUUID(reply.ActionID) {
+		if reply.ID == c.RequestID && workerReceiptMatches(receipt, reply) {
 			return nil
 		}
 	}
 	return review.ErrDeliveryUnknown
+}
+
+// An observation route contains no delivery state. Only the worker journal can
+// answer whether this attempt was claimed, even if the gateway died mid-call.
+type usageRetryRoute struct {
+	Arm, Retry, Run, Reset, Socket, Epoch string
+	Target                                api.ReviewTarget
+}
+
+func (g *Gateway) usageRetryPath(id string) string {
+	return filepath.Join(g.stateDir, "usage-limit-retries", id+".json")
+}
+
+func (r usageRetryRoute) receipt(data []byte) api.ReviewReceipt {
+	sum := sha256.Sum256(data)
+	return api.ReviewReceipt{ActionID: r.Retry, Target: r.Target, Epoch: r.Epoch, Digest: hex.EncodeToString(sum[:])}
+}
+
+func (g *Gateway) observeUsageRetry(ctx context.Context, id string) (api.ReviewReceipt, error) {
+	if !api.ValidUUID(id) {
+		return api.ReviewReceipt{}, review.ErrInvalid
+	}
+	data, err := privatefile.Read(g.usageRetryPath(id), 16<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return api.ReviewReceipt{}, review.ErrMissing
+	}
+	if err != nil {
+		return api.ReviewReceipt{}, err
+	}
+	var route usageRetryRoute
+	if json.Unmarshal(data, &route) != nil || route.Retry != id || route.Target.Session.Machine != g.machine.String() || !api.ValidUUID(route.Arm) {
+		return api.ReviewReceipt{}, review.ErrStale
+	}
+	if _, err := managedworker.SocketKey(g.stateDir, route.Socket); err != nil {
+		return api.ReviewReceipt{}, err
+	}
+	arm, _, err := g.reviews.Input(route.Arm, false)
+	if err != nil {
+		return api.ReviewReceipt{}, err
+	}
+	if arm.Mode != "action" || arm.Socket != route.Socket || !scheduleScope(arm.Receipt.Target).Matches(scheduleScope(route.Target)) {
+		return api.ReviewReceipt{}, review.ErrStale
+	}
+	receipt := route.receipt(data)
+	// The journal is atomically replaced and survives the socket's departure.
+	out, err := managedworker.DepartedReceipt(g.stateDir, route.Socket, id, route.Target.Thread)
+	if err != nil {
+		return api.ReviewReceipt{}, err
+	}
+	if out.State == "missing" {
+		return api.ReviewReceipt{}, review.ErrMissing
+	}
+	if !workerReceiptMatches(receipt, out) {
+		return api.ReviewReceipt{}, review.ErrStale
+	}
+	if out.State == "unknown" {
+		read, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		live, err := managedworker.Call(read, route.Socket, managedworker.Request{Op: "review-receipt", ActionID: id, Thread: route.Target.Thread})
+		if err == nil && workerReceiptMatches(receipt, live) {
+			out = live
+		}
+	}
+	setWorkerReceipt(&receipt, out)
+	return receipt, nil
 }
