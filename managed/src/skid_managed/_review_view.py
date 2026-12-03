@@ -182,8 +182,8 @@ class PaneWindow:
         *,
         recap_scope: tuple[str, str] | None = None,
     ) -> None:
-        key = hashlib.sha256("\0".join(map(str, lifetime)).encode()).hexdigest()
-        path = results / f"view-{key}.json"
+        lifetime_hash = hashlib.sha256("\0".join(map(str, lifetime)).encode()).hexdigest()
+        path = results / f"view-{lifetime_hash}.json"
         self.path = path
         self.socket = socket
         self.launch_id = os.getenv("SKID_LAUNCH_ID", "")
@@ -244,11 +244,14 @@ class PaneWindow:
             if type(self.rendered_lines) is not int or self.rendered_lines < 0:
                 raise ValueError("retained window has no terminal position")
             for position, row, *render_tail in data["items"]:
-                key = tuple(position)
+                if not isinstance(position, list) or not all(
+                    isinstance(part, str) for part in position
+                ):
+                    raise ValueError("retained item changed identity")
+                key: tuple[str, ...] = tuple(position)
                 render_end = render_tail[0] if render_tail else 0
                 if (
                     len(key) not in (4, 5, 6)
-                    or not all(isinstance(part, str) for part in key)
                     or len(key) == 4
                     and (row is None or not render_end)
                     or len(key) != 4

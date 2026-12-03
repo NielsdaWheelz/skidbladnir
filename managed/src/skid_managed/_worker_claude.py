@@ -13,8 +13,8 @@ from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
 from math import ceil
+from pathlib import Path
 from threading import Event
 from time import time
 from types import ModuleType
