@@ -25,6 +25,7 @@ from . import (
     _claude_background,
     _claude_controls,
     _claude_daemon,
+    _claude_mcp_apps,
     _project_init,
     _tool_images,
     claude_control,
@@ -149,6 +150,8 @@ class ClaudeWorker:
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.sent_calls: set[str] = set()
         self.image_calls: dict[tuple[str, str], dict[str, Any]] = {}
+        self.mcp_app_capabilities: set[str] = set()
+        self.mcp_app_calls: dict[str, tuple[str, str, dict]] = {}
         self.root: _Root | None = None
         self.context_request: tuple[str, str, int] | None = None
         self._root_observer: asyncio.Task[None] | None = None
@@ -290,6 +293,10 @@ class ClaudeWorker:
             command: dict[str, Any],
             context: Any,
         ) -> Any:
+            # Checked mcp_call asks use this reserved native ID. They have no
+            # conversation turn to own a prompt, so the app gets a refusal.
+            if re.fullmatch(r"toolu_mcp_call_[0-9a-f]{32}", context.tool_use_id or ""):
+                return sdk.PermissionResultDeny(message="This app tool requires interactive approval")
             work_id = ""
             request_id = permissions.for_tool(context.tool_use_id)
             if child := context.agent_id:
@@ -1832,9 +1839,8 @@ class ClaudeWorker:
                     for server in message.get("mcp_servers") or ()
                 ):
                     self.claude_controls.sign_ins.pending = True
-                self.interrupt_receipts = "interrupt_receipt_v1" in (
-                    message.get("capabilities") or ()
-                )
+                self.mcp_app_capabilities = set(message.get("capabilities") or ())
+                self.interrupt_receipts = "interrupt_receipt_v1" in self.mcp_app_capabilities
                 self.native_command_names = {
                     name
                     for field in ("slash_commands", "terminal_slash_commands", "skills")
@@ -1938,7 +1944,7 @@ class ClaudeWorker:
                     turn = await asyncio.to_thread(self.history.turn_for_item, item)
                     if turn:
                         display_roots = [turn]
-            self._display(message, display_roots, key or self.tasks.owner(message))
+            await self._display(message, display_roots, key or self.tasks.owner(message))
             self.changed.set()
             self.changed = asyncio.Event()
             if nested:
@@ -2185,7 +2191,10 @@ class ClaudeWorker:
         self.terminal.review_view.observe(row, retain=True, rendered=True)
         return identifier, row["visibleText"]
 
-    def _display(self, message: dict[str, Any], echoes: list[str], owner: str) -> None:
+    async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
+        return await _claude_mcp_apps.request(self, source, method, params)
+
+    async def _display(self, message: dict[str, Any], echoes: list[str], owner: str) -> None:
         kind, item = message.get("type"), message.get("uuid")
         agent = message.get("agent_id")
         if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
@@ -2234,6 +2243,7 @@ class ClaudeWorker:
                     return
             if kind == "assistant":
                 self.sent_calls.update(sent_message_calls(content))
+            await _claude_mcp_apps.observe(self, message, turn, item, content)
             texts = []
             for row in content_blocks(
                 self.thread_id,
@@ -2278,6 +2288,7 @@ class ClaudeWorker:
                 return
             self.image_calls = {key: row for key, row in self.image_calls.items() if key[0] != scope}
             work_id = owner or turn or ""
+            self.mcp_app_calls = {call: pending for call, pending in self.mcp_app_calls.items() if pending[0] != turn}
             self.streams.pop(scope, None)
             index = message.get("result_index")
             if type(index) is int and not owner:

@@ -41,6 +41,7 @@
   <p id="destination"></p>
   <footer><button id="cancel-link" autofocus>Cancel</button><a id="open-link" rel="noopener noreferrer">Open link</a></footer>
 </dialog>
+<!-- app-host -->
 <script>
   const options = new URL(location.href).searchParams;
   const name = options.get("file");
@@ -58,7 +59,7 @@
   document.getElementById("cancel-link").onclick = () => dialog.close();
   open.onclick = () => setTimeout(() => dialog.close(), 0);
   window.addEventListener("message", event => {
-    if (event.source !== page.contentWindow || event.origin !== "null" || dialog.open ||
+    if (!page.sandbox.contains("allow-popups") || event.source !== page.contentWindow || event.origin !== "null" || dialog.open ||
         !document.getElementById("page").checked || !navigator.userActivation.isActive ||
         event.data?.type !== "working-file-link" || typeof event.data.url !== "string") return;
     let url;

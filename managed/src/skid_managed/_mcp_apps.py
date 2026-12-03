@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -202,9 +203,20 @@ async def live(worker: Worker, thread: str, ident: str, request: dict) -> dict:
     if row[5] is not None:
         source["registration"] = row[5]
     try:
-        value = await dispatch(source, request["method"], request["params"])
+        async with asyncio.timeout(20):
+            value = await dispatch(source, request["method"], request["params"])
     except PermissionError:
         return {"state": "denied"}
-    except (AgentRuntimeError, ProtocolDefect, ValueError, RuntimeError, OSError):
+    except (
+        AgentRuntimeError,
+        ProtocolDefect,
+        KeyError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ):
         return {"state": "unavailable"}
     return {"state": "ok", "mcp_app_result": value}

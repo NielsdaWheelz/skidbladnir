@@ -538,6 +538,14 @@ func (p *passageView) paint() string {
 		stage(p.height-2, dim.Styled("q quote  n note  a ask  j jump  x remove"))
 	} else if p.focus == passageConversation && p.window.WorkInspection != nil {
 		stage(p.height-2, dim.Styled("↑↓/pgup/pgdn read · r refresh inspection · esc back"))
+	} else if app := p.selectedApp(); p.focus == passageConversation && app != nil {
+		hint := "v open app · " + displaytext.SingleLine(app.Title)
+		if !localAppViewerAvailable() {
+			hint = "app · " + displaytext.SingleLine(app.Title) + " · no supported viewer"
+		} else if p.appViewer != nil {
+			hint = "v close app viewer"
+		}
+		stage(p.height-2, dim.Styled(hint))
 	} else if p.focus == passageConversation && p.selectedForkTurn() != "" {
 		hint := "f fork through this turn"
 		if p.selectedOutputBlock() != nil {

@@ -423,6 +423,7 @@ class CodexAppServerClient:
         self.children: dict[str, str] = {}
         self._reader_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
+        self._app_requests: dict[int, tuple[object, object, object]] = {}
         self._pending: dict[
             int,
             tuple[
@@ -504,6 +505,8 @@ class CodexAppServerClient:
             raise CodexConnectionUnavailable()
         self._reader_task = asyncio.create_task(self._reader_loop())
         capabilities: dict[str, object] = {"experimentalApi": self.config.experimental_api}
+        if self.config.managed_session:
+            capabilities["extensions"] = {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}
         if self.config.stock_observations and not self.config.managed_session:
             capabilities["optOutNotificationMethods"] = [
                 "turn/diff/updated",
@@ -542,6 +545,7 @@ class CodexAppServerClient:
         timeout_seconds: float = _OPERATION_TIMEOUT_SECONDS,
         on_error: Callable[[CodexAppServerResponseError], None] | None = None,
         on_result_id: Callable[[int], None] | None = None,
+        mcp_app: bool = False,
     ) -> object:
         self._require_method(method)
         self._require_live()
@@ -554,6 +558,12 @@ class CodexAppServerClient:
             raise ProtocolDefect("Codex app-server request id exceeded its native bound")
         self._next_request_id += 1
         self._pending[request_id] = (method, future, on_error)
+        if mcp_app and params is not None:
+            # Elicitation has no originating tool/request id. While this server
+            # handles an app operation, its questions cannot be human-authorized.
+            # Keep this guard through a timed-out RPC until native actually replies.
+            self._app_requests[request_id] = (params["threadId"], params.get("environmentId"), params.get("server") or params.get("serverName"))
+            future.add_done_callback(lambda _done: self._app_requests.pop(request_id, None))
         try:
             async with asyncio.timeout(timeout_seconds):
                 await self._write(
@@ -844,7 +854,7 @@ class CodexAppServerClient:
                 and (
                     pending[0] == "thread/items/list"
                     or self.config.managed_session
-                    and pending[0] == "thread/items/read"
+                    and pending[0] in ("thread/items/read", "mcpServer/resource/read")
                 )
             ):
                 limit = self.config.frame_bytes
@@ -965,6 +975,12 @@ class CodexAppServerClient:
         if denial is not None:
             kind, result = denial
             request = CodexServerRequest(cast(CodexRequestId, request_id), method, params, kind)
+            if method == "mcpServer/elicitation/request" and (
+                thread, params.get("environmentId"), params.get("serverName")
+            ) in self._app_requests.values():
+                await self._write({"id": request_id, "result": result})
+                self._server_request_ids.discard(identity)
+                return
             if kind == "permission" and self.config.request_policy == "ask_owned":
                 self._owned_requests[identity] = request
             else:

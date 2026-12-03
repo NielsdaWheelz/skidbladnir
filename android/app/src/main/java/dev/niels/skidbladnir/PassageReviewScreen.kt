@@ -364,6 +364,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 reader.revealTranscript(pin, page, part, Caller(scroll.value, composer))
             }
         }
+        selectedBlock?.mcpApp?.let { MCPAppButton(it, target.machineHandle, controller.reviewGateway) }
         val live = reader.latest
         val epoch = live?.epoch
         val actor = live?.target

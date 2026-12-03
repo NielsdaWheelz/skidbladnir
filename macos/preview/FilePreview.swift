@@ -85,7 +85,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 
     private func present(_ viewer: NSView) {
         let frame = NSView()
-        let ownership = NSTextField(labelWithString: mode == "html-output" ? "Generated output" : "Working copy at open")
+        let ownership = NSTextField(labelWithString: mode == "mcp-app" ? "Conversation app" : mode == "html-output" ? "Generated output" : "Working copy at open")
         ownership.font = .preferredFont(forTextStyle: .caption1)
         ownership.textColor = .secondaryLabelColor
         ownership.translatesAutoresizingMaskIntoConstraints = false
@@ -194,7 +194,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
                 return
             }
             decisionHandler(.cancel)
-            if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme),
+            if mode != "mcp-app", action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme),
                let window, window.attachedSheet == nil {
                 if action.sourceFrame.isMainFrame {
                     NSWorkspace.shared.open(url)
@@ -237,9 +237,9 @@ private struct FilePreviewApp {
     @MainActor static func main() {
         let args = CommandLine.arguments
         guard args.count == 4 || args.count == 5,
-              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output"].contains(args[1]),
+              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
               args[3].hasPrefix("/") else { exit(2) }
-        let browserDocument = args[1] == "html" || args[1] == "html-output"
+        let browserDocument = args[1] == "html" || args[1] == "html-output" || args[1] == "mcp-app"
         let documentURL = browserDocument && args.count == 5 ? URL(string: args[4]) : nil
         if browserDocument {
             guard let url = documentURL, url.scheme == "http", url.host == "127.0.0.1", url.port != nil,

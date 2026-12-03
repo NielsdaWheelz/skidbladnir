@@ -2861,6 +2861,9 @@ async def _rewind(
     if [_id(turn.get("id")) for turn in observed] != retained:
         raise ProtocolDefect("Codex did not prove the retained history prefix")
     state.latest_turn = retained[0] if retained else ""
+    for task, turn in worker.app_captures.items():
+        if turn in removed:
+            task.cancel()
     # Join the recap cut to the same witnessed retained native prefix.
     worker.view.invalidate(
         lambda key: key[:2] == ("codex", thread_id) and key[2] in removed,

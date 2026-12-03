@@ -1241,6 +1241,10 @@ async def _request(worker: ClaudeWorker, subtype: str, **inputs: Any) -> tuple[s
                 )
             ):
                 raise UnsupportedCapability("Claude refused this mode under its current settings") from None
+            if subtype == "mcp_call" and type(reply) is Exception and (
+                str(reply).removeprefix("Error: ").startswith("The tool did not run:")
+            ):
+                raise PermissionError("Claude refused the checked app tool call") from None
             if subtype == "mcp_oauth_callback_url" and type(reply) is Exception:
                 error = str(reply)
                 if error == f"No active OAuth flow for server: {inputs['serverName']}":
