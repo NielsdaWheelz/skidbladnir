@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workspacehtml"
 )
 
 type filePreviewClosed struct {
@@ -84,13 +86,30 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		if ctx.Err() != nil {
 			return filePreviewClosed{m, ctx.Err()}
 		}
+		var documentURL string
+		if pin.Kind == "html" {
+			var closePreview func()
+			documentURL, closePreview, err = workspacehtml.Open(ctx, name, path,
+				func(read context.Context, dependency string, out io.Writer) (string, error) {
+					asset := request
+					asset.FileDependency = dependency
+					return m.client.ReadWorkspacePreview(read, m.ref, asset, pin, false, out)
+				})
+			if err != nil {
+				return filePreviewClosed{m, err}
+			}
+			defer closePreview()
+		}
 		mode := "document"
-		if inspect || pin.Kind == "image" {
+		if inspect || pin.Kind == "image" || pin.Kind == "html" {
 			mode = pin.Kind
 		} else if pin.Kind == "audio" || pin.Kind == "video" {
 			mode = "media"
 		} else if rendered {
 			mode = "rendered"
+		}
+		if documentURL != "" {
+			markdown = documentURL
 		}
 		err = openLocalVisual(ctx, mode, filepath.Base(request.File.Path), path, markdown)
 		if ctx.Err() != nil {
@@ -100,13 +119,16 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 	}
 }
 
-func openLocalVisual(ctx context.Context, mode, title, path, markdown string) error {
+func openLocalVisual(ctx context.Context, mode, title, path, companion string) error {
 	if runtime.GOOS == "darwin" {
 		args := []string{mode, title, path}
-		if markdown != "" {
-			args = append(args, markdown)
+		if companion != "" {
+			args = append(args, companion)
 		}
 		return exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
+	}
+	if mode == "html" && companion != "" {
+		path = companion
 	}
 	if err := exec.CommandContext(ctx, "xdg-open", path).Run(); err != nil {
 		return err

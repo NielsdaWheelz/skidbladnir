@@ -50,6 +50,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
@@ -59,14 +60,15 @@ import kotlin.math.roundToInt
 
 @Serializable
 internal data class WorkspaceFilePreview(val kind: String, val mediaType: String, val length: Long, val revision: String, val assets: String? = null) {
-    val rendered: Boolean get() = kind !in setOf("image", "audio", "video", "pdf")
+    val rendered: Boolean get() = kind !in setOf("image", "audio", "video", "pdf", "html")
     val rendersSource: Boolean get() = kind == "markdown" || kind == "table"
 }
 
-private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHandle, request: JsonObject,
-    preview: WorkspaceFilePreview, file: File): Unit = suspendCancellableCoroutine { continuation ->
+internal suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHandle, request: JsonObject,
+    preview: WorkspaceFilePreview, file: File, dependency: String? = null): String = suspendCancellableCoroutine { continuation ->
+    val selection = if (dependency == null) request else JsonObject(request + ("fileDependency" to JsonPrimitive(dependency)))
     val req = GatewayClient.authorizedRequest(gateway.paired(machine), listOf("v1", "review-pages"))
-        .header("Accept", if (preview.rendersSource) "text/html" else "*/*").post(request.toString().oneShotJsonBody()).build()
+        .header("Accept", if (preview.rendersSource) "text/html" else "*/*").post(selection.toString().oneShotJsonBody()).build()
     val call = GatewayClient.reviewHttp.newCall(req)
     continuation.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
@@ -75,16 +77,16 @@ private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHand
         }
         override fun onResponse(call: Call, response: Response) {
             try {
-                response.use {
+                val verifiedType = response.use {
                     val digest = it.header("Skid-Preview-Digest")
                     val body = it.body ?: throw IOException("Empty file preview")
                     val size = body.contentLength()
                     val mime = it.header("Content-Type")?.substringBefore(';')
-                    if (it.code != 200 || it.header("Skid-Preview-Source") != preview.revision || digest == null ||
+                    if (it.code != 200 || it.header("Skid-Preview-Source") != preview.revision || digest == null || mime == null ||
                         !digest.matches(Regex("[a-f0-9]{64}")) || size < 0 ||
-                        mime != (if (preview.rendered) "text/html" else preview.mediaType) ||
-                        (if (preview.rendered) size > 64L * 1024 * 1024 || preview.assets != null && digest != preview.assets
-                         else digest != preview.revision || size != preview.length)) {
+                        dependency == null && (mime != (if (preview.rendered) "text/html" else preview.mediaType) ||
+                            (if (preview.rendered) size > 64L * 1024 * 1024 || preview.assets != null && digest != preview.assets
+                             else digest != preview.revision || size != preview.length))) {
                         throw IOException(when (it.code) {
                             409 -> "File changed. Reopen its current version."
                             413 -> "File exceeds the preview limit"
@@ -107,8 +109,9 @@ private suspend fun downloadPreview(gateway: ReviewGateway, machine: MachineHand
                         }
                     }
                     if (count != size || hash.digest().toHexString() != digest) throw IOException("File changed during transfer")
+                    mime
                 }
-                if (continuation.isActive) continuation.resume(Unit)
+                if (continuation.isActive) continuation.resume(verifiedType)
             } catch (e: IOException) {
                 if (continuation.isActive) continuation.resumeWithException(e)
             }
@@ -125,12 +128,13 @@ internal fun WorkspaceVisualDialog(gateway: ReviewGateway, machine: MachineHandl
     LaunchedEffect(request) {
         try {
             withContext(Dispatchers.IO) {
-                val copy = File.createTempFile("skid-preview-", ".bin", context.cacheDir)
+                val directory = Files.createTempDirectory(context.cacheDir.toPath(), "skid-preview-").toFile()
+                val copy = File.createTempFile("working-", ".bin", directory)
                 try {
                     downloadPreview(gateway, machine, request, preview, copy)
                     withContext(Dispatchers.Main) { file = copy }
                     awaitCancellation()
-                } finally { copy.delete() }
+                } finally { directory.deleteRecursively() }
             }
         } catch (e: CancellationException) {
             throw e
@@ -158,6 +162,9 @@ internal fun WorkspaceVisualDialog(gateway: ReviewGateway, machine: MachineHandl
                     opened == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     preview.kind == "image" -> LocalImagePreview(opened, name) { failure = it }
                     preview.kind == "pdf" -> LocalPdfPreview(opened) { failure = it }
+                    preview.kind == "html" -> WorkspaceHTMLPreview(opened, name, opened.length() > 8L * 1024 * 1024) { relative, destination ->
+                        downloadPreview(gateway, machine, request, preview, destination, relative)
+                    }
                     preview.kind == "video" || preview.kind == "audio" ->
                         LocalMediaPreview(opened, name, video = preview.kind == "video") { failure = it }
                     else -> LocalWebPreview(opened, name)

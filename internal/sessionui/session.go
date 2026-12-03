@@ -393,6 +393,8 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case savedConversationActionMsg:
 		command = m.settleSavedConversationAction(message)
+	case conversationOrderMsg:
+		command = m.acceptConversationOrder(message)
 	case conversationSearchMsg:
 		m.onConversationSearch(message)
 	case tea.PasteMsg, tea.KeyPressMsg:

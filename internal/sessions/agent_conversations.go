@@ -44,17 +44,25 @@ func (manager *Manager) AgentConversations(ctx context.Context, request api.Agen
 		}
 		request.CWD = cwd
 	}
-	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf)
+	return manager.readConversationShelf(ctx, profile, request.CWD, request.Query, "", request.Shelf, request.Move)
 }
 
 // The router checks the enrolled profile/executable pair. The read then runs
 // that worker with one account home and no inherited authorization variables.
 func (manager *Manager) readAgentConversations(ctx context.Context, profile agentruntime.Profile, cwd, query, thread string) (api.AgentConversationPage, error) {
-	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "")
+	return manager.readConversationShelf(ctx, profile, cwd, query, thread, "", nil)
 }
-func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string) (api.AgentConversationPage, error) {
+func (manager *Manager) readConversationShelf(ctx context.Context, profile agentruntime.Profile, cwd, query, thread, shelf string, move *api.ConversationMove) (api.AgentConversationPage, error) {
 	var page api.AgentConversationPage
-	if err := manager.retainedCommand(ctx, profile, "", "", []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}, &page); err != nil ||
+	args := []string{"--cwd", cwd, "--query=" + query, "--thread", thread, "--shelf", shelf}
+	if move != nil {
+		encoded, err := json.Marshal(move)
+		if err != nil {
+			return page, err
+		}
+		args = append(args, "--move", string(encoded))
+	}
+	if err := manager.retainedCommand(ctx, profile, "", "", args, &page); err != nil ||
 		page.Conversations == nil || len(page.Conversations) > 60 {
 		return api.AgentConversationPage{}, ErrRetainedUnavailable
 	}
@@ -253,6 +261,20 @@ func (manager *Manager) CurrentConversation(ctx context.Context, thread string) 
 	return manager.describeConversation(ctx, thread, false)
 }
 
+// ConversationPane reads the exact app thread without starting or resuming its provider.
+func (manager *Manager) ConversationPane(ctx context.Context, thread string) (api.AgentConversation, api.Target, string, bool) {
+	owner, err := manager.describeConversation(ctx, thread, true)
+	if err != nil {
+		return api.AgentConversation{}, api.Target{}, "", false
+	}
+	conversation := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: owner.Thread}
+	held, err := manager.readWriter(conversation)
+	if err != nil || held.Target == nil || held.NotStarted {
+		return conversation, api.Target{}, "", false
+	}
+	return conversation, *held.Target, held.LaunchID, true
+}
+
 func (manager *Manager) describeConversation(ctx context.Context, thread string, readOnly bool) (ConversationDescriptor, error) {
 	var result ConversationDescriptor
 	if !api.ValidUUID(thread) {
@@ -376,7 +398,9 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 		return api.HostThreadReferences{}, ErrRetainedUnavailable
 	}
 	result.Machine = machine
-	for _, ref := range result.Threads {
+	candidates := result.Threads
+	result.Threads = []api.ReviewThreadRef{}
+	for _, ref := range candidates {
 		binding, ok := result.Bindings[ref.ThreadID]
 		if !ok || !api.ValidUUID(binding.Native) {
 			return api.HostThreadReferences{}, ErrRetainedUnavailable
@@ -397,11 +421,21 @@ func (manager *Manager) HostThreadReferences(ctx context.Context, query api.Host
 			result.Page = &page
 		} else {
 			page, err := manager.readAgentConversations(ctx, profile, binding.CWD, "", ref.ThreadID)
-			if err != nil || len(page.Conversations) != 1 || page.Truncated || page.Conversations[0].Archived ||
-				page.Conversations[0].Conversation.Thread != ref.ThreadID || page.Conversations[0].Conversation.Account != binding.Account {
+			if err != nil || page.Truncated || len(page.Conversations) > 1 {
 				return api.HostThreadReferences{}, ErrRetainedUnavailable
 			}
+			if len(page.Conversations) == 0 {
+				continue
+			}
+			row := page.Conversations[0]
+			if row.Conversation.Thread != ref.ThreadID || row.Conversation.Account != binding.Account {
+				return api.HostThreadReferences{}, ErrRetainedUnavailable
+			}
+			if row.Archived || row.AppOnly {
+				continue
+			}
 		}
+		result.Threads = append(result.Threads, ref)
 	}
 	return result.HostThreadReferences, nil
 }

@@ -170,7 +170,7 @@ internal class ConversationTriage(private val gateway: ReviewGateway, private va
     val latest get() = claims.lastOrNull()?.let { last -> claims.takeLastWhile { it.operation == last.operation } }.orEmpty()
     fun remembered(action: TriageAction) {
         claims = claims.filterNot { old ->
-            old.machine == action.machine && old.thread == action.thread && (action.operation == old.operation ||
+            old.machine == action.machine && old.thread == action.thread && (action.operation == old.operation || action.operation == "reorder-pinned" && old.operation == "unpin" ||
                 action.operation == inverse[old.operation] || action.operation in setOf("settle","archive","delete") ||
                 action.operation == "pin" && old.operation != "archive")
         }

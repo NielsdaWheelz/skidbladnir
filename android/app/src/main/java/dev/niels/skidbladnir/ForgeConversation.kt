@@ -51,9 +51,16 @@ internal data class RetainedConversation(
 }
 
 @Serializable
+internal data class ConversationMove(val thread: String, val neighbor: String, val visible: List<String>)
+
+@Serializable
+internal data class OrderAssignment(val thread: String, val key: String, val previous: String)
+
+@Serializable
 internal data class RetainedConversations(
     val conversations: List<RetainedConversation>,
     val truncated: Boolean = false,
+    val orderPlan: List<OrderAssignment> = emptyList(),
     @kotlinx.serialization.Transient val worktrees: List<ForgeWorktree>? = null,
     @kotlinx.serialization.Transient val worktreeSource: String? = null,
 )

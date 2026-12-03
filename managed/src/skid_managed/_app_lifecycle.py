@@ -60,7 +60,7 @@ def _parent_archive(
 def _public(state: dict[str, Any], now: str) -> dict[str, str]:
     value = {
         key: state[key]
-        for key in ("settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "lastSnoozeWakeAt")
+        for key in ("title", "settledAt", "unsettledAt", "snoozedAt", "snoozedUntil", "lastSnoozeWakeAt")
         if key in state
     }
     until = state.get("snoozedUntil", "")
@@ -119,6 +119,7 @@ def dismissed_resume_compaction(db: sqlite3.Connection) -> bool:
 
 def dismiss_resume_compaction(db: sqlite3.Connection) -> None:
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         state["dismissedResumeCompaction"] = True
         _save(db, state)
@@ -153,6 +154,9 @@ def status(
         result["state"] = "archived"
     if state.get("autoSettleDisabled"):
         result["autoSettleDisabled"] = True
+    for key in ("pinOrderKey", "activeOrderKey"):
+        if state.get(key):
+            result[key] = state[key]
     if saved and state.get("pinnedAt"):
         result["pinnedAt"] = state["pinnedAt"]
     failure = state.get("usageLimit")
@@ -164,6 +168,9 @@ def status(
         == (owner.get("provider"), owner.get("account"), owner.get("native"))
     ):
         result["usageLimit"] = dict(failure)
+        if "requestId" in failure and state.get("limitRecoveryOrigin") != [owner.get("profile"), owner.get("cwd")]:
+            for key in ("requestId", "retryId", "recoveryState"):
+                result["usageLimit"].pop(key, None)
         if state.get("limitSnooze") == failure["runId"] and result["state"] == "snoozed":
             result["usageLimit"]["snoozed"] = True
     if revision := _completed_revision(state):
@@ -206,9 +213,12 @@ def _purge_deleted(results: Path, environment: str, receipt: dict[str, Any]) -> 
             state = _state(db)
             if state.get("contentPurged"):
                 continue
+            from . import _thread_title
+
+            state.setdefault("deletedAt",receipt["lifecycle"]["observedAt"])
+            _thread_title.cancel(db, state, None, "the conversation was deleted")
             _purge_content(db)
             keep = {k: state[k] for k in ("deletedAt", "deletedSides", "archiveInputs", "cancelledInputs") if k in state}
-            keep.setdefault("deletedAt", receipt["lifecycle"]["observedAt"])
             _save(db, dict(keep, contentPurged=True))
 
 
@@ -292,6 +302,7 @@ def queued_work(db: sqlite3.Connection, ledger: ReviewInputs) -> None:
 def prompts(db: sqlite3.Connection, pending: list[dict[str, Any]], root: str | None) -> None:
     """An existing root question can be snoozed. Any outstanding child request needs attention."""
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         requests = sorted([[row.get("request_id") or row["id"], row["kind"],
                             bool(row.get("work_id") and row["work_id"] != root)] for row in pending])
@@ -326,6 +337,7 @@ def native_run(
     """Record the live root edge once, including turns the provider starts itself."""
     db = history.db
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         same = state.get("lastNative") == native and state.get("lastRun") == root
         if same and (state.get("phase") == phase or phase == "running"):
@@ -372,6 +384,7 @@ def native_run(
 
 def sent(db: sqlite3.Connection, *, scheduled: bool) -> None:
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         before = dict(state)
         state["activityAt"] = _now()
@@ -498,6 +511,7 @@ def _cancel_recorded(state: dict[str, Any], ledgers: list[ReviewInputs]) -> None
 def restore(db: sqlite3.Connection, worker: Worker) -> None:
     """Copy a parked editor once per settled visit. Preserve its unsent content."""
     with db:
+        db.execute("BEGIN IMMEDIATE")
         state = _state(db)
         _cancel_recorded(state, [worker.inputs])
         _apply_archives(worker.results, worker.conversation.row, state, [worker.inputs])
@@ -589,7 +603,6 @@ def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     history = worker.conversation.history
     if history is None:
         return {"state": "kept", "reason": "the side chat has no bound app history"}
-    state = _state(history.db)
     if worker.retiring == ident:
         return {"state": "parked"}
     reason = _blocker(worker, "archive")
@@ -598,6 +611,8 @@ def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     # The parent owns visibility. Closing this writer before the parent's commit
     # leaves a recoverable draft even if the host exits between the two.
     with history.db:
+        history.db.execute("BEGIN IMMEDIATE")
+        state = _state(history.db)
         _park(worker, state, ident)
         state["parkedArchive"] = {"id": ident, "inputs": _archive_inputs(worker.inputs, worker.provider.root_id)}
         _save(history.db, state)
@@ -742,6 +757,11 @@ def change(
         if selection := request.get("selection"):
             if any(owner.get(key) != selection.get(key) for key in ("profile", "account", "cwd")):
                 blocked = "the selected provider visit changed"
+        field = "pinOrderKey" if operation == "reorder-pinned" else "activeOrderKey"
+        if operation in ("reorder-pinned", "reorder-active"):
+            if (_public(state, now)["state"] != "active" or bool(state.get("pinnedAt")) != (field == "pinOrderKey")
+                or state.get(field, "") != request.get("previousOrderKey", "")):
+                blocked = "the conversation order changed"
         parent_archive = _parent_archive(db, owner, state)
         archived = bool(state.get("archivedAt") or parent_archive)
         if state.get("deletedAt") or parent_archive == "deleted":
@@ -811,9 +831,25 @@ def change(
             if len(deletion[0]) != len(deletion[1]):
                 kept = [r["thread"] for r in deletion[1] if r.get("reason")]
                 blocked = "could not close attached side chats: " + ", ".join(kept)
+        from . import _usage_recovery
+
+        if operation in ("usage.schedule", "usage.cancel"):
+            offers = _usage_recovery.controls(worker, status(db, owner))[1] if worker else []
+            if not any(o["operation"] == operation and o["target"] == request.get("limitTarget") for o in offers):
+                blocked = "usage_limit_changed"
         if blocked:
             result.update(state="refused", reason=blocked)
+        elif operation in ("usage.schedule", "usage.cancel"):
+            if operation == "usage.schedule":
+                state["limitRecoveryOrigin"] = [owner["profile"], owner["cwd"]]
+            _usage_recovery.change(state["usageLimit"], operation, ident)
+        elif operation in ("reorder-active", "reorder-pinned"):
+            state[field] = request["orderKey"]
+            if field == "pinOrderKey":
+                undo.pop("unpin", None)
         elif operation == "settle":
+            state.pop("activeOrderKey", None)
+            state.pop("pinOrderKey", None)
             state.pop("pinnedAt", None)
             if not state.get("settledAt"):
                 from ._project_action_runs import settlement_selection
@@ -853,12 +889,15 @@ def change(
             recorded = state.setdefault("archiveInputs", {})
             for filename, actions in inputs.items():
                 recorded.setdefault(filename, {}).update(actions)
+            from . import _thread_title
+
             if deleting:
                 state.update(deletedAt=now, deletedSides=following)
             else:
                 state.update(archivedAt=now, archiveId=ident)
                 if outcomes:
                     state.update(followingSides=following, archiveSides=[r["thread"] for r in outcomes])
+            _thread_title.cancel(db, state, owner, "the conversation was deleted" if deleting else "the conversation was archived")
             if outcomes:
                 result["sideChats"] = outcomes
                 if not deleting and (count := sum(row["state"] != "archived" for row in outcomes)):
@@ -880,6 +919,11 @@ def change(
             if parent_archive:
                 state["restoredParent"] = parent_archive
         elif operation == "pin":
+            if "pinnedAt" not in state:
+                from ._thread_order import between, stored_keys
+                lowest = min(stored_keys(directory, owner["environment"], "pinOrderKey").values(), default="")
+                if key := between("", lowest):
+                    state["pinOrderKey"] = key
             state.setdefault("pinnedAt", now)
             if state.pop("settledAt", None):
                 state["unsettledAt"] = now
@@ -903,6 +947,7 @@ def change(
                 for key in ("snoozedUntil", "snoozedAt", "limitSnooze", "questions", "raised", "requestAt"):
                     state.pop(key, None)
         elif operation == "unpin":
+            state.pop("pinOrderKey", None)
             state.pop("pinnedAt", None)
         elif operation == "auto-settle-never":
             state["autoSettleDisabled"] = True
@@ -940,6 +985,8 @@ def change(
         else:
             raise ValueError("unknown app lifecycle operation")
         if not blocked:
+            if operation in ("settle", "archive", "delete") and state.get("usageLimit", {}).get("recoveryState") == "armed":
+                state["usageLimit"]["recoveryState"] = "cancelled"
             if undo_id and operation in ("unsettle", "pin"):
                 before = prior_action["previous"]
                 fields = ["pinnedAt", "pinOrderKey"] if operation == "pin" or before.get("pinnedAt") else ["activeOrderKey"]

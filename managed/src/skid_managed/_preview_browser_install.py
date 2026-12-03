@@ -7,16 +7,18 @@ import fcntl
 import hashlib
 import os
 import platform
+import re
+import resource
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
-from urllib.error import URLError
+from typing import BinaryIO
 from urllib.parse import urlsplit
-from urllib.request import urlopen
 
 # Google chrome-for-testing, as pinned by t3 bc0f04da's PreviewBrowser.ts.
 _VERSION = "158.0.8127.88"
@@ -34,6 +36,7 @@ _ARCHIVES = {
 }
 _SHELL = "chrome-headless-shell"
 _WAIT_SECONDS = 45
+_DOWNLOAD_SECONDS = 15 * 60
 
 
 def _root(target: str) -> Path:
@@ -78,28 +81,57 @@ def _installed(binary: Path) -> bool:
 
 def _download(archive: Path, target: str, size: int, digest: str) -> None:
     url = f"https://storage.googleapis.com/chrome-for-testing-public/{_VERSION}/{target}/{_SHELL}-{target}.zip"
-    hashed = hashlib.sha256()
-    total = 0
-    deadline = time.monotonic() + 15 * 60
+
+    def limit_archive() -> None:
+        # Older host curl versions enforce --max-filesize only for a known Content-Length.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+
     try:
-        with urlopen(url, timeout=30) as response, archive.open("xb") as output:
-            length = response.headers.get("Content-Length")
-            if length is not None and length != str(size):
-                raise ValueError("the download size differs from the pinned release")
-            while chunk := response.read(1 << 20):
-                total += len(chunk)
-                if total > size:
-                    raise ValueError("the download exceeds the pinned size")
-                if time.monotonic() > deadline:
-                    raise TimeoutError("browser download exceeded 15 minutes")
-                hashed.update(chunk)
-                output.write(chunk)
-    except (URLError, TimeoutError, ConnectionError) as error:
+        transfer = subprocess.run(
+            [
+                "/usr/bin/curl",
+                "--disable",
+                "--fail",
+                "--silent",
+                "--proto",
+                "=https",
+                "--location",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "3",
+                "--max-filesize",
+                str(size),
+                "--max-time",
+                str(_DOWNLOAD_SECONDS),
+                "--output",
+                str(archive),
+                url,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_DOWNLOAD_SECONDS,
+            preexec_fn=limit_archive,
+        )
+    except FileNotFoundError:
         raise RuntimeError(
-            "could not download from storage.googleapis.com; check network access and TLS trust"
-        ) from error
-    if total != size or hashed.hexdigest() != digest:
-        raise ValueError("the browser download failed its pinned size or SHA-256 check")
+            "the preview browser download requires /usr/bin/curl on this host"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("the browser download exceeded its time limit") from None
+    if transfer.returncode == 28:
+        raise RuntimeError("the browser download exceeded its time limit")
+    if transfer.returncode != 0:
+        raise RuntimeError(
+            "could not download from storage.googleapis.com. Check network access and TLS trust"
+        )
+    with archive.open("rb") as source:
+        if (
+            os.fstat(source.fileno()).st_size != size
+            or hashlib.file_digest(source, "sha256").hexdigest() != digest
+        ):
+            raise ValueError("the browser download failed its pinned size or SHA-256 check")
 
 
 def _install(target: str, size: int, digest: str) -> None:
@@ -141,8 +173,76 @@ def _install(target: str, size: int, digest: str) -> None:
         if destination.exists():
             shutil.rmtree(destination)
         unpacked.rename(destination)
+        # Another installed worker version may still use the newest previous shell.
+        previous = sorted(
+            (
+                p
+                for p in root.iterdir()
+                if p != destination
+                and p.is_dir()
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", p.name)
+            ),
+            key=lambda p: tuple(map(int, p.name.split("."))),
+        )
+        for old in previous[:-1]:
+            shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(stage)
+
+
+def _failure(result: BinaryIO, *, starting: bool) -> None:
+    result.seek(0)
+    record = result.read()
+    if not record or starting and record[:1] == b"+":
+        return
+    if record[:1] != b"+":
+        result.seek(0)
+        result.write(b"+")  # A fresh invocation may retry after the failure was reported.
+        result.flush()
+    detail = record[1:].decode("utf-8", "replace")
+    raise RuntimeError(f"could not install the HTML preview browser: {detail}. Try again.")
+
+
+async def _attempt(root: Path, binary: Path) -> BinaryIO | None:
+    state = root / ".install.result"
+    with (root / ".install.lock").open("a+b") as gate:
+        # This gate protects only selecting or publishing an attempt. The
+        # child holds the attempt's own lock for the entire installation.
+        while True:
+            try:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.02)
+        if _installed(binary):
+            return None
+        if state.exists():
+            with state.open("r+b") as prior:
+                try:
+                    fcntl.flock(prior, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return state.open("r+b")
+                _failure(prior, starting=True)
+        env = _install_env(root)
+        # Selection is gated. Existing callers retain the previous attempt's inode.
+        state.unlink(missing_ok=True)
+        with state.open("x+b") as new:
+            fcntl.flock(new, fcntl.LOCK_EX)
+            # The child inherits the locked description and outlives a disconnected caller.
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-B", __file__, str(new.fileno())],
+                pass_fds=(new.fileno(),),
+                start_new_session=True,
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # An asyncio subprocess transport can kill its child during loop teardown.
+            # Reap it if this worker stays alive; an exited caller leaves it independent.
+            threading.Thread(target=child.wait, daemon=True).start()
+            return state.open("r+b")
 
 
 async def executable(acquire: bool) -> Path | None:
@@ -161,46 +261,21 @@ async def executable(acquire: bool) -> Path | None:
     if not acquire:
         return None
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    guard = root / ".install.lock"
-    with guard.open("a+b") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            if _installed(binary):
-                return binary
-            lock.truncate(0)
-            # The installer inherits the locked file description. It survives the
-            # short-lived provider command, including a timeout or disconnected caller.
-            await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-B",
-                __file__,
-                str(lock.fileno()),
-                pass_fds=(lock.fileno(),),
-                start_new_session=True,
-                cwd=root,
-                env=_install_env(root),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+    attempt = await _attempt(root, binary)
+    if attempt is None:
+        return binary
     deadline = time.monotonic() + _WAIT_SECONDS
-    with guard.open("rb") as lock:
-        while not _installed(binary):
+    with attempt:
+        while True:
             try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(attempt, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 pass
             else:
-                if _installed(binary):
-                    break
-                detail = lock.read().decode("utf-8", "replace") or "the installation stopped"
-                raise RuntimeError(
-                    f"could not install the HTML preview browser: {detail}. Try again."
-                )
+                _failure(attempt, starting=False)
+                if not _installed(binary):
+                    raise RuntimeError("the HTML preview browser installation stopped. Try again.")
+                return binary
             if time.monotonic() >= deadline:
                 archive = root / f".install-{_VERSION}" / "download.zip"
                 try:
@@ -216,7 +291,6 @@ async def executable(acquire: bool) -> Path | None:
                     f"installing the HTML preview browser ({phase}). Try again in a minute."
                 )
             await asyncio.sleep(0.2)
-    return binary
 
 
 if __name__ == "__main__":
@@ -224,10 +298,10 @@ if __name__ == "__main__":
         try:
             _install(*_ARCHIVES[(platform.system(), platform.machine())])
         except (ValueError, RuntimeError) as error:
-            witness.write(str(error).encode("utf-8", "replace")[:4096])
+            witness.write(b"!" + str(error).encode("utf-8", "replace")[:4096])
             sys.exit(1)
         except (OSError, zipfile.BadZipFile):
             witness.write(
-                b"could not save or unpack the browser. Check free disk space and cache permissions"
+                b"!could not save or unpack the browser. Check free disk space and cache permissions"
             )
             sys.exit(1)

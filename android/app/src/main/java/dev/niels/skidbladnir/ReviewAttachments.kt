@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
@@ -111,18 +112,34 @@ private fun attachmentType(header: ByteArray): String? {
     }
 }
 
+internal class AttachmentSourceFailure(cause: IOException) : IOException(cause.message, cause)
+
+private inline fun <T> fromAttachmentSource(read: () -> T): T = try {
+    read()
+} catch (failure: IOException) {
+    throw AttachmentSourceFailure(failure)
+}
+
 /** Keep the selected bytes private with the local draft, including after the document provider closes. */
 internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: File, id: String,
-    allowed: List<String>, question: Boolean = false): PickedAttachment = withContext(Dispatchers.IO) {
+    allowed: List<String>, question: Boolean = false, fallbackName: String? = null): PickedAttachment = withContext(Dispatchers.IO) {
     try {
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        } ?: throw ReviewCallFailure(null, "selected file has no name")
+        val displayName = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+            }
+        } catch (failure: RuntimeException) {
+            if (fallbackName == null || failure is SecurityException) throw failure
+            null
+        }
+        val name = displayName?.takeUnless { fallbackName != null && it.isBlank() } ?: fallbackName
+            ?: throw ReviewCallFailure(null, "selected file has no name")
         if (name.isEmpty() || name in setOf(".", "..") || name.encodeToByteArray().size > 255 ||
             name.any { it.isISOControl() || it == '/' || it == '\\' }) throw ReviewCallFailure(null, "invalid attachment name")
-        val selected = resolver.openInputStream(uri) ?: throw ReviewCallFailure(null, "could not open selected file")
+        val selected = fromAttachmentSource { resolver.openInputStream(uri) } ?: throw ReviewCallFailure(null, "could not open selected file")
         selected.use { input ->
-            val header = input.readNBytes(16)
+            val header = fromAttachmentSource { input.readNBytes(16) }
             val detected = attachmentType(header)
             val preferredType = when {
                 question -> detected ?: FILE_MEDIA_TYPE
@@ -146,7 +163,7 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
                 val buffer = ByteArray(CONTEXT_PAGE_BYTES)
                 while (true) {
                     ensureActive()
-                    val count = input.read(buffer)
+                    val count = fromAttachmentSource { input.read(buffer) }
                     if (count < 0) break
                     size += count
                     if (size > limit) throw ReviewCallFailure(null, "selected file is too large")

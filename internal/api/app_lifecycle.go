@@ -1,21 +1,30 @@
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const AppConversationsPath = "/v1/app-conversations/"
 
 type UsageLimitFailure struct {
-	Reason       string `json:"reason"`
-	Snoozed      bool   `json:"snoozed,omitempty"`
-	Provider     string `json:"provider"`
-	Account      string `json:"account"`
-	NativeThread string `json:"nativeThread"`
-	RunID        string `json:"runId"`
-	StoppedAt    string `json:"stoppedAt"`
-	ResetsAt     string `json:"resetsAt,omitempty"`
+	RequestID     string `json:"requestId,omitempty"`
+	RetryID       string `json:"retryId,omitempty"`
+	RecoveryState string `json:"recoveryState,omitempty"`
+	Reason        string `json:"reason"`
+	Snoozed       bool   `json:"snoozed,omitempty"`
+	Provider      string `json:"provider"`
+	Account       string `json:"account"`
+	NativeThread  string `json:"nativeThread"`
+	RunID         string `json:"runId"`
+	StoppedAt     string `json:"stoppedAt"`
+	ResetsAt      string `json:"resetsAt,omitempty"`
 }
 
 type AppLifecycle struct {
+	Title              string             `json:"title,omitempty"`
+	PinOrderKey        string             `json:"pinOrderKey,omitempty"`
+	ActiveOrderKey     string             `json:"activeOrderKey,omitempty"`
 	AutoSettleDisabled bool               `json:"autoSettleDisabled,omitempty"`
 	TriageStamp        string             `json:"triageStamp,omitempty"`
 	CanQueueSettle     bool               `json:"canQueueSettle,omitempty"`
@@ -50,6 +59,8 @@ type SettlementSnapshot struct {
 }
 
 type AppLifecycleChange struct {
+	OrderKey            string                  `json:"orderKey,omitempty"`
+	PreviousOrderKey    string                  `json:"previousOrderKey,omitempty"`
 	ExpectedTriage      string                  `json:"expectedTriage,omitempty"`
 	UndoOf              string                  `json:"undoOf,omitempty"`
 	CompletedRevision   string                  `json:"completedRevision,omitempty"`
@@ -79,10 +90,17 @@ func (q AppLifecycleChange) Valid() bool {
 	if q.UndoOf != "" && (!ValidUUID(q.UndoOf) || q.Operation != "unsettle" && q.Operation != "unsnooze" && q.Operation != "pin" && q.Operation != "restore") {
 		return false
 	}
+	if q.Operation == "reorder-active" || q.Operation == "reorder-pinned" {
+		key := strings.TrimPrefix(q.OrderKey, "0")
+		return q.Selection != nil && q.Until == "" && key != "" && !strings.HasSuffix(key, "a") && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz") == ""
+	}
+	if q.OrderKey != "" || q.PreviousOrderKey != "" {
+		return false
+	}
 	switch q.Operation {
 	case "auto-settle-follow", "auto-settle-never":
 		return q.Until == ""
-	case "delete", "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
+	case "regenerate-title", "delete", "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":
 		_, err := time.Parse(time.RFC3339Nano, q.Until)

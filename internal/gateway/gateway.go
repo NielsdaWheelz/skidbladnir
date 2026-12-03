@@ -155,6 +155,7 @@ func New(config Config) *Gateway {
 	gateway.routes.HandleFunc("POST /v1/directory-listings", gateway.listDirectory)
 	gateway.routes.HandleFunc("POST /v1/directory-searches", gateway.searchDirectories)
 	gateway.routes.HandleFunc("POST "+api.AgentConversationsPath, gateway.agentConversations)
+	gateway.routes.HandleFunc("GET "+api.AgentConversationsPath+"/{thread}/pane", gateway.conversationPane)
 	gateway.routes.HandleFunc("POST "+api.AgentWorktreesPath, gateway.agentWorktrees)
 	gateway.routes.HandleFunc("PUT "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)
 	gateway.routes.HandleFunc("GET "+api.AgentWorktreeRemovalsPath+"{id}", gateway.agentWorktreeRemoval)

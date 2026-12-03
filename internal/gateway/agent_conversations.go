@@ -21,6 +21,18 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
+	if move := input.Move; move != nil {
+		if input.Shelf != "active" || !api.ValidUUID(move.Thread) || !api.ValidUUID(move.Neighbor) || len(move.Visible) > 60 || len(move.Visible) < 2 {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+		for _, id := range move.Visible {
+			if !api.ValidUUID(id) {
+				writeError(w, errorInvalidRequest)
+				return
+			}
+		}
+	}
 	page, err := g.sessions.AgentConversations(r.Context(), input)
 	switch {
 	case errors.Is(err, workdir.Invalid):
@@ -32,6 +44,24 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, page, nil)
 	}
+}
+
+func (g *Gateway) conversationPane(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("thread")
+	if !api.ValidUUID(thread) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	conversation, pane, launchID, ok := g.sessions.ConversationPane(r.Context(), thread)
+	if !ok {
+		writeError(w, apiError{api.Error{Code: "ConversationPaneUnavailable", Message: "The linked conversation has no available pane."}, http.StatusNotFound})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Conversation api.AgentConversation `json:"conversation"`
+		Pane         api.Target            `json:"pane"`
+		LaunchID     string                `json:"launchId"`
+	}{conversation, pane, launchID}, nil)
 }
 
 func (g *Gateway) agentWorktrees(w http.ResponseWriter, r *http.Request) {

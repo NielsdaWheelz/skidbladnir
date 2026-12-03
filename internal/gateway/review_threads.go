@@ -57,14 +57,24 @@ func threadReferenceScope(controls managedworker.Response, thread, epoch string)
 
 func (g *Gateway) reviewThreadReferences(w http.ResponseWriter, r *http.Request) {
 	in, ok := decodeJSON[struct {
-		Target api.ReviewTarget `json:"target"`
-		Epoch  string           `json:"epoch"`
-		Query  string           `json:"query"`
+		Target    api.ReviewTarget `json:"target"`
+		Epoch     string           `json:"epoch"`
+		Query     string           `json:"query"`
+		Reference *struct {
+			EnvironmentID string   `json:"environmentId"`
+			ThreadIDs     []string `json:"threadIds"`
+		} `json:"reference"`
 	}](w, r)
 	if !ok {
 		return
 	}
 	if !api.ValidUUID(in.Epoch) || !api.ValidConversationID(in.Target.Thread) || len([]rune(in.Query)) > 200 || strings.ContainsRune(in.Query, 0) {
+		reviewError(w, review.ErrInvalid)
+		return
+	}
+	ref := in.Reference
+	if ref != nil && (in.Query != "" || !api.ValidConversationID(ref.EnvironmentID) || len(ref.ThreadIDs) == 0 ||
+		len(ref.ThreadIDs) > 64) {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -92,6 +102,27 @@ func (g *Gateway) reviewThreadReferences(w http.ResponseWriter, r *http.Request)
 		Unavailable []string              `json:"unavailableEnvironmentIds,omitempty"`
 	}
 	out := result{Threads: []api.ReviewThreadRef{}}
+	if ref != nil {
+		// A foreign or malformed link must leave valid siblings resolvable.
+		ids := slices.DeleteFunc(ref.ThreadIDs, func(id string) bool { return !api.ValidUUID(id) })
+		if len(ids) == 0 {
+			reviewResult(w, out, nil)
+			return
+		}
+		page, err := g.referenceHost(ctx, api.HostThreadReferenceQuery{
+			SourceEnvironment: g.machine.String(), SourceThread: in.Target.Thread,
+			Environment: ref.EnvironmentID, ThreadIDs: ids,
+		})
+		if err == nil {
+			for _, row := range page.Threads {
+				if row.EnvironmentID == ref.EnvironmentID && slices.Contains(ids, row.ThreadID) {
+					out.Threads = append(out.Threads, row)
+				}
+			}
+		}
+		reviewResult(w, out, err)
+		return
+	}
 	if strings.TrimSpace(in.Query) == "" {
 		reviewResult(w, out, nil)
 		return

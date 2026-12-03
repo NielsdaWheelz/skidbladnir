@@ -30,6 +30,7 @@ internal sealed interface ForgeSurface {
         val request: ForgeConversationRequest,
         val result: GatewayResult<RetainedConversations>? = null,
         val pendingAction: PendingSavedConversationAction? = null,
+        val ordering: Boolean = false,
         val notice: String? = null,
     ) : ForgeSurface
 }

@@ -70,7 +70,7 @@ private fun List<ReviewSegment>.unitAt(offset: Int): Int {
     return units
 }
 
-private fun List<ReviewSegment>.slice(start: Int, end: Int): List<ReviewSegment> = buildList {
+internal fun List<ReviewSegment>.slice(start: Int, end: Int): List<ReviewSegment> = buildList {
     var offset = 0
     for (segment in this@slice) {
         val length = segment.text?.length ?: 1
@@ -210,6 +210,7 @@ internal data class InteractionAnswerFeedback(val id: String, val target: JsonOb
     val answers: Map<String, InteractionAnswerAttempt> = emptyMap(),
     val questions: Map<String, QuestionDraft> = emptyMap(),
     val sideChat: SideChatAttempt? = null,
+    val importedShare: String? = null,
 )
 
 /** One editable field over segments. Compose reads [value]; the IME's composition stays with the IME. */
@@ -747,14 +748,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (files.isNotEmpty()) withContext(Dispatchers.IO) {
             for (part in files) {
                 val original = File(source.attachmentDir, part.id)
-                val digest = MessageDigest.getInstance("SHA-256")
-                PrivateFile(File(attachmentDir, part.id)).write { output ->
-                    val size = DigestInputStream(original.inputStream(), digest).use { it.copyTo(output) }
-                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (size != part.descriptor.length.toLong() || hash != part.descriptor.sha256) {
-                        throw IOException("original attachment changed")
-                    }
-                }
+                copyOwnedAttachment(original, part)
             }
         }
         if (journal.receivedSwitch == id) return
@@ -943,21 +937,94 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             current.epoch ?: return null, onPhone = offline)
     }
 
-    fun inputHistoryPick(): InputHistoryPick? {
+    private fun copyOwnedAttachment(original: File, part: PickedAttachment) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        PrivateFile(File(attachmentDir, part.id)).write { output ->
+            val size = DigestInputStream(original.inputStream(), digest).use { it.copyTo(output) }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (size != part.descriptor.length.toLong() || hash != part.descriptor.sha256) {
+                throw IOException("original attachment changed")
+            }
+        }
+    }
+
+    /** Commit the payload and the import receipt together. A retry can only retire the same inbox item. */
+    suspend fun importShare(share: ComposerShare, files: ComposerShares, stillSelected: () -> Boolean): List<String> {
+        if (journal.importedShare == share.id) return emptyList()
+        val pick = mainEditorPick() ?: throw ReviewCallFailure(null, "The shared draft is not ready to edit")
+        val current = requireNotNull(page)
+        val prior = journal.mainAttachments
+        val additions = mutableListOf<PickedAttachment>()
+        val skipped = mutableListOf<String>()
+        for (part in share.attachments) {
+            val parts = (prior + additions + part).map { it.descriptor }
+            if (listOf("direct", "queue").any { current.attachmentProblem(it, freshArm != null, parts) == null })
+                additions += part
+            else skipped += part.descriptor.name
+        }
+        if (share.text.isBlank() && additions.isEmpty()) throw ReviewCallFailure(null, "No shared content fits this destination")
+        val before = main.value.text
+        val suffix = when {
+            share.text.isEmpty() || before == share.text || before.endsWith("\n\n" + share.text) -> ""
+            before.isBlank() -> share.text
+            else -> "\n\n" + share.text
+        }
+        val next = when {
+            suffix.isEmpty() -> main.segments
+            before.isBlank() -> listOf(ReviewSegment(text = suffix))
+            else -> main.segments.replaced(before.length, before.length, listOf(ReviewSegment(text = suffix)))
+        }
+        next.checkPrompt()
+        var staged = false
+        try {
+            withContext(Dispatchers.IO) {
+                for (part in additions) copyOwnedAttachment(files.file(share, part), part)
+            }
+            if (!stillSelected() || !mainEditorCurrent(pick) || journal.mainAttachments != prior) {
+                throw ReviewCallFailure(null, "The shared draft changed · check its destination again")
+            }
+            staged = true
+        } finally {
+            // A failed copy has no journal receipt. Its original is still in the inbox.
+            if (!staged) additions.forEach { File(attachmentDir, it.id).delete() }
+        }
+        val original = main.saved()
+        val composing = main.composition
+        if (suffix.isNotEmpty()) {
+            main.reset(next)
+            main.selection = TextRange(main.value.text.length)
+        }
+        try {
+            persist { copy(mainAttachments = prior + additions, importedShare = share.id) }
+        } catch (failure: IOException) {
+            main.restore(original, composing)
+            throw failure
+        }
+        return skipped
+    }
+
+    fun inputHistoryPick(): MainEditorPick? =
+        mainEditorPick()?.takeIf { INPUT_HISTORY_CAPABILITY in page?.capabilities.orEmpty() }
+
+    fun mainEditorPick(): MainEditorPick? {
         val current = page ?: return null
         val target = current.target ?: return null
         val epoch = current.epoch ?: return null
         val editor = journal.base ?: return null
         val observed = current.editor ?: return null
-        if (MANAGED_SESSION_PROTOCOL !in current.capabilities || INPUT_HISTORY_CAPABILITY !in current.capabilities ||
+        if (MANAGED_SESSION_PROTOCOL !in current.capabilities ||
             journal.target?.sameComposerAs(target) != true || epoch != journal.epoch || observed.id != editor.id ||
             observed.revision > editor.revision || editor.pending != null || observed.pending != null ||
+            editor.pendingClaimed || observed.pendingClaimed ||
             editor.unknownAction != null || observed.unknownAction != null || mainPending || readingAttachment) return null
-        return InputHistoryPick(target, epoch, current.workspaceCwd, editor, main.segments)
+        return MainEditorPick(target, epoch, current.workspaceCwd, editor, main.segments)
     }
 
-    fun inputHistoryCurrent(pick: InputHistoryPick): Boolean {
-        val current = inputHistoryPick() ?: return false
+    fun inputHistoryCurrent(pick: MainEditorPick): Boolean =
+        INPUT_HISTORY_CAPABILITY in page?.capabilities.orEmpty() && mainEditorCurrent(pick)
+
+    private fun mainEditorCurrent(pick: MainEditorPick): Boolean {
+        val current = mainEditorPick() ?: return false
         if (current.target != pick.target || current.epoch != pick.epoch || current.cwd != pick.cwd ||
             current.editor.id != pick.editor.id || current.words != pick.words) return false
         // A normal draft flush may acknowledge the same words while the history dialog is open.
@@ -968,8 +1035,15 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     val inputHistoryReady get() = journal.edit == null && journal.base?.segments == main.segments
 
     /** Recall uses the shared editor's revision but leaves the local draft intact until acknowledgement. */
-    suspend fun restoreInputHistory(pick: InputHistoryPick, text: String) {
+    suspend fun restoreInputHistory(pick: MainEditorPick, text: String) {
+        if (!inputHistoryReady || flushing) throw ReviewCallFailure(null, "Current draft is still saving · try again")
         if (!inputHistoryCurrent(pick)) throw ReviewCallFailure(null, "Conversation or draft changed · reopen history")
+        replaceMainText(pick, text)
+    }
+
+    suspend fun replaceMainText(pick: MainEditorPick, text: String) {
+        if (!inputHistoryReady && !flushing && mainEditorCurrent(pick)) flush(pick.words)
+        if (!mainEditorCurrent(pick)) throw ReviewCallFailure(null, "The conversation or draft changed")
         if (!inputHistoryReady || flushing) throw ReviewCallFailure(null, "Current draft is still saving · try again")
         val editor = requireNotNull(journal.base)
         val replacement = listOf(ReviewSegment(text = text))
@@ -1067,6 +1141,52 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (selected.size >= THREAD_REFERENCE_LIMIT) return null
         return ThreadReferencePick(target, requireNotNull(page?.epoch), note, environmentId, selected,
             recalledInput(note)?.actionId, (if (note) this.note else main).saved())
+    }
+
+    suspend fun pasteComposerFragment(note: Boolean, saved: LocalText, range: TextRange, clip: ComposerFragment): Int {
+        val field = if (note) this.note else main
+        val destination = composerPage?.target
+        val epoch = composerPage?.epoch
+        fun current() = field.saved() == saved && destination == composerPage?.target && epoch == composerPage?.epoch &&
+            !(if (note) notePending else mainPending)
+        if (!current()) throw ReviewCallFailure(null, "Draft changed · paste again")
+        val scoped = clip.threads.distinctBy { it.scope }
+        if (scoped.size > THREAD_REFERENCE_LIMIT) throw ReviewCallFailure(null, "Too many pasted thread references")
+        val pick = threadReferencePick(note)
+        val imported = mutableMapOf<Pair<String, String>, ReviewThreadReference>()
+        if (pick != null) for ((environment, refs) in scoped.groupBy { it.environmentId }) {
+            val rows = try { pick.resolve(api, pane.lifetime.machine, environment, refs.map { it.threadId }) }
+                catch (_: ReviewCallFailure) { emptyList() }
+            for (row in rows) imported[row.scope] = ReviewThreadReference(reviewId(), row.environmentId, row.threadId, row.title)
+        }
+        if (!current() || threadReferencePick(note) != pick) throw ReviewCallFailure(null, "Draft changed · paste again")
+        var skipped = scoped.size - imported.size
+        val insert = clip.segments.map { segment ->
+            val citation = segment.citation
+            if (citation != null) {
+                try { api.paired(citation.route.machine); segment }
+                catch (_: ReviewCallFailure) { skipped++; ReviewSegment(text = citation.text) }
+            } else ReviewSegment(text = clip.threadLinksAsText(segment.text.orEmpty()) { ref ->
+                imported[ref.scope]?.token ?: clip.fallback(ref)
+            })
+        }
+        val body = field.segments.replaced(range.min, range.max, insert)
+        promptEditProblem(body.deliveryText()) { field.segments.deliveryText() }?.let { throw ReviewCallFailure(null, it) }
+        val text = body.fieldText()
+        val next = (threadReferences(note) + imported.values).usedIn(text)
+        if (next.size > THREAD_REFERENCE_LIMIT) throw ReviewCallFailure(null, "Remove a thread reference before pasting")
+        val composing = field.composition
+        field.selection = range
+        field.insert(insert)
+        try {
+            persist {
+                if (!note) copy(mainThreadReferences = mainThreadReferences + imported.values)
+                else if (imported.isNotEmpty()) copy(noteThreadReferences = DraftThreadReferences(
+                    requireNotNull(destination), requireNotNull(epoch), next, pick?.recalledFrom, pick?.environmentId))
+                else copy(noteThreadReferences = noteThreadReferences?.copy(items = next))
+            }
+        } catch (failure: IOException) { field.restore(saved, composing); throw failure }
+        return skipped
     }
 
     fun insertThreadReference(pick: ThreadReferencePick, row: ThreadReferenceOption) {

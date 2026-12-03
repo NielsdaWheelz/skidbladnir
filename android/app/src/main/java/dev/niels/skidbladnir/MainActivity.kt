@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             controller.closeActions.details.any { it.id == id }
         }
         scanner = FleetScanner(this)
-        if (savedInstanceState == null) acceptNotificationClick(intent)
+        if (savedInstanceState == null) acceptEntry(intent)
         // The app is dark whatever the system theme, so the system bars always
         // draw light content over the strata painted beneath them.
         enableEdgeToEdge(
@@ -81,7 +81,21 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        acceptNotificationClick(intent)
+        acceptEntry(intent)
+    }
+
+    private fun acceptEntry(delivery: Intent) {
+        when (delivery.action) {
+            Intent.ACTION_VIEW -> {
+                controller.composerEntry.takeLink(delivery.data)
+                setIntent(Intent(Intent.ACTION_MAIN))
+            }
+            SHOW_COMPOSER_INBOX -> {
+                controller.composerEntry.showInbox()
+                setIntent(Intent(Intent.ACTION_MAIN))
+            }
+            else -> acceptNotificationClick(delivery)
+        }
     }
 
     private fun acceptNotificationClick(intent: Intent) {
@@ -168,6 +182,7 @@ internal fun SkidbladnirApp(
     onAttachmentPick: (ReviewAttachmentPick) -> Unit,
 ) {
     val state = controller.state
+    ComposerEntryDialogs(controller)
     controller.savedComposer?.let { (draft, composer) ->
         SavedComposer(draft, composer, onAttachmentPick, close = { controller.savedComposer = null })
     }

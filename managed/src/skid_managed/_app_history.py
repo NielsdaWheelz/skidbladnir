@@ -608,18 +608,21 @@ class AppHistory:
 
     @staticmethod
     def context_visits(
-        results: Path, thread: str, *, deleted: set[str] | None = None
+        results: Path, thread: str, *, deleted: set[str] | None = None, titles: dict[str,str] | None = None
     ) -> tuple[dict[str, str], set[tuple[str, str, str]]]:
         """Direct resets replace a visit. A provider visited only before the last reset must start fresh."""
         path = _path(results, thread)
         if not path.exists():
             return {}, set()
         with closing(open_history(path)) as db:
-            if deleted is not None:
-                row = db.execute("SELECT body FROM lifecycle WHERE slot=1 AND json_extract(body,'$.deletedAt') IS NOT NULL").fetchone()
-                if row:
+            if titles is not None or deleted is not None:
+                row = db.execute("SELECT body FROM lifecycle WHERE slot=1").fetchone()
+                state = json.loads(row[0]) if row else {}
+                if titles is not None and state.get("title"):
+                    titles[thread] = state["title"]
+                if deleted is not None and state.get("deletedAt"):
                     deleted.add(thread)
-                    deleted.update(json.loads(row[0]).get("deletedSides", ()))
+                    deleted.update(state.get("deletedSides", ()))
             changes = db.execute(
                 """SELECT p.native,n.native,n.id FROM context_breaks b
                    JOIN sessions p ON p.id=b.prior JOIN sessions n ON n.id=b.destination ORDER BY b.destination"""

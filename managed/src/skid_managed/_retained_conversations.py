@@ -131,6 +131,7 @@ async def codex_rows(
     task_reference: bool = False,
     accept: Callable[[str, bool], bool] | None = None,
     app_pins: set[str] | None = None,
+    app_titles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -220,7 +221,7 @@ async def codex_rows(
                 if query:
                     git = native.get("gitInfo") or {}
                     searchable = (
-                        native.get("name"),
+                        (app_titles or {}).get(item.native_id, native.get("name")),
                         native.get("preview"),
                         path,
                         item.native_id,
@@ -247,6 +248,7 @@ async def codex_rows(
                     item.updated_at,
                     archived=archived,
                 )
+                row["createdAt"] = item.created_at.isoformat()
                 if "section" in native:
                     section = native["section"]
                     row["pinned"] = (
@@ -445,6 +447,7 @@ def claude_rows(
     included_threads: set[str] | None = None,
     accept: Callable[[str, bool], bool] | None = None,
     app_pins: set[str] | None = None,
+    app_titles: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     from ._claude_history import saved_workspace
     from .claude_sdk import ClaudeSdkAdapter
@@ -478,7 +481,7 @@ def claude_rows(
             continue
         if accept and not accept(item.session_id, False):
             continue
-        name = _display(item.custom_title)
+        name = (app_titles or {}).get(item.session_id) or _display(item.custom_title)
         if query and query.casefold() not in name.casefold():
             continue
         matching = journals.get(item.session_id, [])
@@ -492,6 +495,11 @@ def claude_rows(
             continue
         updated = datetime.fromtimestamp(item.last_modified / 1000, UTC)
         row = _row("Claude", account, item.session_id, current, name, updated)
+        created = item.created_at
+        if created is None:
+            # Older journals may lack a timestamp in their first record.
+            created = getattr(matching[0].stat(), "st_birthtime", 0) * 1000
+        row["createdAt"] = datetime.fromtimestamp(created / 1000, UTC).isoformat()
         if tag := _display(item.tag):
             row["tag"] = tag
         rows.append(row)
@@ -612,8 +620,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     query, thread = options.query.strip(), options.thread
     if not thread and uuid(query):
         query, thread = "", query
-    from . import _app_lifecycle
-    from ._app_history import AppHistory
+    from . import _app_lifecycle, _thread_order
+    from ._app_history import AppHistory, _path
     from ._conversations import _records, find_conversation
 
     retired: set[tuple[str, str, str]] = set()
@@ -642,7 +650,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     app_pins = {
         native
         for native, state in states.items()
-        if state.get("pinnedAt") and accepts(native, False)
+        if (state.get("pinnedAt") or options.shelf == "active") and accepts(native, False)
     }
 
     def binding(ident: str, *, native: bool = False) -> dict[str, Any] | None:
@@ -679,7 +687,12 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     raise ArchiveError("source_conflict")
                 identity["thread"] = known["thread"]
                 row["lifecycle"] = states[known["native"]]
-                if not row.get("name"):
+                if created := known.get("created"):
+                    row["createdAt"] = datetime.fromtimestamp(created, UTC).isoformat()
+
+                if title := row["lifecycle"].get("title"):
+                    row["name"] = title
+                elif not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)
         # A native provider may discard its empty thread at exit. The app still owns
@@ -712,7 +725,12 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     known["title"],
                     datetime.fromtimestamp(known["updated"], UTC),
                 )
-                extra.update(appOnly=True, lifecycle=states[known["native"]])
+                created = known.get("created")
+                if created is None:
+                    # An old, empty app record may have no native journal.
+                    created = getattr(_path(options.results, app).stat(), "st_birthtime", 0)
+                extra.update(appOnly=True, lifecycle=states[known["native"]],
+                             createdAt=datetime.fromtimestamp(created, UTC).isoformat())
                 visible.append(extra)
                 present.add(app)
         for row in visible:
@@ -742,6 +760,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 reverse=True,
             )
         visible.sort(key=lambda r: (r.get("lifecycle") or {}).get("pinnedAt", ""), reverse=True)
+        if options.shelf == "active":
+            _thread_order.sort_rows(visible)
         for row in visible[:_PAGE_SIZE]:
             if marker := registration(options.results, Path(row["cwd"])):
                 row["project"] = (
@@ -749,6 +769,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 )
         return {
             "conversations": visible[:_PAGE_SIZE],
+            **({"orderPlan": _thread_order.plan(visible[:_PAGE_SIZE], json.loads(options.move), options.results, options.environment)} if options.move else {}),
             "truncated": page["truncated"] or len(visible) > _PAGE_SIZE,
         }
 
@@ -783,6 +804,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             included_threads=included,
             accept=accepts,
             app_pins=app_pins if not thread and included is None else None,
+            app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
         if options.reference_page:
             return await _reference_page(
@@ -836,6 +858,7 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
             included_threads=included,
             accept=accepts,
             app_pins=app_pins if not thread and included is None else None,
+            app_titles={k:v["title"] for k,v in states.items() if v.get("title")},
         )
         if options.reference_page:
             return await _reference_page(
@@ -858,6 +881,7 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("--cwd", default="")
     parser.add_argument("--query", default="")
     parser.add_argument("--thread", default="")
+    parser.add_argument("--move", default="")
     parser.add_argument(
         "--shelf", choices=("", "active", "snoozed", "settled", "archived"), default=""
     )
