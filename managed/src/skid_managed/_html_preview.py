@@ -59,23 +59,32 @@ async def _render(operation: str, browser: Path, html: str, width: int, appearan
                     "the headless browser helper did not finish within 30 seconds"
                 ) from error
             finally:
-                if proc.returncode is None:
+                try:
+                    if proc.returncode is None:
+                        try:
+                            proc.terminate()
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            async with asyncio.timeout(5):
+                                await asyncio.shield(reply)
+                        except TimeoutError:
+                            pass
+                finally:
+                    # A second cancellation may interrupt graceful shutdown. Always reap
+                    # the owned group before releasing its capture slot and profile.
                     try:
-                        proc.terminate()
+                        os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    try:
-                        async with asyncio.timeout(5):
+                    interrupted = False
+                    while not reply.done():
+                        try:
                             await asyncio.shield(reply)
-                    except TimeoutError:
-                        pass
-                # Scopes normally close Chrome and the proxy. Reap any residual descendants
-                # from our private group even if the helper leader has already exited.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await reply
+                        except asyncio.CancelledError:
+                            interrupted = True
+                    if interrupted:
+                        raise asyncio.CancelledError
             if proc.returncode:
                 raise RuntimeError(
                     err.decode(errors="replace").strip()
