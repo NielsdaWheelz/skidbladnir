@@ -21,10 +21,10 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.search import stop_search
 from wcwidth import iter_graphemes
 
+from ._prompt_text import trim_prompt, valid_prompt
 from ._question_history import QuestionFiles
 from ._review_items import visible_text
 from ._review_view import ReviewView
-from ._prompt_text import trim_prompt, valid_prompt
 from ._worker_review import ReviewInputs, segment_units
 from ._worker_terminal_focus import ReportFocus, TerminalFocus
 

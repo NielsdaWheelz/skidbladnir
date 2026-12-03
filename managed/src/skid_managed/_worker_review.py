@@ -54,7 +54,7 @@ def _digest(value: Any) -> str:
 
 
 def editor_text(text: str) -> bool:
-    return all(char in "\n\t" or unicodedata.category(char) not in ("Cc", "Cs") for char in text)
+    return all(char in "\t\n\v\f\r\u0085" or unicodedata.category(char) not in ("Cc", "Cs") for char in text)
 
 
 def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:

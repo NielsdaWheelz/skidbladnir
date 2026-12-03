@@ -79,7 +79,7 @@ func ValidateSegments(segments []api.ReviewSegment) error {
 
 func validEditorText(text string) bool {
 	return utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
-		return r != '\n' && r != '\t' && unicode.IsControl(r)
+		return unicode.IsControl(r) && !unicode.IsSpace(r)
 	}) < 0
 }
 
