@@ -396,6 +396,8 @@ def _park(worker: Worker, state: dict[str, Any], ident: str) -> None:
 
 
 def park_side(worker: Worker, ident: str) -> dict[str, Any]:
+    if worker.retiring == ident:
+        return {"state": "parked"}
     history = worker.conversation.history
     if history is None:
         return {"state": "kept", "reason": "the side chat has no bound app history"}
@@ -441,40 +443,52 @@ def _archive_sides(
         outcome = {"thread": child, "state": _public(state, _now())["state"]}
         if state.get("archivedAt"):
             outcome["reason"] = "already archived"
-        elif path := side.get("socket"):
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.settimeout(3)
-                sock.connect(path)
-                req = dict(
-                    op="park-side",
-                    parent=owner["thread"],
-                    thread=child,
-                    account=side["account"],
-                    native=side["native"],
-                    id=ident,
-                )
-                sock.sendall(json.dumps(req).encode() + b"\n")
-                with sock.makefile("rb") as stream:
-                    reply = json.loads(stream.readline(8192))
-            if (
-                reply.get("thread") != child
-                or reply.get("id") != ident
-                or reply.get("state") not in ("kept", "parked")
-            ):
-                raise ValueError("side chat parking unconfirmed")
-            if reply["state"] == "kept":
-                outcome["reason"] = reply["reason"]
-        elif state.get("phase") in ("running", "disconnected") or any(
-            _queue_blocks(ledger, "archive", False)
-            or ledger.editor.get("pending")
-            or any(e["state"] in ("unknown", "claimed") for e in ledger.entries.values())
-            for ledger in dormant_ledgers(results, row)
+        elif not side.get("socket") and (
+            state.get("phase") in ("running", "disconnected")
+            or any(
+                _queue_blocks(ledger, "archive", False)
+                or ledger.editor.get("pending")
+                or any(e["state"] in ("unknown", "claimed") for e in ledger.entries.values())
+                for ledger in dormant_ledgers(results, row)
+            )
         ):
             outcome["reason"] = "the side chat has unfinished work"
+        outcomes.append(outcome)
+
+    # Resolve all relationships and dormant ledgers before asking a live writer to park.
+    for side, outcome in zip(sides, outcomes, strict=True):
+        child = side["thread"]
+        path = side.get("socket")
+        if path and "reason" not in outcome:
+            try:
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.settimeout(3)
+                    sock.connect(path)
+                    req = dict(
+                        op="park-side",
+                        parent=owner["thread"],
+                        thread=child,
+                        account=side["account"],
+                        native=side["native"],
+                        id=ident,
+                    )
+                    sock.sendall(json.dumps(req).encode() + b"\n")
+                    with sock.makefile("rb") as stream:
+                        reply = json.loads(stream.readline(8192))
+                if (
+                    reply.get("thread") != child
+                    or reply.get("id") != ident
+                    or reply.get("state") not in ("kept", "parked")
+                ):
+                    raise ValueError("side chat parking unconfirmed")
+                if reply["state"] == "kept":
+                    outcome["reason"] = reply["reason"]
+            except (OSError, ValueError):
+                # A missing park acknowledgement cannot prove the writer closed.
+                outcome["reason"] = "the side chat did not confirm closure"
         if "reason" not in outcome:
             following.append(child)
             outcome["state"] = "archived"
-        outcomes.append(outcome)
     return following, outcomes
 
 
@@ -587,6 +601,9 @@ def change(
                         followingSides=following, archiveSides=[r["thread"] for r in outcomes]
                     )
                     result["sideChats"] = outcomes
+                    kept = sum(row["state"] != "archived" for row in outcomes)
+                    if kept:
+                        result["reason"] = f"attached side chats left open: {kept}"
         elif operation == "restore":
             state.pop("archivedAt", None)
             state.pop("archiveId", None)

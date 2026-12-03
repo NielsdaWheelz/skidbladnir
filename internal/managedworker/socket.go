@@ -179,7 +179,7 @@ func Call(ctx context.Context, path string, request Request) (Response, error) {
 	var result Response
 	limit := int64(4096)
 	switch request.Op {
-	case "managed-editor", "managed-pending", "review-controls", "review-input-history", "review-thread-references":
+	case "app-lifecycle", "managed-editor", "managed-pending", "review-controls", "review-input-history", "review-thread-references":
 		limit = api.ReviewResponseLimit
 	}
 	err := call(ctx, path, request, &result, limit)

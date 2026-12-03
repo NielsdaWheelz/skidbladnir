@@ -147,6 +147,17 @@ func (m *Manager) appLifecycleAction(ctx context.Context, thread, id string, req
 			sides = append(sides, side)
 		}
 		query["archiveSides"] = sides
+		if len(sides) > 0 {
+			if m.recovery.owner == nil {
+				return out, ErrRetainedUnavailable
+			}
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+			// The host owns this admitted group mutation through its durable receipt.
+			// A disappearing caller observes the same id when it returns.
+			ctx = m.recovery.owner
+		}
 	}
 	if writer != nil {
 		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request, ArchiveSides: sides})
