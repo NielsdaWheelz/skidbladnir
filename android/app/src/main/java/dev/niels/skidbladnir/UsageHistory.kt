@@ -49,6 +49,7 @@ internal data class UsageHistoryRow(val label: String, val provider: String = ""
 @Serializable
 internal data class UsageHistoryReport(
     val days: Int, val from: String, val until: String, val timeZone: String,
+    val retainedFrom: String? = null,
     val accounts: List<UsageHistoryAccount>, val incomplete: List<String>, val totals: UsageHistoryTotals,
     val models: List<UsageHistoryRow>, val periods: List<UsageHistoryRow>,
 )
@@ -68,14 +69,20 @@ internal suspend fun GatewayClient.usageHistory(
     return call(credential, "GET", listOf("v1", "usage-history"), null, 200, { body ->
         productJson.decodeFromString<UsageHistoryReport>(body).also { report ->
             require(report.days == filter.days && report.timeZone == zone)
-            require(runCatching { Instant.parse(report.until) > Instant.parse(report.from) }.getOrDefault(false))
+            require(runCatching {
+                report.retainedFrom?.let(Instant::parse)
+                Instant.parse(report.until) > Instant.parse(report.from)
+            }.getOrDefault(false))
         }
     }, query = parameters, client = usageHistoryHttp, callTimeoutMillis = 120_000L, maximumResponseBytes = 2 * 1024 * 1024)
 }
 
 private val Long.count: String get() = NumberFormat.getIntegerInstance().format(this)
 
+private fun Long.quantity(unit: String): String = "$count $unit" + if (this == 1L) "" else "s"
+
 private fun usd(cost: Double): String {
+    if (cost > 0 && cost < 0.000001) return "<$0.000001"
     val usd = NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = if (cost < 1) 6 else 2 }
     return usd.format(cost)
 }
@@ -147,6 +154,10 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
                     .withZone(ZoneId.of(report.timeZone))
                 val end = Instant.parse(report.until)
                 Text("${date.format(Instant.parse(report.from))} – ${date.format(if (filter.days == 1) end else end.minusNanos(1))} · ${report.timeZone}", color = Muted)
+                report.retainedFrom?.let {
+                    val since = DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm z").withZone(ZoneId.of(report.timeZone))
+                    Text("Retained from ${since.format(Instant.parse(it))}", color = Muted)
+                }
                 if (report.incomplete.isNotEmpty()) {
                     val sources = report.incomplete.map { id -> accounts.find { it.id == id }?.label ?: id }
                     Text("Incomplete history · ${sources.joinToString()}", color = Muted)
@@ -158,8 +169,8 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
                     Text(if (tokens) "${totals.tokens.count} processed tokens" else totals.estimatedCost(), style = MaterialTheme.typography.headlineSmall)
                     Text(if (tokens) totals.estimatedCost() else "API-equivalent USD · ${totals.tokens.count} processed tokens", color = Muted)
                     if (totals.premiumUsd > 0) Text("Includes ${usd(totals.premiumUsd)} fast-tier premium", color = Muted)
-                    if (totals.unpriced > 0) Text("No known rate for ${totals.unpriced.count} of ${totals.records.count} records.", color = Muted)
-                    Text("${totals.sessions.count} sessions · ${totals.records.count} usage records", color = Muted)
+                    if (totals.unpriced > 0) Text("No known rate for ${totals.unpriced.count} of ${totals.records.quantity("record")}.", color = Muted)
+                    Text("${totals.sessions.quantity("session")} · ${totals.records.quantity("usage record")}", color = Muted)
                     HorizontalDivider()
                     Text("Token breakdown", style = MaterialTheme.typography.titleMedium)
                     Text("Uncached input  ${totals.input.count}\nCache read  ${totals.cacheRead.count}\nCache write  ${totals.cacheWrite.count}\nOutput  ${totals.output.count}  (includes ${totals.reasoning.count} reasoning)")
@@ -170,9 +181,13 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
                         for (row in rows) {
                             Column {
                                 Text(listOf(row.provider, row.label).filter(String::isNotEmpty).joinToString(" · "))
-                                val count = "${row.totals.tokens.count} tokens"
+                                val count = row.totals.tokens.quantity("token")
                                 val cost = row.totals.estimatedCost()
-                                Text(if (tokens) "$count · $cost" else "$cost · $count", color = Muted)
+                                Text(when {
+                                    row.totals.records == 0L -> "No retained records"
+                                    tokens -> "$count · $cost"
+                                    else -> "$cost · $count"
+                                }, color = Muted)
                             }
                         }
                     }

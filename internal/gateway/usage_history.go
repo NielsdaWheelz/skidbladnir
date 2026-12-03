@@ -77,6 +77,10 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := summarizeUsageHistory(records, now, days, provider, account)
+	if cutoff.After(page.From) {
+		start := cutoff.In(zone)
+		page.RetainedFrom = &start
+	}
 	page.Accounts = accounts
 	for _, a := range accounts {
 		if (account == "" || a.ID == account) && (provider == "" || a.Provider == provider) && slices.Contains(incomplete, a.ID) {

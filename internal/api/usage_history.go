@@ -33,13 +33,14 @@ type UsageHistoryRow struct {
 }
 
 type UsageHistory struct {
-	Days       int                   `json:"days"`
-	From       time.Time             `json:"from"`
-	Until      time.Time             `json:"until"` // exclusive
-	TimeZone   string                `json:"timeZone"`
-	Accounts   []UsageHistoryAccount `json:"accounts"`
-	Incomplete []string              `json:"incomplete"`
-	Totals     UsageHistoryTotals    `json:"totals"`
-	Models     []UsageHistoryRow     `json:"models"`
-	Periods    []UsageHistoryRow     `json:"periods"` // newest first, including empty buckets
+	Days         int                   `json:"days"`
+	From         time.Time             `json:"from"`
+	Until        time.Time             `json:"until"`                  // exclusive
+	RetainedFrom *time.Time            `json:"retainedFrom,omitempty"` // only when retention cuts into the requested window
+	TimeZone     string                `json:"timeZone"`
+	Accounts     []UsageHistoryAccount `json:"accounts"`
+	Incomplete   []string              `json:"incomplete"`
+	Totals       UsageHistoryTotals    `json:"totals"`
+	Models       []UsageHistoryRow     `json:"models"`
+	Periods      []UsageHistoryRow     `json:"periods"` // newest first, including empty buckets
 }

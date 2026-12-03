@@ -134,6 +134,9 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			end = end.Add(-time.Nanosecond)
 		}
 		text = append(text, p.From.Format(dateFormat)+" – "+end.Format(dateFormat))
+		if p.RetainedFrom != nil {
+			text = append(text, "retained from "+p.RetainedFrom.Format("Jan 02 2006 15:04 -07:00"))
+		}
 		if len(p.Incomplete) > 0 {
 			var missing []string
 			for _, a := range p.Accounts {
