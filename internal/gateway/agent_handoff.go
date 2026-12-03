@@ -9,6 +9,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 )
 
+const agentSwitchRoute = "/v1/agent-sessions/{launchId}/switch"
+
 func (g *Gateway) agentSwitch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("launchId")
 	if !api.ValidUUID(id) {

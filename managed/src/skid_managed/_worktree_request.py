@@ -18,6 +18,18 @@ HANDOFF = "t3_worktree_handoff"
 STATUS = "t3_worktree_status"
 
 
+# ECMAScript WhiteSpace and LineTerminator, used by the pinned trimmed string schema.
+def trim_continuation(text: str) -> str:
+    return text.strip("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+
+def valid_continuation(text: str) -> bool:
+    try:
+        return bool(text) and "\0" not in text and len(text.encode("utf-16-le")) <= 2 * 120_000
+    except UnicodeEncodeError:
+        return False
+
+
 def submit(
     worker: Worker,
     socket_name: str,
@@ -84,11 +96,9 @@ def submit(
         prompt = args["continuationPrompt"]
         if (
             not isinstance(prompt, str)
-            or not (prompt := prompt.strip())
-            or "\x00" in prompt
-            or len(prompt.encode()) > 32768
+            or not valid_continuation(prompt := trim_continuation(prompt))
         ):
-            return {"error": "Enter a continuation prompt of at most 32768 bytes."}
+            return {"error": "Enter a continuation prompt of at most 120000 UTF-16 code units."}
         args["continuationPrompt"] = prompt
     thread, epoch = row["thread"], worker.editor.epoch
     identity = json.dumps([row["environment"], thread, row["account"], native, root, call])

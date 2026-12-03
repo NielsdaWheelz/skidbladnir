@@ -23,7 +23,10 @@ func (m *Manager) handoffCheckout(ctx context.Context, h conversationHandoff, di
 	if !ok {
 		return result, ErrRetainedUnavailable
 	}
-	move, err := json.Marshal(h.Request.Worktree)
+	// The checkout helper needs the selection alone. A full continuation can exceed argv's size limit.
+	selection := *h.Request.Worktree
+	selection.ContinuationPrompt = nil
+	move, err := json.Marshal(selection)
 	if err != nil {
 		return result, err
 	}

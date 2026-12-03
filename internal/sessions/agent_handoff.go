@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -68,7 +67,7 @@ func (m *Manager) handoffByID(id string) (conversationHandoff, error) {
 	if !api.ValidUUID(id) {
 		return h, ErrRetainedUnavailable
 	}
-	data, err := privatefile.Read(filepath.Join(m.handoffDirectory(), "handoff-"+id+".json"), 256<<10)
+	data, err := privatefile.Read(filepath.Join(m.handoffDirectory(), "handoff-"+id+".json"), api.WorktreeContinuationWireLimit)
 	if err != nil {
 		return h, err
 	}
@@ -114,7 +113,7 @@ func (h conversationHandoff) receipt() api.AgentSwitchReceipt {
 		if h.Phase == "committed" {
 			cwd = h.Destination.CWD
 		}
-		if move.ContinuationPrompt != "" {
+		if move.ContinuationPrompt != nil {
 			continuation = localLaunchID("worktree-continuation", h.ID)
 		}
 	}
@@ -142,9 +141,17 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		return h, errors.New("invalid provider switch")
 	}
 	if move := request.Worktree; move != nil && (request.Profile != from.Profile || request.Model != nil || request.Effort != nil ||
-		!validLaunchOption(move.Branch, 255) || move.BaseRef != "" && !validLaunchOption(move.BaseRef, 255) ||
-		!utf8.ValidString(move.ContinuationPrompt) || len(move.ContinuationPrompt) > api.ReviewTextLimit || strings.ContainsRune(move.ContinuationPrompt, 0)) {
+		!validLaunchOption(move.Branch, 255) || move.BaseRef != "" && !validLaunchOption(move.BaseRef, 255)) {
 		return h, errors.New("invalid in-project worktree move")
+	}
+	if move := request.Worktree; move != nil && move.ContinuationPrompt != nil {
+		prompt := api.TrimWorktreeContinuation(*move.ContinuationPrompt)
+		if !api.ValidWorktreeContinuation(prompt) {
+			return h, errors.New("invalid worktree continuation prompt")
+		}
+		normalized := *move
+		normalized.ContinuationPrompt = &prompt
+		request.Worktree, h.Request.Worktree = &normalized, &normalized
 	}
 	body, _ := json.Marshal(request)
 	h.Digest = fmt.Sprintf("%x", sha256.Sum256(body))
@@ -372,7 +379,7 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 	if err == nil && h.Phase == "closing" && h.Request.Worktree != nil && h.Destination.CWD == h.Source.CWD {
 		err = m.prepareWorktreeHandoff(ctx, &h)
 	}
-	if err == nil && h.Phase == "closing" && h.Request.Worktree != nil && h.Request.Worktree.ContinuationPrompt != "" {
+	if err == nil && h.Phase == "closing" && h.Request.Worktree != nil && h.Request.Worktree.ContinuationPrompt != nil {
 		err = privatefile.WriteFile(filepath.Join(m.handoffDirectory(), "worktree-continuations", id+".json"), []byte("{}\n"))
 	}
 	if err == nil && h.Phase == "closing" {

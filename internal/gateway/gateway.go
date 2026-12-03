@@ -123,8 +123,8 @@ func New(config Config) *Gateway {
 	mutation("PUT "+api.AgentDelegationsPath+"{id}/interrupt", gateway.interruptDelegatedInput)
 	mutation("PUT /v1/agent-sessions/{launchId}", gateway.putAgentLaunch)
 	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}", gateway.getAgentLaunch)
-	mutation("PUT /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
-	gateway.routes.HandleFunc("GET /v1/agent-sessions/{launchId}/switch", gateway.agentSwitch)
+	mutation("PUT "+agentSwitchRoute, gateway.agentSwitch)
+	gateway.routes.HandleFunc("GET "+agentSwitchRoute, gateway.agentSwitch)
 	gateway.routes.HandleFunc("POST /v1/app-history", gateway.appHistory)
 	gateway.routes.HandleFunc("GET /v1/workflow-hooks", gateway.workflowHooks)
 	gateway.routes.HandleFunc("GET "+api.AppConversationsPath+"{thread}/lifecycle", gateway.appLifecycle)
@@ -254,8 +254,11 @@ func (gateway *Gateway) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writeError(tracked, errorInvalidRequest)
 		return
 	}
-	if route == questionAnswerRoute {
+	switch route {
+	case questionAnswerRoute:
 		tracked.requestLimit = api.QuestionAnswerWireLimit
+	case agentSwitchRoute:
+		tracked.requestLimit = api.WorktreeContinuationWireLimit
 	}
 	if request.ContentLength > tracked.requestLimit {
 		writeError(tracked, errorRequestTooLarge)

@@ -99,6 +99,12 @@ func validateInput(input api.ReviewInput) error {
 	default:
 		return ErrInvalid
 	}
+	if input.Automatic == api.WorktreeContinuation {
+		if input.Scope != "note" || input.Mode != "queue" || input.WantResult || input.FreshContext || input.ObservedRoot != "" || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || !api.ValidWorktreeContinuation(input.Payload) {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if len(input.Payload) > api.ReviewTextLimit {
 		return ErrOversize
 	}
@@ -163,8 +169,14 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		req.Session == nil || *req.Session != req.Target.Session {
 		return out, ErrInvalid
 	}
-	text, markers, err := renderSegments(req.Segments)
-	if err != nil {
+	var text string
+	var markers []int
+	if req.Automatic == api.WorktreeContinuation {
+		if len(req.Segments) != 1 || req.Segments[0].Text == nil || req.Segments[0].Citation != nil {
+			return out, ErrInvalid
+		}
+		text = *req.Segments[0].Text
+	} else if text, markers, err = renderSegments(req.Segments); err != nil {
 		return out, err
 	}
 	input := api.ReviewInput{

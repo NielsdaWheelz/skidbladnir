@@ -56,6 +56,7 @@ from ._question_files import attached_answer, prompt_files, retain_prompt_files
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
+from ._worktree_request import valid_continuation
 from ._workflow_output import MAX_CHARS, WorkflowOutput, workflow_prompt
 from .codex_app_server import CodexAppServerResponseError
 from .errors import (
@@ -3137,7 +3138,7 @@ class Worker:
                                 valid_attachment_request(request)
                                 and (not brief or _valid_brief(brief))
                                 if "attachments" in request
-                                else _valid_brief(brief)
+                                else _valid_brief(brief, request.get("automatic"))
                             )
                         )
                         or (
@@ -3162,7 +3163,8 @@ class Worker:
                         and request.get("scope") == "note"
                         and request.get("want_result") is True
                     )
-                    and request.get("automatic", "") in ("", "schedule", "workflow")
+                    and request.get("automatic", "") in ("", "schedule", "workflow", "worktree-continuation")
+                    and (request.get("automatic") != "worktree-continuation" or (mode == "queue" and request.get("scope") == "note" and not request.get("attachments") and not request.get("thread_references")))
                     and isinstance(request.get("want_result", False), bool)
                     and isinstance(request.get("fresh_context", False), bool)
                     and (
@@ -3317,7 +3319,9 @@ def _valid_uuid(value: str) -> bool:
         return False
 
 
-def _valid_brief(brief: str) -> bool:
+def _valid_brief(brief: str, automatic: str | None = None) -> bool:
+    if automatic == "worktree-continuation":
+        return valid_continuation(brief)
     return bool(brief) and "\0" not in brief and len(brief.encode("utf-8")) <= _BRIEF_BYTES
 
 

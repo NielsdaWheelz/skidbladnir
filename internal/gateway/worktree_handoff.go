@@ -60,25 +60,25 @@ func (g *Gateway) runWorktreeMoves(ctx context.Context) {
 
 func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) error {
 	path := filepath.Join(dir, id+".json")
-	raw, err := privatefile.Read(path, 256<<10)
+	raw, err := privatefile.Read(path, api.WorktreeContinuationWireLimit)
 	if err != nil {
 		return err
 	}
 	var petition struct {
-		ID                 string `json:"id"`
-		Thread             string `json:"thread"`
-		Epoch              string `json:"epoch"`
-		Root               string `json:"root"`
-		Socket             string `json:"socket"`
-		Provider           string `json:"provider"`
-		Profile            string `json:"profile"`
-		Account            string `json:"account"`
-		CWD                string `json:"cwd"`
-		Branch             string `json:"branch"`
-		BaseRef            string `json:"baseRef"`
-		RunSetupScript     *bool  `json:"runSetupScript"`
-		StartFromOrigin    *bool  `json:"startFromOrigin"`
-		ContinuationPrompt string `json:"continuationPrompt"`
+		ID                 string  `json:"id"`
+		Thread             string  `json:"thread"`
+		Epoch              string  `json:"epoch"`
+		Root               string  `json:"root"`
+		Socket             string  `json:"socket"`
+		Provider           string  `json:"provider"`
+		Profile            string  `json:"profile"`
+		Account            string  `json:"account"`
+		CWD                string  `json:"cwd"`
+		Branch             string  `json:"branch"`
+		BaseRef            string  `json:"baseRef"`
+		RunSetupScript     *bool   `json:"runSetupScript"`
+		StartFromOrigin    *bool   `json:"startFromOrigin"`
+		ContinuationPrompt *string `json:"continuationPrompt"`
 	}
 	settle := func(state, reason string) error {
 		data, err := json.Marshal(map[string]string{"state": state, "reason": reason})
@@ -163,7 +163,7 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 		return nil
 	}
 	move := out.Request.Worktree
-	if move == nil || move.ContinuationPrompt == "" || !api.ValidUUID(out.ContinuationID) {
+	if move == nil || move.ContinuationPrompt == nil || !api.ValidUUID(out.ContinuationID) {
 		return errors.New("invalid worktree continuation")
 	}
 	prior, err := g.currentReviewInput(ctx, out.ContinuationID, false)
@@ -183,7 +183,12 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 			return errors.New("worktree receiver changed")
 		}
 		target.Thread = c.Thread
-		prior, err = g.submitManagedDelivery(ctx, target.Session.Handle(), out.ContinuationID, "worktree handoff", api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", Segments: []api.ReviewSegment{{Text: &move.ContinuationPrompt}}})
+		automatic := api.WorktreeContinuation
+		// An interrupted reservation written by an older host retains its original digest.
+		if stored, e := g.reviews.DeliveryForWrite(target.Session.Handle(), out.ContinuationID); e == nil && stored.Input.Automatic == "" {
+			automatic = ""
+		}
+		prior, err = g.submitManagedDelivery(ctx, target.Session.Handle(), out.ContinuationID, "worktree handoff", api.ReviewDeliveryRequest{Automatic: automatic, SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", Segments: []api.ReviewSegment{{Text: move.ContinuationPrompt}}})
 		if prior.ActionID == "" && err != nil {
 			return err
 		}
@@ -198,7 +203,7 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	}
 	in := delivery.Input
 	if delivery.Digest != prior.Digest || in.Target != prior.Target || in.Target.Session != home || in.Target.PaneID != out.Target.PaneID ||
-		in.Mode != "queue" || in.Scope != "note" || in.Payload != move.ContinuationPrompt || len(in.Attachments) != 0 || len(in.ThreadReferences) != 0 || in.Action != nil {
+		in.Mode != "queue" || in.Scope != "note" || in.Payload != *move.ContinuationPrompt || len(in.Attachments) != 0 || len(in.ThreadReferences) != 0 || in.Action != nil {
 		return errors.New("worktree continuation id belongs to another message")
 	}
 	// An uncertain delivery remains observable under its original input id.
