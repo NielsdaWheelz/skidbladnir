@@ -32,6 +32,7 @@ from . import (
     _plan_workspace,
     _prompt_edit,
     _queue_edit,
+    _reply_figures,
     _shell_blocks,
     _usage_recovery,
     _workspace_write,
@@ -2707,7 +2708,7 @@ class Worker:
         thread = self.provider.thread_id
         if selection := request.get("detail"):
             if (
-                set(request) - {"plan_offset"} != {"op", "account", "thread", "epoch", "detail"}
+                set(request) - {"plan_offset", "figure"} != {"op", "account", "thread", "epoch", "detail"}
                 or not isinstance(selection, dict)
                 or set(selection) != {"sourceThreadId", "sourceItemId", "revision"}
                 or not all(isinstance(value, str) for value in selection.values())
@@ -2717,11 +2718,27 @@ class Worker:
                 return {"state": "changed"}
             if request["epoch"] != self.editor.epoch:
                 return {"state": "stale"}
-            if self.view.history is None:
+            history = self.view.history
+            if history is None:
                 return {"state": "unavailable"}
-            detail = self.view.history.item_detail(selection)
+            detail = history.item_detail(selection)
             if detail is None:
                 return {"state": "position_unavailable"}
+            if "figure" in request:
+                if "plan_offset" in request or not isinstance(request["figure"], dict):
+                    return {"state": "invalid"}
+                figure = await _reply_figures.page(history, detail, selection, request["figure"])
+                if account != self.input_account or thread != self.provider.thread_id or history is not self.view.history:
+                    return {"state": "changed"}
+                if request["epoch"] != self.editor.epoch:
+                    return {"state": "stale"}
+                if figure is None:
+                    return {"state": "position_unavailable"}
+                detail = {**detail, "visibleText": "", "figure": figure}
+            detail.pop("imageManifest", None)
+            if detail.get("figures") and len(detail["visibleText"].encode()) > 64 * 1024:
+                # Large source uses the selected figure's paged source representation.
+                detail = {**detail, "visibleText": ""}
             if "plan_offset" in request:
                 from ._proposed_plan import export_page
 

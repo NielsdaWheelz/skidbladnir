@@ -12,6 +12,8 @@ import (
 )
 
 type passageDetail struct {
+	figureIndex  int
+	figure       *passageFigure
 	title        string
 	conversation api.ReviewConversation
 	epoch        string
@@ -89,6 +91,10 @@ func (p *passageView) paintDetail(stage func(int, string)) {
 		p.paintPlan(stage)
 		return
 	}
+	if detail.figure != nil {
+		p.paintFigure(stage)
+		return
+	}
 	if detail.title != "" {
 		stage(2, detail.title)
 	} else {
@@ -104,7 +110,11 @@ func (p *passageView) paintDetail(stage func(int, string)) {
 	default:
 		p.paintDetailText(detail.block.VisibleText, stage)
 	}
-	stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+	if detail.block != nil && len(detail.block.Figures) > 0 && p.planCurrent() {
+		p.paintFigureChoice(stage)
+	} else {
+		stage(p.height-2, "↑↓/pgup/pgdn read · esc back")
+	}
 }
 
 func (p *passageView) paintDetailText(text string, stage func(int, string)) {
