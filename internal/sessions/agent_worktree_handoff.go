@@ -97,7 +97,7 @@ func (m *Manager) WorktreeMoveResult(out api.AgentSwitchReceipt) (map[string]any
 		p.CWD != out.Workspace || p.Account != out.Request.From.Account || p.Provider != strings.ToLower(out.Request.From.Foreground.Provider) {
 		return nil, errors.New("the checkout does not match the committed worktree handoff")
 	}
-	result := map[string]any{"worktreePath": p.CWD, "projectWorkspaceRoot": p.Project, "sourceCwd": p.Source, "branch": p.Branch}
+	result := map[string]any{"worktreePath": p.CWD, "projectWorkspaceRoot": p.Project, "sourceCwd": p.Source, "branch": p.Branch, "laidOutByProject": p.LaidOutByProject}
 	if p.ChosenBaseRef != "" {
 		result["baseRef"], result["startedFromOrigin"] = p.ChosenBaseRef, p.StartedFromOrigin
 	}
@@ -108,7 +108,10 @@ func (m *Manager) WorktreeMoveResult(out api.AgentSwitchReceipt) (map[string]any
 	if enabled := out.Request.Worktree.RunSetupScript; enabled != nil && !*enabled {
 		setup = "skipped"
 	}
-	result["setupScript"] = map[string]string{"status": setup}
+	result["setupScript"] = worktreeSetupResult{Status: setup}
+	if p.SetupScript != nil {
+		result["setupScript"] = p.SetupScript
+	}
 	continuation := "skipped"
 	if out.ContinuationID != "" {
 		continuation = "pending"

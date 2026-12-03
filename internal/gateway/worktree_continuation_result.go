@@ -15,10 +15,13 @@ func recordWorktreeContinuation(dir, id string, prior api.ReviewReceipt) error {
 	switch prior.State {
 	case "queued":
 		result["status"], result["delivery"] = "scheduled", "queued"
-	case "accepted", "applied":
+	case "accepted":
 		result["status"], result["delivery"] = "scheduled", "started"
-	case "refused":
+	case "refused", "invalid", "conflict", "failed", "interrupted":
 		result["status"], result["detail"] = "failed", prior.Reason
+		if result["detail"] == "" {
+			result["detail"] = prior.State
+		}
 	default:
 		result["status"] = "unknown"
 	}

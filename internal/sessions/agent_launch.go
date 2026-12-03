@@ -278,7 +278,26 @@ type checkoutRepository struct {
 	Registration string `json:"registration,omitempty"`
 }
 
+type layoutCommandStatus struct {
+	SHA256 string `json:"sha256"`
+	State  string `json:"state"`
+}
+
+type worktreeSetupResult struct {
+	Status     string `json:"status"`
+	ScriptName string `json:"scriptName,omitempty"`
+	TerminalID string `json:"terminalId,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+}
+
 type checkoutProgress struct {
+	LayoutCommand *struct {
+		Create *layoutCommandStatus `json:"create,omitempty"`
+		Remove *layoutCommandStatus `json:"remove,omitempty"`
+	} `json:"layoutCommand,omitempty"`
+	LaidOutByProject bool                 `json:"laidOutByProject,omitempty"`
+	SetupScript      *worktreeSetupResult `json:"setupScript,omitempty"`
+
 	ChosenBaseRef     string `json:"chosenBaseRef,omitempty"`
 	StartedFromOrigin bool   `json:"startedFromOrigin,omitempty"`
 
@@ -360,7 +379,12 @@ func (manager *Manager) worktreeLaunchProgress(id, socket string) string {
 // LaunchAgent reserves the birth before tmux sees it. A crash after reservation
 // can leave unknown forever; repeating the request never creates another pane.
 func (manager *Manager) LaunchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label) (api.AgentLaunchReceipt, error) {
-	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil)
+	return manager.launchAgent(ctx, id, request, label, "", "", nil, "", "", nil, true)
+}
+
+// Scheduled runs keep the settings selected when their task was admitted.
+func (manager *Manager) LaunchScheduledAgent(ctx context.Context, id string, request api.AgentLaunchRequest) (api.AgentLaunchReceipt, error) {
+	return manager.launchAgent(ctx, id, request, group.Label{}, "", "", nil, "", "", nil, false)
 }
 
 // Both kinds of aside have an independent birth and independent first input.
@@ -379,10 +403,10 @@ func (manager *Manager) LaunchAside(ctx context.Context, id string, setup api.Re
 	if setup.Effort != "" {
 		request.Effort = &setup.Effort
 	}
-	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil)
+	return manager.launchAgent(ctx, id, request, group.Label{}, setup.Provider, setup.Account, from, native, setup.ForkTurn, nil, false)
 }
 
-func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff) (api.AgentLaunchReceipt, error) {
+func (manager *Manager) launchAgent(ctx context.Context, id string, request api.AgentLaunchRequest, label group.Label, provider, account string, from *api.ReviewSideChatFrom, forkNative, forkTurn string, transfer *conversationHandoff, ordinary bool) (api.AgentLaunchReceipt, error) {
 	if !api.ValidUUID(id) {
 		return api.AgentLaunchReceipt{}, errors.New("invalid launch id")
 	}
@@ -447,6 +471,19 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			AdditionalDirectories: original.AdditionalDirectories,
 		}
 	}
+	var newPermission string
+	var remember *api.NewThreadSelection
+	if ordinary && request.Conversation == nil && request.ForkFrom == nil && request.DelegationModes == nil {
+		newPermission, remember, err = manager.resolveNewThread(&request)
+		if request.Parent != nil {
+			// A related launch without the parent's verified mode grant keeps native policy.
+			newPermission = "Supervised"
+		}
+		if err != nil {
+			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
+			return birth.Receipt, manager.writeBirth(birth)
+		}
+	}
 	if request.Scratch {
 		if request.CWD != "" || request.Conversation != nil || request.ForkFrom != nil || request.NewWorktree || request.ResumeFrom != "" {
 			return api.AgentLaunchReceipt{}, errors.New("scratch requires a fresh conversation")
@@ -479,7 +516,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	}
 	input := createInput{
 		TerminalInput: TerminalInput{CWD: request.CWD, Parent: request.Parent, Admission: request.Admission, Group: label},
-		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from, ForkNative: forkNative, ForkTurn: forkTurn},
+		Worker:        &workerLaunch{Key: launchWorkerKey(id), LaunchID: id, SideChatFrom: from, ForkNative: forkNative, ForkTurn: forkTurn, NewThreadPermission: newPermission},
 		Profile:       request.Profile, Model: request.Model, Effort: request.Effort,
 	}
 	if request.OptionalTmuxName != nil {
@@ -615,6 +652,11 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 		if original != nil && (birth.Settings == nil || !original.matches(*birth.Settings)) {
 			return errors.New("original_launch_settings_changed")
+		}
+		if remember != nil {
+			if err := manager.newThreadStore().Remember(*remember); err != nil {
+				return err
+			}
 		}
 		if e := manager.writeBirth(birth); e != nil {
 			return e
