@@ -63,12 +63,18 @@ on the mac rehearsal, stopping a codex turn removed its own shell. the earlier t
 
 the pr stays in draft. an independent comparison traced all 17 [reference families](../managed-session-references.md) from pinned stable t3 to skid at `d6b4ad5f`. the dated report is retained in `independent-reference-audit/coverage.md`, sha256 `dcd1cf259cffc4e4e09fb1851d13a09634ad1f08c721d4496f592559fc4fadf8`. earlier installed-host and handset results apply to the versions tested.
 
-| open work at that revision | what closes it |
+since that audit, signed codex and claude both restored the original archive receipt after a lost jarvis reply. archiving a parent included its attached side chats. an independently archived child, a selected-turn fork, a same-title sibling and five parked drafts kept their own state across reopen. the terminal and android exercised their saved pickers. native codex also refused physical deletion of a referenced parent and deleted an unrelated archive by its exact id. skid implementation `2756b4f0`, jarvis `96b41ebc`.
+
+android at `309540db` queued a message and files offline. after a cold restart and lost upload and delivery replies, the original writer received the message once on each signed provider. both jarvis send and delegate also delivered two distinct same-name files, once each, after the originals were removed. the caller recovered the original receipt. terminal stash at `b2e56d58` recovered exact citations and private file bytes after local source removal. [interrupted stash restore](prompt-stash-interrupted-restore.md).
+
+retained usage at `b6c6f34c` passed the signed accounting, terminal and emulator checks. the price editor and combined-machine selection are tracked separately. the reopened evidence index for these changes is `independent-reference-audit/joined-saved-input-usage.json`, sha256 `70f48281a8addd26940f11aed493063341f8a22befb6ffca1a6d55faa224ae2e`. [usage comparison](usage-history-price-overrides.md).
+
+| remaining work | what closes it |
 | --- | --- |
-| new and saved conversations | select several repositories for a worktree, move the same thread into its new worktree, and pin, archive and restore a claude conversation. exercise background and multi-model launches at the stable desktop entry. |
-| composer and workspace | queue a message and file while offline, then deliver it once. send an ordinary generic file to each provider. exercise stash, save a proposed plan to the workspace, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
-| settings, usage and extensions | verify what a new thread inherits across projects and accounts, show retained usage over the selected dates and finish a claude mcp sign-in within the selected thread. |
-| assembled release | verify the same package in both install paths. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, the adjacent terminal, a native workflow decision and background attention through the joined clients. record account observations separately from disposable model-service responses. |
+| launch and worktrees | qualify the multi-repository chooser, moving the same thread, background launch and multi-model launch. cover project layout commands, adding a repository later, and recovering the initiating tool’s continuation and result. |
+| composer and workspace | finish plan export, typed commands, the adjacent terminal, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
+| settings and extensions | verify what new threads inherit across projects and accounts, combined-machine usage and custom pricing, and a claude mcp sign-in within the selected thread. |
+| assembled release | install the same joined build on both hosts. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, a native workflow decision and background attention through the installed clients. record real account observations separately from disposable model responses. |
 
 ## earlier service-backed evidence
 
