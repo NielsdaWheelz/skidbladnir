@@ -264,6 +264,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = event.view
 	case passageDetailRead:
 		owner = event.view
+	case passageAppClosed:
+		owner = event.view
 	case passageFigureRead:
 		if event.view != p || m.terminalLent {
 			event.figure.cancel()

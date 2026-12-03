@@ -51,18 +51,23 @@ function localMCPActions(frame, request, checkDocument) {
       buttons.append(b);
       return b;
     }
-    button("Cancel", () => dialog.close("cancel")).autofocus = true;
+    const cancel = button("Cancel", () => dialog.close("cancel"));
+    cancel.autofocus = true;
     if (preview) button("Preview", async event => {
       const b = event.currentTarget;
       b.disabled = true;
       try {
         const text = await preview();
-        if (typeof text === "string") body.textContent = detail + "\n\n" + text;
+        if (typeof text === "string") {
+          body.textContent = detail + "\n\n" + text;
+          b.hidden = true;
+          cancel.focus();
+        }
       } catch { b.textContent = "Preview unavailable"; }
       finally { b.disabled = false; }
     });
     let approval;
-    button(label, () => {
+    button(label === "Save" && linuxBrowser(call) ? "Save…" : label, () => {
       if (onApprove) approval = onApprove().then(() => true, () => false);
       dialog.close("approved");
     });
@@ -192,14 +197,15 @@ function localMCPActions(frame, request, checkDocument) {
               ? new TextDecoder().decode(head) : Array.from(head, n => n.toString(16).padStart(2,"0")).join(" ");
             return sample + (size > head.length ? "\n… (preview truncated)" : "");
           });
-          await authorize();
+          if (!linuxBrowser(call)) await authorize();
           if (saving) refuse("A file save is already open");
           saving = true;
           try {
             if (linuxBrowser(call)) {
               const selection = await request("client/choose-file", {name:bytes.name, data:bytes.data});
               if (!selection?.ticket) refuse("Local save cancelled or unavailable");
-              await authorize();
+              // The chooser returns only a ticket. Recheck the document here and the native grant at commit.
+              await checkDocument();
               await request("client/commit-file", {ticket:selection.ticket});
             } else await local("client/save-file", bytes);
             saved++;
