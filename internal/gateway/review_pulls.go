@@ -70,6 +70,12 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if saved, ok = read(); ok {
+			if in.Operation == "watch" || in.Operation == "unwatch" || in.Operation == "unlink" {
+				select {
+				case g.pullWatchChanged <- struct{}{}:
+				default:
+				}
+			}
 			reviewResult(w, api.ThreadPullRequests{Linked: saved.Linked, Matches: []api.PullRequestContext{}}, nil)
 		}
 		return

@@ -4,6 +4,7 @@ package automation
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,6 +180,21 @@ func (w *Workflows) AgentOutput(ctx context.Context, args WorkflowOutputQuery) (
 		filepath.Join(w.bin, "skid-workflow.mjs"), "--agent-output",
 		args.Archive, args.Action, args.Root, args.Item, args.Digest)
 	return cmd.Output()
+}
+
+// EvaluatePullWatch runs the packaged pure evaluator. It does not enable or load workflows.
+func (w *Workflows) EvaluatePullWatch(ctx context.Context, query any, reply any) error {
+	data, err := json.Marshal(query)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(w.bin, "skid-workflow-node"), filepath.Join(w.bin, "skid-workflow.mjs"), "--pull-watch")
+	cmd.Stdin = bytes.NewReader(data)
+	output, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(output, reply)
 }
 
 // Transcripts never wait for an authored module to load. A healthy engine

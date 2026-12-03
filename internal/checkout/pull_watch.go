@@ -1,0 +1,241 @@
+package checkout
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+)
+
+// The selected checkout supplies the gh account. The address supplies the
+// repository; neither an origin change nor an identical number can redirect a read.
+type watchRef struct {
+	folder, owner, name, url string
+	number                   int
+}
+
+type WatchRemark struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Author      string `json:"author"`
+	Body        string `json:"body"`
+	CreatedAt   string `json:"createdAt"`
+	EditedAt    string `json:"editedAt,omitempty"`
+	URL         string `json:"url"`
+	Path        string `json:"path,omitempty"`
+	ReviewState string `json:"reviewState,omitempty"`
+}
+
+type PullWatchRead struct {
+	Snapshot       api.PullRequestContext `json:"-"`
+	State          string                 `json:"state"`
+	Head           string                 `json:"head"`
+	Viewer         string                 `json:"viewer"`
+	Author         string                 `json:"author"`
+	Mergeability   string                 `json:"mergeability"`
+	Removal        json.RawMessage        `json:"removal,omitempty"`
+	Checks         []json.RawMessage      `json:"checks"`
+	Approvals      []watchApproval        `json:"approvals"`
+	ChecksComplete bool                   `json:"checksComplete"`
+	Remarks        []WatchRemark          `json:"remarks"`
+}
+
+type watchApproval struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+type watchPage[T any] struct {
+	Nodes    []T
+	PageInfo struct {
+		HasNextPage bool
+		EndCursor   string
+	}
+}
+
+var ErrPullWatchInaccessible = errors.New("this GitHub account cannot read this pull request")
+var errWatchChanged = errors.New("the pull request changed while reading it")
+
+func (s *Service) watchRead(ctx context.Context, r watchRef, fields, declarations string, variables []string, dest any) (string, error) {
+	var data struct {
+		Viewer     struct{ Login string }
+		Repository *struct {
+			NameWithOwner string
+			PullRequest   json.RawMessage
+		}
+	}
+	query := "query($owner:String!,$name:String!,$number:Int!" + declarations + "){viewer{login} repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number url " + fields + "}}}"
+	vars := []string{"-f", "owner=" + r.owner, "-f", "name=" + r.name, "-F", "number=" + strconv.Itoa(r.number)}
+	if err := s.forgeGraphQL(ctx, r.folder, query, append(vars, variables...), &data); err != nil {
+		return "", err
+	}
+	if data.Repository == nil || len(data.Repository.PullRequest) == 0 || string(data.Repository.PullRequest) == "null" {
+		return "", ErrPullWatchInaccessible
+	}
+	var identity struct {
+		Number int
+		URL    string
+	}
+	if data.Viewer.Login == "" || !strings.EqualFold(data.Repository.NameWithOwner, r.owner+"/"+r.name) || json.Unmarshal(data.Repository.PullRequest, &identity) != nil || identity.Number != r.number || !strings.EqualFold(identity.URL, r.url) {
+		return "", errWatchChanged
+	}
+	return data.Viewer.Login, json.Unmarshal(data.Repository.PullRequest, dest)
+}
+
+const watchChecks = `headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$after){nodes{
+  __typename ... on CheckRun {name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{event runNumber workflow{id name}}}}
+  ... on StatusContext {context state targetUrl description isRequired(pullRequestNumber:$number)}
+} pageInfo{hasNextPage endCursor}}}}}}`
+
+type watchCheckResult struct {
+	HeadRefOid string
+	Commits    struct {
+		Nodes []struct {
+			Commit struct {
+				Oid               string
+				StatusCheckRollup *struct{ Contexts watchPage[json.RawMessage] }
+			}
+		}
+	}
+}
+
+func (s *Service) WatchPullRequest(ctx context.Context, folder, address string) (PullWatchRead, error) {
+	result := PullWatchRead{Checks: []json.RawMessage{}, Approvals: []watchApproval{}, ChecksComplete: true, Mergeability: "unknown"}
+	repo, number := api.GitHubPullRequest(address)
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || number == 0 {
+		return result, errors.New("invalid pull request address")
+	}
+	ref := watchRef{folder, owner, name, address, number}
+	var first struct {
+		forgePullSnapshot
+		Mergeable, HeadRefOid string
+		Author                struct{ Login string }
+		Removals              struct {
+			Nodes []struct {
+				ID, RemovedAt string
+				Reason        *string
+			}
+		}
+	}
+	base := composerPullFields + ` author{login} headRefOid mergeable removals:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent {id removedAt:createdAt reason}}}`
+	viewer, err := s.watchRead(ctx, ref, base, "", nil, &first)
+	if err != nil {
+		return result, err
+	}
+	if result.Snapshot, err = first.snapshot(repo); err != nil {
+		return result, err
+	}
+	result.State, result.Head, result.Viewer, result.Author = result.Snapshot.State, first.HeadRefOid, viewer, first.Author.Login
+	if result.State != "open" {
+		return result, nil
+	}
+	if first.HeadRefOid == "" {
+		return result, errWatchChanged
+	}
+	switch first.Mergeable {
+	case "MERGEABLE", "CONFLICTING":
+		result.Mergeability = strings.ToLower(first.Mergeable)
+	}
+	if items := first.Removals.Nodes; len(items) > 0 && items[0].ID != "" {
+		r := items[0]
+		result.Removal, _ = json.Marshal(map[string]any{"id": r.ID, "removedAt": r.RemovedAt, "reason": r.Reason})
+	}
+	for cursor := ""; ; {
+		var resultPage watchCheckResult
+		vars := cursorVars(cursor)
+		who, e := s.watchRead(ctx, ref, watchChecks, ",$after:String", vars, &resultPage)
+		if e != nil {
+			result.ChecksComplete = false
+			break
+		}
+		if who != viewer || resultPage.HeadRefOid != result.Head || len(resultPage.Commits.Nodes) != 1 || resultPage.Commits.Nodes[0].Commit.Oid != result.Head {
+			return result, errWatchChanged
+		}
+		rollup := resultPage.Commits.Nodes[0].Commit.StatusCheckRollup
+		if rollup == nil {
+			break
+		}
+		page := rollup.Contexts
+		result.Checks = append(result.Checks, page.Nodes...)
+		if !page.PageInfo.HasNextPage {
+			break
+		}
+		if page.PageInfo.EndCursor == "" || page.PageInfo.EndCursor == cursor {
+			result.ChecksComplete = false
+			break
+		}
+		cursor = page.PageInfo.EndCursor
+	}
+	approvals, e := s.watchApprovals(ctx, ref, result.Head, first.HeadRefName)
+	if e == nil {
+		result.Approvals = approvals
+	} else {
+		result.ChecksComplete = false
+	}
+	result.Remarks = s.watchRemarks(ctx, ref, viewer)
+	return result, nil
+}
+
+func cursorVars(after string) []string {
+	if after != "" {
+		return []string{"-f", "after=" + after}
+	}
+	return nil
+}
+
+// gh follows the host's Link headers. A partial or denied Actions read must
+// never make the remaining visible checks look like a fully passing gate.
+func (s *Service) watchApprovals(ctx context.Context, r watchRef, head, branch string) ([]watchApproval, error) {
+	path := "repos/" + r.owner + "/" + r.name + "/actions/runs?" + url.Values{"head_sha": {head}, "branch": {branch}, "event": {"pull_request"}, "status": {"action_required"}, "per_page": {"100"}}.Encode()
+	var pages []struct {
+		WorkflowRuns []struct {
+			ID                        int64
+			Name                      string
+			URL                       string `json:"html_url"`
+			Head                      string `json:"head_sha"`
+			Branch                    string `json:"head_branch"`
+			Status, Conclusion, Event string
+			Pulls                     []struct{ Number int } `json:"pull_requests"`
+		} `json:"workflow_runs"`
+	}
+	var out capped
+	cmd := s.forgeCommand(ctx, r.folder, "api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path)
+	cmd.Stdout = &out
+	if err := runCommand(ctx, cmd); err != nil {
+		return nil, err
+	}
+	if out.over || json.Unmarshal(out.buffer.Bytes(), &pages) != nil || len(pages) == 0 {
+		return nil, errors.New("incomplete GitHub Actions read")
+	}
+	runs := []watchApproval{}
+	for _, p := range pages {
+		if p.WorkflowRuns == nil {
+			return nil, errors.New("incomplete GitHub Actions read")
+		}
+		for _, run := range p.WorkflowRuns {
+			if run.Head != head || run.Branch != branch || run.Event != "pull_request" || (run.Status != "action_required" && run.Conclusion != "action_required") {
+				continue
+			}
+			matches := false
+			for _, pr := range run.Pulls {
+				matches = matches || pr.Number == r.number
+			}
+			if len(run.Pulls) == 0 {
+				return nil, errors.New("GitHub omitted the workflow run pull request association")
+			}
+			if !matches {
+				continue
+			}
+			name := strings.TrimSpace(run.Name)
+			if name == "" {
+				name = "Workflow run " + strconv.FormatInt(run.ID, 10)
+			}
+			runs = append(runs, watchApproval{name, run.URL})
+		}
+	}
+	return runs, nil
+}

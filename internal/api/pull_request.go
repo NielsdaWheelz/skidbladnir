@@ -58,11 +58,33 @@ func (pr PullRequestContext) Valid() bool {
 }
 
 // A saved address can exist before the forge has supplied any metadata.
+type PullWatchRemark struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Author      string `json:"author"`
+	At          string `json:"at"`
+	URL         string `json:"url"`
+	Excerpt     string `json:"excerpt"`
+	Path        string `json:"path,omitempty"`
+	ReviewState string `json:"reviewState,omitempty"`
+	Clipped     bool   `json:"clipped,omitempty"`
+}
+
+type PullWatchEvent struct {
+	ID       string            `json:"id"`
+	At       string            `json:"at"`
+	Kinds    []string          `json:"kinds"`
+	Remarks  []PullWatchRemark `json:"remarks,omitempty"`
+	Delivery *ReviewReceipt    `json:"delivery,omitempty"`
+}
+
 type ThreadPullRequestLink struct {
-	Number     int                 `json:"number"`
-	URL        string              `json:"url"`
-	Snapshot   *PullRequestContext `json:"snapshot,omitempty"`
-	WatchUntil string              `json:"watchUntil,omitempty"`
+	ChecksPending *bool               `json:"checksPending,omitempty"`
+	LastEvent     *PullWatchEvent     `json:"lastEvent,omitempty"`
+	Number        int                 `json:"number"`
+	URL           string              `json:"url"`
+	Snapshot      *PullRequestContext `json:"snapshot,omitempty"`
+	WatchUntil    string              `json:"watchUntil,omitempty"`
 }
 
 type ThreadPullRequests struct {

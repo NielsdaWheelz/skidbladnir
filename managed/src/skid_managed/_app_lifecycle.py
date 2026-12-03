@@ -86,9 +86,12 @@ def _public(state: dict[str, Any], now: str) -> dict[str, str]:
 def settlement_snapshot(
     db: sqlite3.Connection, row: dict[str, Any], state: dict[str, Any], now: str
 ) -> dict[str, str] | None:
+    from ._pull_watch import holding
+
     public = _public(state, now)
     if (
-        public["state"] != "active"
+        holding(state)
+        or public["state"] != "active"
         or state.get("autoSettleDisabled")
         or state.get("manualActive")
         or state.get("pinnedAt")

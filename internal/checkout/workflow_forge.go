@@ -80,6 +80,9 @@ func (service *Service) forgeGraphQL(ctx context.Context, folder, query string, 
 			}
 		}
 	}
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusUnauthorized || (response.StatusCode == http.StatusForbidden && response.Header.Get("X-RateLimit-Remaining") != "0" && response.Header.Get("Retry-After") == "") {
+		return ErrPullWatchInaccessible
+	}
 	if runErr != nil || response.StatusCode != http.StatusOK {
 		return errors.New("GitHub could not read this project's items using its configured gh account")
 	}

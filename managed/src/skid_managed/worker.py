@@ -195,7 +195,7 @@ def _valid_review_input(request: dict[str, Any]) -> bool:
         or not _valid_uuid(request.get("epoch", ""))
         or not _valid_digest(request.get("digest"))
         or mode not in ("direct", "queue")
-        or automatic not in ("", "schedule", "workflow", "worktree-continuation")
+        or automatic not in ("", "schedule", "workflow", "worktree-continuation", "pull-request-watch")
         or not isinstance(request.get("want_result", False), bool)
         or not isinstance(request.get("fresh_context", False), bool)
     ):
@@ -864,7 +864,7 @@ class Worker:
             ):
                 self.conversation.note_user(body)
                 if not entry.get("queued"):
-                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
+                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") in ("schedule", "pull-request-watch"))
             if history and (switch := entry.get("portable_inline")):
                 with history.db:
                     history.db.execute(
@@ -2319,7 +2319,7 @@ class Worker:
                 self.inputs.admit_queue(action, text)
                 self.queue_held_for_restart = False
                 if history := self.conversation.history:
-                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
+                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") in ("schedule", "pull-request-watch"))
                 self._wake_queue()
                 return self.inputs.receipt(entry)
             event = self.review_changed[action] = asyncio.Event()

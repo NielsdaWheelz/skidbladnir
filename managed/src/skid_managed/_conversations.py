@@ -630,6 +630,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         history.db.close()
         replace_file(results / f"saved-{thread}.identity.json", json.dumps(row).encode())
         return row
+    if "pullWatch" in query:
+        from ._pull_watch import update, watches
+
+        command = query["pullWatch"]
+        if command["operation"] == "list":
+            return watches(results, environment, command.get("after", ""))
+        owners = _records(results, environment, threads={command["thread"]})
+        if not owners or any(row.get("closedReason") for row in owners):
+            raise ValueError("unknown pull request watch owner")
+        return update(results, max(owners, key=lambda row: row["updated"]), command)
     if "pullRequests" in query:
         from ._thread_pulls import thread_pulls
 

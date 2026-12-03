@@ -356,3 +356,25 @@ export const PullRequestDetail = Schema.Struct({
 });
 
 export type PullRequestDetail = typeof PullRequestDetail.Type;
+
+export const PullRequestCommentKind = Schema.Literals([
+  "issue-comment",
+  "review-comment",
+  "review",
+]);
+export type PullRequestCommentKind = typeof PullRequestCommentKind.Type;
+
+export const PullRequestComment = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: PullRequestCommentKind,
+  author: Schema.NullOr(PullRequestActor),
+  body: Schema.String,
+  createdAt: IsoDateTime,
+  editedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  url: Schema.NullOr(Schema.String),
+  path: Schema.NullOr(Schema.String),
+  reviewState: Schema.NullOr(Schema.String),
+  reactions: Schema.optional(Schema.Array(PullRequestReaction)),
+  canEdit: Schema.optional(Schema.Boolean),
+});
+export type PullRequestComment = typeof PullRequestComment.Type;

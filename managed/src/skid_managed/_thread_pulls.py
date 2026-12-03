@@ -14,9 +14,11 @@ from ._app_lifecycle import _save, _state
 def public_links(links: dict) -> list[dict]:
     result: list[dict] = []
     for link in links.values():
-        row = {key: link[key] for key in ("number", "url", "snapshot") if key in link}
+        row = {key: link[key] for key in ("number", "url", "snapshot", "lastEvent") if key in link}
         if watch := link.get("watch"):
             row["watchUntil"] = watch.get("until", "checks")
+            if "checksPending" in watch:
+                row["checksPending"] = watch["checksPending"]
         result.append(row)
     return result
 
@@ -88,6 +90,10 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
         if state.get("deletedAt"):
             raise ValueError("conversation was deleted")
         links = state.get("pullRequests", {})
+        if operation == "watch" and url and (results / f"delegation-{owner['thread']}.json").is_file():
+            raise ValueError("delegated child conversations cannot own pull request watches")
+        if operation == "watch" and (state.get("settledAt") or state.get("archivedAt")) and url:
+            raise ValueError("open the conversation before starting a pull request watch")
         if ident:
             until = request.get("until", "")
             if (

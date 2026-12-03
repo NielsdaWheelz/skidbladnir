@@ -48,26 +48,27 @@ type Config struct {
 }
 
 type Gateway struct {
-	agents          *agentcontrol.Service
-	sessions        *sessions.Manager
-	workdir         *workdir.Service
-	checkout        *checkout.Service
-	checkoutActions checkout.Actions
-	reviews         *review.Store
-	schedules       *automation.Store
-	workflows       *automation.Workflows
-	pressure        *pressure.Monitor
-	fleet           *fleet.Service
-	notifications   *notifier.Observer
-	logger          *slog.Logger
-	machine         machine.Handle
-	stateDir        string
-	quota           *quota.Observer
-	usage           quotaState
-	delegationMu    sync.Mutex // serializes task admission and parent stop intent
-	delegationWork  sync.Map   // per-task reconciliation in flight
-	peers           *fleetclient.Client
-	routes          *http.ServeMux
+	agents           *agentcontrol.Service
+	sessions         *sessions.Manager
+	workdir          *workdir.Service
+	checkout         *checkout.Service
+	checkoutActions  checkout.Actions
+	reviews          *review.Store
+	schedules        *automation.Store
+	workflows        *automation.Workflows
+	pressure         *pressure.Monitor
+	fleet            *fleet.Service
+	notifications    *notifier.Observer
+	logger           *slog.Logger
+	machine          machine.Handle
+	stateDir         string
+	quota            *quota.Observer
+	usage            quotaState
+	delegationMu     sync.Mutex // serializes task admission and parent stop intent
+	pullWatchChanged chan struct{}
+	delegationWork   sync.Map // per-task reconciliation in flight
+	peers            *fleetclient.Client
+	routes           *http.ServeMux
 
 	// liveMutex guards the live connections, closing and the closed devices (terminal.go).
 	liveMutex     sync.Mutex
@@ -87,20 +88,21 @@ func New(config Config) *Gateway {
 	dirs, _ := appdir.All()
 	managedLibexec := filepath.Join(dirs.Data, "current", "managed", "libexec")
 	gateway := &Gateway{
-		agents:        config.Agents,
-		sessions:      config.Sessions,
-		workdir:       config.Workdir,
-		checkout:      config.Checkout,
-		reviews:       review.New(config.StateDir, config.Machine.String(), managedLibexec),
-		schedules:     automation.New(config.StateDir),
-		pressure:      config.Pressure,
-		fleet:         config.Fleet,
-		notifications: config.Notifications,
-		logger:        config.Logger,
-		machine:       config.Machine,
-		stateDir:      config.StateDir,
-		live:          make(map[*liveConnection]struct{}),
-		closedDevices: make(map[string]bool),
+		pullWatchChanged: make(chan struct{}, 1),
+		agents:           config.Agents,
+		sessions:         config.Sessions,
+		workdir:          config.Workdir,
+		checkout:         config.Checkout,
+		reviews:          review.New(config.StateDir, config.Machine.String(), managedLibexec),
+		schedules:        automation.New(config.StateDir),
+		pressure:         config.Pressure,
+		fleet:            config.Fleet,
+		notifications:    config.Notifications,
+		logger:           config.Logger,
+		machine:          config.Machine,
+		stateDir:         config.StateDir,
+		live:             make(map[*liveConnection]struct{}),
+		closedDevices:    make(map[string]bool),
 	}
 	gateway.workflows = automation.NewWorkflows(config.StateDir, managedLibexec, gateway.workflowAgent)
 	if config.Fleet != nil {
