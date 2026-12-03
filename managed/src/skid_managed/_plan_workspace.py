@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import unicodedata
 from codecs import BOM_UTF8
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -110,11 +111,15 @@ def _replace(root: Path, path: str, data: bytes) -> bool:
         if mode is not None:
             if not stat.S_ISREG(mode):
                 raise ValueError("destination is not a regular file")
-            # Preserve an existing UTF-8 BOM and respect the permissions on the file itself.
-            old = os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(old, "rb") as source:
-                if not data.startswith(BOM_UTF8) and source.read(len(BOM_UTF8)) == BOM_UTF8:
-                    data = BOM_UTF8 + data
+            # Check write authority on the file itself. T3's BOM probe is best effort.
+            flags = os.O_NOFOLLOW | os.O_NONBLOCK
+            os.close(os.open(name, os.O_WRONLY | flags, dir_fd=directory))
+            if not data.startswith(BOM_UTF8):
+                with suppress(OSError):
+                    old = os.open(name, os.O_RDONLY | flags, dir_fd=directory)
+                    with os.fdopen(old, "rb") as source:
+                        if source.read(len(BOM_UTF8)) == BOM_UTF8:
+                            data = BOM_UTF8 + data
         temp = ".plan-" + str(uuid4())
         fd = os.open(
             temp,
