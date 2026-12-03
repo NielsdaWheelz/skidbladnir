@@ -34,6 +34,12 @@ leave an old edit readable after its working copy is unavailable.
 
 **host terminal.** in the desktop reader, press `ctrl+g`, then `h`. choose a shell pane on this host or open a new shell in the conversation’s folder. type into the shell while the transcript stays visible. drag across the exact characters to quote, or press `ctrl+g`, then `s`, to choose whole lines with the arrows and space. enter attaches the selection to the draft. sending requires a separate enter in the composer. a terminal citation retains the selected bytes and its original shell session and pane. on android, open the conversation’s terminal, select output, and choose **attach** to return to the draft.
 
+from a selected shell on its host, press `ctrl+g`, then `l` to list local tcp listeners. choose one, press enter to review its process and port, then `y` to send that process one termination signal. refresh if the process or socket has changed. a listener that shares its process or process group needs attention in the shell.
+
+**project actions.** press `ctrl+g`, `h`, then `a` on the host. choose a command with the arrows and read it with page up or page down. `i` imports the displayed command from `t3.json` into this project's local actions. `n` creates one, `e` edits it, and `ctrl+s` saves the changes. press enter on an active command to run it in its own shell in the thread's checkout.
+
+each project can assign one setup command and one settle command. setup runs on worktree creation. switch off **async setup** to wait for a successful exit before the agent starts. agent-initiated creation requires full access to run setup. **on settle** runs in the thread's owned worktree. **stop on settle** closes that action's terminal when the thread settles. a failed setup or settle command leaves its terminal open for inspection.
+
 in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
 
 ## files in a question answer
