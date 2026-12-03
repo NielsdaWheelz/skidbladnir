@@ -280,6 +280,7 @@ type ReviewQueuedMessage struct {
 }
 
 type ReviewPage struct {
+	Issues              []WorkflowIssueLink     `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle           `json:"lifecycle,omitempty"`
 	QueuedMessage       *ReviewQueuedMessage    `json:"queuedMessage,omitempty"`
 	EnvironmentID       string                  `json:"environmentId,omitempty"`

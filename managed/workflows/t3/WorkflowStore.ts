@@ -426,6 +426,8 @@ export class WorkflowStore extends Context.Service<
       /** Only skipped runs no other run invoked (true), or only the rest (false). */
       readonly skippedTopLevel?: boolean | undefined;
     }) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
+    readonly openedSeen: (triggerId: string, urls: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>;
+    readonly noteOpened: (triggerId: string, url: string) => Effect.Effect<void>;
     readonly triggerNext: (triggerId: string) => Effect.Effect<string | undefined>;
     readonly triggerSet: (triggerId: string, nextAt: string) => Effect.Effect<void>;
     /** Forgets every trigger but these, so one that comes back starts over. */
@@ -1511,6 +1513,19 @@ export const make = Effect.gen(function* () {
               ORDER BY started_at DESC, rowid DESC LIMIT 500
             `
       ).pipe(Effect.orDie);
+    }),
+    openedSeen: Effect.fn("WorkflowStore.openedSeen")(function* (triggerId, urls) {
+      if (urls.length === 0) return new Set<string>();
+      const rows = yield* sql<{ url: string }>`
+        SELECT url FROM skid_workflow_opened_items WHERE trigger_id = ${triggerId} AND ${sql.in("url", urls)}
+      `.pipe(Effect.orDie);
+      return new Set(rows.map(({ url }) => url));
+    }),
+    noteOpened: Effect.fn("WorkflowStore.noteOpened")(function* (triggerId, url) {
+      yield* sql`
+        INSERT INTO skid_workflow_opened_items (trigger_id, url) VALUES (${triggerId}, ${url})
+        ON CONFLICT DO NOTHING
+      `.pipe(Effect.orDie);
     }),
     triggerNext: Effect.fn("WorkflowStore.triggerNext")(function* (triggerId) {
       const rows = yield* sql<{ next_at: string }>`

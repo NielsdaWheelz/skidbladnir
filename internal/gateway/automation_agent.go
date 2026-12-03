@@ -15,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/automation"
+	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
@@ -34,6 +35,9 @@ type stepTurn struct {
 
 // The engine journals the receiver with the turn. Reconnect and cancel use that same address.
 func (g *Gateway) workflowAgent(ctx context.Context, op string, data json.RawMessage) (any, error) {
+	if op == "forge.issues.list" || op == "forge.pullRequests.list" {
+		return g.listWorkflowItems(ctx, op, data)
+	}
 	environment, err := workflowEnvironment(op, data)
 	if err != nil {
 		return nil, err
@@ -150,7 +154,8 @@ func workflowStart(r api.ReviewReceipt, err error) (stepTurn, error) {
 func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, origin string) (any, error) {
 	var in struct {
 		Key, Title, Prompt, Thread, Project, Environment string
-		OutputSchema, Issue                              json.RawMessage
+		OutputSchema                                     json.RawMessage
+		Issue                                            *checkout.WorkflowIssueAddress
 		Model                                            *struct {
 			InstanceID, Model string
 			Options           []struct{ ID, Value string }
@@ -163,8 +168,8 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 	if json.Unmarshal(data, &in) != nil || in.Key == "" || in.Prompt == "" || len(in.Prompt) > api.ReviewTextLimit || in.Environment != "" && in.Environment != g.machine.String() {
 		return nil, errors.New("invalid workflow agent destination or prompt")
 	}
-	if len(in.Issue) != 0 && !bytes.Equal(in.Issue, []byte("null")) {
-		return nil, errors.New("this machine has no configured workflow issue tracker")
+	if in.Issue != nil && origin != "" {
+		return nil, errors.New("an issue link belongs to a workflow agent on its own machine")
 	}
 	if in.Launch != nil && in.Launch.Workspace != nil && in.Launch.Workspace.Branch != "" {
 		return nil, errors.New("the requested workflow checkout branch is unavailable")
@@ -196,12 +201,19 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 	if expected == "" {
 		expected = launch
 	}
+	finish := func(r api.ReviewReceipt, e error) (stepTurn, error) {
+		turn, err := workflowStart(r, e)
+		if err == nil && turn.ThreadID != "" && in.Issue != nil {
+			g.linkWorkflowIssue(ctx, turn.ThreadID, in.Issue)
+		}
+		return turn, err
+	}
 	if r, e := g.currentReviewInput(ctx, id, false); e == nil {
 		d, e := g.reviews.Delivery(r.Target.Session.Handle(), id)
 		if e != nil || d.WorkflowSource != source || d.Input.Payload != in.Prompt || !bytes.Equal(d.Input.OutputSchema, in.OutputSchema) || r.Target.Thread != expected {
 			return nil, review.ErrStale
 		}
-		return workflowStart(r, nil)
+		return finish(r, nil)
 	} else if !errors.Is(e, review.ErrMissing) {
 		return nil, e
 	}
@@ -275,7 +287,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage, 
 		return nil, err
 	}
 	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{WorkflowSource: source, OutputSchema: in.OutputSchema, Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
-	return workflowStart(r, err)
+	return finish(r, err)
 }
 
 type workflowReply struct {

@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS messages(
   sequence INTEGER PRIMARY KEY, session INTEGER NOT NULL, turn TEXT NOT NULL, item TEXT NOT NULL,
   kind TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
   origin TEXT NOT NULL, UNIQUE(session,turn,item,kind));
+CREATE TABLE IF NOT EXISTS issue_links(
+  address TEXT PRIMARY KEY, link TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS details(
   session INTEGER NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, block TEXT NOT NULL,
   PRIMARY KEY(session,item,revision));
@@ -98,6 +100,22 @@ class AppHistory:
             self.session = self.db.execute(
                 "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
             ).fetchone()[0]
+
+    def link_issue(self, issue: dict[str, str]) -> dict[str, str]:
+        key = _json([issue[k] for k in ("projectId", "tracker", "host", "scope", "key")])
+        with self.db:
+            self.db.execute(
+                "INSERT INTO issue_links VALUES (?,?) ON CONFLICT(address) DO UPDATE SET link=excluded.link",
+                (key, _json(issue)),
+            )
+        return issue
+
+    @staticmethod
+    def issues(db: sqlite3.Connection) -> list[dict[str, str]]:
+        # Older dormant databases acquire this table on their next writer open.
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='issue_links'").fetchone():
+            return []
+        return [json.loads(row[0]) for row in db.execute("SELECT link FROM issue_links ORDER BY rowid")]
 
     @staticmethod
     def has_local_work(results: Path, thread: str) -> bool:
@@ -697,6 +715,7 @@ def reference_page(
         ).fetchone()
         return {
             "messages": rows,
+            **({"issues": AppHistory.issues(db)} if with_activity else {}),
             "next": following,
             "caughtUp": not following,
             "importedMessages": imports[0],

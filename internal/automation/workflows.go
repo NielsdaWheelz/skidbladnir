@@ -390,7 +390,7 @@ func (e *engine) read(ctx context.Context, f frame) {
 		if stop != nil {
 			stop()
 		}
-	case api.ValidUUID(f.Agent) && (f.Op == "start" || f.Op == "result" || f.Op == "interrupt"):
+	case api.ValidUUID(f.Agent) && (f.Op == "start" || f.Op == "result" || f.Op == "interrupt" || f.Op == "forge.issues.list" || f.Op == "forge.pullRequests.list"):
 		if e.steps[f.Agent] != nil {
 			e.mu.Unlock()
 			return

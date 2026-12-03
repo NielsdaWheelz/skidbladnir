@@ -115,6 +115,12 @@ func (p *passageView) paint() string {
 	} else if p.latest.Activity != "" && p.workCurrent {
 		title += " · " + p.latest.Activity
 	}
+	if issues := p.latest.Issues; len(issues) > 0 {
+		title += " · " + issues[0].Scope + issues[0].DisplayKey + " " + issues[0].Title
+		if len(issues) > 1 {
+			title += fmt.Sprintf(" (+%d)", len(issues)-1)
+		}
+	}
 	stage(0, bold.Styled(displaytext.SingleLine(title)))
 	if p.previous != nil {
 		label := "← " + displaytext.SingleLine(p.previous.reader.name)

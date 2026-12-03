@@ -228,9 +228,17 @@ func (service *Service) forgeTarget(ctx context.Context, report Report) (reviewT
 	if !tracked || branch == "" || branch == repo.Default.Name {
 		return reviewTarget{}, true
 	}
-	raw, exit, err := service.output(ctx, report.Folder, nil, "remote", "get-url", "origin")
+	origin, known := service.githubOrigin(ctx, report.Folder)
+	if origin == "" {
+		return reviewTarget{}, known
+	}
+	return reviewTarget{origin: origin, base: repo.Default.Name, head: branch}, true
+}
+
+func (service *Service) githubOrigin(ctx context.Context, folder string) (string, bool) {
+	raw, exit, err := service.output(ctx, folder, nil, "remote", "get-url", "origin")
 	if err != nil || exit != 0 {
-		return reviewTarget{}, err == nil && exit == 2
+		return "", err == nil && exit == 2
 	}
 	raw = strings.TrimSpace(raw)
 	if path, ok := strings.CutPrefix(raw, "git@github.com:"); ok {
@@ -239,14 +247,14 @@ func (service *Service) forgeTarget(ctx context.Context, report Report) (reviewT
 	remote, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(remote.Hostname(), "github.com") ||
 		remote.Scheme != "ssh" && remote.Scheme != "https" || remote.RawQuery != "" || remote.Fragment != "" {
-		return reviewTarget{}, true
+		return "", true
 	}
 	path := strings.TrimSuffix(strings.Trim(strings.TrimPrefix(remote.Path, "/"), "/"), ".git")
 	owner, repoName, found := strings.Cut(path, "/")
 	if !found || owner == "" || repoName == "" || strings.Contains(repoName, "/") {
-		return reviewTarget{}, true
+		return "", true
 	}
-	return reviewTarget{origin: "github.com/" + path, base: repo.Default.Name, head: branch}, true
+	return "github.com/" + path, true
 }
 
 func (service *Service) forgeCommand(ctx context.Context, folder string, args ...string) *exec.Cmd {

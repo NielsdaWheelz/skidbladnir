@@ -1145,7 +1145,10 @@ class Worker:
             "work": work,
             "commands": self.provider.commands_catalog(),
             "available_actions": offers,
-            **({"lifecycle": _app_lifecycle.status(history.db)} if (history := self.conversation.history) else {}),
+            **(
+                {"lifecycle": _app_lifecycle.status(history.db), "issues": history.issues(history.db)}
+                if (history := self.conversation.history) else {}
+            ),
             "editor_revision": self.terminal.revision,
             "epoch": self.editor.epoch,
             "editor": self.editor.snapshot(),

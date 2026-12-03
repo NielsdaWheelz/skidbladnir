@@ -20,6 +20,8 @@ import { answerSignal, questionTarget } from "./receipts.ts";
 import * as Engine from "./t3/WorkflowEngine.ts";
 import * as Runtime from "./t3/WorkflowRuntime.ts";
 import { WorkflowAgents, WorkflowAgentError, AgentResult, AgentTurn } from "./t3/WorkflowAgents.ts";
+import { WorkflowForge, WorkflowForgeError, unavailable } from "./t3/WorkflowForge.ts";
+import { issueRows, pullRequestRows } from "./forge.ts";
 import { Workflows } from "./t3/Workflows.ts";
 import * as Database from "./t3/nodeSqliteClient.ts";
 import runs from "./t3/migrations/110_Workflows.ts";
@@ -80,6 +82,12 @@ const agents = Layer.succeed(WorkflowAgents, WorkflowAgents.of({
   interrupt: (turn) => host("interrupt", turn, Schema.decodeUnknownSync(Schema.Literals(["stopped","ended"]))),
 }));
 
+const trackerError = (error: WorkflowAgentError) => new WorkflowForgeError({ reason: error.reason });
+const forge = Layer.succeed(WorkflowForge, WorkflowForge.of({
+  issues: { ...unavailable.issues, list: query => host("forge.issues.list", query, issueRows).pipe(Effect.mapError(trackerError)) },
+  pullRequests: { ...unavailable.pullRequests, list: query => host("forge.pullRequests.list", query, pullRequestRows).pipe(Effect.mapError(trackerError)) },
+}));
+
 const program = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient;
   yield* sql.withTransaction(Effect.gen(function*() {
@@ -91,10 +99,15 @@ const program = Effect.gen(function*() {
         yield* sql`INSERT INTO skid_workflow_migrations (name) VALUES (${name})`;
       }
     }
+    yield* sql`CREATE TABLE IF NOT EXISTS skid_workflow_opened_items (
+      trigger_id TEXT NOT NULL REFERENCES workflow_triggers(trigger_id) ON DELETE CASCADE,
+      url TEXT NOT NULL,
+      PRIMARY KEY (trigger_id, url)
+    ) WITHOUT ROWID`;
   }));
   const directory = join(root, "definitions");
   const gated = yield* Runtime.gate(Runtime.make(
-    Effect.succeed(definitions => Engine.layer(definitions).pipe(Layer.provide(agents))),
+    Effect.succeed(definitions => Engine.layer(definitions).pipe(Layer.provide(Layer.merge(agents, forge)))),
     directory,
     sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(Effect.map(rows => rows.length > 0), Effect.orDie),
   ), directory);

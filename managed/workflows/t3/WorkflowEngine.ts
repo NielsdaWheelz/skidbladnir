@@ -444,7 +444,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const millisOf = (at: string) =>
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
   /**
-   * Start a run for each issue or pull request opened since the trigger last looked. The first
+   * Start a run for each visible issue or pull request opened since this trigger began. The first
    * look only notes the time, so a workflow never starts on everything that was already there.
    */
   const fireOpened = Effect.gen(function* () {
@@ -483,54 +483,42 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* found.pipe(
           Effect.flatMap(
             Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
-              // From the mark on, not after it: two items can share a moment. As times, since a
-              // host writes them in its own format and the mark is ours.
+              // The first activation is fixed. Search may index an older opening after a newer one.
               const fresh = entries
                 .flatMap((entry) => {
                   const created = millisOf(entry.createdAt);
                   return created === undefined || created < sinceMillis ? [] : [{ entry, created }];
                 })
                 .toSorted((a, b) => a.created - b.created);
-              if (entries.length >= LOOK_AT_MOST && fresh.length === entries.length) {
-                yield* Effect.logWarning(
-                  "More new items than one look reads; older ones among them start no run",
-                  { trigger: id, read: entries.length },
-                );
+              const seen = yield* store.openedSeen(id, fresh.map(({ entry }) => entry.url));
+              if (entries.length >= LOOK_AT_MOST && fresh.length === entries.length && seen.size === 0) {
+                yield* Effect.logWarning("New items filled this poll; older items may be outside it", {
+                  trigger: id, read: entries.length,
+                });
               }
-              for (const { entry, created } of fresh) {
-                // The key is the address, so an issue seen twice is still one run. One the
-                // workflow turns down is passed over, so it does not hold back the ones after it.
+              for (const { entry } of fresh) {
                 const key = `trigger:${id}:${entry.url}`;
-                if (
-                  !turnedDown.has(key) &&
-                  (yield* store.runByKey(definition.name, key)) === undefined
-                ) {
-                  yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
-                    // What started the run is the first thing it touched.
-                    Effect.flatMap(({ runId }) =>
-                      noteFor(
-                        store,
-                        runId,
-                        null,
-                        "tracker" in entry
-                          ? issueReference(entry, entry)
-                          : pullRequestReferenceOf(entry, entry),
-                      ),
-                    ),
-                    Effect.catchTags({
-                      WorkflowInputError: (error) =>
-                        Effect.andThen(
-                          Effect.sync(() => turnedDown.add(key)),
-                          Effect.logWarning("A workflow turned down an item it was started on", {
-                            trigger: id,
-                            item: entry.url,
-                            error,
-                          }),
-                        ),
-                    }),
-                  );
-                }
-                yield* store.triggerSet(id, DateTime.formatIso(DateTime.makeUnsafe(created)));
+                if (seen.has(entry.url) || turnedDown.has(key)) continue;
+                // A restart can land after the run was admitted and before its URL was recorded.
+                const earlier = yield* store.runByKey(definition.name, key);
+                const runId = earlier?.run_id ?? (yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
+                  Effect.map((run) => run.runId),
+                  Effect.catchTag("WorkflowInputError", (error) =>
+                    Effect.andThen(
+                      Effect.sync(() => turnedDown.add(key)),
+                      Effect.logWarning("A workflow turned down an item it was started on", {
+                        trigger: id, item: entry.url, error,
+                      }),
+                    ).pipe(Effect.as(undefined)),
+                  ),
+                ));
+                if (runId === undefined) continue;
+                yield* noteFor(
+                  store, runId, null,
+                  "tracker" in entry ? issueReference(entry, entry) : pullRequestReferenceOf(entry, entry),
+                );
+                // Keep the address even when retention later prunes the skipped run.
+                yield* store.noteOpened(id, entry.url);
               }
             }),
           ),

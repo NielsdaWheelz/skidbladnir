@@ -103,10 +103,11 @@ type Response struct {
 }
 
 type WorkView struct {
-	Lifecycle        *api.AppLifecycle `json:"lifecycle"`
-	ReadRevision     string            `json:"read_revision"`
-	SessionProtocol  string            `json:"session_protocol"`
-	UnavailableModes map[string]string `json:"unavailable_modes"`
+	Issues           []api.WorkflowIssueLink `json:"issues"`
+	Lifecycle        *api.AppLifecycle       `json:"lifecycle"`
+	ReadRevision     string                  `json:"read_revision"`
+	SessionProtocol  string                  `json:"session_protocol"`
+	UnavailableModes map[string]string       `json:"unavailable_modes"`
 	Work             []struct {
 		ID       string `json:"id"`
 		Kind     string `json:"kind"`

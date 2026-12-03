@@ -234,6 +234,18 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             true
         } else false
     }) {
+        val linkedIssues = reader.latest?.issues.orEmpty()
+        if (linkedIssues.isNotEmpty()) {
+            val uri = androidx.compose.ui.platform.LocalUriHandler.current
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                for (issue in linkedIssues) TextButton(onClick = {
+                    try { uri.openUri(issue.url) }
+                    catch (_: IllegalArgumentException) { report("No app can open this issue link.") }
+                }) {
+                    Text("${issue.scope}${issue.displayKey} · ${issue.title}", maxLines = 1)
+                }
+            }
+        }
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             DraftRecoveryEntry(controller.draftRecovery)

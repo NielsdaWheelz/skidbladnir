@@ -412,6 +412,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
 
     if query["environment"] != environment:
         raise ValueError("different reference host")
+    if "linkIssue" in query:
+        target = query["linkIssue"]
+        rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
+        if not rows or any(r.get("closedUnused") for r in rows):
+            raise ValueError("unknown app conversation")
+        history = AppHistory(results, max(rows, key=lambda r: r["updated"]))
+        try:
+            return {"issue": history.link_issue(target["issue"])}
+        finally:
+            history.db.close()
     if "lifecycle" in query:
         from . import _app_lifecycle
 

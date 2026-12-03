@@ -83,6 +83,7 @@ type ThreadScore struct {
 	Score  float64 `json:"score"`
 }
 type ThreadReferencePage struct {
+	Issues           []WorkflowIssueLink      `json:"issues,omitempty"`
 	Thread           ReviewThreadRef          `json:"thread"`
 	Messages         []ThreadReferenceMessage `json:"messages"`
 	Next             string                   `json:"next,omitempty"`
@@ -110,4 +111,17 @@ type HostThreadReferences struct {
 	HasStrong     bool                 `json:"hasStrong,omitempty"`
 	Matches       []ThreadMatch        `json:"matches,omitempty"`
 	Page          *ThreadReferencePage `json:"page,omitempty"`
+}
+
+// WorkflowIssueLink is an observed tracker attachment to an app conversation.
+type WorkflowIssueLink struct {
+	ProjectID  string `json:"projectId"`
+	Tracker    string `json:"tracker"`
+	Host       string `json:"host"`
+	Scope      string `json:"scope"`
+	Key        string `json:"key"`
+	DisplayKey string `json:"displayKey"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
+	Source     string `json:"source"`
 }
