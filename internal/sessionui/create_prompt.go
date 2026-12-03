@@ -187,6 +187,27 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 	}
 	targets := slices.Clone(p.selected)
 	isolated := len(targets) > 0
+	if len(p.files) == 0 {
+		words := strings.Fields(p.text)
+		if !isolated && scope.provider == "Codex" && len(words) > 0 && strings.EqualFold(words[0], "/feedback") {
+			p.notice = "open a codex conversation before submitting feedback"
+			return nil
+		}
+		if strings.EqualFold(strings.TrimSpace(p.text), "/usage-limits") {
+			q := m.quotaProfile(scope.profile)
+			if q != nil && q.Provider == scope.provider && q.State == api.QuotaReady && (q.FiveHour != nil || q.SevenDay != nil || q.ClaudeUsage != nil || len(q.Meters) > 0) {
+				open := m.usageKey(0)
+				if p.notice = open.can(m); p.notice != "" {
+					return nil
+				}
+				p.text = ""
+				if !m.band {
+					return open.act(m)
+				}
+				return nil
+			}
+		}
+	}
 	if isolated && (m.form.scratch || strings.TrimSpace(p.base) == "") {
 		p.notice = "choose a git project and a base branch for isolated models"
 		return nil
@@ -393,16 +414,19 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 		}
 	case "status":
 		status := m.draftLaunchStatus()
-		room := max(1, capacity-1)
-		pos := max(0, min(len(status)-room, p.row-room+1))
 		if len(status) == 0 {
 			add("no submitted sessions", true)
 			break
 		}
-		add(fmt.Sprintf("submitted sessions · %d/%d", p.row+1, len(status)), true)
+		at := min(p.row, len(status)-1)
+		add(fmt.Sprintf("submitted sessions · %d/%d", at+1, len(status)), true)
+		selected := wrapped("› "+status[at], width)
+		selected = selected[:min(len(selected), max(1, capacity-1))]
+		room := max(1, capacity-len(selected))
+		pos := max(0, min(len(status)-room, at-room+1))
 		for i := pos; i < min(len(status), pos+room); i++ {
-			if i == p.row {
-				for _, text := range wrapped("› "+status[i], width) {
+			if i == at {
+				for _, text := range selected {
 					add(text, true)
 				}
 			} else {
