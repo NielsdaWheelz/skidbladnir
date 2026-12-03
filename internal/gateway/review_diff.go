@@ -85,7 +85,7 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 			selected, err = workdir.OpenWorkspaceFile(binding.Workspace, path)
 			if err == nil {
 				defer selected.Close()
-				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path)
+				content, clipped, preview, err = workdir.InspectFile(selected, in.File.Path, in.CompleteSource)
 				rawText := in.FileRevision != "" && in.FileAssets == "" && r.Header.Get("Accept") == "application/octet-stream"
 				if err == nil && !rawText && preview != nil && preview.Kind == "markdown" && preview.Length <= api.WorkspaceRenderedLimit && (clipped || strings.Contains(content, "!")) {
 					base := binding.Workspace

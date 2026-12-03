@@ -51,6 +51,9 @@ type ReviewPageRequest struct {
 	File         *ReviewFile         `json:"file,omitempty"`
 	Checkout     *ReviewCheckout     `json:"checkout,omitempty"`
 	Cursor       string              `json:"cursor,omitempty"`
+
+	// CompleteSource expands only the paged, read-only workspace text preview.
+	CompleteSource bool `json:"completeSource,omitempty"`
 }
 
 // ReviewConversation identifies a provider conversation independent of its live pane.

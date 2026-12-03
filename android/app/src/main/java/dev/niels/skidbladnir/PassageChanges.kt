@@ -87,6 +87,7 @@ private data class ChangesRead(val checkout: Boolean, val turn: String? = null, 
     fun request(pick: PassageChanges, preview: WorkspaceFilePreview? = null): JsonObject {
         val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
         return buildJsonObject {
+            if (file != null && preview == null) put("completeSource", true)
             preview?.let {
                 put("fileRevision", it.revision)
                 it.assets?.let { assets -> put("fileAssets", assets) }
@@ -265,7 +266,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                         if (shown.gaps.isNotEmpty() || shown.omittedBefore) {
                             Text("Earlier agent edits may be missing", color = Gold)
                         }
-                        if (read.checkout && shown.clippedAfter && shown.newerCursor == null)
+                        if (shown.clippedAfter && (read.file != null || read.checkout && shown.newerCursor == null))
                             Text(if (read.file != null) "Showing the first MiB" else "Checkout diff truncated", color = Gold)
                         if (chunks.isEmpty()) {
                             Text(if (read.checkout) "No checkout changes" else "No provider edits in this window", color = Muted)
