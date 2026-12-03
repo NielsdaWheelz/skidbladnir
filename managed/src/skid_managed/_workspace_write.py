@@ -181,12 +181,15 @@ def replace(root: Path, path: str, data: bytes, *, revision: str | None = None) 
                     out.write(data)
                     out.flush()
                     os.fsync(out.fileno())
-                if revision is not None and (
-                    _destination(root, path) != parts
-                    or _version(os.stat(name, dir_fd=directory, follow_symlinks=False))
-                    != _version(info)
+                # The held directory can move even when its original name still resolves.
+                if _destination(root, path) != parts or not os.path.samestat(
+                    os.fstat(directory), root.joinpath(*parts[:-1]).stat(follow_symlinks=False)
                 ):
                     raise SourceUnavailable("source_changed")
+                if revision is not None and info is not None:
+                    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if _version(current) != _version(info):
+                        raise SourceUnavailable("source_changed")
                 os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
             finally:
                 with suppress(FileNotFoundError):
