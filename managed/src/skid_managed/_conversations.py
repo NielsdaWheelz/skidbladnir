@@ -24,7 +24,12 @@ def _uuid(value: object) -> bool:
 
 
 def _records(
-    results: Path, environment: str, retired_visits: set[tuple[str, str, str]] | None = None
+    results: Path,
+    environment: str,
+    retired_visits: set[tuple[str, str, str]] | None = None,
+    *,
+    threads: set[str] | None = None,
+    include_sides: bool = False,
 ) -> list[dict[str, Any]]:
     records = []
     contexts = {}
@@ -36,6 +41,10 @@ def _records(
         if row["environment"] != environment:
             continue
         thread = row["thread"]
+        if threads is not None and thread not in threads and not (
+            include_sides and row["side"] and row["parent"] in threads
+        ):
+            continue
         if thread not in contexts:
             contexts[thread] = AppHistory.context_visits(results, thread)
             if retired_visits is not None:
@@ -115,7 +124,8 @@ def find_conversation(
     key = "native" if by_native else "thread"
     retired: set[tuple[str, str, str]] = set()
     if snapshot is None:
-        records = _records(results, environment, retired if by_native else None)
+        # A retired native id can belong to any app in this environment.
+        records = _records(results, environment, retired, threads=None if by_native else {thread})
     else:
         records, retired = snapshot
     matches = [row for row in records if row[key] == thread]
@@ -490,7 +500,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         return row
     if "linkIssue" in query:
         target = query["linkIssue"]
-        rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
+        rows = _records(results, environment, threads={target["thread"]})
         if not rows or any(r.get("closedUnused") for r in rows):
             raise ValueError("unknown app conversation")
         history = AppHistory(results, max(rows, key=lambda r: r["updated"]))
@@ -500,16 +510,16 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
             history.db.close()
     if "lifecycle" in query:
         target = query["lifecycle"]
-        records = _records(results, environment)
-        if target.get("sideChats"):
+        sides = bool(target.get("sideChats"))
+        rows = _records(results, environment, threads={target["thread"]}, include_sides=sides)
+        if sides:
             return sorted(
                 {
                     r["thread"]
-                    for r in records
+                    for r in rows
                     if r["side"] and r["parent"] == target["thread"] and not r.get("closedUnused")
                 }
             )
-        rows = [r for r in records if r["thread"] == target["thread"]]
         if not rows or any(r.get("closedUnused") for r in rows):
             raise ValueError("unknown app conversation")
         if owner := target.get("owner"):
@@ -559,7 +569,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         from ._app_history import reference_page
 
         request = query["history"]
-        rows = [row for row in _records(results, environment) if row["thread"] == request["thread"]]
+        rows = _records(results, environment, threads={request["thread"]})
         if not rows or any(row.get("closedUnused") for row in rows):
             raise ValueError("unknown app conversation")
         row = max(rows, key=lambda r: r["updated"])
@@ -577,7 +587,7 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         thread = query["current"]
         if not _uuid(thread):
             raise ValueError("invalid conversation")
-        rows = [row for row in _records(results, environment) if row["thread"] == thread]
+        rows = _records(results, environment, threads={thread})
         if not rows or any(row.get("closedUnused") for row in rows):
             raise ValueError("unknown app conversation")
         keys = ("provider", "profile", "account", "cwd", "thread", "native")
@@ -609,9 +619,8 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         target = query["visit"]
         visits = {
             row["native"]
-            for row in _records(results, environment)
-            if row["thread"] == target["thread"]
-            and row["provider"] == target["provider"].lower()
+            for row in _records(results, environment, threads={target["thread"]})
+            if row["provider"] == target["provider"].lower()
             and row["account"] == target["account"]
             and row["cwd"] == target["cwd"]
         }
@@ -646,9 +655,9 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
     if len(selected) > 64 or any(not _uuid(value) for value in selected):
         raise ValueError("invalid selected conversation")
     latest: dict[str, dict] = {}
-    for row in _records(results, environment):
+    for row in _records(results, environment, threads=selected or None):
         thread = row["thread"]
-        if thread == source or selected and thread not in selected:
+        if thread == source:
             continue
         transfer = handoff(results, environment, thread)
         if transfer:

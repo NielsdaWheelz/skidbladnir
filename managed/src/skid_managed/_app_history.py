@@ -9,12 +9,14 @@ import sqlite3
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import closing
+from functools import cache
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
 from ._question_history import QuestionFiles, SubmittedFiles
 from ._review_items import ProposedPlan, block, item_position
+from ._worker_review import replace_file
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS app(environment TEXT NOT NULL, thread TEXT NOT NULL);
@@ -67,6 +69,8 @@ CREATE VIEW IF NOT EXISTS turnless_visits AS SELECT s.* FROM sessions s
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
   editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS lifecycle(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lifecycle_receipts(id TEXT PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL);
 """
 
 
@@ -74,6 +78,35 @@ def _path(results: Path, thread: str) -> Path:
     if str(UUID(thread)) != thread:
         raise ValueError("invalid app conversation")
     return results / f"conversation-{thread}.sqlite3"
+
+
+# Skid's stored table and view definitions are its on-disk contract, independent of their rows.
+_SCHEMA_ROWS = "SELECT name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name"
+
+
+@cache
+def _current_schema() -> list[tuple[str, str]]:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(_SCHEMA)
+        return db.execute(_SCHEMA_ROWS).fetchall()
+
+
+def open_history(path: Path, owner: tuple[str, str] | None = None) -> sqlite3.Connection:
+    if owner is not None and not path.exists():
+        with closing(sqlite3.connect(":memory:")) as fresh:
+            fresh.executescript(_SCHEMA)
+            with fresh:
+                fresh.execute("INSERT INTO app VALUES (?,?)", owner)
+            replace_file(path, fresh.serialize(), exclusive=True)
+    mode = "ro" if owner is None else "rw"
+    db = sqlite3.connect(f"{path.absolute().as_uri()}?mode={mode}", uri=True)
+    try:
+        if db.execute(_SCHEMA_ROWS).fetchall() != _current_schema():
+            raise ValueError("incompatible app history schema")
+        return db
+    except BaseException:
+        db.close()
+        raise
 
 
 def _role(kind: str) -> str:
@@ -94,7 +127,7 @@ class AppHistory:
         path = _path(results, thread)
         if not path.exists():
             return []
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(open_history(path)) as db:
             rows = db.execute(
                 "SELECT p.action, json_extract(p.draft, '$.checkpoint') FROM prompt_sources p "
                 "JOIN sessions s ON p.session=s.id WHERE s.account=? "
@@ -111,14 +144,10 @@ class AppHistory:
         )
         self.question_files = QuestionFiles(results, binding["account"])
         path = _path(results, self.thread)
-        path.touch(mode=0o600, exist_ok=True)
-        self.db = sqlite3.connect(path)
-        from . import _app_lifecycle
-
-        self.db.executescript(_SCHEMA + _app_lifecycle.SCHEMA)
+        owner = binding["environment"], self.thread
+        self.db = open_history(path, owner)
         with self.db:
             saved = self.db.execute("SELECT environment,thread FROM app").fetchall()
-            owner = binding["environment"], self.thread
             if not saved:
                 self.db.execute("INSERT INTO app VALUES (?,?)", owner)
             elif saved != [owner]:
@@ -198,15 +227,11 @@ class AppHistory:
         path = _path(results, thread)
         if not path.exists():
             return {}
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(open_history(path)) as db:
             if db.execute("SELECT environment,thread FROM app").fetchall() != [
                 (environment, thread)
             ]:
                 raise ValueError("conversation policy belongs to a different scope")
-            if not db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name='conversation_modes'"
-            ).fetchone():
-                return {}
             modes: dict[str, str] = {}
             for kind, choice, prior, owner, profile, visit in db.execute(
                 """SELECT m.kind,m.choice,m.prior,s.provider,s.account,s.native FROM conversation_modes m
@@ -218,10 +243,9 @@ class AppHistory:
                 )
                 if kind == "interaction" and prior and same_authority and visit == native:
                     modes["prior"] = prior
-            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='pending_modes'").fetchone():
-                for (kind,) in db.execute("SELECT DISTINCT kind FROM pending_modes"):
-                    modes[kind] = "Supervised" if kind == "permission" else "plan"
-                    modes["unconfirmed_" + kind] = "true"
+            for (kind,) in db.execute("SELECT DISTINCT kind FROM pending_modes"):
+                modes[kind] = "Supervised" if kind == "permission" else "plan"
+                modes["unconfirmed_" + kind] = "true"
             return modes
 
     def link_issue(self, issue: dict[str, str]) -> dict[str, str]:
@@ -235,14 +259,11 @@ class AppHistory:
 
     @staticmethod
     def issues(db: sqlite3.Connection) -> list[dict[str, str]]:
-        # Older dormant databases acquire this table on their next writer open.
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='issue_links'").fetchone():
-            return []
         return [json.loads(row[0]) for row in db.execute("SELECT link FROM issue_links ORDER BY rowid")]
 
     @staticmethod
     def has_local_work(results: Path, thread: str) -> bool:
-        with closing(sqlite3.connect(_path(results, thread).as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(open_history(_path(results, thread))) as db:
             return (
                 db.execute(
                     """SELECT EXISTS(SELECT 1 FROM authored)
@@ -376,7 +397,7 @@ class AppHistory:
             return
         copied_questions = self.question_files.history(self.native)
         path = _path(results, parent["thread"])
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source, self.db:
+        with closing(open_history(path)) as source, self.db:
             source.execute("BEGIN")
             if source.execute("SELECT environment,thread FROM app").fetchall() != [
                 (parent["environment"], parent["thread"])
@@ -477,11 +498,7 @@ class AppHistory:
         path = _path(results, row["thread"])
         if not path.exists():
             return False
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            if not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='turnless_visits'"
-            ).fetchone():
-                return False
+        with closing(open_history(path)) as db:
             return bool(
                 db.execute(
                     """SELECT 1 FROM turnless_visits v JOIN visit_contact c ON c.session=v.id
@@ -547,10 +564,7 @@ class AppHistory:
         path = _path(results, thread)
         if not path.exists():
             return {}, set()
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            # A retained conversation may never have run the worker which introduced breaks.
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context_breaks'").fetchone():
-                return {}, set()
+        with closing(open_history(path)) as db:
             changes = db.execute(
                 """SELECT p.native,n.native,n.id FROM context_breaks b
                    JOIN sessions p ON p.id=b.prior JOIN sessions n ON n.id=b.destination ORDER BY b.destination"""
@@ -568,13 +582,12 @@ class AppHistory:
             replacements = {}
             for prior, current, _ in reversed(changes):
                 replacements[prior] = replacements.get(current, current)
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='empty_aliases'").fetchone():
-                for old, provider, account, current in db.execute(
-                    """SELECT a.native,s.provider,s.account,s.native FROM empty_aliases a
-                       JOIN sessions s ON s.id=a.session"""
-                ):
-                    retired.add((provider, account, old))
-                    replacements[old] = replacements.get(current, current)
+            for old, provider, account, current in db.execute(
+                """SELECT a.native,s.provider,s.account,s.native FROM empty_aliases a
+                   JOIN sessions s ON s.id=a.session"""
+            ):
+                retired.add((provider, account, old))
+                replacements[old] = replacements.get(current, current)
             return replacements, retired
 
     def uses_app_timeline(self) -> bool:
@@ -796,7 +809,7 @@ def reference_page(
     app = binding["thread"]
     scope_key = selected or ("history" if with_activity else "messages")
     path = _path(results, app)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(open_history(path)) as db:
         if db.execute("SELECT environment,thread FROM app").fetchall() != [
             (binding["environment"], app)
         ]:

@@ -10,19 +10,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._app_history import AppHistory, _path
+from ._app_history import AppHistory, _path, open_history
 from ._question_files import prompt_files
 from ._question_history import QuestionFiles
 from ._worker_review import ReviewInputs
 
 if TYPE_CHECKING:
     from .worker import Worker
-
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS lifecycle(slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS lifecycle_receipts(id TEXT PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL);
-"""
 
 
 def _now() -> str:
@@ -39,13 +33,9 @@ def _save(db: sqlite3.Connection, state: dict[str, Any]) -> None:
 
 
 def _saved_state(results: Path, environment: str, thread: str) -> dict[str, Any]:
-    with closing(sqlite3.connect(_path(results, thread).as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(open_history(_path(results, thread))) as db:
         if db.execute("SELECT environment,thread FROM app").fetchall() != [(environment, thread)]:
             raise ValueError("different app archive owner")
-        if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'"
-        ).fetchone():
-            return {}
         return _state(db)
 
 
@@ -142,20 +132,11 @@ def read(
     cancelled: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     path = _path(results, row["thread"])
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(open_history(path)) as db:
         if db.execute("SELECT environment,thread FROM app").fetchall() != [
             (row["environment"], row["thread"])
         ]:
             raise ValueError("app lifecycle changed scope")
-        if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lifecycle'"
-        ).fetchone():
-            if cancelled:
-                return {"reason": ""}
-            if ident:
-                return {"state": "missing"}
-            state = "archived" if _parent_archive(db, row, {}) else "active"
-            return {"state": state, "observedAt": _now()}
         if cancelled:
             ledger, action = cancelled
             state = _state(db)
