@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,19 +360,9 @@ func checkSummary(pr forgePullRequest) string {
 	return summary
 }
 
-var githubPullRequestURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)$`)
-
-// PullRequestNumber recognizes canonical GitHub pull request links. GitHub
-// can return a renamed repository's canonical slug for the configured origin.
+// PullRequestNumber recognizes canonical GitHub pull request links.
 func PullRequestNumber(address string) int {
-	match := githubPullRequestURL.FindStringSubmatch(address)
-	if match == nil || match[1] == "." || match[1] == ".." {
-		return 0
-	}
-	number, err := strconv.Atoi(match[2])
-	if err != nil {
-		return 0
-	}
+	_, number := api.GitHubPullRequest(address)
 	return number
 }
 

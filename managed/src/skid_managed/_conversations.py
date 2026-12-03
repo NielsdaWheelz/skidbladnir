@@ -616,6 +616,14 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         history.db.close()
         replace_file(results / f"saved-{thread}.identity.json", json.dumps(row).encode())
         return row
+    if "pullRequests" in query:
+        from ._thread_pulls import thread_pulls
+
+        target = query["pullRequests"]
+        rows = _records(results, environment, threads={target["thread"]})
+        if not rows or any(row.get("closedReason") for row in rows):
+            raise ValueError("unknown app conversation")
+        return thread_pulls(results, max(rows, key=lambda row: row["updated"]), target)
     if "linkIssue" in query:
         target = query["linkIssue"]
         rows = _records(results, environment, threads={target["thread"]})

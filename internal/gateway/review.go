@@ -110,6 +110,7 @@ func (g *Gateway) registerReviewRoutes() {
 	query := func(pattern string, next http.HandlerFunc) { register(pattern, next, true) }
 	handle("POST "+api.ReviewFocusPath, g.reviewFocus)
 	handle("POST /v1/review-thread-references", g.reviewThreadReferences)
+	handle("POST /v1/review-pull-requests", g.reviewPullRequests)
 	handle("POST /v1/review-inputs/{action}/thread-references/{context}", g.readAttachedThread)
 	handle("POST "+api.HostThreadReferencesPath, g.hostThreadReferences)
 	handle("POST "+api.ReviewInputHistoryPath, g.reviewInputHistory)
