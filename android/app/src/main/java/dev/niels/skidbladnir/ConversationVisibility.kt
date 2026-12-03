@@ -147,6 +147,11 @@ internal fun ConversationVisibilityButton(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(selected.label)
+                Text(when (selected.state) {
+                    "snoozed" -> "Work keeps running. Find this chat in Saved conversations → Snoozed. Wake now returns it to Active."
+                    "settled" -> "The session is closed. Find this chat in Saved conversations → Settled. Return it to Active, then reopen it to continue."
+                    else -> "Snooze keeps work running. Settle closes the idle session. Find both lists in Saved conversations."
+                })
                 if (notice.isNotBlank()) Text(notice)
                 when {
                     busy -> Text("Checking…")

@@ -83,6 +83,14 @@ func (l *lifecycleMenu) lines() []string {
 	lines := []string{"conversation visibility"}
 	if l.current != nil {
 		lines = append(lines, lifecycleLabel(l.current))
+		switch l.current.State {
+		case "snoozed":
+			lines = append(lines, "work keeps running.", "saved conversations → snoozed", "wake now returns it to active.")
+		case "settled":
+			lines = append(lines, "the session is closed.", "saved conversations → settled", "return to active, then reopen.")
+		default:
+			lines = append(lines, "snooze keeps work running.", "settle closes the idle session.", "find both in saved conversations.")
+		}
 	}
 	if l.notice != "" {
 		lines = append(lines, l.notice)
