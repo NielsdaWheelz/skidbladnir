@@ -329,6 +329,9 @@ func (p *passageView) paint() string {
 		if p.speechConfirm {
 			stage(4, "apple speech transcribes locally. the first use may download a language model.")
 			stage(p.height-2, "enter starts the microphone · esc returns")
+		} else if p.speech.cleaning {
+			stage(4, "cleaning the transcript on this mac…")
+			stage(p.height-2, "esc keeps the original")
 		} else if p.speech.finishing {
 			stage(4, "transcribing on this mac…")
 			stage(p.height-2, "esc discards")
@@ -344,12 +347,17 @@ func (p *passageView) paint() string {
 	if p.speechText != "" {
 		stage(2, bold.Styled("review dictation"))
 		rows := wrapped(displaytext.SingleLine(p.speechText), p.textW)
-		room := max(1, p.height-7)
+		hint := p.dictationHint()
+		room := max(1, p.height-8-len(hint))
 		start := min(p.speechTop, max(0, len(rows)-room))
 		for i, row := range rows[start:min(len(rows), start+room)] {
 			stage(4+i, row)
 		}
+		for i, line := range hint {
+			stage(p.height-3-len(hint)+i, line)
+		}
 		stage(p.height-2, "enter inserts at caret · esc discards · ↑↓ scroll")
+		stage(p.height-1, displaytext.SingleLine(p.notice))
 		return strings.Join(lines, "\n")
 	}
 	if p.lifecycle != nil {

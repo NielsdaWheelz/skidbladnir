@@ -93,6 +93,7 @@ type passageView struct {
 	speechHelper      string
 	speechConfirm     bool
 	speech            *speechCapture
+	speechDraft       *dictationDraft
 	speechText        string
 	speechTop         int
 	rootPainted       bool
@@ -1096,7 +1097,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return p, func() tea.Msg { return <-event.capture.events }
 			}
 			p.speech = nil
-			p.speechText, p.speechTop, p.notice = event.Text, 0, event.Error
+			if !p.ownsDictation() {
+				p.speechText, p.speechDraft, p.notice = "", nil, "dictation draft changed"
+			} else if event.capture.cleaning && event.Error != "" {
+				p.notice = event.Error + " · original retained"
+			} else if event.capture.cleaning && !p.sameCleanupSelection() {
+				p.notice = "draft changed · original retained"
+			} else {
+				p.speechText, p.speechTop, p.notice = event.Text, 0, event.Error
+				if !event.capture.cleaning {
+					p.speechDraft.original = event.Text
+				}
+			}
 		}
 	case passageAttachmentPicked:
 		p.acceptAttachment(event)
@@ -1308,18 +1320,34 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if p.speechText != "" {
+		if !p.ownsDictation() {
+			p.speechText, p.speechDraft, p.notice = "", nil, "dictation draft changed"
+			return nil
+		}
 		switch key.String() {
+		case "c":
+			if p.speechText == p.speechDraft.original {
+				return p.cleanDictation()
+			}
+		case "r":
+			p.speechText, p.speechTop, p.notice = p.speechDraft.original, 0, ""
 		case "enter":
-			text := p.speechText
-			p.speechText = ""
-			return p.insertText(text)
+			if p.speechText != p.speechDraft.original && !p.sameCleanupSelection() {
+				p.speechText, p.speechTop, p.notice = p.speechDraft.original, 0, "draft changed · review original"
+				return nil
+			}
+			cmd, inserted := p.tryInsertText(p.speechText)
+			if inserted {
+				p.speechText, p.speechDraft = "", nil
+			}
+			return cmd
 		case "esc":
-			p.speechText = ""
+			p.speechText, p.speechDraft = "", nil
 		case "up", "pgup":
-			p.speechTop = max(0, p.speechTop-max(1, p.height-7))
+			p.speechTop = max(0, p.speechTop-max(1, p.height-8-len(p.dictationHint())))
 		case "down", "pgdown":
-			lines := wrapped(p.speechText, p.textW)
-			room := max(1, p.height-7)
+			lines := wrapped(displaytext.SingleLine(p.speechText), p.textW)
+			room := max(1, p.height-8-len(p.dictationHint()))
 			p.speechTop = min(max(0, len(lines)-room), p.speechTop+room)
 		}
 		return nil
@@ -1557,7 +1585,7 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "pgup", "pgdown":
 		step := max(1, len(p.rows)-1)
 		if p.window.WorkInspection != nil {
-			step = max(1, p.height-9-p.startY)
+			step = max(1, p.height-8-len(p.dictationHint())-p.startY)
 		}
 		if key.String() == "pgup" {
 			step = -step

@@ -474,12 +474,17 @@ func (p *passageView) replaceEditor(start, end int, insert []api.ReviewSegment) 
 }
 
 func (p *passageView) insertText(text string) tea.Cmd {
+	cmd, _ := p.tryInsertText(text)
+	return cmd
+}
+
+func (p *passageView) tryInsertText(text string) (tea.Cmd, bool) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	if text == "" {
-		return nil
+		return nil, false
 	}
 	start, end := p.editorRange()
-	return p.changeEditor(start, end, []api.ReviewSegment{{Text: &text}})
+	return p.replaceEditor(start, end, []api.ReviewSegment{{Text: &text}})
 }
 
 func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
