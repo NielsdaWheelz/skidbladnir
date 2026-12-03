@@ -1203,6 +1203,14 @@ async def new_thread_permission(
     return preset
 
 
+def _builtin_sandbox(worker: CodexWorker, profile: str) -> dict:
+    expected = _BUILTIN_SANDBOXES[profile]
+    if profile == ":workspace" and worker.launch_writable_roots:
+        # thread/start or thread/resume already confirmed this precise root list.
+        return {**expected, "writableRoots": worker.launch_writable_roots}
+    return expected
+
+
 def within_new_thread_limit(worker: CodexWorker, maximum: str) -> bool:
     if maximum == _FULL_ACCESS:
         return True
@@ -1217,7 +1225,7 @@ def within_new_thread_limit(worker: CodexWorker, maximum: str) -> bool:
             return False
         if sandbox == _BUILTIN_SANDBOXES[":read-only"]:
             current = "Supervised" if approval == "never" or reviewer == "user" else "Auto"
-        elif sandbox == _BUILTIN_SANDBOXES[":workspace"]:
+        elif sandbox == _builtin_sandbox(worker, ":workspace"):
             current = "Auto" if reviewer == "auto_review" else "Auto-accept edits"
         else:
             return False
@@ -1280,7 +1288,7 @@ def _current_permission(worker: CodexWorker) -> str | None:
     if (
         not isinstance(profile_id, str)
         or profile_id not in _BUILTIN_SANDBOXES
-        or display_json(current.get("sandbox")) != display_json(_BUILTIN_SANDBOXES[profile_id])
+        or display_json(current.get("sandbox")) != display_json(_builtin_sandbox(worker, profile_id))
     ):
         return None
     native = profile_id, current.get("approvalPolicy"), current.get("approvalsReviewer")

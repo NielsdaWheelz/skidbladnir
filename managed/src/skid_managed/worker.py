@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from collections import OrderedDict
@@ -255,6 +256,8 @@ class Worker:
         )
         self.requested_model = requested_model
         self.additional_directories = additional_directories
+        self.checkout_record: Path | None = None
+        self.pending_checkout_roots: set[str] = set()
         self.socket_name = ""
         self.claude_dialogs: ClaudeResumeDialogs | None = None
         self.input_history: Path | None = None
@@ -1336,6 +1339,9 @@ class Worker:
             for item in _goal_delivery.actions(self)
         ]
         if self.can_receive and not self.retiring:
+            from ._worktree_repository import offer as repository_offer
+            if addition := repository_offer(self.checkout_record):
+                offers.append(describe_action({**addition, "target": self.provider.thread_id}))
             if "resume" in verified:
                 offers.append(describe_action({"operation": "session.restart", "target": self.restart_target}))
             if self.provider.connected and self.provider.attachment_provider == "Claude":
@@ -1463,6 +1469,30 @@ class Worker:
         verified = self.qualified_operations
         if request["thread"] != self.provider.thread_id or request["epoch"] != self.editor.epoch:
             self.inputs.settle(action, "refused", reason="target_changed")
+        elif operation == "worktree.repository.add":
+            from . import _worktree_repository
+            args = request.get("arguments")
+            if (target != self.provider.thread_id or self.retiring or not self.can_receive
+                    or not isinstance(args, dict) or set(args) != {"repository"}):
+                self.inputs.settle(action, "refused", reason="target_changed")
+            else:
+                try:
+                    cwd = Path(self.conversation.scope["cwd"])
+                    dest = await asyncio.to_thread(
+                        _worktree_repository.attach, self.results, self.checkout_record,
+                        self.conversation.public, cwd, args["repository"],
+                        check_trust=self.provider.attachment_provider == "Claude",
+                    )
+                    if not dest.is_relative_to(cwd) and not cwd.is_relative_to(dest) and str(dest) not in self.additional_directories:
+                        self.pending_checkout_roots.add(str(dest))
+                    entry["native_id"] = "checkout/" + action
+                    self.inputs.settle(action, "applied", reason=(
+                        "The next turn opens the added writable root." if str(dest) in self.pending_checkout_roots else ""
+                    ))
+                except LaunchRefused as error:
+                    self.inputs.settle(action, "refused", reason=error.code)
+                except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+                    self.inputs.settle(action, "failed", reason="worktree_repository_add_unconfirmed")
         elif operation == "session.restart":
             if request.get("arguments"):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
@@ -2192,9 +2222,10 @@ class Worker:
                     return
             if not self._prepare_prompt_files(action):
                 return
-            if self.parked:
+            if self.parked or self.pending_checkout_roots and not self.provider.busy():
                 try:
-                    await self.change_session("resume", action)
+                    await self.change_session("resume" if self.parked else "roots", action)
+                    self.pending_checkout_roots.difference_update(self.additional_directories)
                 except UnsupportedCapability as error:
                     self._record(action, "refused", reason=error.reason)
                     return
@@ -3738,6 +3769,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 options.results, binding.public, cwd, check_trust=options.provider == "claude"
             ) if requested or saved or binding.switch else []
         )
+    explicit_add_dirs = tuple(options.add_dir)
     if mapped:
         # The host owns these checkouts. Both adapters verify the native workspace
         # roots before binding the conversation. User-supplied extra directories
@@ -3828,11 +3860,19 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id
             )
 
+        worker.checkout_record = _worktrees.attached_record(options.results, app, cwd)
+        worker.additional_directories = tuple(map(str, options.add_dir))
+
     empty_claude = ""
 
     @asynccontextmanager
     async def open_provider(initial: bool, selection: dict[str, str]) -> AsyncIterator[Provider]:
         nonlocal initial_delegation
+        if worker.checkout_record:
+            mapped_roots = _worktrees.attached_roots(
+                options.results, binding.public, cwd, check_trust=options.provider == "claude"
+            )
+            options.add_dir = list(dict.fromkeys([*explicit_add_dirs, *mapped_roots]))
         model = selection.get("model") or options.model
         effort = selection.get("effort") or options.effort
         initial_fork = fork_native if initial else ""
@@ -3974,22 +4014,26 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     await asyncio.gather(request, return_exceptions=True)
                 try:
                     if not worker.parked:
-                        if kind == "park" and provider.review_workspace != str(cwd):
+                        if kind in ("park","roots") and provider.review_workspace != str(cwd):
                             raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
                         await provider.capture_settings()
                         captured = provider.qualification_settings()
                         keys = ("model", "model_provider", "effort", "approval_policy", "sandbox",
                                 "permission_mode", "permission_profile", "approvals_reviewer", "service_tier")
                         selection = {k: v for k in keys if isinstance(v := captured.get(k), str)}
-                        if kind == "park":
+                        if kind in ("park", "roots"):
+                            if kind == "roots" and provider.busy():
+                                raise UnsupportedCapability("The active turn still owns this workspace", reason="workspace_in_use")
                             await provider.prepare_restart()
                             # Let the original input seal its result before closing its receiver.
-                            if turn := worker.turn:
+                            if kind == "park" and (turn := worker.turn):
                                 async with asyncio.timeout(8):
                                     await asyncio.shield(turn)
                             resume = provider.thread_id
                             empty_claude = resume if getattr(provider, "restart_empty", False) else ""
                         await native.aclose()
+                        if kind == "roots":
+                            worker.parked = True
                     if kind == "park":
                         worker.parked = True
                         worker.queue_held_for_restart = bool(worker.inputs.queued())
@@ -4005,7 +4049,19 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     if replacement.review_workspace != str(cwd):
                         raise SessionMismatch("Provider reopened in another working directory")
                     actual = replacement.qualification_settings()
-                    if any(actual.get(k) != v for k, v in selection.items()):
+                    opened_dirs = tuple(map(str, options.add_dir))
+                    added = set(opened_dirs).difference(worker.additional_directories)
+                    expected = dict(selection)
+                    if added and options.provider == "codex" and expected.get("sandbox", "").startswith("{"):
+                        # Workspace-write includes the expanded roots in its policy. Every
+                        # other sandbox grant and every existing root must still match.
+                        policy = json.loads(expected["sandbox"])
+                        if policy.get("type") == "workspaceWrite":
+                            reported = json.loads(actual["sandbox"])
+                            roots = set(policy.pop("writableRoots"))
+                            if set(reported.pop("writableRoots")) == roots | added and reported == policy:
+                                expected["sandbox"] = actual["sandbox"]
+                    if any(actual.get(k) != v for k, v in expected.items()):
                         raise SessionMismatch("Provider reopened with different settings")
                     if fresh:
                         binding.start_fresh(action, replacement.thread_id)
@@ -4022,12 +4078,15 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         raise SessionMismatch("Provider reopened another conversation")
                     provider = replacement
                     worker.bind_provider(provider)
+                    worker.additional_directories = opened_dirs
                     ready.set_result(None)
                 except NativeWriterExitUnconfirmed as error:
                     ready.set_exception(error)
                     raise
                 except Exception as error:
-                    if kind == "resume":
+                    if kind == "roots" and not worker.parked and provider.connected:
+                        ready.set_exception(error)
+                    elif kind in ("resume", "roots"):
                         try:
                             await native.aclose()
                         except NativeWriterExitUnconfirmed as unsafe:

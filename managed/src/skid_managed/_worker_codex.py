@@ -180,6 +180,7 @@ class CodexWorker:
         effort: str | None,
     ) -> None:
         self.client = client
+        self.launch_writable_roots: list[str] = []
         self.permits: Callable[[str], bool] = lambda _operation: False
         self.thread = thread
         self.terminal = terminal
@@ -375,6 +376,7 @@ class CodexWorker:
             if (additional_dirs or moving) and thread.settings.get("runtimeWorkspaceRoots") != workspace_roots:
                 raise ProtocolDefect("Codex did not confirm the selected workspace roots")
             worker = cls(client, thread, terminal, effort)
+            worker.launch_writable_roots = workspace_roots[1:]
             worker.feedback_account = account
             if (home := environment.get("CODEX_HOME")) and Path(home).is_absolute():
                 worker.daemon_cli = executable, Path(home).resolve()

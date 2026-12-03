@@ -271,12 +271,19 @@ def _external_roots(row, *, check_trust=False):
     ]
 
 
-def _attached_row(results, app_thread, cwd):
+def attached_record(results, app_thread, cwd):
     for path in (results / "checkouts").glob("*.json"):
         row = json.loads(path.read_bytes())
         if row.get("thread") == app_thread and row["state"] == "bound" and row["cwd"] == str(cwd):
-            layout.revision(row)
-            return row
+            return path
+    return None
+
+
+def _attached_row(results, app_thread, cwd):
+    if path := attached_record(results, app_thread, cwd):
+        row = json.loads(path.read_bytes())
+        layout.revision(row)
+        return row
     return None
 
 

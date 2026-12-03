@@ -64,10 +64,14 @@ def inspect(directory: Path, *, session_home: bool = False) -> dict[str, str]:
             "scope": "session",
             "state": "trusted" if session_home else "needs_approval",
         }
+    root, candidates = _locations(cwd, home)
+    return _project_decision(cwd, home, root, candidates)
+
+
+def _project_decision(cwd, home, root, candidates):
     account = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home)
     if not account.is_absolute():
         raise ValueError("invalid native account")
-    root, candidates = _locations(cwd, home)
     if root == home:
         # A git worktree with the home directory as its registered main root
         # cannot turn a home decision into durable account-wide authority.
@@ -86,6 +90,16 @@ def inspect(directory: Path, *, session_home: bool = False) -> dict[str, str]:
                 "trustedBy": str(candidate),
             }
     return {"cwd": str(cwd), "root": str(root), "scope": "project", "state": "needs_approval"}
+
+
+def planned_worktree_trusted(source: Path, target: Path) -> bool:
+    """A linked checkout can use only the main checkout grant or its own exact grant."""
+    try:
+        home = Path.home().resolve(strict=True)
+        root, _ = _locations(source, home)
+        return _project_decision(target, home, root, (root, target))["state"] == "trusted"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return False
 
 
 def workspace_trusted(directory: Path, *, session_home: bool = False) -> bool:

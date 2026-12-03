@@ -459,6 +459,8 @@ def revision(row):
 
 def removable(row, *, allocating=False, project_teardown=False, missing_ok=False):
     """Check the whole folder before removing any part, including files outside git."""
+    if row.get("addingRepository"):
+        return False
     checkouts = members(row)
     for m in checkouts:
         root = Path(m["root"])
