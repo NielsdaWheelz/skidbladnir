@@ -1,6 +1,9 @@
 package api
 
 const ReviewWorkspaceCapability = "review-workspace/1"
+const ReviewWorkspaceFileCapability = "review-workspace-file/1"
+const ReviewWorkspaceEditorCapability = "review-workspace-editor/1"
+const ReviewWorkspaceEditorOperation = "workspace.open"
 const ReviewWorkspacePath = "/v1/review-workspace"
 
 type ReviewWorkspaceRequest struct {

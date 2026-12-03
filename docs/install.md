@@ -266,13 +266,13 @@ an installed bash or zsh. Until a computer joins a fleet, its own `config.yaml`
 is the one that applies: set it there and restart its gateway (see
 [troubleshooting](#troubleshooting)).
 
-To open a session's folder from the browser's right sidebar, set `editor:`, for
-example `editor: 'code "$1"'`. It runs on the computer showing skid, not where
-the session runs, and receives the folder as `"$1"`. It runs through `/bin/sh
--c` with the browser's `PATH`: name a file on `PATH`, or give its path; a shell
-alias or function is not found. Every computer runs the same text, so name a
-command each one has. The button is offered only for sessions on the computer
-showing skid.
+Set `editor: 'code "$1"'` to use a configured editor. In a managed
+conversation, **Open in editor on host** passes the selected file to the
+session machine. **Open folder on host** passes the agent's working directory.
+The browser's right sidebar opens folders for sessions on the viewing machine.
+Both use the host's configured shell command. Use an executable on its service
+`PATH` or an absolute executable path. Quote `"$1"` to keep a filename with
+spaces together.
 
 ## Update
 

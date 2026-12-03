@@ -1173,7 +1173,9 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             "project_init_no_file" -> "no instructions file was found"
             else -> receipt.reason
         }
-        workNotice = if (operation == "feedback.upload" && receipt.state == "applied") {
+        workNotice = if (operation == "workspace.open" && !reason.isNullOrBlank()) {
+            reason.replaceFirstChar { it.uppercase() }
+        } else if (operation == "feedback.upload" && receipt.state == "applied") {
             "Feedback sent to OpenAI · thread ID ${receipt.nativeId}"
         } else if (operation == "feedback.upload" && receipt.reason == "native_action_partial") {
             "Report received · some diagnostics failed · thread ID ${receipt.nativeId}"

@@ -1,6 +1,7 @@
 package checkout
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -51,6 +52,7 @@ func (service *Service) sectionDiff(ctx context.Context, folder, worktree string
 	worktree = report.Folder
 	source := api.ReviewSource{Kind: "checkout", Scope: target.Section, Worktree: worktree, BaseOID: repo.baseOID}
 	var out diffOutput
+	var changed []api.ReviewFile
 	if target.Section == "uncommitted" {
 		if repo.Changed == 0 {
 			if current {
@@ -62,8 +64,27 @@ func (service *Service) sectionDiff(ctx context.Context, folder, worktree string
 		if err != nil {
 			return nil, false, err
 		}
-		if err := service.runDiff(ctx, worktree, &out, "diff", false, "--ignore-submodules=dirty", "-M", base, "--"); err != nil {
+		args := []string{"--ignore-submodules=dirty", "-M", base, "--"}
+		if current {
+			args = append([]string{"--raw", "-z", "--patch"}, args...)
+		}
+		if err := service.runDiff(ctx, worktree, &out, "diff", false, args...); err != nil {
 			return nil, false, err
+		}
+		if current && len(out.text) != 0 {
+			var raw []byte
+			var ok bool
+			raw, out.text, ok = bytes.Cut(out.text, []byte{0, 0})
+			if !ok {
+				if out.clipped {
+					return nil, true, nil
+				}
+				return nil, false, ErrGit
+			}
+			changed, err = rawDiffFiles(raw)
+			if err != nil {
+				return nil, false, err
+			}
 		}
 		for _, file := range files {
 			if out.clipped {
@@ -82,6 +103,7 @@ func (service *Service) sectionDiff(ctx context.Context, folder, worktree string
 			if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 				continue
 			}
+			changed = append(changed, api.ReviewFile{Code: "A", Path: file.Path})
 			if err := service.runDiff(ctx, worktree, &out, "diff", true, "--no-index", "--", "/dev/null", noIndexPath(file.Path)); err != nil {
 				return nil, false, err
 			}
@@ -130,6 +152,9 @@ func (service *Service) sectionDiff(ctx context.Context, folder, worktree string
 	content := strings.TrimSuffix(strings.ToValidUTF8(string(out.text), "�"), "\n")
 	if content == "" {
 		content = "no patch available"
+	}
+	if current && len(changed) > 0 {
+		return workingPatchBlocks(source, content, changed, out.clipped), out.clipped, nil
 	}
 	return []api.ReviewBlock{{Source: source, VisibleText: content}}, out.clipped, nil
 }

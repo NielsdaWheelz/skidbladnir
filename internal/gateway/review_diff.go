@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
 func validDiffWorkspace(cwd string) bool {
@@ -24,7 +26,15 @@ func validDiffRequest(in api.ReviewPageRequest) bool {
 	conversation := in.Conversation
 	if !api.ValidUUID(in.Epoch) || conversation == nil || conversation.Provider == "" ||
 		conversation.Account == "" || conversation.Thread == "" || in.Seek != nil ||
-		in.Since != "" || in.Delta || in.Worktree != "" || in.Checkout != nil || in.File != nil {
+		in.Since != "" || in.Delta || in.Checkout != nil {
+		return false
+	}
+	if in.Kind == "workspace-file" {
+		return validDiffWorkspace(in.WorkspaceCWD) && (in.Worktree == "" || validDiffWorkspace(in.Worktree)) && in.File != nil &&
+			in.File.Code == "" && in.File.From == "" && fs.ValidPath(in.File.Path) && in.File.Path != "." &&
+			in.WorkID == "" && in.Turn == "" && !in.Latest && len(in.Cursor) <= 108
+	}
+	if in.Worktree != "" || in.File != nil {
 		return false
 	}
 	if in.Kind == "workspace-diff" {
@@ -53,7 +63,25 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		reviewError(w, review.ErrStale)
 		return
 	}
-	blocks, clipped, err := g.checkout.CurrentDiff(ctx, binding.Workspace)
+	var blocks []api.ReviewBlock
+	var clipped bool
+	if in.Kind == "workspace-file" {
+		var path, content string
+		path, err = g.selectedWorkspaceFile(ctx, socket, actor, in.Epoch, binding.Workspace, in.Worktree, in.File.Path)
+		if err == nil {
+			content, clipped, err = workdir.PreviewFile(binding.Workspace, path)
+		}
+		if err != nil {
+			if errors.Is(err, workdir.Unavailable) || errors.Is(err, fs.ErrNotExist) {
+				err = review.ErrMissing
+			}
+			reviewError(w, err)
+			return
+		}
+		blocks = []api.ReviewBlock{{Source: api.ReviewSource{Kind: "workspace-file", Worktree: in.Worktree, NewPath: in.File.Path}, VisibleText: content}}
+	} else {
+		blocks, clipped, err = g.checkout.CurrentDiff(ctx, binding.Workspace)
+	}
 	if err != nil {
 		if errors.Is(err, checkout.ErrNotRepository) {
 			failure := errorCheckoutUnavailable
@@ -74,10 +102,14 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		reviewError(w, review.ErrStale)
 		return
 	}
+	capabilities := []string{"copy", api.ReviewWorkspaceFileCapability}
+	if g.hostEditor() != "" {
+		capabilities = append(capabilities, api.ReviewWorkspaceEditorCapability)
+	}
 	page, err := review.DiffPage(api.ReviewPage{
 		Session: actor.Session, TabLabel: session.TmuxName, WorkspaceLabel: session.Group.String(),
 		Conversation: in.Conversation, Epoch: in.Epoch, WorkspaceCWD: binding.Workspace,
-		Capabilities: []string{"copy"}, ClippedAfter: clipped, Blocks: blocks,
+		Capabilities: capabilities, ClippedAfter: clipped, Blocks: blocks,
 	}, in)
 	reviewResult(w, page, err)
 }

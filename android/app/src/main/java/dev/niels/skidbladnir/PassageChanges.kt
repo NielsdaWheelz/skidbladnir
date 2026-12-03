@@ -9,15 +9,32 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import java.nio.file.Paths
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal data class PassageChanges(
     val pane: PaneRef, val conversation: ReviewConversation, val epoch: String,
-    val checkoutCwd: String?, val edits: Boolean, val workId: String?,
+    val checkoutCwd: String?, val edits: Boolean, val workId: String?, val target: JsonObject?,
+    val liveWorkspace: String?, val hostEditor: Boolean,
 )
+
+internal fun PassageChanges.editorControl(file: ChangedPath?): WorkControl? {
+    if (!hostEditor || target == null || liveWorkspace == null) return null
+    val args = buildJsonObject {
+        put("workspace", liveWorkspace)
+        file?.root?.takeIf { it.isNotEmpty() }?.let { put("worktree", it) }
+        put("path", file?.path ?: ".")
+    }
+    return WorkControl(reviewId(), target, epoch, ReviewAvailableAction("workspace.open"), args)
+}
 
 internal fun ConversationReader.changes(activePane: PaneRef, workId: String? = null): PassageChanges? {
     val page = latest ?: return null
@@ -31,7 +48,8 @@ internal fun ConversationReader.changes(activePane: PaneRef, workId: String? = n
     if (workId != null && (!edits || page.work.singleOrNull { it.id == workId }?.kind !in setOf("agent", "child", "subagent"))) return null
     val checkout = page.workspaceCwd?.takeIf { live && workId == null && it.isNotBlank() && "workspace-diff" in page.capabilities }
     if (checkout == null && !edits) return null
-    return PassageChanges(pane, conversation, epoch, checkout, edits, workId)
+    return PassageChanges(pane, conversation, epoch, checkout, edits, workId, page.target,
+        page.workspaceCwd?.takeIf { live }, live && "review-workspace-editor/1" in page.capabilities)
 }
 
 @Serializable
@@ -40,17 +58,49 @@ private data class ChangesPage(
     val workspaceCwd: String? = null, val workId: String? = null, val turn: String? = null,
     val olderCursor: String? = null, val newerCursor: String? = null,
     val clippedBefore: Boolean = false, val clippedAfter: Boolean = false, val omittedBefore: Boolean = false,
-    val gaps: List<String> = emptyList(), val blocks: List<ReviewBlock>,
+    val gaps: List<String> = emptyList(), val blocks: List<ReviewBlock>, val capabilities: List<String> = emptyList(),
 )
 
-private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null) {
+internal data class ChangedPath(val root: String, val path: String) {
+    fun inside(workspace: String): Boolean =
+        runCatching { Paths.get(root.ifEmpty { workspace }).resolve(path).normalize().startsWith(Paths.get(workspace)) }.getOrDefault(false)
+}
+
+private fun ReviewBlock.currentFile(): ChangedPath? {
+    val root = source.word("worktree") ?: if (source.word("kind") == "workspace-file") "" else return null
+    return source.word("newPath")?.takeIf(String::isNotBlank)?.let { ChangedPath(root, it) }
+}
+
+private fun ReviewBlock.nativeFiles(workspace: String?): List<ChangedPath> {
+    if (workspace == null) return emptyList()
+    return editFiles.mapNotNull { name ->
+        runCatching {
+            val root = Paths.get(workspace)
+            val target = root.resolve(name).normalize()
+            if (target != root && target.startsWith(root)) ChangedPath("", root.relativize(target).toString()) else null
+        }.getOrNull()
+    }
+}
+
+private data class ChangesRead(val checkout: Boolean, val turn: String? = null, val cursor: String? = null, val file: ChangedPath? = null) {
     suspend fun fetch(gateway: ReviewGateway, pick: PassageChanges): ChangesPage {
-        val cwd = pick.checkoutCwd.takeIf { checkout }
+        val cwd = if (file != null) pick.liveWorkspace else pick.checkoutCwd.takeIf { checkout }
         val body = buildJsonObject {
             put("target", pick.pane.wire())
             put("conversation", productJson.encodeToJsonElement(ReviewConversation.serializer(), pick.conversation))
             put("epoch", pick.epoch)
-            put("kind", if (checkout) "workspace-diff" else "edits")
+            put("kind", when {
+                file != null -> "workspace-file"
+                checkout -> "workspace-diff"
+                else -> "edits"
+            })
+            file?.let {
+                if (it.root.isNotEmpty()) put("worktree", it.root)
+                put("file", buildJsonObject {
+                    put("code", "")
+                    put("path", it.path)
+                })
+            }
             if (checkout) put("workspaceCwd", requireNotNull(cwd))
             else {
                 pick.workId?.let { put("workId", it) }
@@ -67,9 +117,11 @@ private data class ChangesRead(val checkout: Boolean, val turn: String? = null, 
             else -> null
         }
         if (page.session != pick.pane.lifetime || page.conversation != pick.conversation || page.epoch != pick.epoch ||
-            page.workspaceCwd != cwd || page.workId != pick.workId || page.turn != turn || page.blocks.any { block ->
+            page.workspaceCwd != cwd || page.workId != pick.workId.takeUnless { checkout } || page.turn != turn || page.blocks.any { block ->
                 val source = block.source
-                if (checkout) {
+                if (file != null) {
+                    block.workId != null || source.word("kind") != "workspace-file" || block.currentFile() != file
+                } else if (checkout) {
                     block.workId != null || source.word("kind") != "checkout" || source.word("scope") != "uncommitted" ||
                         source.word("worktree")?.startsWith("/") != true
                 } else {
@@ -88,7 +140,10 @@ private data class ChangesRead(val checkout: Boolean, val turn: String? = null, 
 
 @Composable
 internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, current: Boolean, exactTurn: String?,
-    onClose: () -> Unit) {
+    canOpen: Boolean, notice: String?, openEditor: (ChangedPath?) -> Unit, onClose: () -> Unit) {
+    var selected by remember(pick) { mutableStateOf<String?>(null) }
+    var chooseFile by remember(pick) { mutableStateOf(false) }
+    var parentPage by remember(pick) { mutableStateOf<ChangesRead?>(null) }
     var read by remember(pick) { mutableStateOf(ChangesRead(checkout = pick.checkoutCwd != null)) }
     var retry by remember(pick) { mutableIntStateOf(0) }
     var page by remember(pick, current, read, retry) { mutableStateOf<ChangesPage?>(null) }
@@ -104,8 +159,24 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
         }
     }
     val shown = page
-    val chunks = remember(shown) {
-        shown?.blocks.orEmpty().flatMap { block ->
+    val rows = shown?.blocks.orEmpty()
+    val currentBlock = if (read.checkout && read.file == null)
+        selected?.let { path -> rows.firstOrNull { it.source.word("newPath") == path || it.source.word("oldPath") == path } } ?: rows.firstOrNull()
+    else null
+    val nativeFiles = remember(rows, pick.liveWorkspace, read.checkout) {
+        if (read.checkout) emptyList() else rows.flatMap { it.nativeFiles(pick.liveWorkspace) }.distinct()
+    }
+    val currentFile = read.file ?: currentBlock?.currentFile() ?: nativeFiles.firstOrNull { it.path == selected } ?: nativeFiles.firstOrNull()
+    val choices = when {
+        currentBlock != null -> rows.mapNotNull { it.source.word("newPath") ?: it.source.word("oldPath") }
+        nativeFiles.size > 1 -> nativeFiles.map { it.path }
+        else -> emptyList()
+    }
+    val choice = currentBlock?.let { it.source.word("newPath") ?: it.source.word("oldPath") } ?: currentFile?.path
+    val hasEditor = current && canOpen && pick.hostEditor
+    val horizontal = key(shown) { rememberScrollState() }
+    val chunks = remember(shown, currentBlock) {
+        (currentBlock?.let(::listOf) ?: rows).flatMap { block ->
             block.visibleText.lineSequence().chunked(48).map { it.joinToString("\n") }.toList()
         }
     }
@@ -113,6 +184,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
         onDismissRequest = onClose,
         title = {
             Text(when {
+                read.file != null -> "Working file"
                 pick.workId != null -> "Provider edits · ${pick.workId}"
                 pick.checkoutCwd == null -> "Provider edits"
                 !pick.edits -> "Checkout diff"
@@ -121,7 +193,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
         },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (pick.checkoutCwd != null && pick.edits) {
+                if (read.file == null && pick.checkoutCwd != null && pick.edits) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = read.checkout, enabled = current,
                             onClick = { read = ChangesRead(checkout = true) }, label = { Text("Checkout diff") })
@@ -129,7 +201,11 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                             onClick = { read = ChangesRead(checkout = false) }, label = { Text("Provider edits") })
                     }
                 }
-                if (read.checkout) pick.checkoutCwd?.let { Text(it, color = Muted) }
+                if (read.checkout) {
+                    val preview = read.file
+                    if (preview != null) Text(preview.path, color = Bone)
+                    else pick.checkoutCwd?.let { Text(it, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
                 else if (current && (exactTurn != null || read.turn != null)) {
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         if (read.turn != null) {
@@ -142,6 +218,7 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                     }
                     read.turn?.let { Text("Turn $it", color = Muted) }
                 }
+                notice?.let { Text(it, color = Gold, style = MaterialTheme.typography.bodySmall) }
                 when {
                     !current -> Text("Conversation changed or unavailable · reopen Changes", color = Gold)
                     failure != null -> {
@@ -150,25 +227,72 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                     }
                     shown == null -> Text("Loading changes…", color = Muted)
                     else -> {
-                        if (shown.gaps.isNotEmpty()) {
-                            Text("Provider edits incomplete · " + shown.gaps.joinToString { it.replace('_', ' ') }, color = Gold)
+                        if (read.file == null && !read.checkout && nativeFiles.size == 1) {
+                            SelectionContainer { Text(nativeFiles.single().path, color = Bone) }
                         }
-                        if (shown.omittedBefore) Text("Unavailable edits before this window", color = Gold)
-                        if (read.checkout && shown.clippedAfter) Text("Checkout diff truncated", color = Gold)
+                        if (choice != null && choice in choices) {
+                            Box {
+                                TextButton(onClick = { chooseFile = true }) {
+                                    Text("${choices.indexOf(choice) + 1}/${choices.size}  $choice  ▾", maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                }
+                                DropdownMenu(expanded = chooseFile, onDismissRequest = { chooseFile = false }) {
+                                    for (name in choices) {
+                                        DropdownMenuItem(text = { Text(name) }, onClick = {
+                                            selected = name
+                                            chooseFile = false
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                        if (shown.gaps.isNotEmpty() || shown.omittedBefore) {
+                            Text("Earlier agent edits may be missing", color = Gold)
+                        }
+                        if (read.checkout && shown.clippedAfter && shown.newerCursor == null)
+                            Text(if (read.file != null) "Showing the first MiB" else "Checkout diff truncated", color = Gold)
                         if (chunks.isEmpty()) {
                             Text(if (read.checkout) "No checkout changes" else "No provider edits in this window", color = Muted)
                         } else key(shown) {
                             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)
-                                .horizontalScroll(rememberScrollState())) {
+                                .horizontalScroll(horizontal)) {
                                 items(chunks) { chunk ->
                                     SelectionContainer {
-                                        Text(chunk, color = Bone, fontFamily = NidavellirType.Data, softWrap = false,
+                                        Text(remember(chunk, read.file) {
+                                            buildAnnotatedString {
+                                                chunk.lines().forEachIndexed { index, line ->
+                                                    if (index > 0) append('\n')
+                                                    val color = when {
+                                                        read.file != null -> Bone
+                                                        line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("diff --git ") -> Muted
+                                                        line.startsWith("+") -> Moss
+                                                        line.startsWith("-") -> Ember
+                                                        line.startsWith("@@") -> Frost
+                                                        else -> Bone
+                                                    }
+                                                    withStyle(SpanStyle(color = color)) { append(line) }
+                                                }
+                                            }
+                                        }, color = Bone, fontFamily = NidavellirType.Data, softWrap = false,
                                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "'liga' 0, 'calt' 0"))
                                     }
                                 }
                             }
                         }
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        if (horizontal.maxValue in 1 until Int.MAX_VALUE) {
+                            Text("Swipe sideways for long lines", color = Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        FlowRow {
+                            if (read.file != null) {
+                                TextButton(onClick = { read = parentPage ?: ChangesRead(true); parentPage = null }) { Text("Back to changes") }
+                            } else if (currentFile != null && pick.liveWorkspace != null && currentFile.inside(pick.liveWorkspace)) {
+                                TextButton(onClick = { parentPage = read; read = ChangesRead(true, file = currentFile) }) { Text("View file") }
+                            }
+                            if (hasEditor && currentFile != null) {
+                                TextButton(onClick = { openEditor(currentFile) }) {
+                                    Text(if (read.checkout) "Open in editor on host" else "Open working file in host editor")
+                                }
+                            }
                             if (read.checkout && shown.clippedBefore) {
                                 TextButton(onClick = { read = read.copy(cursor = null) }) { Text("First page") }
                             }
@@ -183,6 +307,9 @@ internal fun PassageChangesDialog(gateway: ReviewGateway, pick: PassageChanges, 
                 }
             }
         },
+        dismissButton = if (hasEditor) {
+            { TextButton(onClick = { openEditor(null) }) { Text("Open folder on host") } }
+        } else null,
         confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
     )
 }

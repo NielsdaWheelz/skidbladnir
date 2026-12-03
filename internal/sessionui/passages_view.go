@@ -731,8 +731,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
 			if value.String() == "esc" || value.String() == "q" || value.String() == "ctrl+c" {
-				p.diff = nil
+				p.diff = p.diff.parent
 				return p, nil
+			}
+			if p.diff.workspace != "" {
+				switch value.String() {
+				case "o", "O", "enter":
+					return p, p.openDiffSelection(value.String())
+				case "r":
+					if pending := p.local.WorkReceipt; pending != nil && pending.Action.Operation == api.ReviewWorkspaceEditorOperation {
+						return p, p.workRequest(pending, false)
+					}
+				}
 			}
 			_, command := p.diff.Update(msg)
 			return p, command
@@ -813,7 +823,15 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.settleQueuedAttachments(event)
 		}
 	case passageWorkResult:
+		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
 		p.settleWork(event)
+		if workspaceEditor && event.view == p {
+			if p.diff != nil {
+				p.diff.notice = p.workNotice
+			} else {
+				p.notice = p.workNotice
+			}
+		}
 	case passageQuestionStaged:
 		if event.view == p {
 			return p, p.finishQuestionUpload(event)
@@ -1173,6 +1191,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 			return p.openThreadPicker()
 		}
 		return nil
+	case "alt+o":
+		return p.launchHostEditor(api.ReviewSource{NewPath: "."})
 	case "alt+p":
 		if p.focus == passageEditor && p.child == nil {
 			return p.openWorkspacePicker()

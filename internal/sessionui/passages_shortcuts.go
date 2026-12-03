@@ -1,5 +1,10 @@
 package sessionui
 
+import (
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"slices"
+)
+
 type passageShortcut struct {
 	key   rune
 	label string
@@ -22,11 +27,17 @@ func (p *passageView) shortcuts() []passageShortcut {
 	if p.canReadDiff("workspace-diff") {
 		choices = append(choices, passageShortcut{'d', "file changes"})
 	}
+	if p.canReadDiff("edits") {
+		choices = append(choices, passageShortcut{'e', "agent edits"})
+	}
 	if p.canReferenceThreads() {
 		choices = append(choices, passageShortcut{'k', "link a conversation"})
 		if !p.note {
 			choices = append(choices, passageShortcut{'n', "write a separate note"})
 		}
+	}
+	if p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+		choices = append(choices, passageShortcut{'o', "open folder in host editor"})
 	}
 	if p.canReferenceWorkspace() {
 		choices = append(choices, passageShortcut{'p', "cite a file"})

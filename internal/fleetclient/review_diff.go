@@ -21,6 +21,10 @@ func (client *Client) ReviewDiff(ctx context.Context, ref Reference, in api.Revi
 	}
 	for _, block := range out.Blocks {
 		switch in.Kind {
+		case "workspace-file":
+			if in.File != nil && block.Source.Kind == "workspace-file" && block.Source.Worktree == in.Worktree && block.Source.NewPath == in.File.Path {
+				continue
+			}
 		case "workspace-diff":
 			if block.Source.Kind == "checkout" && block.Source.Scope == "uncommitted" && block.Source.Worktree != "" {
 				continue

@@ -182,6 +182,9 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		receipt.State, receipt.Reason = "conflict", "conversation writer could not be verified."
 		return g.reviews.FinishInput(receipt)
 	}
+	if input.Action != nil && input.Action.Operation == api.ReviewWorkspaceEditorOperation {
+		return g.openWorkspaceEditor(ctx, socket, input, receipt)
+	}
 	if input.Action != nil && workflowOperation(input.Action.Operation) {
 		return g.applyWorkflow(ctx, socket, input, receipt)
 	}

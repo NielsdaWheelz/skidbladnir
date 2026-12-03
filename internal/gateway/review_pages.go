@@ -30,7 +30,7 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.Detail != nil && in.Kind != "conversation" {
 		return false
 	}
-	if in.Kind == "workspace-diff" || in.Kind == "edits" {
+	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" || in.Kind == "edits" {
 		return validDiffRequest(in)
 	}
 	if in.WorkspaceCWD != "" || in.Turn != "" {
@@ -86,7 +86,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := sessions.TerminalTarget{TmuxID: in.Target.TmuxID, IdentityToken: in.Target.IdentityToken, PaneID: in.Target.PaneID}
-	if in.Kind == "workspace-diff" {
+	if in.Kind == "workspace-diff" || in.Kind == "workspace-file" {
 		g.openWorkspaceDiff(w, r, in, target)
 		return
 	}
@@ -226,7 +226,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		if in.Latest && len(view.ReadRevision) <= 256 && !strings.ContainsFunc(view.ReadRevision, unicode.IsControl) {
 			out.ReadRevision = view.ReadRevision
 		}
-		out.Capabilities = []string{"copy", "quote", "note", "jump"}
+		out.Capabilities = []string{"copy", "quote", "note", "jump", "edits"}
 		if view.ExecutionBackend == managedworker.ExecutionBackend && view.SessionProtocol == api.ManagedSessionProtocol && api.ValidConversationID(view.EnvironmentID) {
 			out.EnvironmentID = view.EnvironmentID
 			out.Capabilities = append(out.Capabilities, api.ReviewSideChatCapability, api.ReviewThreadReferencesCapability)
@@ -258,7 +258,10 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				out.Capabilities = append(out.Capabilities, api.ReviewWorkspaceCapability)
 				if cwd := composition.Workspace; in.Latest && validDiffWorkspace(cwd) {
 					out.WorkspaceCWD = cwd
-					out.Capabilities = append(out.Capabilities, "workspace-diff")
+					out.Capabilities = append(out.Capabilities, "workspace-diff", api.ReviewWorkspaceFileCapability)
+					if g.hostEditor() != "" {
+						out.Capabilities = append(out.Capabilities, api.ReviewWorkspaceEditorCapability)
+					}
 				}
 			}
 		}

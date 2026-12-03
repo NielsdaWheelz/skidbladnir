@@ -319,17 +319,11 @@ def content_blocks(
                 )
                 lines.extend(hunk["lines"])
             else:
-                result.append(
-                    block(
-                        "claude",
-                        thread,
-                        turn,
-                        f"{item}/diff",
-                        "file_change",
-                        cutoff,
-                        "\n".join(lines),
-                    )
+                row = block(
+                    "claude", thread, turn, f"{item}/diff", "file_change", cutoff, "\n".join(lines)
                 )
+                row["editFiles"] = [tool_result["filePath"]]
+                result.append(row)
     return result
 
 

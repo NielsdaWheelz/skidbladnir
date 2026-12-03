@@ -260,6 +260,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
             if (workAvailable) TextButton(onClick = { workShown = true }) { Text("Work") }
             if (readerChanges != null) TextButton(onClick = { changes = readerChanges }) { Text("Changes") }
+            if (readerChanges?.hostEditor == true && readerChanges.liveWorkspace != null && readerChanges.target != null && page?.workId == null) {
+                TextButton(enabled = !busy && drafts.workPending == null, onClick = {
+                    val control = readerChanges.editorControl(null)
+                    if (control != null) act { drafts.workControl(control, true, readerChanges.liveWorkspace) }
+                }) { Text("Open folder on host") }
+            }
             if (page != null && positioned) {
                 val source = drafts.sideChatSource()
                 val row = reading.windows.singleOrNull { selection.min >= it.start && selection.min < it.end && selection.max <= it.end }?.block?.source
@@ -515,7 +521,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 ?.lastOrNull { it.source.word("kind") == "item" }?.source?.word("turn")
         }
         PassageChangesDialog(controller.reviewGateway, pick, reader.changes(target.pane, pick.workId) == pick,
-            exactTurn?.takeIf(String::isNotBlank)) { changes = null }
+            exactTurn?.takeIf(String::isNotBlank), !busy && drafts.workPending==null, drafts.workNotice,
+            openEditor = { file ->
+                val control = pick.editorControl(file)
+                if (control != null && pick.liveWorkspace != null && reader.changes(target.pane, pick.workId) == pick) {
+                    act { drafts.workControl(control, true, pick.liveWorkspace) }
+                }
+            }) { changes = null }
     }
     question?.let { q -> AsidePanel(q, target, controller, onDismiss = { question = null }) }
 }

@@ -1,6 +1,8 @@
 package sessionui
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -43,7 +45,7 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 		}
 	}
 	p.diff = &checkoutDiff{
-		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height,
+		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD, editor: slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability),
 		book: capturedPage(api.ReviewPage{TabLabel: p.latest.TabLabel}),
 	}
 	return p.diff.fetch("")
@@ -54,9 +56,90 @@ func (p *passageView) recheckDiff() {
 		return
 	}
 	req, page := p.diff.request, p.latest
-	if !p.canReadDiff(req.Kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
-		req.Kind == "workspace-diff" && page.WorkspaceCWD != req.WorkspaceCWD {
+	kind := req.Kind
+	if kind == "workspace-file" {
+		kind = "workspace-diff"
+	}
+	if !p.canReadDiff(kind) || page.Epoch != req.Epoch || *page.Conversation != *req.Conversation ||
+		kind == "workspace-diff" && page.WorkspaceCWD != req.WorkspaceCWD {
 		p.diff = nil
 		p.notice = "diff scope changed · reopen"
 	}
+}
+
+func (m *checkoutDiff) selectedFile() (api.ReviewSource, bool) {
+	if len(m.book.page.Blocks) == 0 {
+		return api.ReviewSource{}, false
+	}
+	b := m.book.page.Blocks[m.book.top.block]
+	if m.request.Kind == "edits" {
+		if m.workspace == "" || len(b.EditFiles) == 0 || m.editPath >= len(b.EditFiles) {
+			return api.ReviewSource{}, false
+		}
+		path := b.EditFiles[m.editPath]
+		if filepath.IsAbs(path) {
+			var err error
+			path, err = filepath.Rel(m.workspace, path)
+			if err != nil {
+				return api.ReviewSource{}, false
+			}
+		}
+		return api.ReviewSource{NewPath: path}, filepath.IsLocal(path) && path != "."
+	}
+	s := b.Source
+	return s, (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && s.NewPath != ""
+}
+
+func (m *checkoutDiff) inWorkspace(source api.ReviewSource) bool {
+	if source.Worktree == "" {
+		return filepath.IsLocal(source.NewPath)
+	}
+	rel, err := filepath.Rel(m.workspace, filepath.Join(source.Worktree, source.NewPath))
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func (p *passageView) openDiffSelection(key string) tea.Cmd {
+	m := p.diff
+	source, file := m.selectedFile()
+	folder := key == "O"
+	if (!file && !folder) || p.latest.Target == nil || p.latest.Epoch != m.request.Epoch || m.workspace != p.latest.WorkspaceCWD {
+		return nil
+	}
+	if key == "enter" {
+		if m.request.Kind == "workspace-file" || !m.inWorkspace(source) || !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceFileCapability) {
+			return nil
+		}
+		request := m.request
+		request.Latest, request.Turn, request.WorkID, request.WorkspaceCWD = false, "", "", m.workspace
+		request.Kind, request.Worktree, request.File = "workspace-file", source.Worktree, &api.ReviewFile{Path: source.NewPath}
+		p.diff = &checkoutDiff{ctx: p.ctx, ref: p.ref, client: p.client, request: request, book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: m, workspace: m.workspace, editor: m.editor}
+		return p.diff.fetch("")
+	}
+	if !slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+		return nil
+	}
+	if folder {
+		source.NewPath, source.Worktree = ".", ""
+	}
+	return p.launchHostEditor(source)
+}
+
+func (p *passageView) launchHostEditor(source api.ReviewSource) tea.Cmd {
+	if p.latest.Target == nil || p.latest.WorkspaceCWD == "" || !p.workCurrent ||
+		!slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
+		return nil
+	}
+	path, _ := json.Marshal(source.NewPath)
+	workspace, _ := json.Marshal(p.latest.WorkspaceCWD)
+	args := api.ReviewArguments{"workspace": workspace, "path": path}
+	if source.Worktree != "" {
+		args["worktree"], _ = json.Marshal(source.Worktree)
+	}
+	command := p.startWorkControl(*p.latest.Target, p.latest.Epoch, api.ReviewAction{Operation: api.ReviewWorkspaceEditorOperation, Arguments: args})
+	if p.diff != nil {
+		p.diff.notice = p.workNotice
+	} else {
+		p.notice = p.workNotice
+	}
+	return command
 }

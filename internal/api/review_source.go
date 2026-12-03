@@ -166,6 +166,7 @@ func (d ReviewItemDetail) Valid() bool {
 }
 
 type ReviewBlock struct {
+	EditFiles   []string          `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
 	Warning     bool              `json:"warning,omitempty"`
 	Detail      *ReviewItemDetail `json:"detail,omitempty"`
 	StartByte   int               `json:"startByte,omitempty"` // offset of this visible window in the frozen block

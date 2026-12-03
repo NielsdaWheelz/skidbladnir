@@ -360,7 +360,15 @@ func (p *passageView) confirmWork(confirm passageWorkConfirmation, args api.Revi
 		args["base_sha256"], _ = json.Marshal(confirm.queueBase)
 	}
 	action := api.ReviewAction{Operation: confirm.offer.Operation, TargetID: confirm.offer.Target, Arguments: args}
-	pending := &passageWorkReceipt{ID: newUUID(), Target: confirm.target, Epoch: confirm.epoch, Action: action}
+	return p.startWorkControl(confirm.target, confirm.epoch, action)
+}
+
+func (p *passageView) startWorkControl(target api.ReviewTarget, epoch string, action api.ReviewAction) tea.Cmd {
+	if p.local.WorkReceipt != nil {
+		p.workNotice = "a control is pending · r checks its receipt"
+		return nil
+	}
+	pending := &passageWorkReceipt{ID: newUUID(), Target: target, Epoch: epoch, Action: action}
 	p.local.WorkReceipt = pending
 	if !p.persist() {
 		p.local.WorkReceipt = nil
@@ -418,7 +426,9 @@ func (p *passageView) settleWork(result passageWorkResult) {
 		if operation == "session.interrupt" {
 			operation = "interrupt current turn"
 		}
-		if receipt.State == "applied" && operation == "feedback.upload" {
+		if operation == api.ReviewWorkspaceEditorOperation && receipt.Reason != "" {
+			p.workNotice = displaytext.SingleLine(receipt.Reason)
+		} else if receipt.State == "applied" && operation == "feedback.upload" {
 			p.workNotice = "feedback sent to OpenAI · thread id " + displaytext.SingleLine(receipt.NativeID)
 		} else if operation == "feedback.upload" && receipt.Reason == "native_action_partial" {
 			p.workNotice = "report received · some diagnostics failed · thread id " + displaytext.SingleLine(receipt.NativeID)

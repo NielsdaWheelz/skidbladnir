@@ -2365,10 +2365,20 @@ def _row(
 ) -> dict[str, Any] | None:
     if not (text := _visible(item, streaming=streaming)):
         return None
-    return {
-        **block("codex", thread, turn, item["id"], item["type"], cutoff, text),
-        "workId": turn if thread == conversation else thread,
-    }
+    row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    row["workId"] = turn if thread == conversation else thread
+    if item["type"] == "fileChange" and item.get("status") == "completed":
+        paths = []
+        for change in item["changes"]:
+            kind = change.get("kind") or {}
+            if kind.get("type") not in ("add", "update"):
+                continue
+            path = kind.get("move_path") or change.get("path")
+            if isinstance(path, str) and path not in paths:
+                paths.append(path)
+        if paths:
+            row["editFiles"] = paths
+    return row
 
 
 def _visible(item: dict[str, Any], *, streaming: bool = False) -> str:

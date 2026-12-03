@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -80,6 +81,10 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
+	workspace     string
+	editor        bool
+	editPath      int
+	parent        *checkoutDiff
 	ctx           context.Context
 	client        *fleetclient.Client
 	ref           fleetclient.Reference
@@ -152,7 +157,7 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = reviewError(msg.err)
 			return m, nil
 		}
-		if m.request.Kind == "edits" || m.request.Kind == "workspace-diff" && m.book.page.Epoch == "" {
+		if m.request.Kind == "edits" || (m.request.Kind == "workspace-diff" || m.request.Kind == "workspace-file") && m.book.page.Epoch == "" {
 			m.book = capturedPage(msg.page)
 			m.notice, m.copied, m.drag = "", "", false
 			return m, nil
@@ -171,6 +176,12 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q", "esc", "ctrl+c":
 			return m, tea.Quit
+		case "tab":
+			if m.request.Kind == "edits" && len(m.book.page.Blocks) > 0 {
+				if n := len(m.book.page.Blocks[m.book.top.block].EditFiles); n > 1 {
+					m.editPath = (m.editPath + 1) % n
+				}
+			}
 		case "up":
 			step = -1
 		case "down":
@@ -180,7 +191,18 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case "pgdown":
 			step = max(1, m.height-4)
 		case "[", "]":
-			if m.request.Kind == "edits" && !m.loading {
+			if m.request.Kind == "workspace-diff" && len(m.book.page.Blocks) > 0 {
+				at := m.book.top.block - 1
+				if msg.String() == "]" {
+					at = m.book.top.block + 1
+				}
+				if at >= 0 && at < len(m.book.page.Blocks) {
+					m.book.top = bookPos{block: at}
+				}
+				if at >= len(m.book.page.Blocks) && !m.loading && m.book.page.NewerCursor != "" {
+					return m, m.fetch(m.book.page.NewerCursor)
+				}
+			} else if m.request.Kind == "edits" && !m.loading {
 				cursor := m.book.page.OlderCursor
 				if msg.String() == "]" {
 					cursor = m.book.page.NewerCursor
@@ -222,6 +244,9 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.copied = m.book.selectedText()
 		}
 	}
+	if step != 0 {
+		m.editPath = 0
+	}
 	if step == 0 || len(m.book.page.Blocks) == 0 || m.drag {
 		return m, nil
 	}
@@ -243,9 +268,23 @@ func (m *checkoutDiff) View() tea.View {
 	if m.request.Kind == "workspace-diff" {
 		lines[0] = " checkout changes · esc back"
 		lines[1] = " " + displaytext.SingleLine(m.request.WorkspaceCWD)
+		if len(m.book.page.Blocks) > 0 {
+			at := m.book.top.block
+			source := m.book.page.Blocks[at].Source
+			file := source.NewPath
+			if file == "" {
+				file = source.OldPath
+			}
+			if file != "" {
+				lines[1] = " " + ansi.Style{}.Bold().Styled(fmt.Sprintf("%d/%d  %s", at+1, len(m.book.page.Blocks), displaytext.SingleLine(file))) + "  ·  " + displaytext.SingleLine(m.request.WorkspaceCWD)
+			}
+		}
+	} else if m.request.Kind == "workspace-file" {
+		lines[0] = " file · " + displaytext.SingleLine(m.request.File.Path) + " · esc back"
+		lines[1] = " " + ansi.Style{}.Bold().Styled("current working copy")
 	} else if m.request.Kind == "edits" {
 		lines[0] = " native edits · [ older · ] newer · esc back"
-		scope := "conversation"
+		scope := "all turns"
 		if m.request.WorkID != "" {
 			scope = "work " + m.request.WorkID
 		}
@@ -253,6 +292,9 @@ func (m *checkoutDiff) View() tea.View {
 			scope += " · turn " + m.request.Turn
 		}
 		lines[1] = " " + displaytext.SingleLine(scope)
+		if len(m.book.page.Gaps) > 0 || m.book.page.OmittedBefore {
+			lines[1] += "  ·  earlier agent edits may be missing"
+		}
 	}
 	if len(m.book.page.Blocks) == 0 && m.notice == "" {
 		switch m.request.Kind {
@@ -283,21 +325,61 @@ func (m *checkoutDiff) View() tea.View {
 			column += width
 			start = end
 		}
-		lines[y+2] = " " + line.String()
+		drawn := line.String()
+		if m.request.Kind != "workspace-file" && !m.drag && m.copied == "" {
+			start := strings.LastIndexByte(text[:row.start], '\n') + 1
+			logical := text[start:]
+			switch {
+			case strings.HasPrefix(logical, "@@"):
+				drawn = ansi.Style{}.ForegroundColor(ansi.Cyan).Styled(drawn)
+			case strings.HasPrefix(logical, "diff --git "), strings.HasPrefix(logical, "index "), strings.HasPrefix(logical, "new file mode "), strings.HasPrefix(logical, "deleted file mode "), strings.HasPrefix(logical, "+++ "), strings.HasPrefix(logical, "--- "):
+				drawn = ansi.Style{}.Faint().Styled(drawn)
+			case strings.HasPrefix(logical, "+"):
+				drawn = ansi.Style{}.ForegroundColor(ansi.Green).Styled(drawn)
+			case strings.HasPrefix(logical, "-"):
+				drawn = ansi.Style{}.ForegroundColor(ansi.Red).Styled(drawn)
+			}
+		}
+		lines[y+2] = " " + drawn
 	}
 	switch {
 	case m.notice != "":
 		lines[m.height-1] = " " + m.notice
 	case m.copied != "":
 		lines[m.height-1] = " " + ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
-	case len(m.book.page.Gaps) != 0:
+	case len(m.book.page.Gaps) != 0 && m.request.Kind != "edits":
 		lines[m.height-1] = " omitted · " + displaytext.SingleLine(strings.Join(m.book.page.Gaps, ", "))
-	case m.book.page.OmittedBefore:
+	case m.book.page.OmittedBefore && m.request.Kind != "edits":
 		lines[m.height-1] = " earlier output unavailable"
 	case m.book.page.ClippedAfter:
 		if m.request.Kind != "edits" {
 			lines[m.height-1] = " output clipped"
 		}
+	}
+	if lines[m.height-1] == "" && m.workspace != "" {
+		var hints []string
+		if len(m.book.page.Blocks) > 1 && m.request.Kind == "workspace-diff" {
+			hints = append(hints, "[ prev · ] next file")
+		}
+		if m.request.Kind == "edits" && len(m.book.page.Blocks) > 0 && len(m.book.page.Blocks[m.book.top.block].EditFiles) > 1 {
+			hints = append(hints, "tab next file")
+		}
+		if source, ok := m.selectedFile(); ok {
+			if m.request.Kind != "workspace-file" && m.inWorkspace(source) {
+				hints = append(hints, "enter view "+displaytext.SingleLine(source.NewPath))
+			}
+			if m.editor {
+				if m.request.Kind == "edits" {
+					hints = append(hints, "o open working file in host editor")
+				} else {
+					hints = append(hints, "o open in editor on host")
+				}
+			}
+		}
+		if m.editor {
+			hints = append(hints, "O open folder")
+		}
+		lines[m.height-1] = " " + strings.Join(hints, "  ·  ")
 	}
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")

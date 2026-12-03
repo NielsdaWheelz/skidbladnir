@@ -17,6 +17,17 @@ desktop and android · implementation spec
 
 **android.** a compact tray, labeled 48 dp targets and a full-width editor keep controls reachable above gboard. preserve caret, draft and reading position across rotation and child visits.
 
+**file changes.** in the terminal, open the actions menu with `ctrl+g`. choose
+`d` for checkout changes or `e` for agent edits. the checkout includes other
+people’s uncommitted and untracked files. agent edits show what the selected
+conversation or work item actually changed. use `[` and `]` to move between
+checkout files, or `tab` between files in one native patch. enter reads the
+selected file’s current contents. `o` opens it in the configured editor on the
+session host. `esc` returns to the same diff or draft. on android open **changes**
+and choose the file, then **view file** or **open in editor on host**. the file
+reader shows up to one mib of utf-8 text. a service restart or missing file can
+leave an old edit readable after its working copy is unavailable.
+
 ## files in a question answer
 
 when an agent accepts a custom answer, open **question files** with alt+f in the terminal or tap **attach files** on android. selecting a file keeps a private copy with that question. **answer** sends the selected files to the conversation’s host. the files can be the whole answer.
