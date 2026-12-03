@@ -320,8 +320,10 @@ def content_blocks(
         if isinstance(text, str) and text:
             row = block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text)
             if kind == "assistant":
+                from . import _reply_figures
                 from ._shell_blocks import commands
 
+                row = _reply_figures.assistant(row, text)
                 if lines := commands(text):
                     row["shellLines"] = lines
             result.append(row)

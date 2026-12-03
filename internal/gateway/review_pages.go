@@ -35,6 +35,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if in.UsageLimits && (in.Kind != "conversation" || !in.Latest || in.Conversation == nil || in.Conversation.Thread == "" || !api.ValidUUID(in.Epoch) || in.WorkID != "" || in.Since != "" || in.Detail != nil) {
 		return false
 	}
+	if in.Figure != nil && (in.Detail == nil || in.PlanOffset != nil || !in.Figure.Valid()) {
+		return false
+	}
 	if in.PlanOffset != nil && (in.Detail == nil || *in.PlanOffset < 0 || *in.PlanOffset%api.ReviewPageSize != 0) {
 		return false
 	}
@@ -146,7 +149,11 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest, target sessions.TerminalTarget) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	timeout := 5 * time.Second
+	if in.Figure != nil {
+		timeout = 20 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	session, actor, err := g.reviewActor(ctx, target)
 	if err != nil {

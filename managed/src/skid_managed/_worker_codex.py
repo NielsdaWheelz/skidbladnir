@@ -2731,8 +2731,10 @@ def _row(
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
     if item["type"] == "agentMessage" and not streaming:
+        from . import _reply_figures
         from ._shell_blocks import commands
 
+        row = _reply_figures.assistant(row, item["text"])
         if lines := commands(item["text"]):
             row["shellLines"] = lines
 

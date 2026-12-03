@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from . import _reply_figures
 from ._review_items import block, visible_text
 from ._shell_blocks import commands
 
@@ -47,4 +48,4 @@ def published_block(
     if "\r\n" in text:
         # Keep Markdown line endings citable while escaping other terminal controls.
         row["visibleText"] = "\r\n".join(visible_text(line) for line in text.split("\r\n"))
-    return row
+    return _reply_figures.assistant(row, text)
