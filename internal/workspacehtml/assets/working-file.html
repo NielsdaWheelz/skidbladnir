@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Working file</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { position: fixed; inset: 0; display: flex; flex-direction: column; }
+  nav { flex: none; display: flex; gap: .3rem; padding: .45rem .7rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 25%, Canvas); }
+  label { display: inline-flex; align-items: center; gap: .4rem; padding: .4rem .65rem; border-radius: .35rem; cursor: pointer; }
+  label:has(input:checked) { background: color-mix(in srgb, Highlight 18%, Canvas); font-weight: 600; }
+  label:focus-within { outline: 2px solid Highlight; }
+  input { margin: 0; }
+  aside { flex: none; padding: .4rem .9rem; }
+  iframe { display: block; flex: 1 1 0; min-height: 0; width: 100%; height: 0; border: 0; background: Canvas; }
+  body:has(#page:checked) aside, body:has(#page:checked) .source, body:has(#source:checked) .page { display: none; }
+</style>
+<body>
+<nav aria-label="File view">
+  <label><input type="radio" id="page" name="view" checked>Rendered page</label>
+  <label><input type="radio" id="source" name="view">HTML source</label>
+</nav>
+<iframe class="page" title="Rendered page" sandbox="allow-scripts allow-forms allow-popups allow-downloads"></iframe>
+<aside id="limited" hidden>Showing the first 1 MiB of this file.</aside>
+<iframe class="source" title="HTML source" sandbox></iframe>
+<script>
+  const options = new URL(location.href).searchParams;
+  const name = options.get("file");
+  document.getElementById("limited").hidden = !options.has("partialSource");
+  document.getElementById("source").addEventListener("change", () => {
+    const source = document.querySelector(".source");
+    if (!source.hasAttribute("src")) source.src = "source";
+  });
+  document.title = name;
+  document.querySelector(".page").src = "files/" + encodeURIComponent(name);
+</script>
+</body>
+</html>

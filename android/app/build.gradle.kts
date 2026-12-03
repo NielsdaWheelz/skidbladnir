@@ -35,6 +35,7 @@ kotlin {
 android {
     namespace = "dev.niels.skidbladnir"
     compileSdk = 36
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("../internal/workspacehtml/assets"))
 
     defaultConfig {
         applicationId = "dev.niels.skidbladnir"

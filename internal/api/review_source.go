@@ -55,6 +55,9 @@ type ReviewPageRequest struct {
 
 	// CompleteSource uses the mobile text limits for source pages and rendered markdown or tables.
 	CompleteSource bool `json:"completeSource,omitempty"`
+
+	// FileDependency reads an eligible sibling of the selected HTML revision.
+	FileDependency string `json:"fileDependency,omitempty"`
 }
 
 // ReviewConversation identifies a provider conversation independent of its live pane.

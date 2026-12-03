@@ -155,7 +155,30 @@ func (g *Gateway) openWorkspaceDiff(w http.ResponseWriter, r *http.Request, in a
 		}
 		data = io.NewSectionReader(selected, 0, preview.Length)
 		size, mime, digest = preview.Length, preview.MediaType, preview.Revision
-		if preview.Rendered() && !original {
+		if in.FileDependency != "" {
+			if preview.Kind != "html" {
+				reviewError(w, review.ErrInvalid)
+				return
+			}
+			base := binding.Workspace
+			if in.Worktree != "" {
+				base = in.Worktree
+			}
+			folder := filepath.Join(base, filepath.Dir(in.File.Path))
+			file, contentType, err := workdir.OpenHTMLDependency(binding.Workspace, folder, in.FileDependency)
+			if err != nil {
+				reviewError(w, review.ErrMissing)
+				return
+			}
+			defer file.Close()
+			h := sha256.New()
+			size, err = io.Copy(h, file)
+			if err != nil {
+				reviewError(w, review.ErrMissing)
+				return
+			}
+			data, mime, digest = io.NewSectionReader(file, 0, size), contentType, hex.EncodeToString(h.Sum(nil))
+		} else if preview.Rendered() && !original {
 			rendered := markdown
 			if rendered == nil {
 				rendered, err = g.reviews.RenderWorkingFile(ctx, selected, *preview, in.File.Path, displayText)

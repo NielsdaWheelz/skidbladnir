@@ -1,0 +1,1 @@
+sandbox allow-scripts allow-forms allow-popups allow-downloads; default-src {origin} data: blob:; script-src {origin} 'unsafe-inline' 'unsafe-eval' blob: data:; style-src {origin} 'unsafe-inline' data:; connect-src {origin}; base-uri {origin}; form-action {origin}

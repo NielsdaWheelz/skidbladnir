@@ -20,7 +20,7 @@ type WorkspaceFilePreview struct {
 
 func (p WorkspaceFilePreview) Rendered() bool {
 	switch p.Kind {
-	case "image", "audio", "video", "pdf":
+	case "image", "audio", "video", "pdf", "html":
 		return false
 	default:
 		return true
