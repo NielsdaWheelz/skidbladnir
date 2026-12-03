@@ -65,8 +65,20 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 		return err
 	}
 	var petition struct {
-		ID, Thread, Epoch, Socket, Provider, Profile, Account, CWD, Root string
-		api.AgentWorktreeMove
+		ID                 string `json:"id"`
+		Thread             string `json:"thread"`
+		Epoch              string `json:"epoch"`
+		Root               string `json:"root"`
+		Socket             string `json:"socket"`
+		Provider           string `json:"provider"`
+		Profile            string `json:"profile"`
+		Account            string `json:"account"`
+		CWD                string `json:"cwd"`
+		Branch             string `json:"branch"`
+		BaseRef            string `json:"baseRef"`
+		RunSetupScript     *bool  `json:"runSetupScript"`
+		StartFromOrigin    *bool  `json:"startFromOrigin"`
+		ContinuationPrompt string `json:"continuationPrompt"`
 	}
 	settle := func(state, reason string) error {
 		data, err := json.Marshal(map[string]string{"state": state, "reason": reason})
@@ -82,6 +94,7 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 	if strictjson.Decode(raw, &petition) != nil || petition.ID != id || !api.ValidUUID(petition.Thread) || !api.ValidUUID(petition.Epoch) || !api.ValidSHA256(petition.Account) {
 		return settle("refused", "invalid worktree request")
 	}
+	move := &api.AgentWorktreeMove{Branch: petition.Branch, BaseRef: petition.BaseRef, RunSetupScript: petition.RunSetupScript, StartFromOrigin: petition.StartFromOrigin, ContinuationPrompt: petition.ContinuationPrompt}
 	out, err := g.sessions.ObserveSwitch(ctx, id)
 	if errors.Is(err, os.ErrNotExist) {
 		c := api.AgentConversation{Provider: petition.Provider, Account: petition.Account, Thread: petition.Thread}
@@ -116,10 +129,10 @@ func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) er
 			return settle("refused", "the source writer did not confirm this tool call")
 		}
 		target.Thread = c.Thread
-		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: &petition.AgentWorktreeMove}
+		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: move}
 	} else if err != nil {
 		return err
-	} else if out.Request.From.Thread != petition.Thread || out.Request.From.Account != petition.Account || out.Request.Epoch != petition.Epoch || out.Request.Profile != petition.Profile || !reflect.DeepEqual(out.Request.Worktree, &petition.AgentWorktreeMove) {
+	} else if out.Request.From.Thread != petition.Thread || out.Request.From.Account != petition.Account || out.Request.Epoch != petition.Epoch || out.Request.Profile != petition.Profile || !reflect.DeepEqual(out.Request.Worktree, move) {
 		return settle("refused", "the id belongs to another handoff")
 	}
 	if out.ID == "" || out.Phase == "closing" || out.Phase == "released" {
