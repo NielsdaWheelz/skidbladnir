@@ -51,6 +51,7 @@ type searchMsg struct {
 type revealMsg struct{ generation int }
 
 type model struct {
+	launches              []*desktopLaunch
 	recapFocus            *desktopReviewFocus
 	ground                ground
 	ctx                   context.Context
@@ -176,7 +177,7 @@ func (m *model) Init() tea.Cmd {
 	if m.readerTTY != nil {
 		return tea.Batch(m.ground.probe(), m.managed.Init(), m.refresh(false), tick())
 	}
-	return tea.Batch(m.ground.probe(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
+	return tea.Batch(m.ground.probe(), m.recoverDraftLaunches(), m.refresh(false), m.refreshUsage(nil), tick(), m.waitForCompositor())
 }
 func tick() tea.Cmd { return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
 
@@ -220,6 +221,9 @@ func (m *model) execute(request fleetclient.Request, subject string) tea.Cmd {
 }
 
 func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if cmd, handled := m.updateDraftLaunch(message); handled {
+		return m, cmd
+	}
 	if command, handled := m.updateReader(message); handled {
 		return m, command
 	}

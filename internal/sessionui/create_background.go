@@ -1,0 +1,382 @@
+package sessionui
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+)
+
+// The desktop owns one immutable draft snapshot. Each target gets its own
+// launch, upload scope and first input. Only the execution host decides them.
+type launchDraft struct {
+	ID      string
+	Machine string
+	Prompt  string
+	Files   []api.ReviewAttachment
+	Choices []launchChoiceRequest
+	Created time.Time
+}
+
+type launchChoiceRequest struct {
+	LaunchID, InputID string
+	Request           api.AgentLaunchRequest
+}
+
+type launchProgress struct {
+	LaunchID, InputID, State, Reason string
+	Ref                              fleetclient.Reference
+	Target                           api.ReviewTarget
+	Epoch                            string
+}
+
+type desktopLaunch struct {
+	draft   launchDraft
+	rows    []launchProgress
+	running []bool
+	open    bool
+}
+
+type launchDraftSaved struct {
+	draft      launchDraft
+	background bool
+	err        error
+}
+type recoveredLaunches struct {
+	drafts []launchDraft
+	err    error
+}
+type launchUpdated struct {
+	id       string
+	index    int
+	row      launchProgress
+	observed *fleetclient.ObservedSession
+}
+
+func launchDir(client *fleetclient.Client, id string) string {
+	return filepath.Join(client.StateDirectory(), "draft-launches", id)
+}
+
+func writeLaunchJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return privatefile.WriteFile(path, data)
+}
+
+func (m *model) submitDraftLaunches(requests []fleetclient.Request, prompt string, files []*fleetclient.ReviewAttachmentFile, background bool) tea.Cmd {
+	if m.busy || len(requests) == 0 {
+		return nil
+	}
+	if len(files) > api.ReviewAttachmentCount || len(prompt) > api.ReviewTextLimit || strings.ContainsRune(prompt, 0) {
+		m.fail("prompt is too long or contains a null character")
+		return nil
+	}
+	draft := launchDraft{ID: newUUID(), Machine: requests[0].MachineID.String(), Prompt: prompt, Created: time.Now()}
+	seen := make(map[[2]string]bool)
+	for _, r := range requests {
+		if r.ID == "" {
+			r.ID = newUUID()
+		}
+		if r.Kind != fleetclient.LaunchAgent || r.MachineID.String() != draft.Machine || !api.ValidUUID(r.ID) || !api.ValidSHA256(r.ExpectedAccount) || r.Conversation != nil || r.ForkFrom != nil || r.ResumeFrom != "" {
+			m.fail("choose a new conversation and a verified profile")
+			return nil
+		}
+		modelID := ""
+		if r.Model != nil {
+			modelID = *r.Model
+		}
+		key := [2]string{r.Profile, modelID}
+		if seen[key] || len(requests) > 1 && (modelID == "" || !r.NewWorktree || r.WorktreeBaseRef == "" || prompt == "" && len(files) == 0) {
+			m.fail("choose distinct models, a base branch and a prompt or file")
+			return nil
+		}
+		seen[key] = true
+		draft.Choices = append(draft.Choices, launchChoiceRequest{r.ID, newUUID(), r.AgentLaunch()})
+	}
+	for _, f := range files {
+		draft.Files = append(draft.Files, f.Descriptor)
+	}
+	m.busy = true
+	client := m.client
+	files = slices.Clone(files)
+	return func() tea.Msg {
+		dir := launchDir(client, draft.ID)
+		for i, f := range files {
+			sealed, err := f.Snapshot(draft.filePath(dir, i))
+			if err == nil {
+				err = sealed.Close()
+			}
+			if err != nil {
+				_ = os.RemoveAll(dir)
+				return launchDraftSaved{err: err}
+			}
+		}
+		err := writeLaunchJSON(filepath.Join(dir, "draft.json"), draft)
+		return launchDraftSaved{draft, background, err}
+	}
+}
+
+func (d launchDraft) filePath(dir string, i int) string {
+	return filepath.Join(dir, "files", strconv.Itoa(i), d.Files[i].Name)
+}
+
+func (m *model) recoverDraftLaunches() tea.Cmd {
+	client := m.client
+	if client == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		base := launchDir(client, "")
+		dirs, err := os.ReadDir(base)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return recoveredLaunches{err: err}
+		}
+		var drafts []launchDraft
+		for _, d := range dirs {
+			if !d.IsDir() || !api.ValidUUID(d.Name()) {
+				continue
+			}
+			data, err := privatefile.ReadAll(filepath.Join(base, d.Name(), "draft.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			var draft launchDraft
+			if err != nil || json.Unmarshal(data, &draft) != nil || draft.ID != d.Name() {
+				return recoveredLaunches{err: errors.New("cannot read a saved launch")}
+			}
+			drafts = append(drafts, draft)
+		}
+		slices.SortFunc(drafts, func(a, b launchDraft) int { return a.Created.Compare(b.Created) })
+		return recoveredLaunches{drafts: drafts}
+	}
+}
+
+func (m *model) addDraftLaunch(d launchDraft, open bool) tea.Cmd {
+	for _, run := range m.launches {
+		if run.draft.ID == d.ID {
+			return nil
+		}
+	}
+	run := &desktopLaunch{draft: d, rows: make([]launchProgress, len(d.Choices)), running: make([]bool, len(d.Choices)), open: open}
+	m.launches = append(m.launches, run)
+	return m.advanceDraftLaunch(run, false)
+}
+
+func (m *model) retryDraftLaunches() tea.Cmd {
+	var cmds []tea.Cmd
+	for _, run := range m.launches {
+		cmds = append(cmds, m.advanceDraftLaunch(run, true))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *model) advanceDraftLaunch(run *desktopLaunch, retry bool) tea.Cmd {
+	var cmds []tea.Cmd
+	client, ctx, draft := m.client, m.ctx, run.draft
+	for i := range draft.Choices {
+		row := run.rows[i]
+		if run.running[i] || row.State == "sent" || row.State == "created" {
+			continue
+		}
+		run.running[i] = true
+		cmds = append(cmds, func() tea.Msg { return advanceDraftChoice(ctx, client, draft, i, retry, row) })
+	}
+	return tea.Batch(cmds...)
+}
+
+func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraft, i int, retry bool, expected launchProgress) launchUpdated {
+	dir := launchDir(c, d.ID)
+	path := filepath.Join(dir, "choice-"+strconv.Itoa(i)+".json")
+	choice := d.Choices[i]
+	row := launchProgress{LaunchID: choice.LaunchID, InputID: choice.InputID}
+	msg := launchUpdated{id: d.ID, index: i}
+	pending := func(reason string) launchUpdated {
+		row.State, row.Reason = "pending", reason
+		msg.row = row
+		return msg
+	}
+	save := func(state, reason string) launchUpdated {
+		row.State, row.Reason = state, reason
+		if err := writeLaunchJSON(path, row); err != nil {
+			return pending(err.Error())
+		}
+		msg.row = row
+		return msg
+	}
+	lock, err := privatefile.Lock(ctx, path+".lock")
+	if err != nil {
+		return pending(err.Error())
+	}
+	defer lock.Close()
+	data, err := privatefile.Read(path, 16<<10)
+	if err == nil {
+		if json.Unmarshal(data, &row) != nil || !api.ValidUUID(row.LaunchID) || !api.ValidUUID(row.InputID) {
+			return pending("invalid saved launch progress")
+		}
+		switch row.State {
+		case "created", "sent":
+			msg.row = row
+			return msg
+		case "refused":
+			// Only a deliberate retry of the very refusal the user saw may
+			// reserve another id. A transport error always keeps both ids.
+			if !retry || expected != row {
+				msg.row = row
+				return msg
+			}
+			if row.Ref.IsZero() {
+				row.LaunchID = newUUID()
+			}
+			row.InputID = newUUID()
+			if saved := save("pending", ""); saved.row.Reason != "" {
+				return saved
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return pending(err.Error())
+	}
+	if row.Ref.IsZero() {
+		if choice.Request.Parent != nil {
+			choice.Request.Admission = strings.ReplaceAll(row.LaunchID, "-", "")
+		}
+		launch := c.LaunchSelected(ctx, d.Machine, row.LaunchID, choice.Request)
+		if !launch.OK {
+			return pending(cmp.Or(launch.Error.Message, launch.Error.Code))
+		}
+		birth := launch.Value.(fleetclient.ManagedLaunch)
+		if birth.AdmissionFailure != nil {
+			return pending(birth.AdmissionFailure.Error())
+		}
+		if birth.State == "refused" {
+			return save("refused", cmp.Or(birth.Message, birth.Reason))
+		}
+		if birth.State != "created" || birth.Ref.IsZero() {
+			return pending("waiting for the selected session")
+		}
+		row.Ref = birth.Ref.Reference
+		if saved := save("pending", ""); saved.row.Reason != "" {
+			return saved
+		}
+	}
+	if d.Prompt != "" || len(d.Files) > 0 {
+		if row.Epoch == "" {
+			target, epoch, err := c.DraftInputTarget(ctx, row.Ref, choice.Request)
+			if err != nil {
+				return pending(err.Error())
+			}
+			row.Target, row.Epoch = target, epoch
+			if saved := save("pending", ""); saved.row.Reason != "" {
+				return saved
+			}
+		}
+		var uploads []*fleetclient.ReviewAttachmentFile
+		for n, a := range d.Files {
+			f, err := fleetclient.OpenReviewAttachment(d.filePath(dir, n), a.Kind)
+			if err != nil {
+				return pending("selected file unavailable: " + a.Name)
+			}
+			defer f.Close()
+			if f.Descriptor != a {
+				return pending("selected file changed: " + a.Name)
+			}
+			uploads = append(uploads, f)
+		}
+		r := c.SendDraftInput(ctx, row.Ref, fleetclient.Request{Operation: "send", ID: row.InputID, Mode: "direct", ReviewTarget: &row.Target, Epoch: row.Epoch, Text: d.Prompt, Attachments: uploads})
+		if !r.OK {
+			return pending(cmp.Or(r.Error.Message, r.Error.Code))
+		}
+		receipt := r.Value.(api.ReviewReceipt)
+		switch receipt.State {
+		case "accepted", "queued":
+			msg = save("sent", "")
+		case "refused", "invalid":
+			return save("refused", cmp.Or(receipt.Reason, receipt.State))
+		default:
+			return pending(receipt.State)
+		}
+	} else {
+		msg = save("created", "")
+	}
+	info := c.Execute(ctx, fleetclient.Request{Operation: "info", Ref: row.Ref})
+	if info.OK {
+		observed := info.Value.(fleetclient.ObservedSession)
+		msg.observed = &observed
+	}
+	return msg
+}
+
+func (m *model) draftLaunchStatus() []string {
+	var lines []string
+	for _, run := range m.launches {
+		for i, choice := range run.draft.Choices {
+			row := run.rows[i]
+			name := choice.Request.Profile
+			if choice.Request.Model != nil {
+				name += " / " + *choice.Request.Model
+			}
+			state := cmp.Or(row.State, "starting")
+			if row.Reason != "" {
+				state += " · " + displaytext.SingleLine(row.Reason)
+			}
+			lines = append(lines, fmt.Sprintf("%s · %s", name, state))
+		}
+	}
+	return lines
+}
+
+func (m *model) updateDraftLaunch(msg tea.Msg) (tea.Cmd, bool) {
+	switch v := msg.(type) {
+	case recoveredLaunches:
+		if v.err != nil {
+			m.fail(v.err.Error())
+			return nil, true
+		}
+		var cmds []tea.Cmd
+		for _, d := range v.drafts {
+			cmds = append(cmds, m.addDraftLaunch(d, false))
+		}
+		return tea.Batch(cmds...), true
+	case launchDraftSaved:
+		m.busy = false
+		if v.err != nil {
+			if m.form.send != nil {
+				m.form.send.waiting = false
+			}
+			m.fail("could not save the launch draft: " + v.err.Error())
+			return nil, true
+		}
+		m.advanceSubmittedDraft(v.background)
+		return m.addDraftLaunch(v.draft, !v.background), true
+	case launchUpdated:
+		for _, run := range m.launches {
+			if run.draft.ID != v.id {
+				continue
+			}
+			run.rows[v.index], run.running[v.index] = v.row, false
+			if run.open && v.observed != nil {
+				run.open = false
+				if index := m.peerIndex(run.draft.Machine); index >= 0 {
+					return m.adoptCreated(index, *v.observed), true
+				}
+			}
+			break
+		}
+		return nil, true
+	}
+	return nil, false
+}
