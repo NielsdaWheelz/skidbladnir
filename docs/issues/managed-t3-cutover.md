@@ -79,9 +79,10 @@ the terminal and android emulator preserved an excerpt from the selected shell, 
 
 on the physical galaxy the enrolled private build at `a9c089c2` selected one of two same-name workflow children and stopped it. the session-wide interrupt was a separate action. the parked draft survived. the workflow documents and control receipts came from a disposable service. the signed-provider control and handset checks are distinct. physical receipt `android-workflow-handset/physical/workflow.json`, sha256 `e3316fac0a0c2de5e799481a57c4b6b46ff7f7b5d2b277596383c03395936381`.
 
+signed codex and claude created and removed disposable project-defined layouts at `87150245`. changing or revoking a command blocked execution. failed-create cleanup at `159ffe7e` retained dirty or uncertain work and removed verified clean allocations. at `e841c73c`, both providers attached tracked repositories to the running thread, wrote to the new roots and reopened the same app conversation. the public terminal picker and android layout apk have separate checks. the assembled release still requires installed qualification.
+
 | remaining work | what closes it |
 | --- | --- |
-| launch and worktrees | qualify project layout commands and adding a repository to an existing thread on the joined release. |
 | composer and workspace | finish plan export, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
 | settings and extensions | qualify the final settings picker and a claude mcp sign-in within the selected thread. |
 | assembled release | install the same joined build on both hosts. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, a native workflow decision and background attention through the installed clients. record real account observations separately from disposable model responses. |

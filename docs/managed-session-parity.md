@@ -52,6 +52,8 @@ result       = app run joined to that message + observed output + optional nativ
 
 **project worktree commands.** open the worktree picker in a new session. in the terminal press `ctrl-l`. on android choose “review project layout commands”. review and approve `create` and `remove` separately for that project. the cli entry is `skid worktree-layout inspect --machine-id HANDLE --cwd PATH --json`. its approve and revoke commands take the displayed selection on stdin. changing the command requires a new approval. dirty checkouts stay in place.
 
+inside a running worktree session, open its controls and choose “add a repository to this worktree”. select the tracked repository. the next turn can use the added checkout in the same conversation.
+
 ## implementation slices
 
 each row pairs an engineer and a feature designer. for each feature the designer defines good content, example states, ordering and a rejection case within the agreed schema. agree on samples and wire shapes before parallel work. the shared-contract owner alone changes shared declarations and route registration. platform owners consume those shapes.
