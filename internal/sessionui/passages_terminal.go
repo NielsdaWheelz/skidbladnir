@@ -31,6 +31,7 @@ type shellViewport struct {
 }
 
 type passageTerminal struct {
+	servers           []api.TerminalListener
 	wraps, frozenWrap []bool
 	selection         reading
 	painted           shellViewport
@@ -54,6 +55,7 @@ type passageTerminal struct {
 // Each result belongs to one drawer visit. A delayed frame cannot be adopted
 // by a reopened drawer or change the snapshot a user is selecting from.
 type passageTerminalEvent struct {
+	servers *api.TerminalListeners
 	view    *passageView
 	drawer  *passageTerminal
 	choices []shellChoice
@@ -136,6 +138,16 @@ func (p *passageView) receiveTerminal(event passageTerminalEvent) tea.Cmd {
 	if d != event.drawer || d == nil {
 		return nil
 	}
+	if event.servers != nil {
+		d.servers = event.servers.Rows
+		d.row = 0
+		d.mode = "listeners"
+		p.notice = event.servers.Notice
+		if event.err != nil {
+			p.notice = "listener request unconfirmed · refresh on the local host"
+		}
+		return nil
+	}
 	if event.err != nil {
 		p.notice = "host terminal unavailable · " + displaytext.SingleLine(event.err.Error())
 		p.closeHostTerminal()
@@ -197,8 +209,12 @@ func (p *passageView) terminalKey(key tea.KeyPressMsg) tea.Cmd {
 				return event
 			}
 		}
+	case "listeners", "listener-confirm", "listener-wait":
+		return p.listenerKey(k)
 	case "actions":
 		switch k {
+		case "l":
+			return p.requestListeners("")
 		case "s":
 			// Freeze exactly the screen shown in the drawer, including its
 			// whitespace. Subsequent shell output never extends the range.
@@ -403,6 +419,8 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 	switch d.mode {
 	case "loading", "starting":
 		line(2, "opening host terminal…")
+	case "listeners", "listener-confirm", "listener-wait":
+		p.paintListeners(line)
 	case "choose":
 		line(1, "choose a shell pane")
 		room := max(1, p.height-6)
@@ -463,6 +481,7 @@ func (p *passageView) paintTerminal(place func(int, int, int, string), x, width 
 			hint = "enter attach selection · esc cancel"
 		}
 		if d.mode == "actions" {
+			line(2, "l local listeners")
 			hint = "s select excerpt · i input · x close · g sends ctrl+g"
 		}
 		if d.mode == "select" {

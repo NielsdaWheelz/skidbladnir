@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentcontrol"
@@ -22,6 +24,7 @@ var (
 )
 
 type terminalRequest struct {
+	Listener      string              `json:"listener,omitempty"`
 	Generation    string              `json:"generation,omitempty"`
 	Review        *bool               `json:"review"`
 	IdentityToken string              `json:"identityToken"`
@@ -39,13 +42,22 @@ type terminalRequest struct {
 // admits, each within its bounds. It is the only check of those bounds:
 // agentcontrol, sessions and tmux take the values as given. Key names are admitted by tmux.
 func (input terminalRequest) shaped(operation string) bool {
-	if (operation == "grid") != (input.Generation != "") || input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
+	listeners := operation == "listeners" || operation == "stop-listener"
+	if (operation == "stop-listener") != (input.Listener != "") {
+		return false
+	}
+	if input.Listener != "" {
+		if _, err := hex.DecodeString(input.Listener); err != nil || len(input.Listener) != 64 {
+			return false
+		}
+	}
+	if (operation == "grid" || listeners) != (input.Generation != "") || input.Review != nil && operation != "inspect" || input.CloseID != "" && (operation != "close" || !sessions.ValidBranchID(input.CloseID)) ||
 		input.Protocol != 0 && operation != "close" || input.IdentityToken == "" || !tmux.ValidID(input.PaneID, '%') ||
 		input.Foreground != nil && (operation != "address" || !api.ValidPeerForeground(*input.Foreground)) {
 		return false
 	}
 	switch operation {
-	case "grid":
+	case "grid", "listeners", "stop-listener":
 		return api.ValidUUID(input.Generation) && input.Text == nil && input.Keys == nil && input.MaxBytes == nil && input.Explain == nil
 	case "inspect":
 		return input.Text == nil && input.Keys == nil && input.MaxBytes == nil
@@ -91,6 +103,15 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 	var result any
 	var err error
 	switch operation {
+	case "listeners", "stop-listener":
+		// Fleet members may share a loopback proxy. Only the installed local
+		// bearer receives the synthetic local device identity from Authenticate.
+		device, _ := ctx.Value(deviceContextKey{}).(string)
+		if !strings.HasPrefix(device, "local-") {
+			writeError(writer, apiError{api.Error{Code: "Forbidden", Message: "open this terminal on its host to manage listeners"}, http.StatusForbidden})
+			return
+		}
+		result, err = gateway.sessions.ShellListeners(ctx, target, input.Generation, input.Listener)
 	case "grid":
 		result, err = gateway.sessions.ReadShellGrid(ctx, target, input.Generation)
 	case "inspect":
