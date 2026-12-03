@@ -104,6 +104,19 @@ func (i *installer) writeService(s service) error {
 	}
 	return writeAtomic(s.path, []byte(s.text), 0644)
 }
+
+func (i *installer) reopenCommands() string {
+	var commands []string
+	for _, s := range i.gatewayServices() {
+		if runtime.GOOS == "darwin" {
+			commands = append(commands, `launchctl bootstrap "gui/$(id -u)" `+shellQuote(s.path))
+		} else {
+			commands = append(commands, "systemctl --user start "+s.name)
+		}
+	}
+	return strings.Join(commands, " && ")
+}
+
 func (i *installer) stopService(ctx context.Context, s service) error {
 	if runtime.GOOS == "linux" {
 		state, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=LoadState", "--value", s.name).Output()

@@ -332,22 +332,43 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		}
 	}
 	completed := ""
+	retry := fmt.Sprintf("bash install %s --source-sha %s", manifest.Version, manifest.SourceSHA)
 	defer func() {
 		if result != nil && completed != "" {
 			result = fmt.Errorf("%s; installation incomplete: %w", completed, result)
 		}
 	}()
 	if err = i.stopGateway(ctx); err != nil {
+		if predecessor {
+			return fmt.Errorf("gateway shutdown incomplete: %w; keep callers paused, repair the shutdown error and rerun the verified bootstrap: %s", err, retry)
+		}
 		return fmt.Errorf("gateway shutdown failed: %w", err)
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
-	reopenGateway := installed.Version != "" && !predecessor
+	reopenGateway := installed.Version != ""
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
 		}
-		if result != nil && reopenGateway {
+		if result == nil {
+			return
+		}
+		if predecessor {
+			switch {
+			case reopenGateway:
+				result = fmt.Errorf("%w; previous gateway remains stopped with its release and service definitions in place. keep callers paused. to recover, run %s, verify the original version with skid status --json, settle any reported ids and retry", result, i.reopenCommands())
+			default:
+				selected, readErr := readManifest(filepath.Join(current, "release.json"))
+				if installed.Version == "" && errors.Is(readErr, os.ErrNotExist) {
+					result = fmt.Errorf("%w; preserve the retained state from the previous uninstall. recover any unresolved work with its verified original release; after settlement retry %s", result, retry)
+				} else if readErr != nil {
+					result = fmt.Errorf("%w; cannot identify current/release.json: %v. keep callers paused and restore the installed metadata before retrying %s", result, readErr, retry)
+				} else {
+					result = fmt.Errorf("%w; current selects %s at %s. keep callers paused, preserve the checkpoint, repair the reported error and rerun the verified bootstrap: %s", result, selected.Version, selected.SourceSHA, retry)
+				}
+			}
+		} else if reopenGateway {
 			reopen, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
 			if err := i.startGateway(reopen, installed.Version); err != nil {
@@ -366,17 +387,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, true); err != nil {
-			if installed.Version == "" {
-				return fmt.Errorf("%w; the previous installation was removed. preserve the retained state and resolve the reported work with its original release", err)
-			}
-			reopen := "systemctl --user start skidbladnir.service"
-			if runtime.GOOS == "darwin" {
-				reopen = `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"`
-			}
-			return fmt.Errorf("%w; previous gateway remains stopped with its release and service definition in place. keep callers paused; to recover through the original gateway run %s, then settle the reported ids and retry", err, reopen)
+			return err
 		}
 	}
-	if !*restartTerminals && reopenGateway {
+	if !predecessor && !*restartTerminals && reopenGateway {
 		// The old gateway could admit a writer between inspection and shutdown.
 		if retained, err = i.preflightWorkers(ctx, restartConfig, false, false); err != nil {
 			return err
@@ -421,6 +435,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 				return err
 			}
 			fmt.Fprintf(stdout, "validated terminal restart: %d sessions, %d panes, %d agent resume targets\n", restartCheckpoint.Sessions, restartCheckpoint.Panes, restartCheckpoint.AgentPanes)
+			if predecessor {
+				reopenGateway = false // Retirement can already change checkpoint and terminal state.
+			}
 			if err = i.stopRestartSelection(ctx, terminal, *selection, restartCheckpoint, restartConfig, &reopenGateway); err != nil {
 				return err
 			}
