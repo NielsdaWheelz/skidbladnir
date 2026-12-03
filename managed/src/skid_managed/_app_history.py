@@ -14,7 +14,7 @@ from typing import Any
 from uuid import UUID, uuid5
 
 from ._question_history import QuestionFiles, SubmittedFiles
-from ._review_items import block, item_position
+from ._review_items import ProposedPlan, block, item_position
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS app(environment TEXT NOT NULL, thread TEXT NOT NULL);
@@ -70,7 +70,7 @@ def _path(results: Path, thread: str) -> Path:
 def _role(kind: str) -> str:
     if kind in {"userMessage", "user"}:
         return "user"
-    if kind in {"agentMessage", "assistant", "plan"}:
+    if kind in {"agentMessage", "assistant", "plan", "proposed_plan"}:
         return "assistant"
     return "activity"
 
@@ -249,7 +249,13 @@ class AppHistory:
         raw, session, account, native = found[0]
         row = json.loads(raw)
         if session != self.session:
-            row["source"].update(thread=self.native, originThread=native, account=account)
+            source = row["source"]
+            if not self.db.execute(
+                "SELECT 1 FROM messages WHERE session=? AND turn=? AND item=? AND kind=?",
+                (session, source["turn"], source["item"], source["itemKind"]),
+            ).fetchone():
+                return None
+            source.update(thread=self.native, originThread=native, account=account)
         return row
 
     def admit(
@@ -579,6 +585,7 @@ class AppHistory:
         blocks = []
         for _, session, account, native, source_json, body, detail in found[:16]:
             source = json.loads(source_json)
+            selected = source.pop("detail", None)
             if source.get("kind") == "pane-output":
                 blocks.append(
                     {
@@ -604,7 +611,9 @@ class AppHistory:
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
             }
-            if detail:
+            if selected:
+                row["detail"] = selected
+            elif detail:
                 row["detail"] = json.loads(detail)["detail"]
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
@@ -638,6 +647,8 @@ class AppHistory:
             return json.loads(row[0])
 
     def display(self, row: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(row, ProposedPlan) and self._root(row):
+            self.retain_detail(row, row.markdown)
         source = row["source"]
         if _role(source.get("itemKind", "")) != "user" or not self._root(row):
             return row
@@ -665,7 +676,7 @@ class AppHistory:
                     kind,
                     _role(kind),
                     row["visibleText"],
-                    _json(source),
+                    _json({**source, "detail": row["detail"]} if row.get("detail") else source),
                     origin,
                 ),
             )
@@ -712,6 +723,9 @@ class AppHistory:
             if len(recent) == 200:
                 recent.popleft()
             recent.appendleft(first)
+        for row in recent:
+            if isinstance(row, ProposedPlan):
+                self.retain_detail(row, row.markdown)
         # One transaction prevents a partially imported prefix from becoming visible.
         with self.db:
             for row in recent:
@@ -726,7 +740,7 @@ class AppHistory:
                         source["itemKind"],
                         _role(source["itemKind"]),
                         row["visibleText"],
-                        _json(source),
+                        _json({**source, "detail": row["detail"]} if row.get("detail") else source),
                     ),
                 )
             self.db.execute(

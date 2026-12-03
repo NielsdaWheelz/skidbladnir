@@ -35,7 +35,7 @@ from ._input_attachments import (
 )
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._limits import _MAX_MESSAGE_BYTES
-from ._review_items import block, codex_file_change, display_json, tool_content, visible_text
+from ._review_items import ProposedPlan, block, codex_file_change, display_json, tool_content, visible_text
 from ._worker_terminal import WorkerTerminal
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
@@ -2617,6 +2617,8 @@ def _row(
     if not (text := _visible(item, streaming=streaming)):
         return None
     row = block("codex", thread, turn, item["id"], item["type"], cutoff, text)
+    if item["type"] == "plan" and not streaming and text.strip():
+        row = ProposedPlan(row, text)
     row["workId"] = turn if thread == conversation else thread
     if item["type"] == "fileChange" and item.get("status") == "completed":
         paths = []

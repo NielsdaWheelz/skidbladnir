@@ -45,6 +45,14 @@ def block(
     }
 
 
+class ProposedPlan(dict[str, Any]):
+    """A visible native row with its undisplayed, unmodified Markdown source."""
+
+    def __init__(self, row: dict[str, Any], markdown: str):
+        super().__init__(row)
+        self.markdown = markdown
+
+
 def item_position(row: dict[str, Any], *, allow_legacy: bool = False) -> tuple[str, ...] | None:
     """The native occurrence independent of its current cutoff or displayed slice."""
     source = row.get("source")

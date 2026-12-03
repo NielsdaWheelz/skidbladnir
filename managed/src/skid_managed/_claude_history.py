@@ -21,7 +21,7 @@ from ._claude_guidance import retained_guidance
 from ._idle_compaction import ClaudeContextSample, context_sample
 from ._input_attachments import claude_input_digest
 from ._input_history import InputBindings, TimedInput, native_input_text
-from ._review_items import block, display_json, tool_content
+from ._review_items import ProposedPlan, block, display_json, tool_content
 from .errors import SessionMismatch
 
 
@@ -245,7 +245,7 @@ def proposed_plan(value: object) -> str | None:
         value = value.get("value")
     plan = value.get("plan") if isinstance(value, dict) else None
     if isinstance(plan, str):
-        return plan.strip() or None
+        return plan if plan.strip() else None
     return None
 
 
@@ -289,7 +289,10 @@ def content_blocks(
         if kind == "tool_use" and part.get("name") == "ExitPlanMode":
             if plan := proposed_plan(part.get("input")):
                 result.append(
-                    block("claude", thread, turn, f"{item}/plan-{i}", "proposed_plan", cutoff, plan)
+                    ProposedPlan(
+                        block("claude", thread, turn, f"{item}/plan-{i}", "proposed_plan", cutoff, plan),
+                        plan,
+                    )
                 )
     if declined:
         result.append(
