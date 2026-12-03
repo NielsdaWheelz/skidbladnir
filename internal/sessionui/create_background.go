@@ -387,6 +387,13 @@ func (m *model) draftLaunchStatus() []string {
 			if row.Reason != "" {
 				state += " · " + displaytext.SingleLine(row.Reason)
 			}
+			if !row.Ref.IsZero() {
+				session := row.Ref.TmuxID
+				if current := m.rowForReference(row.Ref); current != nil {
+					session = current.Session.Name
+				}
+				state += " · " + displaytext.SingleLine(session)
+			}
 			lines = append(lines, fmt.Sprintf("%s · %s", name, state))
 		}
 	}
