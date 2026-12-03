@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -339,6 +340,21 @@ func (p *passageView) saveMarkdown(edit *workspaceMarkdownEdit, contents string)
 func (p *passageView) finishMarkdownSave(pending *passageWorkReceipt, result passageWorkResult, selected bool) tea.Cmd {
 	m := p.diff
 	if p.local.WorkReceipt != nil {
+		// The client measures the complete encoded input before dispatch. An
+		// oversized envelope has no host receipt to observe.
+		var failure *fleetclient.Failure
+		if !errors.As(result.err, &failure) || failure.Code != "input_limit" || failure.Dispatch != "not_sent" {
+			return nil
+		}
+		p.local.WorkReceipt = nil
+		if !p.persist() {
+			p.local.WorkReceipt = pending
+			return nil
+		}
+		p.workNotice = "edited markdown exceeds request size limit"
+		if selected {
+			m.markdown, m.notice = nil, p.workNotice
+		}
 		return nil
 	}
 	if result.receipt.State == "applied" {

@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,7 +21,7 @@ func readMarkdownEditorFile(path string) ([]byte, error) {
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, api.WorkspaceMarkdownWireLimit+1))
 	if len(raw) > api.WorkspaceMarkdownWireLimit {
-		return nil, fmt.Errorf("edited markdown exceeds the %d byte request limit", api.WorkspaceMarkdownWireLimit)
+		return nil, errors.New("edited markdown exceeds request size limit")
 	}
 	return raw, err
 }

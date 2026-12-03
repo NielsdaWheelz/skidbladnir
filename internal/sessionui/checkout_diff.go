@@ -369,6 +369,8 @@ func (m *checkoutDiff) View() tea.View {
 		lines[m.height-1] = " " + ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
 	case len(m.book.page.Gaps) != 0 && m.request.Kind != "edits":
 		lines[m.height-1] = " omitted · " + displaytext.SingleLine(strings.Join(m.book.page.Gaps, ", "))
+	case m.request.Kind == "workspace-file" && (m.book.page.ClippedBefore || m.book.page.ClippedAfter || m.book.page.OmittedBefore):
+		lines[m.height-1] = " partial source preview"
 	case m.book.page.OmittedBefore && m.request.Kind != "edits":
 		lines[m.height-1] = " earlier output unavailable"
 	case m.book.page.ClippedAfter:
