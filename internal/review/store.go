@@ -52,15 +52,17 @@ type collection struct {
 }
 
 type InputClaim struct {
-	PlanPath         string                      `json:",omitempty"`
-	ThreadReferences []api.ReviewThreadReference `json:",omitempty"`
-	ContextHome      *api.SessionRef             `json:",omitempty"`
-	Home             string                      `json:",omitempty"`
-	ContextAside     string                      `json:",omitempty"`
-	Socket           string                      `json:",omitempty"`
-	WantResult       bool                        `json:",omitempty"`
-	Mode             string
-	Receipt          api.ReviewReceipt
+	QueueEditUpload    bool                        `json:"queueEditUpload,omitempty"`
+	QueueEditAttempted bool                        `json:",omitempty"`
+	PlanPath           string                      `json:",omitempty"`
+	ThreadReferences   []api.ReviewThreadReference `json:",omitempty"`
+	ContextHome        *api.SessionRef             `json:",omitempty"`
+	Home               string                      `json:",omitempty"`
+	ContextAside       string                      `json:",omitempty"`
+	Socket             string                      `json:",omitempty"`
+	WantResult         bool                        `json:",omitempty"`
+	Mode               string
+	Receipt            api.ReviewReceipt
 }
 
 type document struct {

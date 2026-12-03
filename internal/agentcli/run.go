@@ -343,6 +343,8 @@ skid send HANDLE (TEXT | --stdin)
 	{"action", `skid action HANDLE --id UUID [--epoch UUID] (--stdin | --observe)
   applies a typed managed control read from stdin, or reads the receipt.
   use the operations and targets from skid info HANDLE --json.
+  for queue.edit, use --queue-part INDEX to keep an original file (zero-based) and
+  --file, --image or --document PATH to add one. repeat in final order.
   --epoch pins the worker lifetime from the same snapshot.
 `},
 	{"answer", `skid answer HANDLE --id INTERACTION_UUID --action-id UUID --epoch UUID --conversation JSON --stdin [--file PATH]... [--observe]
@@ -511,7 +513,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -524,7 +526,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 		default:
 			return nil, errors.New("unknown option")
 		}
-		if name == "--image" || name == "--document" || name == "--file" {
+		if name == "--image" || name == "--document" || name == "--file" || name == "--queue-part" {
 			*attachments = append(*attachments, attachmentPath{kind: name[2:], path: argument})
 			continue
 		}
@@ -867,11 +869,11 @@ func parse(args []string) (command, error) {
 		return result, invalid
 	}
 	if len(result.attachments) != 0 {
-		if request.ID == "" || request.Observe || operation != "answer" && operation != "send" || len(result.attachments) > api.ReviewAttachmentCount || operation == "answer" && len(result.attachments) > api.QuestionAttachmentCount {
+		if request.ID == "" || request.Observe || operation != "answer" && operation != "send" && operation != "action" || len(result.attachments) > api.ReviewAttachmentCount || operation == "answer" && len(result.attachments) > api.QuestionAttachmentCount {
 			return result, invalid
 		}
 		for _, part := range result.attachments {
-			if operation == "answer" && part.kind != "file" {
+			if operation == "answer" && part.kind != "file" || part.kind == "queue-part" && operation != "action" || operation == "action" && !result.stdin {
 				return result, invalid
 			}
 		}
@@ -1271,7 +1273,18 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return render(parsed, fleetclient.Failed("invalid_input", "not_sent"), stdout, stderr)
 		}
 	}
-	for _, source := range parsed.attachments {
+	for index, source := range parsed.attachments {
+		if source.kind == "queue-part" {
+			n, err := strconv.Atoi(source.path)
+			if err != nil || n < 0 || n >= api.ReviewAttachmentCount {
+				return render(parsed, fleetclient.Failed("invalid_attachment", "not_sent"), stdout, stderr)
+			}
+			if parsed.request.QueueParts == nil {
+				parsed.request.QueueParts = make(map[int]int)
+			}
+			parsed.request.QueueParts[index] = n
+			continue
+		}
 		var attachment *fleetclient.ReviewAttachmentFile
 		var err error
 		if parsed.request.Operation == "answer" {

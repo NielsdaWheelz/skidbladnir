@@ -64,7 +64,7 @@ async def capture(worker: Worker, action: str) -> None:
         await asyncio.to_thread(
             _keep_files,
             files_dir(worker.results, history.thread, action),
-            worker.results.parent / "review-passages" / "attachments" / worker.socket_name / action,
+            worker.results.parent / "review-passages" / "attachments" / worker.socket_name / entry["attachment_input"].get("upload_id", action),
             files,
         )
     data = {"segments": segments, "references": entry.get("thread_references", []), "files": files}

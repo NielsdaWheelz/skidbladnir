@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
 // DepartedReceipt reads the worker's last durable claim after the gateway has
@@ -55,7 +57,7 @@ func AttachmentConsumptions(stateDir, socket string) (map[string]Response, error
 	entries, err := receiptEntries(stateDir, socket)
 	out := make(map[string]Response)
 	for action, entry := range entries {
-		if entry.AttachmentsConsumed && entry.bound() {
+		if entry.AttachmentsConsumed && entry.bound() || entry.QueueUploadReleased {
 			out[action] = entry.Response
 		}
 	}
@@ -77,8 +79,48 @@ func RecalledInputs(stateDir, socket string) (map[string]Response, error) {
 	return out, err
 }
 
+// QueueSources reports the references and text provenance committed for this exact run.
+func QueueSources(stateDir, socket string, receipt api.ReviewReceipt) ([]api.ReviewThreadReference, bool, error) {
+	entries, err := receiptEntries(stateDir, socket)
+	if err != nil {
+		return nil, false, err
+	}
+	entry := entries[receipt.ActionID]
+	if entry.ActionID != receipt.ActionID || entry.RequestDigest != receipt.Digest || entry.Thread != receipt.Target.Thread || entry.Epoch != receipt.Epoch {
+		return nil, false, errors.New("queue reference custody changed")
+	}
+	return entry.ThreadReferences, entry.QueueTextChanged, nil
+}
+
+// QueueRecovery describes the edited input that the writer kept for a reversible
+// refusal or recall. Upload is the sealed spool that still owns its bytes.
+type QueueRecovery struct {
+	Message     api.ReviewQueuedMessage `json:"message"`
+	Upload      string                  `json:"upload"`
+	TextChanged bool                    `json:"textChanged"`
+}
+
+func RecoveredQueue(stateDir, socket string, receipt api.ReviewReceipt) *QueueRecovery {
+	entries, err := receiptEntries(stateDir, socket)
+	entry := entries[receipt.ActionID]
+	recovered := entry.QueueRecovery
+	if err != nil || recovered == nil || entry.ActionID != receipt.ActionID || entry.Digest != receipt.Digest ||
+		entry.Thread != receipt.Target.Thread || entry.Epoch != receipt.Epoch ||
+		entry.ActualRoot != "" || entry.AcceptedItem != "" ||
+		!(entry.State == "refused" || entry.State == "interrupted" && entry.Reason == "queue_recalled") ||
+		!api.ValidSHA256(recovered.Message.Digest) || !api.ValidReviewThreadReferences(recovered.Message.Text, recovered.Message.ThreadReferences) ||
+		len(recovered.Message.Attachments) > 0 && !api.ValidUUID(recovered.Upload) {
+		return nil
+	}
+	return recovered
+}
+
 type durableReceipt struct {
+	QueueRecovery    *QueueRecovery              `json:"queue_recovery"`
+	QueueTextChanged bool                        `json:"queue_text_changed"`
+	ThreadReferences []api.ReviewThreadReference `json:"thread_references"`
 	Response
+	QueueUploadReleased bool   `json:"queue_upload_released"`
 	RequestDigest       string `json:"request_digest"`
 	AttachmentsConsumed bool   `json:"attachments_consumed"`
 }

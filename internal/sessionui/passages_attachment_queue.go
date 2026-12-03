@@ -104,6 +104,23 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 			}) {
 			continue
 		}
+		// The immutable input above identifies the original local cache. An edited
+		// terminal delivery recovers the worker-owned bytes at their final positions.
+		if edited := delivery.EditedQueue; edited != nil {
+			if receipt.State == "interrupted" && receipt.Reason == "queue_recalled" && entry.Scope == "main" {
+				released = append(released, entry.Files...)
+				next = slices.Delete(next, index, index+1)
+				changed = true
+				continue // Shared editor.restoredFiles supplies the main input.
+			}
+			if (receipt.State == "interrupted" && receipt.Reason == "queue_recalled" || receipt.State == "refused" || receipt.State == "conflict") &&
+				(entry.Scope != "note" || delivery.RecalledNote != nil || delivery.RefusedNote != nil) {
+				released = append(released, entry.Files...)
+				entry.Files = queueRecoveryFiles(delivery.ID, edited.Attachments)
+				entry.ThreadReferences = edited.ThreadReferences
+				next[index] = entry
+			}
+		}
 		switch receipt.State {
 		case "refused", "conflict":
 			if entry.Scope == "note" && (receipt.State == "refused" || delivery.RefusedNote != nil) {
@@ -129,6 +146,10 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 						continue
 					}
 					next[index].Note, recovery = delivery.RecalledNote, "note recalled · option+n"
+				} else if len(entry.Files) == 0 && len(entry.ThreadReferences) == 0 {
+					next = slices.Delete(next, index, index+1)
+					changed = true
+					break
 				} else {
 					recovery = "queue recalled · option+f restore input"
 				}
@@ -168,16 +189,30 @@ func foreignRecalledNote(delivery api.ReviewDelivery, target api.ReviewTarget, e
 		!api.ValidReviewThreadReferences(in.Payload, in.ThreadReferences) {
 		return nil
 	}
+	parts, refs := in.Attachments, in.ThreadReferences
+	if edited := delivery.EditedQueue; edited != nil {
+		parts, refs = edited.Attachments, edited.ThreadReferences
+		if !api.ValidReviewThreadReferences(edited.Text, refs) {
+			return nil
+		}
+	}
 	entry := passageQueuedAttachments{Action: delivery.ID, Digest: delivery.Digest, Target: target, Epoch: epoch,
-		Scope: "note", Recalled: true, Note: delivery.RecalledNote, ThreadReferences: in.ThreadReferences}
-	for i, part := range in.Attachments {
+		Scope: "note", Recalled: true, Note: delivery.RecalledNote, ThreadReferences: refs}
+	for _, part := range parts {
 		if !part.Valid(target.Foreground.Provider) {
 			return nil
 		}
-		entry.Files = append(entry.Files, passageAttachment{Descriptor: part,
-			Source: api.ReviewAttachmentSource{Action: delivery.ID, Index: i}})
 	}
+	entry.Files = queueRecoveryFiles(delivery.ID, parts)
 	return &entry
+}
+
+func queueRecoveryFiles(action string, parts []api.ReviewAttachment) []passageAttachment {
+	files := make([]passageAttachment, 0, len(parts))
+	for i, part := range parts {
+		files = append(files, passageAttachment{Descriptor: part, Source: api.ReviewAttachmentSource{Action: action, Index: i}})
+	}
+	return files
 }
 
 func (p *passageView) attachmentRecoveries(note bool) []passageQueuedAttachments {

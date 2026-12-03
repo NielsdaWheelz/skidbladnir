@@ -161,6 +161,9 @@ class ReviewInputs:
             if entry.get("input_mode") and not (
                 entry.get("start_dispatched") or entry.get("steer_root") or entry.get("goal_dispatched")
             ):
+                if entry.get("queue_revision") and entry.get("home"):
+                    self.settle(entry["action_id"], "refused", reason="not_dispatched")
+                    continue
                 entry.update(state="refused", reason="not_dispatched")
                 entry.pop("attachment_input", None)
             else:
@@ -586,11 +589,27 @@ class ReviewInputs:
     def draft_occupied(self) -> bool:
         return bool(
             self.editor["segments"]
+            or self.editor.get("restoredFiles")
             or self.editor.get("recalledInput")
             or self.editor.get("pending")
             or self.editor.get("unknownAction")
             or self.data.get("ttyLater")
         )
+
+    def _keep_queue_recovery(self, entry: dict[str, Any]) -> None:
+        if not entry.get("queue_revision") or not entry.get("home") or "queue_text" not in entry:
+            return
+        staged = entry.get("attachment_input", {})
+        entry["queue_recovery"] = {
+            "message": {
+                "text": entry["queue_text"], "digest": entry["queue_revision"],
+                "model": entry.get("queue_model", ""),
+                "attachments": staged.get("attachments", []),
+                "threadReferences": entry.get("thread_references", []),
+            },
+            "upload": staged.get("upload_id", staged.get("action_id", "")),
+            "textChanged": entry.get("queue_text_changed", False),
+        }
 
     def recall(self, action: str, target: str, revision: int, witness: str, *, note: bool) -> bool:
         """Publish both receipts and the editable input in one save."""
@@ -598,6 +617,7 @@ class ReviewInputs:
         receipt = self.entries[action]
         receipt.update(state="applied", native_id=witness)
         entry.pop("recalling", None)
+        self._keep_queue_recovery(entry)
         if note:
             receipt["reason"] = "note_kept"
             self.settle(target, "interrupted", reason="queue_recalled")
@@ -633,6 +653,9 @@ class ReviewInputs:
         self.editor.pop("recalledInput", None)
         entry = self.entries[action]
         self.editor["caret"] = len(segment_units(segments))
+        if recovery := entry.get("queue_recovery"):
+            if files := recovery["message"]["attachments"]:
+                self.editor["restoredFiles"] = [{"edit": action, "source": action, "files": files}]
         refs = entry.get("thread_references", [])
         if refs:
             self.editor["threadReferences"] = refs
@@ -652,20 +675,27 @@ class ReviewInputs:
         attachments_consumed: bool = False,
     ) -> None:
         entry = self.entries[action]
+        if state == "refused":
+            self._keep_queue_recovery(entry)
         if state == "unknown" and entry.get("previous_goal_cleared"):
             reason = GOAL_REPLACEMENT_UNCONFIRMED
         if not entry.get("queued") or state not in ("claimed", "unknown"):
             entry.pop("payload", None)
         if state not in ("claimed", "unknown"):
-            if state not in ("accepted", "steered"):
-                entry.pop("attachment_input", None)
-            elif attachments_consumed and entry.pop("attachment_input", None):
-                entry["attachments_consumed"] = True
+            if state not in ("accepted", "steered") or attachments_consumed:
+                staged = entry.pop("attachment_input", {})
+                if staged and attachments_consumed:
+                    entry["attachments_consumed"] = True
+                if (upload := staged.get("upload_id")) and (
+                    attachments_consumed or reason == "queue_removed"
+                    or state == "refused" and not entry.get("queue_recovery")
+                ):
+                    self.entries[upload]["queue_upload_released"] = True
             draft = entry.pop("queued_editor", None)
             if state == "refused" and draft:
                 if self.editor["revision"] == draft["revision"] and not self.draft_occupied():
                     self._restore_draft(action, draft["segments"])
-                    if source := draft.get("recalledInput"):
+                    if (source := draft.get("recalledInput")) and not entry.get("queue_recovery"):
                         self.editor["recalledInput"] = source
                 else:
                     entry["recalled_draft"] = draft["segments"]
@@ -691,9 +721,11 @@ class ReviewInputs:
             entry["state"] in ("accepted", "steered")
             and entry.get("actual_root") == root
             and entry.get("accepted_item")
-            and entry.pop("attachment_input", None)
+            and (staged := entry.pop("attachment_input", None))
         ):
             entry["attachments_consumed"] = True
+            if upload := staged.get("upload_id"):
+                self.entries[upload]["queue_upload_released"] = True
             self.save()
 
     def _finish_editor(self, action: str, state: str) -> None:

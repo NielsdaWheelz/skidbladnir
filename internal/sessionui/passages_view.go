@@ -373,6 +373,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		confirm.queueBase = row.Digest
 		confirm.form.values = map[string]string{"text": row.Text}
 		confirm.form.caret = len(row.Text)
+		if row.RichEdit {
+			confirm.openQueueEdit(*row)
+		}
 		return nil
 	}
 	if r.kind == passageLatest {
@@ -969,6 +972,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if event.view == p {
 			p.settleQueuedAttachments(event)
 		}
+	case passageQueueStaged:
+		if event.view == p && p.work != nil && p.work.confirm == event.confirm {
+			event.confirm.queue.staging = false
+			if event.err != nil {
+				event.confirm.form.problem = event.err.Error()
+				return p, nil
+			}
+			p.work.confirm = nil
+			return p, p.confirmWork(*event.confirm, event.args)
+		}
+		return p, nil
 	case passageWorkResult:
 		workspaceEditor := p.local.WorkReceipt != nil && p.local.WorkReceipt.Action.Operation == api.ReviewWorkspaceEditorOperation
 		receipt := p.selectedPlanReceipt()
@@ -1173,7 +1187,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if p.work != nil && p.work.confirm != nil {
 			confirm := p.work.confirm
-			confirm.form.insert(confirm.offer, event.Content)
+			if confirm.queue == nil || !confirm.queue.staging {
+				confirm.form.insert(confirm.inputOffer(), event.Content)
+			}
 			return p, nil
 		}
 		if p.familyShelf.tree == nil && p.work == nil && p.focus == passageEditor && (p.child == nil || p.child.field == childQuestion && !p.child.preview) {

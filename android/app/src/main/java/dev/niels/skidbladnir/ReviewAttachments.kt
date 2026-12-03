@@ -55,7 +55,7 @@ internal fun reviewAttachmentLimitError(provider: String?, parts: List<ReviewAtt
     return null
 }
 
-@Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null)
+@Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null, val queue: Boolean = false)
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
     val source: ReviewAttachmentSource? = null)
 @Serializable internal data class ReviewAttachmentPick(val pane: PaneRef, val note: Boolean, val types: List<String>,

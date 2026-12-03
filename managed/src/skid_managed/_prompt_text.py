@@ -1,5 +1,6 @@
 """The provider turn limit is measured in UTF-16 code units."""
 
+BRIEF_BYTES = 32 * 1024
 PROMPT_LIMIT = 120_000
 # Escaped source anchors, citation text and the expanded prompt travel together.
 PROMPT_WIRE_LIMIT = 3 * 6 * PROMPT_LIMIT + 65_536
@@ -34,3 +35,16 @@ def valid_prompt(text: str) -> bool:
         return bool(text) and "\0" not in text and len(text.encode("utf-16-le")) <= 2 * PROMPT_LIMIT
     except UnicodeEncodeError:
         return False
+
+
+def compact_instructions(text: str) -> str | None:
+    name, argument = composer_command(text)
+    return argument if name.casefold() == "/compact" else None
+
+
+def valid_brief(brief: str, automatic: str | None = None) -> bool:
+    if not automatic:
+        return valid_prompt(trim_prompt(brief))
+    if automatic == "worktree-continuation":
+        return valid_prompt(brief)
+    return bool(brief) and "\0" not in brief and len(brief.encode("utf-8")) <= BRIEF_BYTES

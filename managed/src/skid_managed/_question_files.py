@@ -45,7 +45,7 @@ def retain_prompt_files(results: Path, socket_name: str, request: dict[str, Any]
     if not parts:
         return
     root = results.parent / "review-passages"
-    staged = root / "attachments" / socket_name / request["action_id"]
+    staged = root / "attachments" / socket_name / request.get("upload_id", request["action_id"])
     destination = root / "question-files" / request["thread"] / request["action_id"]
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The pending action owns this directory before the first link. Recovery

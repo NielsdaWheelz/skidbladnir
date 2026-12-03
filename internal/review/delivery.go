@@ -3,9 +3,11 @@ package review
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -82,11 +84,14 @@ func validateInput(input api.ReviewInput) error {
 		limit := api.RequestBodyLimit
 		switch action.Operation {
 		case "queue.edit":
-			var text string
-			if err := json.Unmarshal(action.Arguments["text"], &text); err != nil || !api.ValidPromptString(text) {
+			edit, err := action.QueueEdit()
+			if err != nil {
 				return ErrInvalid
 			}
-			if !api.ValidPromptText(text) {
+			if err := ValidateAttachments(input.Target.Foreground.Provider, edit.Attachments); err != nil {
+				return err
+			}
+			if !api.ValidPromptText(edit.Text) {
 				return ErrOversize
 			}
 			limit = api.PromptWireLimit
@@ -465,6 +470,16 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
 		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: receiptMode(input), Receipt: out, WantResult: input.WantResult}
+		if a := input.Action; a != nil && a.Operation == "queue.edit" {
+			edit, _ := a.QueueEdit()
+			claim.QueueEditUpload = len(edit.Attachments) > 0
+			// Mark the original claim before dispatch. The writer atomically selects
+			// the effective references with the edit, including after a lost answer.
+			if original, ok := d.Inputs[a.TargetID]; !discard && ok && original.Mode == "queue" && original.Receipt.Target == input.Target {
+				original.QueueEditAttempted = true
+				d.Inputs[a.TargetID] = original
+			}
+		}
 		claim.PlanPath = planSavePath(input)
 		if input.SealedInput != nil {
 			claim.ContextAside = input.SealedInput.AsideID
@@ -602,6 +617,12 @@ func (s *Store) Bindings(query api.ReviewBindingQuery) (out api.ReviewBindingRes
 				return
 			}
 			claimItem(item, r.ActionID)
+			if claim := d.Inputs[r.ActionID]; claim.QueueEditAttempted {
+				_, changed, err := managedworker.QueueSources(filepath.Dir(s.path), claim.Socket, *r)
+				if err != nil || changed {
+					return
+				}
+			}
 			bound[item] = api.ReviewBinding{ReviewBindingItem: item, ActionID: r.ActionID, Citations: citations, Markers: markers}
 		}
 		for _, c := range d.Reviews {

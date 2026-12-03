@@ -41,6 +41,7 @@ type ReviewAttachmentManifest struct {
 
 // ReviewAttachmentSource identifies a part restored to the draft by a withdrawal or prompt edit.
 type ReviewAttachmentSource struct {
+	Queue  bool   `json:"queue,omitempty"`
 	Edit   string `json:"edit,omitempty"`
 	Action string `json:"action"`
 	Index  int    `json:"index" required:"true"`

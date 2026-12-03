@@ -678,6 +678,24 @@ class CodexWorker:
         await controls.refresh_models(self, state)
         return list(state.models)
 
+    async def select_queued_model(
+        self, model: str, on_native_reply: Callable[[str], None],
+    ) -> None:
+        state = self._native_controls
+        if state is None or not self.connected:
+            raise UnsupportedCapability("Codex model settings are unavailable")
+        async with state.lock:
+            def authorize() -> None:
+                self.require_permits("settings.update", "send")
+
+            authorize()
+            if model == self.model and model in state.models:
+                return
+            await controls._update_model(
+                self, state, {"model": model}, authorize,
+                active_root=self.root_id, on_native_reply=on_native_reply,
+            )
+
     def commands_catalog(self) -> list[dict[str, str]]:
         state = self._native_controls
         if state is None:

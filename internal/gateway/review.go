@@ -168,7 +168,7 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		out.RecalledNote, out.RefusedNote = review.QueueNoteRecovery(out)
+		g.reviews.ProjectQueueRecovery(&out)
 		reviewResult(w, out, err)
 		return
 	}

@@ -234,7 +234,7 @@ def load_composed_input(
     ):
         raise ValueError("invalid attachment request")
     directory = (
-        results.parent / "review-passages" / "attachments" / socket_name / request["action_id"]
+        results.parent / "review-passages" / "attachments" / socket_name / request.get("upload_id", request["action_id"])
     )
     loaded = []
     inline_total = 0
@@ -289,7 +289,7 @@ def load_composed_input(
 def provider_text(results: Path, socket_name: str, request: dict[str, Any]) -> str:
     root = results.parent / "review-passages"
     action = request["action_id"]
-    staged = root / "attachments" / socket_name / action
+    staged = root / "attachments" / socket_name / request.get("upload_id", action)
     destination = root / "question-files" / request["thread"] / action
     text = request.get("brief", "")
     for index, part in prompt_files(request):

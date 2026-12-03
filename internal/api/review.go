@@ -216,6 +216,7 @@ type ReviewReceipt struct {
 }
 
 type ReviewDelivery struct {
+	EditedQueue    *ReviewQueuedMessage `json:"editedQueue,omitempty"`
 	WorkflowSource ReviewWorkflowSource `json:"workflowSource,omitzero"`
 	RecalledNote   *[]ReviewSegment     `json:"recalledNote,omitempty"`
 	RefusedNote    *[]ReviewSegment     `json:"refusedNote,omitempty"`

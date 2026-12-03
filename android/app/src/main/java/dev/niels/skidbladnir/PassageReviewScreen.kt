@@ -644,7 +644,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             dismissButton = { TextButton(onClick = { editPrompt = null }) { Text("Cancel") } },
         )
     }
-    if (workShown) PassageWorkDialog(reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
+    if (workShown) PassageWorkDialog(controller.reviewGateway, reader, drafts, busy, act, reader.latest?.workspaceCwd ?: target.session.cwd ?: "~",
         host = controller.machineLabel(target.machineHandle), openFork = { controller.openClaimedFork(target, it) },
         rootChanges = rootChanges, activePane = target.pane, openChanges = { changes = it }, opening = workShortcut,
         openOutput = { workId, selected -> act {

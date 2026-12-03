@@ -107,7 +107,9 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
 @Serializable internal data class ReviewCommand(val name: String, val description: String? = null, val argumentHint: String? = null)
 
 /** A managed conversation window: `POST /v1/review-pages` with exactly one of latest, cursor, seek or detail. */
-@Serializable internal data class QueuedMessage(val text: String, val digest: String)
+@Serializable internal data class QueuedMessage(val text: String, val digest: String,
+    val richEdit: Boolean = false, val attachments: List<ReviewAttachment> = emptyList(),
+    val threadReferences: List<ReviewThreadReference> = emptyList(), val model: String = "", val models: List<String> = emptyList())
 
 @Serializable internal data class WorkflowIssueLink(val scope: String, val displayKey: String, val title: String, val url: String)
 
@@ -224,7 +226,7 @@ internal fun String.modeUnavailableLabel() = when (this) {
     }
 }
 @Serializable internal data class ReviewDelivery(val id: String, val digest: String, val input: JsonObject,
-    val receipt: ReviewReceipt? = null, val recalledNote: List<ReviewSegment>? = null, val refusedNote: List<ReviewSegment>? = null)
+    val receipt: ReviewReceipt? = null, val editedQueue: QueuedMessage? = null, val recalledNote: List<ReviewSegment>? = null, val refusedNote: List<ReviewSegment>? = null)
 
 internal fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.content
 internal fun JsonObject.objectAt(name: String) = this[name] as? JsonObject

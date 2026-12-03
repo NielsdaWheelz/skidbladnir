@@ -2,11 +2,13 @@ package review
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
 )
@@ -128,24 +130,40 @@ func renderCitation(number int, citation api.ReviewCitation) string {
 	return heading + "\n> " + strings.ReplaceAll(citation.Text, "\n", "\n> ") + "\n"
 }
 
-// QueueNoteRecovery projects the editable note from its original home reservation.
-func QueueNoteRecovery(delivery api.ReviewDelivery) (recalled, refused *[]api.ReviewSegment) {
+// ProjectQueueRecovery keeps the immutable original beside an edited withdrawal or refusal.
+func (s *Store) ProjectQueueRecovery(delivery *api.ReviewDelivery) {
 	receipt, input := delivery.Receipt, delivery.Input
-	if input.Scope != "note" || receiptMode(input) != "queue" || receipt == nil ||
+	if (input.Scope != "note" && input.Scope != "main") || receiptMode(input) != "queue" || receipt == nil ||
 		input.Home != input.Target.Session.Handle() || delivery.Digest != digest(input) ||
 		receipt.ActionID != delivery.ID || receipt.Digest != delivery.Digest ||
 		receipt.Target != input.Target || receipt.Epoch != input.Epoch ||
 		receipt.ActualRoot != "" || receipt.AcceptedItem != "" {
-		return nil, nil
+		return
 	}
-	switch {
-	case receipt.State == "interrupted" && receipt.Reason == "queue_recalled":
-		return OriginalSegments(delivery), nil
-	case receipt.State == "refused", receipt.State == "conflict" && receipt.Reason == "target_changed":
-		// The gateway maps a worker's definitive target change refusal to conflict.
-		return nil, OriginalSegments(delivery)
-	default:
-		return nil, nil
+	recalled := receipt.State == "interrupted" && receipt.Reason == "queue_recalled"
+	refused := receipt.State == "refused" || receipt.State == "conflict" && receipt.Reason == "target_changed"
+	if !recalled && !refused {
+		return
+	}
+	segments := OriginalSegments(*delivery)
+	if claim, _, err := s.Input(receipt.ActionID, false); err == nil && claim.Socket != "" {
+		if recovered := managedworker.RecoveredQueue(filepath.Dir(s.path), claim.Socket, *receipt); recovered != nil {
+			delivery.EditedQueue = &recovered.Message
+			if recovered.TextChanged {
+				plain := []api.ReviewSegment{}
+				if recovered.Message.Text != "" {
+					plain = append(plain, api.ReviewSegment{Text: &recovered.Message.Text})
+				}
+				segments = &plain
+			}
+		}
+	}
+	if input.Scope == "note" {
+		if recalled {
+			delivery.RecalledNote = segments
+		} else {
+			delivery.RefusedNote = segments
+		}
 	}
 }
 

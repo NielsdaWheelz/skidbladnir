@@ -105,7 +105,7 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
         if (clear) cleared[field.key] = true else cleared.remove(field.key)
     }
 
-    fun arguments(): JsonObject? {
+    fun arguments(attachmentOnly: Boolean = false): JsonObject? {
         val args = mutableMapOf<String, JsonElement>()
         for (field in form.fields) {
             val value = value(field)
@@ -116,6 +116,10 @@ internal class ActionFormState private constructor(private val offer: ReviewAvai
             val prompt = offer.operation == "queue.edit" && field.key == "text"
             if (prompt && promptProblem(value) != null) return null
             val blank = if (prompt) value.all(Char::isPromptSpace) else value.isBlank()
+            if (blank && prompt && attachmentOnly) {
+                args[field.key] = JsonPrimitive(value)
+                continue
+            }
             if (blank) {
                 if (field.required || field.mustBeTrue) return null
                 continue
@@ -225,7 +229,7 @@ internal fun PassageActionForm(offer: ReviewAvailableAction, state: ActionFormSt
 }
 
 @Composable
-private fun ActionChoices(
+internal fun ActionChoices(
     label: String, choices: List<String>, selected: String, enabled: Boolean = true, select: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }

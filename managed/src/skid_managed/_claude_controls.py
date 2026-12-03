@@ -3248,42 +3248,50 @@ async def apply(
         if value not in row["choices"]:
             raise InvalidAgentRequest(f"Claude did not advertise that {key} choice")
 
-        expected_model = worker.model
-        expected_provider = worker.model_provider
-        expected_mode = state.mode
-        models, current_efforts = _choices(worker)
+        return await set_model_or_effort(worker, key, value)
+
+
+async def set_model_or_effort(
+    worker: ClaudeWorker, key: str, value: str, on_native_reply: Callable[[str], None] | None = None,
+) -> str:
+    expected_model = worker.model
+    expected_provider = worker.model_provider
+    expected_mode = worker.claude_controls.mode
+    models, current_efforts = _choices(worker)
+    if key == "model":
+        selected = models.get(value)
+        if selected is None or selected[0] == expected_model:
+            raise UnsupportedCapability("Claude no longer offers the selected model change")
+        expected_model, _ = selected
+    elif value not in current_efforts:
+        raise UnsupportedCapability("Claude no longer offers the selected effort")
+    with _confirm_mutation(worker):
         if key == "model":
-            selected = models.get(value)
-            if selected is None or selected[0] == expected_model:
-                raise UnsupportedCapability("Claude no longer offers the selected model change")
-            expected_model, _ = selected
-        elif value not in current_efforts:
-            raise UnsupportedCapability("Claude no longer offers the selected effort")
-        with _confirm_mutation(worker):
-            if key == "model":
-                identifier, _ = await _request(
-                    worker, "set_model", model=None if value == "default" else value
-                )
-            else:
-                identifier, _ = await _request(
-                    worker, "apply_flag_settings", settings={"effortLevel": value}
-                )
-            _, effect = await _request(worker, "get_settings")
-            applied = effect.get("applied", {})
-            if not isinstance(applied, dict) or not isinstance(applied.get("model"), str):
-                raise ProtocolDefect("Claude did not report its effective settings")
-            worker.observe_settings(applied)
-            if worker.model != expected_model or (key == "effort" and state.effort != value):
-                raise ProtocolDefect("Claude did not apply the requested setting")
-            if (
-                worker.model_provider != expected_provider
-                or state.mode != expected_mode
-                or not worker.permits("send")
-            ):
-                raise ProtocolDefect(
-                    "Claude did not enter the verified settings for the selected model"
-                )
-        return identifier
+            identifier, _ = await _request(
+                worker, "set_model", model=None if value == "default" else value
+            )
+        else:
+            identifier, _ = await _request(
+                worker, "apply_flag_settings", settings={"effortLevel": value}
+            )
+        if on_native_reply:
+            on_native_reply(identifier)
+        _, effect = await _request(worker, "get_settings")
+        applied = effect.get("applied", {})
+        if not isinstance(applied, dict) or not isinstance(applied.get("model"), str):
+            raise ProtocolDefect("Claude did not report its effective settings")
+        worker.observe_settings(applied)
+        if worker.model != expected_model or (key == "effort" and worker.claude_controls.effort != value):
+            raise ProtocolDefect("Claude did not apply the requested setting")
+        if (
+            worker.model_provider != expected_provider
+            or worker.claude_controls.mode != expected_mode
+            or not worker.permits("send")
+        ):
+            raise ProtocolDefect(
+                "Claude did not enter the verified settings for the selected model"
+            )
+    return identifier
 
 
 def input_content(prompt: str | ComposedInput) -> str | list[dict[str, Any]]:

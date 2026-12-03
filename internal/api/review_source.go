@@ -307,8 +307,13 @@ func (w ReviewWorkInspection) Matches(scope string) bool {
 
 // ReviewQueuedMessage is returned only when opening the selected waiting input.
 type ReviewQueuedMessage struct {
-	Text   string `json:"text"`
-	Digest string `json:"digest"`
+	RichEdit         bool                    `json:"richEdit,omitempty"`
+	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
+	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
+	Model            string                  `json:"model,omitempty"`
+	Models           []string                `json:"models,omitempty"`
+	Text             string                  `json:"text"`
+	Digest           string                  `json:"digest"`
 }
 
 type ReviewResumeCompaction struct {
