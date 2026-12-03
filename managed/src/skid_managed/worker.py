@@ -4193,9 +4193,19 @@ def main() -> None:
                 owner.truncate()
                 owner.flush()
                 os.fsync(owner.fileno())
-            asyncio.run(_run(options, owner.fileno()))
+            try:
+                asyncio.run(_run(options, owner.fileno()))
+            except ExceptionGroup as group:
+                # A native receive task group wraps errors raised by the launch
+                # body. Only an unambiguous refusal may seal the birth as failed.
+                cause: BaseException = group
+                while isinstance(cause, BaseExceptionGroup) and len(cause.exceptions) == 1:
+                    cause = cause.exceptions[0]
+                if isinstance(cause, LaunchRefused):
+                    raise cause from None
+                raise
     except LaunchRefused as error:
-        # This generation has made no native conversation admission or mutation.
+        # The host verifies this generation released its writer before recovery.
         ident = os.environ.get("SKID_LAUNCH_ID", "")
         reason = error.code
         if _valid_uuid(ident):
