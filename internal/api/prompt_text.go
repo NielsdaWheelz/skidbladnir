@@ -17,8 +17,11 @@ const PromptWireLimit = 3*6*PromptTextLimit + RequestBodyLimit
 // The private command includes the admitted input and its independently bounded source record.
 const PromptWorkerWireLimit = 2*PromptWireLimit + RequestBodyLimit
 
-// A refused or withdrawn delivery can return the original editable segments as well.
+// Pages and editor results may include several copies of the bounded prompt.
 const PromptResponseLimit = 5*6*PromptTextLimit + RequestBodyLimit
+
+// Recovery returns the admitted input, the sealed citations and the original editable source.
+const ReviewDeliveryResponseLimit = 3*PromptWireLimit + RequestBodyLimit
 
 func promptSpace(r rune) bool {
 	return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r)

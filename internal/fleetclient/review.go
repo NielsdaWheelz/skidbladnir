@@ -69,7 +69,9 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		operation = "review_held"
 	}
 	limit := api.ReviewResponseLimit
-	if delegation || strings.Contains(path, "/deliveries/") || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
+	if strings.Contains(path, "/deliveries/") {
+		limit = api.ReviewDeliveryResponseLimit
+	} else if delegation || strings.Contains(path, "/managed/editor/") || path == "/v1/review-pages" || path == api.ReviewInputHistoryPath {
 		limit = api.PromptResponseLimit
 	}
 	if strings.HasSuffix(path, "/terminal/grid") {
