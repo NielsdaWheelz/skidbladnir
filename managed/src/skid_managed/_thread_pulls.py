@@ -112,7 +112,7 @@ def thread_pulls(results: Path, owner: dict[str, Any], request: dict[str, Any]) 
         links = state.get("pullRequests", {})
         if event := request.get("event"):
             prior = db.execute("SELECT result FROM lifecycle_receipts WHERE id=? AND request='pullWatchEvent'", (event,)).fetchone()
-            return {"linked": public_links(links), "sources": json.loads(prior[0])["sources"] if prior else []}
+            return {"linked": [], "sources": json.loads(prior[0])["sources"] if prior else []}
         if ident:
             until = request.get("until", "")
             if (

@@ -116,7 +116,8 @@ func (g *Gateway) observePullWatches(ctx context.Context, owner sessions.PullWat
 			} else {
 				update.Snapshot = &item.pr.Snapshot
 				if err := g.workflows.EvaluatePullWatch(ctx, map[string]any{"before": link.Before, "observation": item.pr, "now": now.UnixMilli()}, &update); err != nil {
-					return nil, err
+					g.logger.Warn("PullRequest.WatchEvaluationDeferred", "thread", owner.Thread, "url", link.URL, "error", err)
+					continue
 				}
 			}
 		}
