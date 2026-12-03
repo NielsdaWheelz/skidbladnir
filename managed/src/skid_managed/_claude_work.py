@@ -278,7 +278,7 @@ class ClaudeWork:
         self.parents: dict[str, str] = {}
         self.background: set[str] = set()
         self.progress: dict[str, dict[str, Any]] = {}
-        self.retries: dict[str, int] = {}
+        self.member_attempts: dict[str, int] = {}
 
     def visible(self) -> list[dict[str, str]]:
         result = []
@@ -499,7 +499,7 @@ class ClaudeWork:
             elif change.get("type") == "workflow_agent":
                 phase_index = change.get("phaseIndex")
                 slot = workflow_member_id(key, index)
-                prior_attempt = self.retries.get(slot, 1)
+                prior_attempt = self.member_attempts.get(slot, 1)
                 attempt = change.get("attempt", prior_attempt)
                 if type(attempt) is not int or attempt < prior_attempt:
                     continue
@@ -508,10 +508,10 @@ class ClaudeWork:
                     continue
                 if attempt > prior_attempt:
                     old = workflow_member_id(key, index, prior_attempt)
+                    # Keep the old agent_owners entry for its own native transcript.
                     self.stoppable.pop(old, None)
                     self.rows.pop(old, None)
                     self.progress.pop(old, None)
-                    self.retries[slot] = attempt
                 child = workflow_member_id(key, index, attempt)
                 prior = self.progress.get(child, {})
                 prior_native = prior.get("agentId")
@@ -537,6 +537,8 @@ class ClaudeWork:
                 )
                 if old_row.get("state") in _TERMINAL and state != old_row["state"]:
                     continue
+                if "attempt" in change:
+                    self.member_attempts[slot] = attempt
                 self.progress[child] = {
                     **prior,
                     "agentId": native,
@@ -558,7 +560,12 @@ class ClaudeWork:
                 }
                 if isinstance(native, str) and native:
                     self.agent_owners[native] = child
-                if state == "running" and native and row["state"] == "running":
+                if (
+                    state == "running"
+                    and native
+                    and row["state"] == "running"
+                    and slot in self.member_attempts
+                ):
                     self.stoppable[child] = native
                 else:
                     self.stoppable.pop(child, None)
