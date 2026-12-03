@@ -90,7 +90,10 @@ def stream_png(output):
         pipeline.set_state(Gst.State.NULL)
         if fd is not None:
             os.close(fd)
-        call("org.freedesktop.portal.Session", "Close", None, session)
+        try:
+            call("org.freedesktop.portal.Session", "Close", None, session)
+        except GLib.Error:
+            pass  # The portal already destroys a canceled session. Disconnect releases it too.
 
 
 def run(output):
