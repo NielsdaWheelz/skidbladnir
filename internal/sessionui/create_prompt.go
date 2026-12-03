@@ -52,7 +52,7 @@ func (m *model) openInitialPrompt() tea.Cmd {
 	}
 	p := m.form.send
 	p.open, p.field, p.notice = true, "", ""
-	return nil
+	return m.refreshChangedDefaults()
 }
 
 func (m *model) editInitialPrompt(change func(string) string) tea.Cmd {

@@ -541,10 +541,10 @@ func (m *model) draftKeys() []key {
 				return nil
 			}},
 	}
-	if scope, _ := m.retainedScope(); scope.provider != "" && m.form.retained == nil {
-		keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
-	}
 	if m.form.launch.kind == fleetclient.LaunchAgent && m.form.retained == nil {
+		if scope, _ := m.retainedScope(); scope.provider != "" || m.form.launch.profile == "" {
+			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: "initial message", rank: 2, act: (*model).openInitialPrompt})
+		}
 		keys = append(keys, key{keys: []string{"ctrl+e"}, show: "ctrl-e", label: "new-thread settings", keep: true, act: (*model).openNewThreadEditor})
 	}
 	if m.field == formAdditionalDirectories {

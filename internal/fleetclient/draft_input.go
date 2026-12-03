@@ -8,14 +8,19 @@ import (
 
 // DraftInputTarget pins the observed receiver before the first input. A cold
 // observer can then read its delivery even after that worker has closed.
-func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api.AgentLaunchRequest, thread string) (api.ReviewTarget, string, error) {
+func (c *Client) DraftInputTarget(ctx context.Context, ref Reference, choice api.AgentLaunchRequest, launchID string) (api.ReviewTarget, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	view, err := c.managedView(ctx, ref, nil, "")
 	if err != nil {
 		return api.ReviewTarget{}, "", err
 	}
-	if view.Target.Account != choice.ExpectedAccount || view.Target.Profile != choice.Profile || thread != "" && view.Target.Thread != thread {
+	// A new conversation's public thread is its birth UUID. With an
+	// implicit profile, the host checks the chosen defaults revision at birth.
+	// This verified page then names the actual profile on that exact handle.
+	if !api.ValidUUID(launchID) || view.Target.Thread != launchID || view.Target.Account != choice.ExpectedAccount ||
+		choice.Profile != "" && view.Target.Profile != choice.Profile ||
+		choice.Profile == "" && !api.ValidSHA256(choice.DefaultsRevision) {
 		return api.ReviewTarget{}, "", Failed("ReviewStale", "not_sent").Error
 	}
 	return *view.Target, view.Epoch, nil
