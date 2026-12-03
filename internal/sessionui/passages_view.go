@@ -74,6 +74,8 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	clickedFigure     *passageFigureButton
+	figureButton      passageFigureButton
 	triage            *triageNotice
 	pasteTarget       string
 	pasteSequence     int
@@ -944,6 +946,18 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case passageDetailRead:
 		if p.detail != nil && p.detail == event.detail {
 			p.detail.block = event.block
+			if button := p.detail.openPublication; button != nil {
+				p.detail.openPublication = nil
+				if event.err == nil && p.ref == button.ref && p.planCurrent() && event.block != nil &&
+					event.block.Detail != nil && *event.block.Detail == button.item {
+					if i := slices.Index(event.block.Figures, button.figure); i >= 0 {
+						p.detail.figureIndex = i
+						_, cmd := p.figureKey("enter")
+						return p, cmd
+					}
+					p.detail.problem = "selected publication changed"
+				}
+			}
 			if event.err == nil && p.detail.plan != nil {
 				p.detail.plan.export = event.export
 			}
@@ -1128,6 +1142,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
 			return p, nil
+		}
+		if pressed := p.clickedFigure; pressed != nil {
+			p.clickedFigure = nil
+			return p, p.pressFigure(*pressed)
 		}
 		if detail := p.detail; detail != nil {
 			if wheel, ok := event.(tea.MouseWheelMsg); ok {

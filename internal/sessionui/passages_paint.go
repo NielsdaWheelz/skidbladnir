@@ -15,6 +15,7 @@ import (
 )
 
 func (p *passageView) View() tea.View {
+	p.figureButton = passageFigureButton{}
 	p.readPainted, p.appPainted = "", ""
 	p.rootPainted = false
 	if p.diff != nil {
@@ -36,6 +37,7 @@ func (p *passageView) View() tea.View {
 	view.ReportFocus = true
 	view.MouseMode = tea.MouseModeCellMotion
 	// The terminal may still show this frame while a later layout is pending.
+	button := p.figureButton
 	hits := p.familyShelf.hits
 	x, width, heading, files := p.shelfX, p.gitShelfWidth, p.gitHeadingY, p.gitFiles
 	folder, generation := "", p.gitReview
@@ -51,7 +53,12 @@ func (p *passageView) View() tea.View {
 		mouse := msg.Mouse()
 		p.familyShelf.painted = hitFamily(hits, mouse.X, mouse.Y)
 		p.gitHit = nil
+		p.clickedFigure = nil
 		click, ok := msg.(tea.MouseClickMsg)
+		if ok && click.Button == tea.MouseLeft && button.figure.Kind == "html" && click.Y == button.y && click.X >= button.x && click.X < button.x+button.width {
+			p.clickedFigure = &button
+			return nil
+		}
 		if ok && click.Button == tea.MouseLeft && click.X >= x && click.X < x+width {
 			if file, listed := files[click.Y]; listed || click.Y == heading {
 				p.gitHit = &passageCheckoutHit{folder: folder, generation: generation, file: file}
@@ -533,13 +540,13 @@ func (p *passageView) paint() string {
 			hint = "e edit from here · " + hint
 		}
 		if p.selectedDetailBlock() != nil {
-			hint += " · d " + p.detailLabel()
+			hint = p.detailLabel(hint + " · d ")
 		}
 		stage(p.height-2, dim.Styled(hint))
 	} else if p.focus == passageConversation && p.selectedOutputBlock() != nil {
 		stage(p.height-2, dim.Styled("o output actions · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.selectedDetailBlock() != nil {
-		stage(p.height-2, dim.Styled("d "+p.detailLabel()+" · pgup/pgdn read · esc back"))
+		stage(p.height-2, dim.Styled(p.detailLabel("d ")+" · pgup/pgdn read · esc back"))
 	} else if p.focus == passageConversation && p.window.WorkID != "" {
 		stage(p.height-2, dim.Styled("pgup/pgdn read · r latest work output · esc back"))
 	} else if p.focus == passageEditor && p.child == nil {

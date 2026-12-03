@@ -127,7 +127,7 @@ func openLocalVisual(ctx context.Context, mode, title, path, companion string) e
 		}
 		return exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
 	}
-	if mode == "html" && companion != "" {
+	if (mode == "html" || mode == "html-output") && companion != "" {
 		path = companion
 	}
 	if err := exec.CommandContext(ctx, "xdg-open", path).Run(); err != nil {

@@ -20,8 +20,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 
+internal val ReviewBlock.singlePublication get() = figures.singleOrNull()?.takeIf { it.kind == "html" && it.ordinal == 0 }
+
 internal fun ReviewBlock.figureDetailLabel(): String {
     if (figures.isEmpty()) return "Item details"
+    singlePublication?.let { return it.label }
     val kind = figures.map { it.kind }.distinct().singleOrNull() ?: "figure"
     return "Item details · ${figures.size} " + kind + if (figures.size > 1) "s" else ""
 }
@@ -33,8 +36,8 @@ private val ReviewFigure.title get(): String {
 
 @Composable
 internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Boolean, OutputStream) -> Boolean,
-    close: () -> Unit) {
-    var selection by remember(block) { mutableStateOf<ReviewFigure?>(null) }
+    initial: ReviewFigure? = null, close: () -> Unit) {
+    var selection by remember(block, initial) { mutableStateOf(initial) }
     var source by remember(selection) { mutableStateOf(false) }
     val showSource = source
     val selected = selection
@@ -63,14 +66,14 @@ internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Bool
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(selected?.title?.replaceFirstChar { it.uppercase() } ?: "Item details", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(if (selected?.kind == "html") selected.label else selected?.title?.replaceFirstChar { it.uppercase() } ?: "Item details", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = close) { Text("Close") }
                 }
                 if (superseded) Text("Earlier revision", Modifier.padding(horizontal = 12.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     if (selected != null) TextButton(onClick = { selection = null }) { Text("Item text") }
                     block.figures.forEach { f ->
-                        TextButton(onClick = { selection = f; source = false }) { Text("View ${f.title}") }
+                        TextButton(onClick = { selection = f; source = false }) { Text(if (f.kind == "html") f.label else "View ${f.title}") }
                     }
                     if (selected?.kind == "diagram") TextButton(onClick = { source = !source }) {
                         Text(if (source) "View diagram" else "View source")
@@ -86,6 +89,7 @@ internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Bool
                     }
                     error != null -> Text(error, Modifier.padding(12.dp))
                     opened == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    selected.kind == "html" -> WorkspaceHTMLPreview(opened, "publication.html")
                     selected.kind == "diagram" -> LocalWebPreview(opened, selected.title, diagram = true)
                     else -> LocalImagePreview(opened, selected.title) { failure = it }
                 }

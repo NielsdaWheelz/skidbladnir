@@ -12,15 +12,16 @@ import (
 )
 
 type passageDetail struct {
-	figureIndex  int
-	figure       *passageFigure
-	title        string
-	conversation api.ReviewConversation
-	epoch        string
-	block        *api.ReviewBlock
-	plan         *passagePlan
-	problem      string
-	top          int
+	openPublication *passageFigureButton
+	figureIndex     int
+	figure          *passageFigure
+	title           string
+	conversation    api.ReviewConversation
+	epoch           string
+	block           *api.ReviewBlock
+	plan            *passagePlan
+	problem         string
+	top             int
 }
 
 type passageDetailRead struct {
@@ -54,29 +55,29 @@ func (p *passageView) openDetail() tea.Cmd {
 	if block == nil {
 		return nil
 	}
-	selected := block.Detail
+	ref, selected := p.ref, *block.Detail
 	detail := &passageDetail{conversation: *p.window.Conversation, epoch: p.window.Epoch}
-	request := pageRequest(p.ref, "conversation", nil, "")
-	request.Conversation, request.Epoch, request.Detail = &detail.conversation, detail.epoch, selected
+	request := pageRequest(ref, "conversation", nil, "")
+	request.Conversation, request.Epoch, request.Detail = &detail.conversation, detail.epoch, &selected
 	p.detail = detail
 	if block.IsProposedPlan() {
-		detail.plan = &passagePlan{selected: *selected}
+		detail.plan = &passagePlan{selected: selected}
 		p.notice = ""
 		return func() tea.Msg {
-			export, err := p.client.ReviewPlanExport(p.ctx, p.ref, detail.conversation, detail.epoch, *selected)
+			export, err := p.client.ReviewPlanExport(p.ctx, ref, detail.conversation, detail.epoch, selected)
 			return passageDetailRead{view: p, detail: detail, export: &export, err: err}
 		}
 	}
 	return func() tea.Msg {
 		var page api.ReviewPage
-		err := p.client.Review(p.ctx, p.ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
+		err := p.client.Review(p.ctx, ref.Machine, http.MethodPost, "/v1/review-pages", request, &page)
 		result := passageDetailRead{view: p, detail: detail, err: err}
 		if err != nil {
 			return result
 		}
-		if page.Session != p.ref.SessionRef() || page.Conversation == nil ||
+		if page.Session != ref.SessionRef() || page.Conversation == nil ||
 			*page.Conversation != detail.conversation || page.Epoch != detail.epoch || len(page.Blocks) != 1 ||
-			page.Blocks[0].Detail == nil || *page.Blocks[0].Detail != *selected {
+			page.Blocks[0].Detail == nil || *page.Blocks[0].Detail != selected {
 			result.err = errors.New("selected item changed")
 			return result
 		}
