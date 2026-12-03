@@ -120,10 +120,10 @@ type claudeUsage struct {
 
 func readClaude(line []byte) ([]event, bool) {
 	var row struct {
-		Type, SessionID, RequestID string
-		Timestamp                  time.Time
-		CostUSD                    *float64
-		Message                    struct {
+		Type, SessionID, RequestID, RequestSessionID string
+		Timestamp                                    time.Time
+		CostUSD                                      *float64
+		Message                                      struct {
 			ID, Model string
 			Usage     *struct {
 				claudeUsage
@@ -145,6 +145,14 @@ func readClaude(line []byte) ([]event, bool) {
 	if row.Timestamp.IsZero() {
 		return nil, true
 	}
+	// Forked transcripts restamp sessionId but preserve the session that made the request.
+	thread := row.RequestSessionID
+	if thread == "" {
+		thread = row.SessionID
+	}
+	if row.CostUSD != nil && *row.CostUSD < 0 {
+		row.CostUSD = nil
+	}
 	var records []event
 	add := func(model string, usage claudeUsage, cost *float64, iteration string) {
 		if model == "" || model == "<synthetic>" {
@@ -155,7 +163,7 @@ func readClaude(line []byte) ([]event, bool) {
 			key = identity(row.Message.ID, row.RequestID, iteration)
 		}
 		records = append(records, event{
-			Record: Record{At: row.Timestamp, Thread: row.SessionID, Model: model, Input: max(0, usage.Input), Output: max(0, usage.Output),
+			Record: Record{At: row.Timestamp, Thread: thread, Model: model, Input: max(0, usage.Input), Output: max(0, usage.Output),
 				CacheRead: max(0, usage.Read), CacheWrite: max(0, usage.Write), CostUSD: cost},
 			Key: key, Speed: u.Speed, HourWrite: max(0, usage.CacheCreation.Hour),
 		})

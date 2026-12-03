@@ -48,6 +48,9 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 		if err != nil {
 			return nil, nil, err
 		}
+		if cache == nil {
+			return nil, nil, errors.New("invalid usage history cache")
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
@@ -114,6 +117,20 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 				failed = true
 				return ctx.Err()
 			}
+			if len(s.accounts) == 1 {
+				// A shared source can later be rebound to one account. Old
+				// requests keep their previous attribution across a full reread.
+				previous := make(map[string]string, len(old.Events))
+				for _, r := range old.Events {
+					previous[r.Key] = r.Account
+				}
+				for i, r := range records {
+					owner, known := previous[r.Key]
+					if !known || owner == s.accounts[0] {
+						records[i].Account = s.accounts[0]
+					}
+				}
+			}
 			cache[key] = cachedFile{id, info.ModTime().UnixNano(), info.Size(), records, bad}
 			dirty = true
 			return nil
@@ -145,10 +162,16 @@ func (*Store) Read(ctx context.Context, stateDir string, profiles []agentruntime
 				if r.At.Before(cutoff) {
 					continue
 				}
-				retained = append(retained, r)
-				if len(s.accounts) == 1 {
-					r.Account = s.accounts[0]
+				if len(s.accounts) != 1 || r.Account != s.accounts[0] {
+					if r.Account != "" {
+						r.Account = ""
+						dirty = true
+					}
+					for _, scope := range s.accounts {
+						incomplete[scope] = true
+					}
 				}
+				retained = append(retained, r)
 				r.Provider = s.provider
 				id := scopedID{file.Source, r.Key}
 				if held, ok := distinct[id]; ok {
@@ -193,6 +216,9 @@ func mergeCopies(a, b event) event {
 	// keeps copies from changing their owning thread after a cache reopen.
 	if cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Thread, b.Thread), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Speed, b.Speed)) > 0 {
 		a, b = b, a
+	}
+	if a.Account != b.Account {
+		a.Account = ""
 	}
 	a.Input = max(a.Input, b.Input)
 	a.Output = max(a.Output, b.Output)
