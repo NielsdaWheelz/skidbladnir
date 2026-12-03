@@ -309,7 +309,7 @@ private fun TerminalRail(
                         fontFamily = NidavellirType.Data,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        overflow = TextOverflow.MiddleEllipsis,
                     )
                     // The host truncates before presence does, and only an
                     // anomaly spends colour: the resting state stays Muted.

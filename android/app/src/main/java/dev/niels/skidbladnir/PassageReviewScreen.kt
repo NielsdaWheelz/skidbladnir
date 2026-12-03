@@ -716,6 +716,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     }, confirmButton = { TextButton(onClick = close) { Text("Done") } })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ComposerPanel(drafts: SessionDrafts, composer: Composer, name: String, busy: Boolean, live: Boolean,
     onComposer: (Composer) -> Unit, act: (suspend () -> Unit) -> Unit, jump: (ReviewCitation) -> Unit,
     onAttachmentPick: (ReviewAttachmentPick) -> Unit, onWorkspacePick: (() -> Unit)?, onThreadPick: (() -> Unit)?,
@@ -934,7 +935,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 Text("message controls unavailable", Modifier.padding(12.dp), color = Muted)
             }
         }
-        if (!compact || showMore) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        if (!compact || showMore) FlowRow(Modifier.fillMaxWidth()) {
             if (onHistory != null) TextButton(enabled = !busy, onClick = onHistory) { Text("History") }
             if (onWorkspacePick != null) TextButton(enabled = !busy, onClick = onWorkspacePick) { Text("Cite file") }
             if (onThreadPick != null) TextButton(enabled = !busy, onClick = onThreadPick) {
