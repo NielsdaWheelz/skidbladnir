@@ -25,8 +25,14 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4, uuid5
 
-from . import _prompt_edit
-from . import _app_lifecycle, _goal_delivery, _idle_compaction, _plan_workspace, _usage_recovery
+from . import (
+    _app_lifecycle,
+    _goal_delivery,
+    _idle_compaction,
+    _plan_workspace,
+    _prompt_edit,
+    _usage_recovery,
+)
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._claude_resume_dialog import ClaudeResumeDialogs
