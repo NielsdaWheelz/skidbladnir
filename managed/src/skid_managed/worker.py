@@ -3379,7 +3379,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             provider.page, adopted=bool(resume or options.fork_from or binding.parent)
         )
         worker.view.history = binding.history
-        if options.worktree:
+        if options.worktree or binding.worktree_move:
             _worktrees.bind(
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id
             )
@@ -3499,7 +3499,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                             "fresh context opened with different provider settings"
                         )
                     binding.start_fresh(action, provider.thread_id)
-                    if options.worktree:
+                    if options.worktree or binding.worktree_move:
                         _worktrees.bind(
                             options.results,
                             options.socket.name,
@@ -3563,6 +3563,10 @@ def main() -> None:
         from ._conversations import catalog_main
 
         return catalog_main(sys.argv[2:])
+    if sys.argv[1:2] == ["--managed-worktree-handoff"]:
+        from ._worktree_handoff import main as move
+
+        return move(sys.argv[2:])
     if sys.argv[1:2] == ["--managed-worktrees"]:
         from ._worktrees import main as worktrees
 

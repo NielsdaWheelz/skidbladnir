@@ -299,6 +299,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   read the conversation attached to that message. pass the returned next cursor to continue.
 `},
 	{"switch", `skid switch HANDLE --id UUID --profile PROFILE [--expected-account SHA256] [--model MODEL] [--effort EFFORT] [--epoch UUID --review-target JSON] [--json]
+skid switch HANDLE --id UUID --worktree --branch BRANCH [--base-ref REF] [--json]
 skid switch --ref REF --id UUID --observe --json
   keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
 `},
@@ -513,11 +514,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			request.ThreadReferences = append(request.ThreadReferences, ref)
 			continue
 		}
-		if name == "--add-dir" {
 		if name == "--worktree-repo" {
 			request.WorktreeRepositories = append(request.WorktreeRepositories, argument)
 			continue
 		}
+		if name == "--add-dir" {
 			request.AdditionalDirectories = append(request.AdditionalDirectories, argument)
 			continue
 		}
@@ -574,6 +575,8 @@ func parse(args []string) (command, error) {
 	result.request.Observe = values.has("--observe")
 	result.request.RestoreArchive = values.has("--restore-archive")
 	result.request.NewWorktree = values.has("--worktree")
+	result.request.WorktreeBranch = values["--branch"]
+	result.request.WorktreeBaseRef = values["--base-ref"]
 	result.request.Scratch = values.has("--scratch")
 	result.request.WantResult = values.has("--want-result")
 	result.request.FreshContext = values.has("--fresh-context")
@@ -624,12 +627,12 @@ func parse(args []string) (command, error) {
 		}
 		result.shellPane = pane
 	}
-	if len(result.request.AdditionalDirectories) != 0 &&
-		(result.request.Operation != "start" || result.request.Observe || values.has("--terminal") || values.has("--resume-from")) {
-		return result, errors.New("--add-dir requires an agent launch")
 	if len(result.request.WorktreeRepositories) != 0 && (result.request.Operation != "start" || !result.request.NewWorktree || result.request.Observe) {
 		return result, errors.New("--worktree-repo requires a new worktree launch")
 	}
+	if len(result.request.AdditionalDirectories) != 0 &&
+		(result.request.Operation != "start" || result.request.Observe || values.has("--terminal") || values.has("--resume-from")) {
+		return result, errors.New("--add-dir requires an agent launch")
 	}
 	if result.request.TrustAdditionalDirs && len(result.request.AdditionalDirectories) == 0 {
 		return result, errors.New("--trust-additional-dirs requires --add-dir")
@@ -886,7 +889,10 @@ func parse(args []string) (command, error) {
 		request.Conversation != nil || request.ForkFrom != nil || request.Observe || request.ResumeFrom != "") {
 		return result, invalid
 	}
-	if request.NewWorktree && (operation != "start" || request.Conversation != nil || request.Observe || values.has("--terminal")) {
+	if (request.WorktreeBranch != "" || request.WorktreeBaseRef != "") && !request.NewWorktree {
+		return result, invalid
+	}
+	if request.NewWorktree && (operation != "start" && operation != "switch" || request.Conversation != nil || request.Observe || values.has("--terminal")) {
 		return result, invalid
 	}
 	if request.RestoreArchive && (operation != "start" || request.Conversation == nil ||
@@ -1024,7 +1030,7 @@ func parse(args []string) (command, error) {
 	}
 	switch operation {
 	case "switch":
-		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) || request.CWD != "" || request.Observe && (request.Profile != "" || request.Model != nil || request.Effort != nil) || !request.Observe && request.Profile == "" {
+		if request.ID == "" || (request.Epoch == "") != (request.ReviewTarget == nil) || request.CWD != "" || request.Observe && (request.Profile != "" || request.Model != nil || request.Effort != nil) || !request.Observe && request.Profile == "" && !request.NewWorktree || request.NewWorktree && (request.WorktreeBranch == "" || request.Profile != "" || request.Model != nil || request.Effort != nil) {
 			return result, invalid
 		}
 	case "side-chat":

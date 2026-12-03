@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -23,17 +24,19 @@ import (
 var ErrSwitchRefused = errors.New("provider switch refused")
 
 type conversationHandoff struct {
-	ID          string                 `json:"id"`
-	Previous    string                 `json:"previous,omitempty"`
-	Digest      string                 `json:"digest"`
-	Environment string                 `json:"environment"`
-	Phase       string                 `json:"phase"`
-	Reason      string                 `json:"reason,omitempty"`
-	Source      ConversationDescriptor `json:"source"`
-	Destination ConversationDescriptor `json:"destination"`
-	Request     api.AgentSwitchRequest `json:"request"`
-	Owner       agentWriter            `json:"owner"`
-	Target      *api.Target            `json:"target,omitempty"`
+	ID                string                 `json:"id"`
+	Previous          string                 `json:"previous,omitempty"`
+	Digest            string                 `json:"digest"`
+	Environment       string                 `json:"environment"`
+	Phase             string                 `json:"phase"`
+	Reason            string                 `json:"reason,omitempty"`
+	Source            ConversationDescriptor `json:"source"`
+	Destination       ConversationDescriptor `json:"destination"`
+	Request           api.AgentSwitchRequest `json:"request"`
+	Owner             agentWriter            `json:"owner"`
+	Directories       []string               `json:"directories,omitempty"`
+	SourceDirectories []string               `json:"sourceDirectories,omitempty"`
+	Target            *api.Target            `json:"target,omitempty"`
 }
 
 func (m *Manager) handoffDirectory() string {
@@ -101,7 +104,16 @@ func (h conversationHandoff) receipt() api.AgentSwitchReceipt {
 	case "blocked", "failed":
 		state = "refused"
 	}
-	return api.AgentSwitchReceipt{ID: h.ID, Thread: h.Source.Thread, State: state, Phase: h.Phase, Reason: h.Reason, Target: h.Target, Request: h.Request}
+	var cwd, continuation string
+	if move := h.Request.Worktree; move != nil {
+		if h.Phase == "committed" {
+			cwd = h.Destination.CWD
+		}
+		if move.ContinuationPrompt != "" {
+			continuation = localLaunchID("worktree-continuation", h.ID)
+		}
+	}
+	return api.AgentSwitchReceipt{Workspace: cwd, ContinuationID: continuation, ID: h.ID, Thread: h.Source.Thread, State: state, Phase: h.Phase, Reason: h.Reason, Target: h.Target, Request: h.Request}
 }
 
 func (m *Manager) previousProviderVisit(ctx context.Context, destination ConversationDescriptor) (string, error) {
@@ -123,6 +135,11 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		!tmux.ValidID(from.PaneID, '%') || !api.ValidPeerForeground(from.Foreground) || !api.ValidUUID(from.Thread) ||
 		!api.ValidUUID(request.Epoch) || !api.ValidSHA256(from.Account) || !api.ValidUUID(id) || request.Profile == "" {
 		return h, errors.New("invalid provider switch")
+	}
+	if move := request.Worktree; move != nil && (request.Profile != from.Profile || request.Model != nil || request.Effort != nil ||
+		!validLaunchOption(move.Branch, 255) || move.BaseRef != "" && !validLaunchOption(move.BaseRef, 255) ||
+		!utf8.ValidString(move.ContinuationPrompt) || len(move.ContinuationPrompt) > api.ReviewTextLimit || strings.ContainsRune(move.ContinuationPrompt, 0)) {
+		return h, errors.New("invalid in-project worktree move")
 	}
 	body, _ := json.Marshal(request)
 	h.Digest = fmt.Sprintf("%x", sha256.Sum256(body))
@@ -175,9 +192,13 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 		return h, errors.New("the selected destination account changed")
 	}
 	h.Destination = ConversationDescriptor{Thread: from.Thread, Provider: profile.Provider.String(), Profile: request.Profile, Account: account, CWD: h.Source.CWD}
-	h.Destination.Native, err = m.previousProviderVisit(ctx, h.Destination)
-	if err != nil {
-		return h, err
+	if request.Worktree == nil {
+		h.Destination.Native, err = m.previousProviderVisit(ctx, h.Destination)
+		if err != nil {
+			return h, err
+		}
+	} else if h.Destination.Account != from.Account {
+		return h, errors.New("the selected worktree account changed")
 	}
 	selection := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: request.Profile, CWD: h.Source.CWD, Model: request.Model, Effort: request.Effort}
 	dest := api.AgentConversation{Provider: h.Destination.Provider, Account: account, Thread: from.Thread}
@@ -200,6 +221,13 @@ func (m *Manager) reserveHandoff(ctx context.Context, id string, request api.Age
 	status, err := managedworker.Call(ctx, h.Owner.Socket, managedworker.Request{Op: "session-protocol"})
 	if err != nil || status.Thread != from.Thread || status.Epoch != request.Epoch || status.Workspace != h.Source.CWD {
 		return h, errors.New("the selected source visit changed")
+	}
+	if request.Worktree != nil {
+		controls, err := managedworker.Call(ctx, h.Owner.Socket, managedworker.Request{Op: "review-controls"})
+		if err != nil || controls.Thread != from.Thread || controls.Epoch != request.Epoch || controls.Workspace != h.Source.CWD || controls.State != "idle" {
+			return h, errors.New("finish the current turn before moving this conversation")
+		}
+		h.SourceDirectories = controls.AdditionalDirectories
 	}
 	if !dest.MatchesAccount(h.Source.Provider, h.Source.Account) {
 		if holder, e := m.liveConversation(ctx, dest, nil, ""); e != nil || holder != nil {
@@ -306,15 +334,30 @@ func (m *Manager) SwitchAgent(ctx context.Context, id string, request api.AgentS
 			err = fmt.Errorf("%w: %v", ErrSwitchRefused, err)
 		}
 	}
+	if err == nil && h.Phase == "closing" && h.Request.Worktree != nil && h.Destination.CWD == h.Source.CWD {
+		err = m.prepareWorktreeHandoff(ctx, &h)
+	}
+	if err == nil && h.Phase == "closing" && h.Request.Worktree != nil && h.Request.Worktree.ContinuationPrompt != "" {
+		err = privatefile.WriteFile(filepath.Join(m.handoffDirectory(), "worktree-continuations", id+".json"), []byte("{}\n"))
+	}
 	if err == nil && h.Phase == "closing" {
 		err = m.releaseHandoff(ctx, &h)
+	}
+	if err == nil && h.Request.Worktree != nil && h.Phase == "blocked" && h.Destination.CWD != h.Source.CWD {
+		cleanup, e := m.handoffCheckout(ctx, h, true)
+		if e != nil {
+			err = e
+		} else if cleanup.State != "removed" && !strings.Contains(h.Reason, "checkout retained") {
+			h.Reason += "; checkout retained at " + h.Destination.CWD
+			err = m.saveHandoff(h)
+		}
 	}
 	m.release()
 	if err != nil {
 		return api.AgentSwitchReceipt{}, err
 	}
 	if h.Phase == "released" {
-		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account}
+		launch := api.AgentLaunchRequest{SessionProtocol: api.ManagedSessionProtocol, Profile: h.Destination.Profile, CWD: h.Destination.CWD, Model: request.Model, Effort: request.Effort, ExpectedAccount: h.Destination.Account, AdditionalDirectories: h.Directories}
 		birth, err := m.launchAgent(ctx, id, launch, group.Label{}, "", "", nil, "", "", &h)
 		if err != nil {
 			return h.receipt(), err

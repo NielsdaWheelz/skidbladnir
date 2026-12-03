@@ -119,6 +119,17 @@ def find_conversation(
     matches = [
         row for row in matches if row["provider"] == provider.lower() and row["account"] == account
     ]
+    if matches:
+        apps = {row["thread"] for row in matches}
+        if len(apps) != 1:
+            raise ValueError("ambiguous app conversation")
+        transition = handoff(results, environment, next(iter(apps)))
+        if transition:
+            active = transition["destination" if transition["phase"] == "committed" else "source"]
+            current = [row for row in matches if row["cwd"] == active["cwd"]]
+            if not current or cwd and cwd != active["cwd"]:
+                raise ValueError("this conversation moved to another workspace")
+            matches = current
     if not matches:
         if by_native and (provider.lower(), account, thread) in retired:
             raise ValueError("this native conversation predates a clear")
@@ -164,6 +175,7 @@ class ConversationBinding:
         self.history: AppHistory | None = None
         self.expected: str | None = None
         self.recovery_id = ""
+        self.worktree_move = False
         self.public = launch_id
         self.switch = os.environ.get("SKID_SWITCH_APP", "")
         self.inherited: dict[str, Any] = {}
@@ -207,6 +219,7 @@ class ConversationBinding:
             )
             if not prior or prior["native"] != start["native"]:
                 raise ValueError("previous native conversation changed")
+            self.worktree_move = bool(transition.get("request", {}).get("worktree"))
             self.inherited = {
                 k: prior[k] for k in ("title", "updated", "userAt", "parent", "through", "side")
             }
@@ -518,15 +531,14 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
         return {k: rows[0][k] for k in keys}
     if "visit" in query:
         target = query["visit"]
-        row = find_conversation(
-            results,
-            environment,
-            target["thread"],
-            provider=target["provider"],
-            account=target["account"],
-            cwd=target["cwd"],
-        )
-        return {"native": row["native"] if row else ""}
+        visits = {
+            row["native"] for row in _records(results, environment)
+            if row["thread"] == target["thread"] and row["provider"] == target["provider"].lower()
+            and row["account"] == target["account"] and row["cwd"] == target["cwd"]
+        }
+        if len(visits) > 1:
+            raise ValueError("ambiguous native visit in this workspace")
+        return {"native": next(iter(visits), "")}
     if "resolve" in query:
         target = query["resolve"]
         thread = target["thread"]

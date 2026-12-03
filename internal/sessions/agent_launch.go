@@ -481,7 +481,7 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if err == nil && c != nil && !c.MatchesAccount(birth.Provider, birth.Account) {
 		err = errors.New("the conversation belongs to a different profile account")
 	}
-	if err == nil && c != nil && original == nil {
+	if err == nil && c != nil && original == nil && (transfer == nil || transfer.Request.Worktree == nil) {
 		c, err = manager.publicConversation(ctx, *c, cwd)
 		if err == nil {
 			request.Conversation, birth.Conversation = c, c

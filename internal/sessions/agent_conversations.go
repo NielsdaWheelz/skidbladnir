@@ -117,9 +117,12 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 	worker := manager.workerExecutable
 	provider := strings.ToLower(profile.Provider.String())
 	var argv []string
-	if operation == "worktree.list" || operation == "worktree.remove" {
+	if operation == "worktree.handoff" || operation == "worktree.list" || operation == "worktree.remove" {
 		results := managedworker.ResultDirectory(filepath.Dir(manager.recovery.path))
 		argv = []string{"--managed-worktrees", results, provider, "--account-home", account.Home, "--expected-account", scope}
+		if operation == "worktree.handoff" {
+			argv[0] = "--managed-worktree-handoff"
+		}
 	} else {
 		var options []string
 		if operation != "" {
@@ -138,7 +141,11 @@ func (manager *Manager) accountCommand(ctx context.Context, profile agentruntime
 			argv = append(argv, "--results", managedworker.ResultDirectory(filepath.Dir(manager.recovery.path)), "--environment", manager.recovery.machine.String())
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	timeout := 6 * time.Second
+	if operation == "worktree.handoff" {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, worker, append(argv, args...)...)
 	command.ExtraFiles = files

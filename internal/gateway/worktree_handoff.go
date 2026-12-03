@@ -1,0 +1,183 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
+	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
+)
+
+// The provider's tool must be able to finish its call before its own writer is
+// released. A gateway restart resumes the same request and continuation ids.
+func (g *Gateway) runWorktreeMoves(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		for _, kind := range []string{"worktree-requests", "worktree-continuations"} {
+			dir := filepath.Join(managedworker.ResultDirectory(g.stateDir), kind)
+			files, err := os.ReadDir(dir)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				g.logger.Warn("Worktree.ReadFailed", "error", err)
+			}
+			for _, f := range files {
+				id, ok := strings.CutSuffix(f.Name(), ".json")
+				if f.IsDir() || !ok || !api.ValidUUID(id) {
+					continue
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				if kind == "worktree-requests" {
+					err = g.advanceWorktreeRequest(ctx, dir, id)
+				} else {
+					err = g.sendWorktreeContinuation(ctx, dir, id)
+				}
+				if err != nil && ctx.Err() == nil {
+					g.logger.Warn("Worktree.Pending", "id", id, "error", err)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (g *Gateway) advanceWorktreeRequest(ctx context.Context, dir, id string) error {
+	path := filepath.Join(dir, id+".json")
+	raw, err := privatefile.Read(path, 256<<10)
+	if err != nil {
+		return err
+	}
+	var petition struct {
+		ID, Thread, Epoch, Socket, Provider, Profile, Account, CWD string
+		api.AgentWorktreeMove
+	}
+	settle := func(state, reason string) error {
+		data, err := json.Marshal(map[string]string{"state": state, "reason": reason})
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dir, "settled")
+		if err = privatefile.WriteFile(filepath.Join(dest, id+".receipt"), data); err != nil {
+			return err
+		}
+		return os.Rename(path, filepath.Join(dest, id+".json"))
+	}
+	if strictjson.Decode(raw, &petition) != nil || petition.ID != id || !api.ValidUUID(petition.Thread) || !api.ValidUUID(petition.Epoch) || !api.ValidSHA256(petition.Account) {
+		return settle("refused", "invalid worktree request")
+	}
+	out, err := g.sessions.ObserveSwitch(ctx, id)
+	if errors.Is(err, os.ErrNotExist) {
+		c := api.AgentConversation{Provider: petition.Provider, Account: petition.Account, Thread: petition.Thread}
+		pane, ok := g.sessions.RecordedConversationPane(c)
+		if !ok {
+			return settle("refused", "the source writer has no live claim")
+		}
+		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(pane))
+		if err != nil {
+			return err
+		}
+		if session.Agent == nil || filepath.Base(session.Agent.WorkerSocket) != petition.Socket ||
+			target.Account != c.Account || target.Profile != petition.Profile || target.Foreground.Provider != c.Provider {
+			return settle("refused", "the source writer changed")
+		}
+		socket := session.Agent.WorkerSocket
+		controls, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "review-controls"})
+		if err != nil {
+			return err
+		}
+		if controls.Thread != c.Thread || controls.Epoch != petition.Epoch || controls.Workspace != petition.CWD {
+			return settle("refused", "the source visit changed")
+		}
+		if controls.State != "idle" {
+			return nil
+		}
+		confirmation, err := managedworker.Call(ctx, socket, managedworker.Request{Op: "worktree-request-confirm", SessionProtocol: api.ManagedSessionProtocol, Thread: c.Thread, Epoch: controls.Epoch, ID: id, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))})
+		if err != nil {
+			return err
+		}
+		if confirmation.State != "confirmed" {
+			return settle("refused", "the source writer did not confirm this tool call")
+		}
+		target.Thread = c.Thread
+		out.Request = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: target, Epoch: petition.Epoch, Profile: petition.Profile, ExpectedAccount: c.Account, Worktree: &petition.AgentWorktreeMove}
+	} else if err != nil {
+		return err
+	} else if out.Request.From.Thread != petition.Thread || out.Request.From.Account != petition.Account || out.Request.Epoch != petition.Epoch || out.Request.Profile != petition.Profile || !reflect.DeepEqual(out.Request.Worktree, &petition.AgentWorktreeMove) {
+		return settle("refused", "the id belongs to another handoff")
+	}
+	if out.ID == "" || out.Phase == "closing" || out.Phase == "released" {
+		out, err = g.sessions.SwitchAgent(ctx, id, out.Request)
+		if errors.Is(err, sessions.ErrSwitchRefused) || errors.Is(err, sessions.ErrAgentLaunchConflict) {
+			return settle("refused", err.Error())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if out.State == "created" || out.State == "refused" {
+		return settle(out.State, out.Reason)
+	}
+	return nil
+}
+
+func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) error {
+	out, err := g.sessions.ObserveSwitch(ctx, id)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, id+".json")
+	if out.State == "refused" {
+		return os.Remove(path)
+	}
+	if out.State != "created" || out.Target == nil {
+		return nil
+	}
+	move := out.Request.Worktree
+	if move == nil || move.ContinuationPrompt == "" || !api.ValidUUID(out.ContinuationID) {
+		return errors.New("invalid worktree continuation")
+	}
+	prior, err := g.currentReviewInput(ctx, out.ContinuationID, false)
+	if err != nil && !errors.Is(err, review.ErrMissing) {
+		return err
+	}
+	if errors.Is(err, review.ErrMissing) {
+		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(*out.Target))
+		if err != nil || session.Agent == nil {
+			return errors.New("worktree receiver unavailable")
+		}
+		c, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
+		if err != nil {
+			return err
+		}
+		if target.Profile != out.Request.Profile || target.Account != out.Request.From.Account || c.Thread != out.Thread || c.Workspace != out.Workspace {
+			return errors.New("worktree receiver changed")
+		}
+		target.Thread = c.Thread
+		prior, err = g.submitManagedDelivery(ctx, target.Session.Handle(), out.ContinuationID, "worktree handoff", api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", Segments: []api.ReviewSegment{{Text: &move.ContinuationPrompt}}})
+		if prior.ActionID == "" && err != nil {
+			return err
+		}
+	}
+	if prior.Target.Thread != out.Thread || prior.Target.Account != out.Request.From.Account || prior.ActionID != out.ContinuationID {
+		return errors.New("worktree continuation receipt changed")
+	}
+	// An uncertain delivery remains observable under its original input id.
+	return os.Remove(path)
+}

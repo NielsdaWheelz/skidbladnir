@@ -16,11 +16,15 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 	var out api.AgentSwitchReceipt
 	err := client.Review(ctx, ref.Machine, http.MethodGet, path, nil, &out)
 	var input api.AgentSwitchRequest
+	var move *api.AgentWorktreeMove
+	if request.NewWorktree {
+		move = &api.AgentWorktreeMove{Branch: request.WorktreeBranch, BaseRef: request.WorktreeBaseRef}
+	}
 	if err == nil {
 		input = out.Request
 		if out.ID != request.ID || !managedTargetMatches(ref, input.From) || !api.ValidUUID(input.Epoch) ||
 			request.Epoch != "" && request.Epoch != input.Epoch || request.ReviewTarget != nil && *request.ReviewTarget != input.From ||
-			!request.Observe && (input.Profile != request.Profile || input.ExpectedAccount != request.ExpectedAccount || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
+			!request.Observe && (!reflect.DeepEqual(input.Worktree, move) || move == nil && input.Profile != request.Profile || input.ExpectedAccount != request.ExpectedAccount || !reflect.DeepEqual(input.Model, request.Model) || !reflect.DeepEqual(input.Effort, request.Effort)) {
 			return Failed("AgentLaunchConflict", "not_sent")
 		}
 	} else if request.Observe || !asideFailure(err, "AgentSwitchNotFound") {
@@ -40,7 +44,10 @@ func (client *Client) switchProvider(ctx context.Context, ref Reference, request
 		if from == nil || !managedTargetMatches(ref, *from) || !api.ValidUUID(epoch) {
 			return Failed("target_changed", "not_sent")
 		}
-		input = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: *from, Epoch: epoch, Profile: request.Profile, ExpectedAccount: request.ExpectedAccount, Model: request.Model, Effort: request.Effort}
+		input = api.AgentSwitchRequest{SessionProtocol: api.ManagedSessionProtocol, From: *from, Epoch: epoch, Profile: request.Profile, ExpectedAccount: request.ExpectedAccount, Model: request.Model, Effort: request.Effort, Worktree: move}
+		if move != nil {
+			input.Profile = from.Profile
+		}
 	}
 	if !request.Observe && (err != nil || out.Phase == "closing" || out.Phase == "released") {
 		err = client.Review(ctx, ref.Machine, http.MethodPut, path, input, &out)
