@@ -181,7 +181,11 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "alt+f":
 		if p.questionAllowsFiles() && p.answerBusy == "" {
-			p.attachmentPicker = &passageAttachmentPicker{question: p.answer, choices: []string{"*/*"}}
+			picker := &passageAttachmentPicker{question: p.answer, choices: []string{"*/*"}, imageReader: viewerImageReader()}
+			if picker.imageReader != "" {
+				picker.choices = append(picker.choices, "clipboard")
+			}
+			p.attachmentPicker = picker
 			p.notice = ""
 		}
 	case "esc", "alt+i":

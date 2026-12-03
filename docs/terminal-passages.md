@@ -17,6 +17,12 @@ desktop and android · implementation spec
 
 **android.** a compact tray, labeled 48 dp targets and a full-width editor keep controls reachable above gboard. preserve caret, draft and reading position across rotation and child visits.
 
+## files in a question answer
+
+when an agent accepts a custom answer, open **question files** with alt+f in the terminal or tap **attach files** on android. selecting a file keeps a private copy with that question. **answer** sends the selected files to the conversation’s host. the files can be the whole answer.
+
+in a local desktop terminal, **paste clipboard image** adds image bytes to the same list. ordinary text paste still inserts words. macos uses the viewing mac’s pasteboard. linux uses an available wayland display with `wl-paste`, or a local x11 display with `xclip`. on ssh and headless terminals, **add file** accepts a path on the machine running the viewer.
+
 ## capability contract
 
 | | managed codex and claude | explicit native session or shell |

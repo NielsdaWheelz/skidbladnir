@@ -24,19 +24,21 @@ type passageAttachment struct {
 }
 
 type passageAttachmentPicker struct {
-	question *api.ReviewInteraction
-	note     bool
-	row      int
-	mime     string
-	path     string
-	loading  bool
-	choices  []string
+	question    *api.ReviewInteraction
+	imageReader string
+	note        bool
+	row         int
+	mime        string
+	path        string
+	loading     bool
+	choices     []string
 }
 
 type passageAttachmentPicked struct {
 	view   *passageView
 	picker *passageAttachmentPicker
-	file   passageAttachment
+	files  []passageAttachment
+	pasted bool
 	err    error
 }
 
@@ -174,6 +176,8 @@ func (p *passageView) attachmentsFit(mode string, files []passageAttachment) boo
 
 func passageAttachmentType(mime string) (label, kind string) {
 	switch mime {
+	case "clipboard":
+		return "clipboard image", "image"
 	case "*/*":
 		return "file", "file"
 	case "image/png":
@@ -239,6 +243,11 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			picker.row = max(0, min(firstRecovery+len(recoveries)-1, picker.row+1))
 		case "enter":
 			if picker.row < len(picker.choices) && len(files) < api.ReviewAttachmentCount {
+				if picker.choices[picker.row] == "clipboard" {
+					picker.loading = true
+					p.notice = "reading clipboard image…"
+					return func() tea.Msg { return p.pickClipboardImages(picker) }
+				}
 				picker.mime = picker.choices[picker.row]
 			} else if index := picker.row - firstRecovery; index >= 0 && index < len(recoveries) {
 				p.removeQueuedAttachments(recoveries[index], true)
@@ -291,8 +300,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			defer file.Close()
 			if picker.question != nil {
-				picked.file = passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
-				sealed, err := file.Snapshot(p.attachmentPath(picked.file))
+				part := passageAttachment{CacheID: newUUID(), Descriptor: file.Descriptor}
+				picked.files = []passageAttachment{part}
+				sealed, err := file.Snapshot(p.attachmentPath(part))
 				if err != nil {
 					picked.err = fmt.Errorf("could not preserve %s", filepath.Base(path))
 				} else {
@@ -304,7 +314,7 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 				picked.err = fmt.Errorf("file is %s", file.Descriptor.MediaType)
 				return picked
 			}
-			picked.file = passageAttachment{Path: path, Descriptor: file.Descriptor}
+			picked.files = []passageAttachment{{Path: path, Descriptor: file.Descriptor}}
 			return picked
 		}
 	default:
@@ -316,35 +326,49 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
+	discard := func() {
+		for _, file := range event.files {
+			event.view.releaseAttachment(file)
+		}
+	}
 	if event.view != p || p.attachmentPicker != event.picker {
-		event.view.releaseAttachment(event.file)
+		discard()
 		return
 	}
 	picker := event.picker
 	picker.loading = false
 	if event.err != nil {
-		p.releaseAttachment(event.file)
+		discard()
 		p.notice = event.err.Error()
 		return
 	}
 	if picker.question != nil {
 		if p.answer != picker.question || !p.questionAllowsFiles() {
-			p.releaseAttachment(event.file)
+			discard()
 			p.notice = "question changed · review it again"
 			return
 		}
-		if !p.questionFilesFit(event.file.Descriptor) {
-			p.releaseAttachment(event.file)
+		if !p.questionFilesFit(event.files) {
+			discard()
 			p.notice = "question file limit reached"
 			return
 		}
-	} else if !slices.Contains(p.composerAttachmentTypes(), event.file.Descriptor.MediaType) {
+	} else if !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
 		p.notice = "attachment type became unavailable"
 		return
 	}
-	files := append(slices.Clone(p.pickerFiles(picker)), event.file)
+	files := slices.Clone(p.pickerFiles(picker))
+	for _, file := range event.files {
+		if event.pasted {
+			ext := filepath.Ext(file.Descriptor.Name)
+			for i := 2; slices.ContainsFunc(files, func(prior passageAttachment) bool { return prior.Descriptor.Name == file.Descriptor.Name }); i++ {
+				file.Descriptor.Name = fmt.Sprintf("pasted-image-%d%s", i, ext)
+			}
+		}
+		files = append(files, file)
+	}
 	if !p.setPickerFiles(picker, files) {
-		p.releaseAttachment(event.file)
+		discard()
 		return
 	}
 	picker.mime, picker.path = "", ""
@@ -372,7 +396,11 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 		var rows []string
 		for _, mime := range picker.choices {
 			label, _ := passageAttachmentType(mime)
-			rows = append(rows, "add "+label)
+			if mime == "clipboard" {
+				rows = append(rows, "paste clipboard image")
+			} else {
+				rows = append(rows, "add "+label)
+			}
 		}
 		for i, file := range p.pickerFiles(picker) {
 			rows = append(rows, fmt.Sprintf("%d. %s", i+1, file.Descriptor.Name))

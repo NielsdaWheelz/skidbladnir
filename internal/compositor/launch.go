@@ -163,7 +163,7 @@ func ViewerClipboard() string {
 	program, term := os.Getenv("TERM_PROGRAM"), os.Getenv("TERM")
 	remote := os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != ""
 	if runtime.GOOS == "darwin" && !remote && os.Getenv("TMUX") == "" &&
-		(program == "Apple_Terminal" || program == "ghostty") {
+		(program != "" && program != "tmux") {
 		return "pasteboard"
 	}
 	if program == "ghostty" || term == "xterm-ghostty" {

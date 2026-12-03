@@ -82,10 +82,12 @@ func (p *passageView) questionAllowsFiles() bool {
 		slices.ContainsFunc(p.pageInteractions(), func(q api.ReviewInteraction) bool { return reflect.DeepEqual(q, *p.answer) })
 }
 
-func (p *passageView) questionFilesFit(adding api.ReviewAttachment) bool {
-	files, imageBytes := 1, 0
-	if adding.Kind == "image" {
-		imageBytes = adding.Length
+func (p *passageView) questionFilesFit(adding []passageAttachment) bool {
+	files, imageBytes := len(adding), 0
+	for _, file := range adding {
+		if file.Descriptor.Kind == "image" {
+			imageBytes += file.Descriptor.Length
+		}
 	}
 	for _, q := range p.local.Questions {
 		if q.Epoch != p.answerEpoch || q.Target != p.answerTarget ||

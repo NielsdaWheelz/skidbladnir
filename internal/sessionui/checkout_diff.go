@@ -308,12 +308,15 @@ func (m *checkoutDiff) View() tea.View {
 	return view
 }
 
-func viewerCopy(ctx context.Context, text string) tea.Cmd {
-	terminal := os.Getenv("SKID_VIEWER_CLIPBOARD")
-	if terminal == "" {
-		terminal = compositor.ViewerClipboard()
+func viewerClipboard() string {
+	if receiver := os.Getenv("SKID_VIEWER_CLIPBOARD"); receiver != "" {
+		return receiver
 	}
-	switch terminal {
+	return compositor.ViewerClipboard()
+}
+
+func viewerCopy(ctx context.Context, text string) tea.Cmd {
+	switch viewerClipboard() {
 	case "osc52":
 		return tea.SetClipboard(text)
 	case "pasteboard":
