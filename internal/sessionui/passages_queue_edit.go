@@ -115,7 +115,7 @@ func (p *passageView) saveQueueEdit(c *passageWorkConfirmation) tea.Cmd {
 				var file *fleetclient.ReviewAttachmentFile
 				file, result.err = fleetclient.OpenReviewAttachment(p.attachmentPath(part), part.Descriptor.Kind)
 				if result.err == nil {
-					if file.Descriptor != part.Descriptor {
+					if !file.MatchDraft(part.Descriptor, part.CacheID != "") {
 						result.err = errors.New("attachment changed; select it again")
 					} else {
 						result.err = p.client.UploadReviewAttachment(p.ctx, c.target, c.epoch, c.queueID, i, file)

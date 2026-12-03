@@ -123,8 +123,7 @@ func (p *passageView) stageQuestion(attempt passageAnswerAttempt, draft passageQ
 				result.err = fmt.Errorf("could not open %s", part.Descriptor.Name)
 				break
 			}
-			file.Descriptor.Name = part.Descriptor.Name
-			if file.Descriptor != part.Descriptor {
+			if !file.MatchDraft(part.Descriptor, true) {
 				err = fmt.Errorf("selected file changed")
 			} else {
 				err = p.client.UploadQuestionAttachment(p.ctx, draft.Target, draft.Epoch, attempt.Answer.ActionID, draft.Prompt.ID, i, file)

@@ -1,0 +1,133 @@
+"""One user-selected Wayland window through the desktop's existing portal."""
+
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:
+    sys.exit(3)
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+service = "org.freedesktop.portal.Desktop"
+desktop = "/org/freedesktop/portal/desktop"
+screenshot = "org.freedesktop.portal.Screenshot"
+screencast = "org.freedesktop.portal.ScreenCast"
+
+
+def call(interface, method, arguments, path=desktop):
+    return bus.call_sync(service, path, interface, method, arguments, None, Gio.DBusCallFlags.NONE, 5000)
+
+
+def supports(interface, key):
+    try:
+        caps = call("org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (interface, key)))
+        return bool(caps.unpack()[0] & 2)  # Window, never a screen or an area.
+    except GLib.Error:
+        return False
+
+
+def request(interface, method, signature, args, options):
+    token = "skid" + uuid4().hex
+    owner = bus.get_unique_name().lstrip(":").replace(".", "_")
+    path = f"{desktop}/request/{owner}/{token}"
+    loop, result = GLib.MainLoop(), []
+
+    def receive(_bus, _sender, _path, _iface, _signal, value):
+        result.extend(value.unpack())
+        loop.quit()
+
+    listener = bus.signal_subscribe(service, "org.freedesktop.portal.Request", "Response", path,
+                                    None, Gio.DBusSignalFlags.NONE, receive)
+    try:
+        options["handle_token"] = GLib.Variant("s", token)
+        returned = call(interface, method, GLib.Variant(signature, (*args, options))).unpack()[0]
+        if returned != path:
+            raise ValueError("portal returned an unrelated request")
+        if not result:
+            loop.run()
+    finally:
+        bus.signal_unsubscribe(listener)
+    if result[0]:
+        sys.exit(2 if result[0] == 1 else 1)
+    return result[1]
+
+
+def stream_png(output):
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    Gst.init(None)
+    pipeline = Gst.parse_launch("pipewiresrc name=source num-buffers=1 ! videoconvert ! pngenc ! filesink name=output")
+    session = request(screencast, "CreateSession", "(a{sv})", (), {
+        "session_handle_token": GLib.Variant("s", "window" + uuid4().hex),
+    })["session_handle"]
+    fd = None
+    try:
+        request(screencast, "SelectSources", "(oa{sv})", (session,), {
+            "types": GLib.Variant("u", 2), "multiple": GLib.Variant("b", False),
+        })
+        streams = request(screencast, "Start", "(osa{sv})", (session, ""), {})["streams"]
+        if len(streams) != 1 or streams[0][1].get("source_type", 2) != 2:
+            raise ValueError("the selected source was not one window")
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            service, desktop, screencast, "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (session, {})),
+            None, Gio.DBusCallFlags.NONE, 5000, None, None)
+        fd = fds.get(reply.unpack()[0])
+        source = pipeline.get_by_name("source")
+        source.set_property("fd", fd)
+        source.set_property("path", str(streams[0][0]))
+        pipeline.get_by_name("output").set_property("location", str(output))
+        pipeline.set_state(Gst.State.PLAYING)
+        message = pipeline.get_bus().timed_pop_filtered(12 * Gst.SECOND, Gst.MessageType.ERROR | Gst.MessageType.EOS)
+        if message is None or message.type != Gst.MessageType.EOS:
+            raise ValueError("window did not supply a frame")
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        if fd is not None:
+            os.close(fd)
+        call("org.freedesktop.portal.Session", "Close", None, session)
+
+
+def run(output):
+    import gi
+
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+
+    if supports(screenshot, "AvailableTargets"):
+        result = request(screenshot, "Screenshot", "(sa{sv})", ("",), {"target": GLib.Variant("u", 2)})
+        source = Gio.File.new_for_uri(result["uri"]).get_path()
+        if source is None:
+            raise ValueError("portal did not return a local image")
+        source = Path(source)
+    elif supports(screencast, "AvailableSourceTypes"):
+        source = output.with_name("frame.png")
+        stream_png(source)
+    else:
+        sys.exit(3)
+    if not source.is_file() or not 0 < source.stat().st_size <= 32 << 20:
+        raise ValueError("invalid window frame")
+    # The screenshot portal owns its URI. Decode and copy into the private draft.
+    with source.open("rb") as file:
+        if file.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("expected PNG")
+    _, width, height = GdkPixbuf.Pixbuf.get_file_info(str(source))
+    scale = min(1, 2560 / width, 1600 / height)
+    pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(source), max(1, round(width * scale)),
+                                                      max(1, round(height * scale)), True)
+    pixbuf.savev(str(output), "png", [], [])
+    # Both public portal replies identify the picked window only by URI/stream.
+    print("{}")
+
+
+try:
+    run(Path(sys.argv[1]))
+except (ImportError, AttributeError):
+    sys.exit(3)
+except (GLib.Error, OSError, ValueError, KeyError):
+    sys.exit(1)

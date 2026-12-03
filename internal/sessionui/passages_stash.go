@@ -140,10 +140,7 @@ func copyStashFile(f passageAttachment, source, destination string) error {
 		return err
 	}
 	defer file.Close()
-	if f.CacheID != "" {
-		file.Descriptor.Name = f.Descriptor.Name
-	}
-	if file.Descriptor != f.Descriptor {
+	if !file.MatchDraft(f.Descriptor, f.CacheID != "") {
 		return errors.New("attachment changed")
 	}
 	sealed, err := file.Snapshot(destination)

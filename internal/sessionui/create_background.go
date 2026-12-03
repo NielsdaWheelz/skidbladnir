@@ -345,7 +345,7 @@ func advanceDraftChoice(ctx context.Context, c *fleetclient.Client, d launchDraf
 				return pending("selected file unavailable: " + a.Name)
 			}
 			defer f.Close()
-			if f.Descriptor != a {
+			if !f.MatchDraft(a, false) {
 				return pending("selected file changed: " + a.Name)
 			}
 			uploads = append(uploads, f)

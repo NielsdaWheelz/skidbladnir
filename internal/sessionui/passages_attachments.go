@@ -1,6 +1,7 @@
 package sessionui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,23 +28,27 @@ type passageAttachment struct {
 }
 
 type passageAttachmentPicker struct {
-	queue       *passageWorkConfirmation
-	question    *api.ReviewInteraction
-	imageReader string
-	note        bool
-	row         int
-	mime        string
-	path        string
-	loading     bool
-	choices     []string
+	queue         *passageWorkConfirmation
+	question      *api.ReviewInteraction
+	imageReader   string
+	windowPicker  string
+	cancelCapture context.CancelFunc
+	note          bool
+	row           int
+	mime          string
+	path          string
+	loading       bool
+	choices       []string
 }
 
 type passageAttachmentPicked struct {
-	view   *passageView
-	picker *passageAttachmentPicker
-	files  []passageAttachment
-	pasted bool
-	err    error
+	view          *passageView
+	picker        *passageAttachmentPicker
+	files         []passageAttachment
+	pasted        bool
+	captureTarget *api.ReviewTarget
+	epoch         string
+	err           error
 }
 
 type passageAttachmentsStaged struct {
@@ -241,10 +246,14 @@ func (p *passageView) openAttachmentPicker() {
 	p.sendAfterEdit = nil
 	p.notice = ""
 	p.attachmentPicker = &passageAttachmentPicker{note: p.note, choices: types}
+	p.offerWindowCapture(p.attachmentPicker)
 }
 
 func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.attachmentPicker
+	if (key.String() == "alt+f" || key.String() == "esc") && picker.cancelCapture != nil {
+		picker.cancelCapture()
+	}
 	if key.String() == "alt+f" {
 		p.attachmentPicker = nil
 		p.notice = ""
@@ -277,6 +286,9 @@ func (p *passageView) attachmentKey(key tea.KeyPressMsg) tea.Cmd {
 			picker.row = max(0, min(firstRecovery+len(recoveries)-1, picker.row+1))
 		case "enter":
 			if picker.row < len(picker.choices) && len(files) < api.ReviewAttachmentCount {
+				if picker.choices[picker.row] == "window" {
+					return p.pickWindow(picker)
+				}
 				if picker.choices[picker.row] == "clipboard" {
 					picker.loading = true
 					p.notice = "reading clipboard image…"
@@ -371,6 +383,12 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 	}
 	picker := event.picker
 	picker.loading = false
+	picker.cancelCapture = nil
+	if event.captureTarget != nil && (p.latest.Target == nil || *p.latest.Target != *event.captureTarget || p.latest.Epoch != event.epoch) {
+		discard()
+		p.notice = "conversation changed during window selection"
+		return
+	}
 	if event.err != nil {
 		discard()
 		p.notice = event.err.Error()
@@ -450,12 +468,14 @@ func (p *passageView) paintAttachments(stage func(int, string)) {
 			label, _ := passageAttachmentType(mime)
 			if mime == "clipboard" {
 				rows = append(rows, "paste clipboard image")
+			} else if mime == "window" {
+				rows = append(rows, "capture a window")
 			} else {
 				rows = append(rows, "add "+label)
 			}
 		}
 		for i, file := range p.pickerFiles(picker) {
-			rows = append(rows, fmt.Sprintf("%d. %s", i+1, file.Descriptor.Name))
+			rows = append(rows, fmt.Sprintf("%d. %s", i+1, attachmentLabel(file.Descriptor)))
 		}
 		for _, entry := range p.pickerRecoveries(picker) {
 			var names []string
@@ -507,10 +527,7 @@ func (p *passageView) stageAttachments(id string, req *api.ReviewDeliveryRequest
 				continue
 			}
 			file, err := fleetclient.OpenReviewAttachment(p.attachmentPath(source), source.Descriptor.Kind)
-			if file != nil && source.CacheID != "" {
-				file.Descriptor.Name = source.Descriptor.Name
-			}
-			if err != nil || file.Descriptor != source.Descriptor {
+			if err != nil || !file.MatchDraft(source.Descriptor, source.CacheID != "") {
 				if file != nil {
 					_ = file.Close()
 				}

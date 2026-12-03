@@ -28,8 +28,10 @@ internal const val ATTACHMENT_COUNT = 100
 internal const val QUESTION_FILE_COUNT = ATTACHMENT_COUNT
 internal const val QUESTION_IMAGES_TOTAL = IMAGES_TOTAL_LIMIT
 
+@Serializable internal data class CapturedWindow(val appName: String? = null, val windowTitle: String? = null)
 @Serializable internal data class ReviewAttachment(
     val kind: String, val mediaType: String, val name: String, val length: Int, val sha256: String,
+    val window: CapturedWindow? = null,
 )
 @Serializable internal data class ReviewAttachmentLimits(val operation: String, val maxCount: Int,
     val maxImageBytes: Int? = null, val maxTotalImageBytes: Int? = null,
