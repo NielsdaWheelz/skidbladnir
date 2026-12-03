@@ -188,6 +188,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			if picker.imageReader != "" {
 				picker.choices = append(picker.choices, "clipboard")
 			}
+			p.offerWindowCapture(picker)
 			p.attachmentPicker = picker
 			p.notice = ""
 		}

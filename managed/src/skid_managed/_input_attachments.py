@@ -13,10 +13,10 @@ from typing import Any
 from unicodedata import category
 from uuid import UUID, uuid5
 
-from ._question_files import extracted_path, named_file, prompt_files
+from ._question_files import extracted_path, named_file, prompt_files, with_window_context
 from .errors import UnsupportedCapability
 
-CAPABILITY = "review-attachments/1"
+CAPABILITY = "review-attachments/2"
 CODEX_ROOT_QUESTION_STEER = "steer.question.root"
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 FILE_TYPE = "application/octet-stream"
@@ -182,7 +182,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
     ):
         return False
     for part in attachments:
-        if not isinstance(part, dict) or part.keys() != {
+        if not isinstance(part, dict) or part.keys() - {"window"} != {
             "kind",
             "mediaType",
             "name",
@@ -190,6 +190,19 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
             "sha256",
         }:
             return False
+        if "window" in part:
+            window = part["window"]
+            if (
+                part["kind"] != "image"
+                or not isinstance(window, dict)
+                or not window.keys() <= {"appName", "windowTitle"}
+                or any(
+                    not isinstance(value, str) or len(value) > (255 if key == "appName" else 1000)
+                    or any(category(char) == "Cs" for char in value)
+                    for key, value in window.items()
+                )
+            ):
+                return False
         kind, media, name, length, digest = (
             part["kind"],
             part["mediaType"],
@@ -305,4 +318,4 @@ def provider_text(results: Path, socket_name: str, request: dict[str, Any]) -> s
             sidecar = json.dumps(str(extracted_path(path)), ensure_ascii=False)
             extra = f" (text extracted to: {sidecar})"
         text = f"{text or ATTACHMENT_ONLY}\n\n[Attached file {label} is saved at: {saved}{extra}]"
-    return text
+    return with_window_context(text, request.get("attachments", []))

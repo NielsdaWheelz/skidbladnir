@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	ReviewAttachmentsCapability = "review-attachments/1"
+	ReviewAttachmentsCapability = "review-attachments/2"
 	ReviewAttachmentCount       = 100
 	ReviewImageLimit            = 10 << 20
 	ReviewImagesTotalLimit      = 80 << 20
@@ -18,18 +18,26 @@ const (
 	QuestionImagesTotalLimit    = ReviewImagesTotalLimit
 	ReviewFileLimit             = 50 << 20
 	QuestionFileLimit           = ReviewFileLimit
-	// Worst-case JSON escaping for the answer, 100 names and MIME types, and their descriptors.
-	QuestionAnswerWireLimit = 6*(ReviewTextLimit+QuestionAttachmentCount*(255+255+128)) + RequestBodyLimit
+	// Worst-case JSON escaping for the answer, names, MIME types, and window provenance.
+	QuestionAnswerWireLimit = 6*(ReviewTextLimit+QuestionAttachmentCount*(255+255+128)) +
+		12*QuestionAttachmentCount*(255+1000) + RequestBodyLimit
 )
+
+// CapturedWindow describes only the selected image. A title or app name may be unavailable.
+type CapturedWindow struct {
+	AppName     string `json:"appName,omitempty"`
+	WindowTitle string `json:"windowTitle,omitempty"`
+}
 
 // ReviewAttachment identifies exact bytes owned by the execution host. Name is
 // a basename. Only the execution host supplies a path to the provider.
 type ReviewAttachment struct {
-	Kind      string `json:"kind"`
-	MediaType string `json:"mediaType"`
-	Name      string `json:"name"`
-	Length    int    `json:"length"`
-	SHA256    string `json:"sha256"`
+	Kind      string         `json:"kind"`
+	MediaType string         `json:"mediaType"`
+	Name      string         `json:"name"`
+	Length    int            `json:"length"`
+	SHA256    string         `json:"sha256"`
+	Window    CapturedWindow `json:"window,omitzero"`
 }
 
 type ReviewAttachmentManifest struct {
@@ -68,6 +76,11 @@ func ReviewAttachmentOperation(mode, root string, fresh bool) string {
 }
 
 func (a ReviewAttachment) validNameAndDigest() bool {
+	if w := a.Window; w != (CapturedWindow{}) && (a.Kind != "image" ||
+		!utf8.ValidString(w.AppName) || !utf8.ValidString(w.WindowTitle) ||
+		utf8.RuneCountInString(w.AppName) > 255 || utf8.RuneCountInString(w.WindowTitle) > 1000) {
+		return false
+	}
 	if a.Name == "" || len(a.Name) > 255 || !utf8.ValidString(a.Name) || a.Name == "." || a.Name == ".." ||
 		strings.ContainsAny(a.Name, `/\`) || strings.ContainsFunc(a.Name, unicode.IsControl) ||
 		a.Length <= 0 || !ValidSHA256(a.SHA256) {

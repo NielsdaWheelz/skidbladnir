@@ -244,6 +244,10 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 private struct FilePreviewApp {
     @MainActor static func main() {
         let args = CommandLine.arguments
+        if args.count == 3, args[1] == "capture-window", args[2].hasPrefix("/") {
+            CaptureWindow.present(URL(fileURLWithPath: args[2]))
+            return
+        }
         guard args.count == 4 || args.count == 5,
               ["document", "office", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output", "mcp-app"].contains(args[1]),
               args[3].hasPrefix("/") else { exit(2) }

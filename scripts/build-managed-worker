@@ -204,6 +204,7 @@ def build(source, platform, output):
             subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
                             "-target", "arm64-apple-macos26.0", "-module-name", "SkidFilePreview",
                             "-file-prefix-map", f"{preview}=macos/preview", preview / "FilePreview.swift", preview / "ImagePreview.swift",
+                            preview / "CaptureWindow.swift",
                             "-o", root / "libexec/skid-file-preview"], check=True)
         shutil.copyfile(source / "deployment/managed/check-imports.py", root / "libexec/check-imports.py")
         launcher = root / "bin/skid-managed-worker"

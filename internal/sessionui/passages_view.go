@@ -469,6 +469,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		if picker := p.attachmentPicker; picker != nil && picker.cancelCapture != nil &&
+			(!sameLive || next.Epoch != previous.Epoch || picker.question != nil && !p.questionAllowsFiles()) {
+			picker.cancelCapture()
+		}
 		p.pruneQuestions()
 		p.recheckDiff()
 		p.observeEditor(r.page.Editor)

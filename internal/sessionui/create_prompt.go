@@ -20,6 +20,8 @@ import (
 // The unsent message belongs to this form. Each selected model is a distinct
 // profile/account/model in the current machine's live catalogue.
 type createPrompt struct {
+	captureCancel                        context.CancelFunc
+	windowPicker                         string
 	plainPaste                           bool
 	pasteSequence                        int
 	open, waiting, background, nextDraft bool
@@ -35,11 +37,13 @@ type createPrompt struct {
 type draftModel struct{ machine, profile, account, provider, model string }
 
 type draftPromptRead struct {
-	owner    *createPrompt
-	models   []draftModel
-	file     *fleetclient.ReviewAttachmentFile
-	requests []fleetclient.Request
-	problem  string
+	owner        *createPrompt
+	models       []draftModel
+	file         *fleetclient.ReviewAttachmentFile
+	requests     []fleetclient.Request
+	problem      string
+	captureScope retainedScope
+	captureCWD   string
 }
 
 func (p *createPrompt) releaseFiles() {
@@ -54,6 +58,7 @@ func (m *model) openInitialPrompt() tea.Cmd {
 		m.form.send = &createPrompt{fileKind: "file"}
 	}
 	p := m.form.send
+	p.windowPicker = localWindowPicker()
 	p.open, p.field, p.notice = true, "", ""
 	return m.refreshChangedDefaults()
 }
@@ -187,6 +192,16 @@ func (m *model) acceptDraftPrompt(r draftPromptRead) tea.Cmd {
 		return nil
 	}
 	p.waiting = false
+	p.captureCancel = nil
+	if r.captureScope.machine != "" {
+		if scope, _ := m.retainedScope(); scope != r.captureScope || m.newThreadCWD() != r.captureCWD {
+			if r.file != nil {
+				_ = r.file.Close()
+			}
+			p.notice = "destination changed during window selection"
+			return nil
+		}
+	}
 	switch {
 	case r.problem != "":
 		p.notice = r.problem
@@ -375,6 +390,10 @@ func (m *model) initialPromptKeys() []key {
 	p := m.form.send
 	if p.waiting {
 		return []key{{keys: []string{"esc"}, show: "esc", label: "cancel check", keep: true, act: func(m *model) tea.Cmd {
+			if p.captureCancel != nil {
+				p.captureCancel()
+				p.captureCancel = nil
+			}
 			next := *p
 			next.open, next.waiting, next.field, next.notice = false, false, "", ""
 			m.form.send = &next
@@ -424,7 +443,7 @@ func (m *model) initialPromptKeys() []key {
 			{keys: []string{"enter"}, show: "enter", label: "done", rank: 3, act: func(*model) tea.Cmd { p.field = ""; return nil }},
 			{keys: []string{"ctrl+x"}, show: "ctrl-x", label: "clear models", rank: 4, act: func(*model) tea.Cmd { p.selected = nil; return nil }}}
 	case "file":
-		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "select file", rank: 1, act: (*model).pickDraftFile},
+		keys := []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "select file", rank: 1, act: (*model).pickDraftFile},
 			{keys: []string{"right"}, show: "→", label: "file type", rank: 2, act: func(*model) tea.Cmd {
 				p.fileKind = cycleChoice([]string{"file", "image", "document"}, p.fileKind, 1)
 				return nil
@@ -436,6 +455,10 @@ func (m *model) initialPromptKeys() []key {
 				}
 				return nil
 			}}}
+		if p.windowPicker != "" {
+			keys = append(keys, key{keys: []string{"ctrl+w"}, show: "ctrl-w", label: "capture a window", rank: 2, act: (*model).captureInitialWindow})
+		}
+		return keys
 	case "base":
 		return []key{back, erase, {keys: []string{"enter"}, show: "enter", label: "keep base", rank: 1, act: func(*model) tea.Cmd { p.field = ""; return nil }}}
 	}
@@ -512,7 +535,7 @@ func (m *model) initialPromptLines(capacity, width int) []line {
 	case "file":
 		add("local "+p.fileKind+" · "+cmp.Or(p.path, "…"), true)
 		for _, f := range p.files {
-			add(f.Descriptor.Name, false)
+			add(attachmentLabel(f.Descriptor), false)
 		}
 	case "base":
 		add("base branch · "+cmp.Or(p.base, "…"), true)

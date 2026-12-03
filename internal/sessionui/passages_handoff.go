@@ -185,8 +185,7 @@ func (next *passageView) receiveSwitch(id string, p *passageView) error {
 			}
 			original, err := fleetclient.OpenReviewAttachment(p.attachmentPath(file), file.Descriptor.Kind)
 			if err == nil {
-				original.Descriptor.Name = file.Descriptor.Name
-				if original.Descriptor == file.Descriptor {
+				if original.MatchDraft(file.Descriptor, true) {
 					var copy *fleetclient.ReviewAttachmentFile
 					copy, err = original.Snapshot(next.attachmentPath(file))
 					if copy != nil {

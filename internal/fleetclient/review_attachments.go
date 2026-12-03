@@ -157,6 +157,21 @@ func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 
 func (file *ReviewAttachmentFile) Close() error { return file.file.Close() }
 
+// Restore the name of a private copy and the selected window's original metadata
+// only after the reopened file matches the draft's content, size and type.
+func (file *ReviewAttachmentFile) MatchDraft(expected api.ReviewAttachment, privateCopy bool) bool {
+	actual := file.Descriptor
+	if privateCopy {
+		actual.Name = expected.Name
+	}
+	actual.Window = expected.Window
+	if actual != expected {
+		return false
+	}
+	file.Descriptor = actual
+	return true
+}
+
 // Snapshot seals the verified selection from the open file for private draft custody.
 func (file *ReviewAttachmentFile) Snapshot(path string) (*ReviewAttachmentFile, error) {
 	if err := privatefile.WriteStream(path, func(w io.Writer) error {
