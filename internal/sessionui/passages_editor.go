@@ -66,6 +66,7 @@ type passageSendIntent struct {
 	epoch  string
 	root   string
 	draft  []api.ReviewSegment
+	arm    freshContextArm
 }
 
 type passageEditResponse struct {
@@ -326,6 +327,10 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
 	}
+	if recalled := editor.RecalledInput; recalled != nil && recalled.FreshContext && recalled.ActionID != "" &&
+		slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
+		p.armFresh(recalled.ActionID)
+	}
 	if p.local.WaitRevision != 0 {
 		if editor.Revision <= p.local.WaitRevision {
 			return
@@ -519,7 +524,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if intent := p.sendAfterEdit; intent != nil {
 		p.sendAfterEdit = nil
 		if p.latest.Target == nil || *p.latest.Target != intent.target || p.latest.Epoch != intent.epoch ||
-			p.latest.CurrentRoot != intent.root || p.child != nil || p.note ||
+			p.latest.CurrentRoot != intent.root || p.child != nil || p.note || p.freshArm() != intent.arm ||
 			!slices.EqualFunc(p.local.Draft, intent.draft, passageSameSegment) {
 			p.notice = "conversation or draft changed before sending · send again"
 			return nil
@@ -566,13 +571,19 @@ func (p *passageView) deliveryHints() string {
 		return ""
 	}
 	hints := []string{"ctrl+g actions"}
+	fresh := p.freshArm().id != ""
+	if fresh {
+		hints = append(hints, "next message starts fresh · option+c cancels")
+	}
 	if !p.note && slices.Contains(p.latest.Capabilities, api.ReviewInputHistoryCapability) {
 		hints = append(hints, "ctrl+r history")
 	}
 	files := *p.composerAttachments(p.note)
-	if slices.Contains(p.latest.Modes, "direct") && p.attachmentsFit("direct", files) {
+	if p.supportsDelivery("direct") && p.attachmentsFit("direct", files) {
 		label := "enter send"
-		if p.latest.CurrentRoot != "" {
+		if fresh && p.latest.CurrentRoot != "" {
+			label = "enter queue fresh turn"
+		} else if p.latest.CurrentRoot != "" {
 			label = "enter steer"
 			if p.latest.Conversation != nil && strings.EqualFold(p.latest.Conversation.Provider, "Claude") {
 				label = "enter steer if possible"
@@ -637,13 +648,21 @@ func (p *passageView) submit(mode string) tea.Cmd {
 			return p.submitSideChat(mode, *current, text)
 		}
 	}
-	if !slices.Contains(p.latest.Modes, mode) {
+	current, _ := p.editorText()
+	if p.clearCommand(*current) {
+		return p.submitClear(*current)
+	}
+	arm := p.freshArm()
+	if arm.id != "" && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
+		p.notice = "fresh context unavailable · option+c cancels"
+		return nil
+	}
+	if !p.supportsDelivery(mode) {
 		p.notice = cmp.Or(modeUnavailableLabel(p.latest.UnavailableModes[mode]), "this session cannot send in that mode")
 		return nil
 	}
-	current, _ := p.editorText()
 	recalled := p.recalledMainInput(p.note)
-	if recalled != nil && len(recalled.ThreadReferences) == 0 {
+	if recalled != nil && len(recalled.ThreadReferences) == 0 && !recalled.FreshContext {
 		p.notice = "recalled thread selection is unavailable"
 		return nil
 	}
@@ -662,12 +681,13 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	if !p.note && (p.local.Dirty || p.local.Edit != nil) {
 		p.sendAfterEdit = &passageSendIntent{mode: mode, epoch: p.latest.Epoch,
-			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft)}
+			target: *p.latest.Target, root: p.latest.CurrentRoot, draft: slices.Clone(p.local.Draft), arm: arm}
 		return p.flushEditor()
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
-		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads}
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != ""}
+	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
 		req.Segments = slices.Clone(p.local.Note)
@@ -733,6 +753,10 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 	receipt := msg.delivery.Receipt
 	delivery := p.local.Delivery
+	if msg.delivery.Input.FreshContext != delivery.FreshContext || delivery.FreshContext && receipt.State == "steered" {
+		p.notice = "fresh context receipt changed · inspect " + p.name
+		return
+	}
 	if msg.delivery.ID != msg.action || receipt.ActionID != msg.action || receipt.Digest == "" ||
 		receipt.Digest != msg.delivery.Digest || receipt.Target != delivery.Target ||
 		delivery.SessionProtocol == api.ManagedSessionProtocol && receipt.Epoch != delivery.Epoch {
@@ -745,7 +769,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			input.Scope != delivery.Scope || input.Mode != delivery.Mode ||
 			!slices.Equal(input.Attachments, delivery.Attachments) ||
 			!slices.Equal(input.ThreadReferences, delivery.ThreadReferences) ||
-			receipt.State == "queued" && delivery.Mode != "queue") {
+			receipt.State == "queued" && delivery.Mode != "queue" && !delivery.FreshContext) {
 		p.notice = "delivery input changed · inspect " + p.name
 		return
 	}
@@ -757,7 +781,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 		if receipt.State == "queued" && (len(delivery.ThreadReferences) != 0 || len(delivery.Attachments) != 0 || delivery.Scope == "note") {
 			p.local.QueuedAttachments = append(slices.Clone(p.local.QueuedAttachments), passageQueuedAttachments{
 				Action: msg.action, Digest: receipt.Digest, Target: delivery.Target, Epoch: delivery.Epoch,
-				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences,
+				Scope: delivery.Scope, Files: *files, ThreadReferences: delivery.ThreadReferences, FreshContext: delivery.FreshContext,
 			})
 		} else if len(delivery.Attachments) != 0 {
 			released = *files
@@ -812,6 +836,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	if !p.persist() {
 		p.local, p.note = before, wasNote
 		return
+	}
+	if delivery.FreshContext && (receipt.State == "queued" || receipt.State == "accepted") {
+		p.disarmFresh(p.deliveryArm)
 	}
 	for _, file := range released {
 		p.releaseAttachment(file)

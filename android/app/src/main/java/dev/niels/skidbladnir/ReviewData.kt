@@ -52,7 +52,7 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
 )
 @Serializable internal data class ReviewSegment(val text: String? = null, val citation: ReviewCitation? = null)
 @Serializable internal data class ReviewRecalledInput(val actionId: String,
-    val threadReferences: List<ReviewThreadReference> = emptyList())
+    val threadReferences: List<ReviewThreadReference> = emptyList(), val freshContext: Boolean = false)
 @Serializable internal data class ReviewEditor(val id: String, val revision: Long, val segments: List<ReviewSegment>,
     val pending: String? = null, val pendingClaimed: Boolean = false, val unknownAction: String? = null,
     val recalledInput: ReviewRecalledInput? = null, val threadReferences: List<ReviewThreadReference> = emptyList())

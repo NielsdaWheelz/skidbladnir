@@ -1660,6 +1660,8 @@ class Worker:
                 elif previous != self.provider.thread_id:
                     self._record(action, "refused", reason="target_changed")
                     return
+            if history := self.conversation.history:
+                history.occupy()
             try:
                 text = await self._portable_input(text, action, queued)
             except ValueError:
@@ -2924,6 +2926,29 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             binding.parent = options.fork_from
     except (OSError, ValueError, KeyError):
         raise LaunchRefused("conversation_changed") from None
+    replace_empty = False
+    if (
+        resume and binding.row and not options.fork_from
+        and not binding.switch and not os.environ.get("SKID_RESTORE_ARCHIVE")
+    ):
+        from ._app_history import AppHistory
+        from ._retained_conversations import native_absent
+
+        eligible = AppHistory.empty_visit(options.results, binding.row)
+        replacements, _ = AppHistory.context_visits(options.results, binding.public)
+        if eligible or resume in replacements.values():
+            try:
+                replace_empty = await native_absent(
+                    executable, options.provider, profile_home, worker.input_account, resume
+                )
+            except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
+                raise LaunchRefused("retained_selection_changed") from None
+        if replace_empty:
+            if not eligible:
+                raise LaunchRefused("native_conversation_missing")
+            if "session.start" not in qualified:
+                raise LaunchRefused("launch_unverified")
+            resume = ""
     worker.check_operations = check_operations
     worker.view.bind_window(
         options.results,
@@ -2953,7 +2978,10 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         if provider.review_workspace != str(cwd):
             raise SessionMismatch("provider opened a different workspace")
         try:
-            app = binding.bind(provider.thread_id)
+            app = binding.bind(provider.thread_id, replace_empty=replace_empty)
+            if replace_empty and saved_state:
+                saved_state["nativeThread"] = provider.thread_id
+                replace_file(state, json.dumps(saved_state).encode())
         except ValueError as error:
             raise SessionMismatch("provider opened a different conversation") from error
         assert binding.history is not None
@@ -3053,7 +3081,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     selection: dict[str, str] = {}
     try:
         while True:
-            async with open_provider(bool(action), selection) as provider:
+            async with open_provider(bool(action) or replace_empty, selection) as provider:
                 if service is None:
                     await bind_initial(provider)
                     service = asyncio.create_task(worker.serve(options.socket, provider))

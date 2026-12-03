@@ -9,6 +9,7 @@ import (
 )
 
 type passageQueuedAttachments struct {
+	FreshContext     bool                        `json:"freshContext,omitempty"`
 	ThreadReferences []api.ReviewThreadReference `json:"threadReferences,omitempty"`
 	Note             *[]api.ReviewSegment        `json:"note,omitempty"`
 	Action           string                      `json:"action"`
@@ -95,7 +96,8 @@ func (p *passageView) settleQueuedAttachments(msg passageQueueReceipts) {
 		receipt, input := delivery.Receipt, delivery.Input
 		if entry.recoverable() || delivery.Digest != entry.Digest || receipt.Digest != entry.Digest ||
 			receipt.ActionID != entry.Action || receipt.Target != entry.Target || receipt.Epoch != entry.Epoch ||
-			input.Target != entry.Target || input.Epoch != entry.Epoch || input.Scope != entry.Scope || input.Mode != "queue" ||
+			input.Target != entry.Target || input.Epoch != entry.Epoch || input.Scope != entry.Scope ||
+			input.FreshContext != entry.FreshContext || input.Mode != "queue" && !(entry.FreshContext && input.Mode == "direct") ||
 			!slices.Equal(entry.ThreadReferences, input.ThreadReferences) ||
 			!slices.EqualFunc(entry.Files, input.Attachments, func(file passageAttachment, part api.ReviewAttachment) bool {
 				return file.Descriptor == part

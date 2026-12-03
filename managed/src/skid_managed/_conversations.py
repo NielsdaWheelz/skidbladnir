@@ -276,7 +276,16 @@ class ConversationBinding:
                 self.public = self.expected = resume
         return self.expected
 
-    def bind(self, native_thread: str) -> str:
+    def bind(self, native_thread: str, *, replace_empty: bool = False) -> str:
+        if replace_empty:
+            if not self.row or self.expected != self.row["native"]:
+                raise ValueError("unconfirmed turnless conversation")
+            previous = AppHistory(self.results, self.row)
+            try:
+                previous.replace_empty(native_thread)
+            finally:
+                previous.db.close()
+            self.row["native"] = self.expected = native_thread
         if not _uuid(native_thread) or self.expected and self.expected != native_thread:
             raise ValueError("provider opened a different conversation")
         if not self.row:

@@ -313,6 +313,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                         for (w in reading.windows) {
                             val kind = w.block.source.word("itemKind").orEmpty()
                             val style = when {
+                                kind == "sessionBoundary" && w.block.source.word("kind") == "pane-output" ->
+                                    SpanStyle(color = Gold, fontWeight = FontWeight.Medium)
                                 !w.block.sealed -> SpanStyle(color = Muted, fontStyle = FontStyle.Italic)
                                 kind.contains("user", ignoreCase = true) -> SpanStyle(color = Bone, fontWeight = FontWeight.Medium)
                                 kind.contains("message", ignoreCase = true) -> SpanStyle(color = Bone)
@@ -641,8 +643,12 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val unsettled = if (note) drafts.notePending else drafts.mainPending
     val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
+    val clearCommand = !note && !unsettled && drafts.isClearCommand()
+    val fresh = !note && drafts.freshArm != null
     val directLabel = when {
+        clearCommand -> "Start fresh on next message"
         sideCommand -> "Open side chat"
+        fresh && !page?.currentRoot.isNullOrEmpty() -> "Queue fresh turn"
         page?.currentRoot.isNullOrEmpty() -> "Send"
         page?.conversation?.provider.equals("Claude", ignoreCase = true) -> "Steer if possible"
         else -> "Steer"
@@ -652,6 +658,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     var queuedPreview by remember(drafts, composer) { mutableStateOf<String?>(null) }
     var sendingFiles by remember { mutableStateOf(false) }
     val send: (String) -> Unit = { mode -> act {
+        if (clearCommand) {
+            drafts.submitClear()
+            outcome = null
+            return@act
+        }
         if (sideCommand) {
             if (mode == "direct" && onSideChat != null) onSideChat(drafts.sideChatCommand(note))
             return@act
@@ -668,10 +679,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
     } }
     val canSend = live && !busy && !unsettled && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
-    fun supports(mode: String) = mode in modes && files.all { it.descriptor.mediaType in page?.attachmentTypesFor(mode).orEmpty() }
+    fun supports(mode: String) = page?.offersDelivery(mode, fresh) == true &&
+        files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
     val direct = { send("direct") }.takeIf { canSend &&
-        if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
-    val queue = { send("queue") }.takeIf { canSend && !sideCommand && supports("queue") }
+        if (clearCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
+    val queue = { send("queue") }.takeIf { canSend && !sideCommand && !clearCommand && supports("queue") }
     val density = LocalDensity.current
     val imeHeight = WindowInsets.ime.getBottom(density)
     val compact = imeHeight > 0 && LocalWindowInfo.current.containerSize.height - imeHeight < with(density) { 600.dp.roundToPx() }
@@ -703,6 +715,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
             threadReferences = threadReferences, compact = compact)
+        if (fresh) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Next message starts a fresh context", color = Gold, style = MaterialTheme.typography.labelMedium)
+            TextButton(enabled = !busy && !unsettled, onClick = drafts::cancelFresh) { Text("Cancel") }
+        }
         (if (sendingFiles) "sending attachments…" else outcome)?.let {
             Text(it, color = Muted, style = MaterialTheme.typography.labelMedium)
             queuedPreview?.let { line -> Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Bone) }
@@ -771,7 +787,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            if ("direct" in modes || "direct" in unavailable || unsettled || sideCommand) Button(enabled = direct != null || unsettled && !busy, onClick = { send("direct") }) {
+            if ("direct" in modes || "direct" in unavailable || unsettled || sideCommand || clearCommand || fresh) Button(enabled = direct != null || unsettled && !busy, onClick = { send("direct") }) {
                 Text(if (unsettled) "Check delivery" else directLabel)
             }
             if ("queue" in modes || "queue" in unavailable) TextButton(enabled = queue != null, onClick = { send("queue") }) { Text("Queue") }

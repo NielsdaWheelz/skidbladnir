@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS fork_items(
   sequence INTEGER PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, action TEXT);
 CREATE TABLE IF NOT EXISTS context_breaks(
   action TEXT PRIMARY KEY, prior INTEGER NOT NULL, destination INTEGER UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS visit_contact(session INTEGER PRIMARY KEY, dispatched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS empty_aliases(native TEXT PRIMARY KEY, session INTEGER NOT NULL);
+CREATE VIEW IF NOT EXISTS turnless_visits AS SELECT s.* FROM sessions s
+  WHERE s.imported=0 AND s.omitted=0
+    AND NOT EXISTS(SELECT 1 FROM authored WHERE session=s.id)
+    AND NOT EXISTS(SELECT 1 FROM messages WHERE session=s.id AND NOT (origin='fresh' AND kind='sessionBoundary'))
+    AND NOT EXISTS(SELECT 1 FROM visit_contact WHERE session=s.id AND dispatched=1);
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
   editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
@@ -241,6 +248,63 @@ class AppHistory:
                     )
             self.db.execute("UPDATE sessions SET imported=0,omitted=0 WHERE id=?", (self.session,))
 
+    def mark_empty(self) -> bool:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO visit_contact SELECT id,0 FROM turnless_visits WHERE id=?",
+                (self.session,),
+            )
+            return bool(
+                self.db.execute(
+                    "SELECT 1 FROM turnless_visits JOIN visit_contact ON session=id WHERE id=?",
+                    (self.session,),
+                ).fetchone()
+            )
+
+    def occupy(self) -> None:
+        # Persist potential provider contact before dispatch, even if its reply is lost.
+        with self.db:
+            self.db.execute(
+                """INSERT INTO visit_contact VALUES (?,1)
+                   ON CONFLICT(session) DO UPDATE SET dispatched=1 WHERE dispatched=0""",
+                (self.session,),
+            )
+
+    @staticmethod
+    def empty_visit(results: Path, row: dict[str, Any]) -> bool:
+        path = _path(results, row["thread"])
+        if not path.exists():
+            return False
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='turnless_visits'"
+            ).fetchone():
+                return False
+            return bool(
+                db.execute(
+                    """SELECT 1 FROM turnless_visits v JOIN visit_contact c ON c.session=v.id
+                   WHERE provider=? AND account=? AND native=? AND c.dispatched=0""",
+                    (row["provider"], row["account"], row["native"]),
+                ).fetchone()
+            )
+
+    def replace_empty(self, new_native: str) -> None:
+        """Replace only the native address of this proven empty visit. All app ids survive."""
+        if str(UUID(new_native)) != new_native or new_native == self.native:
+            raise ValueError("replacement native address must be new")
+        with self.db:
+            changed = self.db.execute(
+                """UPDATE sessions SET native=? WHERE id=? AND native=?
+                   AND id IN (SELECT v.id FROM turnless_visits v JOIN visit_contact c ON c.session=v.id)
+                   AND NOT EXISTS(SELECT 1 FROM empty_aliases WHERE native=?)
+                   AND NOT EXISTS(SELECT 1 FROM sessions WHERE native=?)""",
+                (new_native, self.session, self.native, new_native, new_native),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("the native visit is no longer proven empty")
+            self.db.execute("INSERT INTO empty_aliases VALUES (?,?)", (self.native, self.session))
+        self.native = new_native
+
     def fresh_destination(self, action: str) -> str | None:
         row = self.db.execute(
             "SELECT s.native FROM context_breaks b JOIN sessions s ON s.id=b.destination WHERE b.action=?",
@@ -267,6 +331,7 @@ class AppHistory:
                    VALUES (?,?,?,'sessionBoundary','activity','New session',?,'fresh')""",
                 (destination, action, action, _json(source)),
             )
+            self.db.execute("INSERT INTO visit_contact VALUES (?,0)", (destination,))
             self.db.execute(
                 "INSERT INTO context_breaks VALUES (?,?,?)", (action, previous, destination)
             )
@@ -288,8 +353,6 @@ class AppHistory:
                 """SELECT p.native,n.native,n.id FROM context_breaks b
                    JOIN sessions p ON p.id=b.prior JOIN sessions n ON n.id=b.destination ORDER BY b.destination"""
             ).fetchall()
-            if not changes:
-                return {}, set()
             # Forks copy other conversations into sessions for display. Only a visit
             # that actually owned this app is retired as a writable native address.
             retired = set(
@@ -297,12 +360,19 @@ class AppHistory:
                     """SELECT provider,account,native FROM sessions WHERE id<? AND id IN (
                      SELECT source FROM handoffs UNION SELECT destination FROM handoffs
                      UNION SELECT prior FROM context_breaks UNION SELECT destination FROM context_breaks)""",
-                    (changes[-1][2],),
+                    (changes[-1][2] if changes else 0,),
                 )
             )
             replacements = {}
             for prior, current, _ in reversed(changes):
                 replacements[prior] = replacements.get(current, current)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='empty_aliases'").fetchone():
+                for old, provider, account, current in db.execute(
+                    """SELECT a.native,s.provider,s.account,s.native FROM empty_aliases a
+                       JOIN sessions s ON s.id=a.session"""
+                ):
+                    retired.add((provider, account, old))
+                    replacements[old] = replacements.get(current, current)
             return replacements, retired
 
     def uses_app_timeline(self) -> bool:

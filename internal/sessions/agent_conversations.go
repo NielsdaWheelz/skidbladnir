@@ -182,7 +182,7 @@ func (manager *Manager) checkRetainedSelection(ctx context.Context, profile agen
 		return errRetainedChanged
 	}
 	row := page.Conversations[0]
-	if row.Conversation != *request.Conversation || row.Archived != request.RestoreArchive {
+	if row.Conversation != *request.Conversation || row.Archived != request.RestoreArchive || row.AppOnly && request.ForkFrom != nil {
 		return errRetainedChanged
 	}
 	return nil

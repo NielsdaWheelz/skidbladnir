@@ -552,6 +552,9 @@ func (p *passageView) line(row blockSpan, y int) string {
 		start = end
 	}
 	rendered := text.String()
+	if block.Source.Kind == "pane-output" && block.Source.ItemKind == "sessionBoundary" {
+		return ansi.Style{}.Faint().Italic(true).Styled(rendered)
+	}
 	if block.Source.IsPrompt() {
 		return ansi.Style{}.Bold().Styled(rendered)
 	}

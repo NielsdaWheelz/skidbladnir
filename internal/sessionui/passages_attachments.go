@@ -97,10 +97,10 @@ func (p *passageView) composerAttachments(note bool) *[]passageAttachment {
 }
 
 func (p *passageView) attachmentTypes(mode string) []string {
-	if !p.workCurrent || !p.candidatePage() || !slices.Contains(p.latest.Modes, mode) {
+	if !p.workCurrent || !p.candidatePage() || !p.supportsDelivery(mode) {
 		return nil
 	}
-	return p.latest.AttachmentTypes[api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, false)]
+	return p.latest.AttachmentTypes[api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, p.freshArm().id != "")]
 }
 
 func (p *passageView) composerAttachmentTypes() []string {
@@ -400,7 +400,7 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 	}
 	req := event.req
 	note := req.Scope == "note"
-	if p.child != nil || p.note != note || p.latest.Target == nil || *p.latest.Target != req.Target ||
+	if p.child != nil || p.note != note || p.deliveryArm != p.freshArm() || p.latest.Target == nil || *p.latest.Target != req.Target ||
 		p.latest.Epoch != req.Epoch || p.latest.CurrentRoot != req.ObservedRoot || !p.attachmentsFit(req.Mode, event.files) ||
 		!slices.Equal(*p.composerAttachments(note), event.files) ||
 		note && (!slices.EqualFunc(p.local.Note, req.Segments, passageSameSegment) ||

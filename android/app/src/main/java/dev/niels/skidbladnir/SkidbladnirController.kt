@@ -7,6 +7,7 @@ import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -189,6 +190,7 @@ internal class SkidbladnirController(
     // A session can visit multiple panes. Keep each reader and private draft at its own address.
     private val readers = mutableMapOf<PaneRef, ConversationReader>()
     private val drafts = mutableMapOf<PaneRef, SessionDrafts>()
+    private val freshContexts = mutableStateMapOf<Pair<String, String>, FreshThreadState>()
     /** Managed sessions show their conversation over a held terminal; native sessions stay terminals. */
     var conversationShown by mutableStateOf(true)
         private set
@@ -204,7 +206,7 @@ internal class SkidbladnirController(
     private fun reader(pane: PaneRef) = readers.getOrPut(pane) { ConversationReader(reviewGateway, pane) }
     fun drafts(target: SessionTarget) = drafts(target.pane)
     private fun drafts(pane: PaneRef) = drafts.getOrPut(pane) {
-        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane))
+        SessionDrafts(reviewGateway, pane, draftFile(applicationContext.noBackupFilesDir, pane), freshContexts)
     }
 
     suspend fun openClaimedFork(source: SessionTarget, fork: PassageFork) {

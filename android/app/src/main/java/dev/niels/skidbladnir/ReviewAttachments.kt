@@ -33,9 +33,16 @@ internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 
 private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")
 
-internal fun ConversationPage.attachmentTypesFor(mode: String): List<String> {
-    if (MANAGED_SESSION_PROTOCOL !in capabilities || mode !in modes) return emptyList()
-    val operation = if (mode == "direct") (if (currentRoot.isNullOrEmpty()) "send" else "steer") else mode
+internal fun ConversationPage.offersDelivery(mode: String, fresh: Boolean) =
+    (if (fresh && mode == "direct" && !currentRoot.isNullOrEmpty()) "queue" else mode) in modes
+
+internal fun ConversationPage.attachmentTypesFor(mode: String, fresh: Boolean = false): List<String> {
+    if (MANAGED_SESSION_PROTOCOL !in capabilities || !offersDelivery(mode, fresh)) return emptyList()
+    val operation = when {
+        mode == "queue" || fresh -> "queue"
+        !currentRoot.isNullOrEmpty() -> "steer"
+        else -> "send"
+    }
     return attachmentTypes[operation].orEmpty().filter { it in mediaTypes }
 }
 

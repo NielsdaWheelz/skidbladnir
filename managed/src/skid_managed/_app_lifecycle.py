@@ -273,6 +273,8 @@ def change(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )
     if not blocked and operation == "settle" and worker is not None:
+        if history := worker.conversation.history:
+            history.mark_empty()
         worker.retiring = ident
         for key, entry in worker.inputs.queued():
             if entry.get("automatic") and entry["state"] == "queued":

@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import signal
-import tempfile
+import sys
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, is_dataclass
@@ -17,8 +16,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 if TYPE_CHECKING:
     from websockets.asyncio.client import ClientConnection
 
-from ._provider_errors import sanitize_provider_text
-
 from ._limits import (
     _MAX_EVENT_COUNT,
     _MAX_MESSAGE_BYTES,
@@ -28,6 +25,7 @@ from ._limits import (
     OutputLimitExceeded,
     bounded_payload_size,
 )
+from ._provider_errors import sanitize_provider_text
 from .codex_endpoint import CodexEndpoint, CodexUnixEndpoint, CodexWebSocketEndpoint
 from .errors import AgentRuntimeError, InvalidAgentRequest, ProtocolDefect, SdkUnavailable
 
@@ -155,49 +153,54 @@ class CodexStdioEndpoint:
 
 @dataclass(frozen=True, slots=True)
 class ManagedCodexEndpoint(CodexUnixEndpoint):
-    process: asyncio.subprocess.Process
+    owner: asyncio.subprocess.Process
+    native_pid: int
     draining: asyncio.Event = field(default_factory=asyncio.Event, compare=False)
 
     async def drain(self) -> bool:
         if not self.draining.is_set():
-            if self.process.returncode is not None:
+            if self.owner.returncode is not None:
                 return False
             self.draining.set()
-            try:
-                self.process.send_signal(signal.SIGHUP)
-            except ProcessLookupError:
-                return False
-        return await asyncio.shield(self.process.wait()) == 0
+            assert self.owner.stdin is not None
+            self.owner.stdin.close()
+        return await asyncio.shield(self.owner.wait()) == 0
 
 
 @asynccontextmanager
 async def managed_codex_endpoint(
     executable: Path, environment: Mapping[str, str], *, owner_fd: int | None = None
 ) -> AsyncGenerator[ManagedCodexEndpoint, None]:
-    # macOS limits Unix socket paths to 104 bytes. The directory is private.
-    with tempfile.TemporaryDirectory(prefix="skid-codex-", dir="/tmp") as directory:
-        path = Path(directory) / "rpc"
-        process = await asyncio.create_subprocess_exec(
-            executable,
-            "app-server",
-            "--listen",
-            f"unix://{path}",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=environment,
-            pass_fds=(owner_fd,) if owner_fd is not None else (),
-        )
-        endpoint = ManagedCodexEndpoint(path, process)
-        try:
-            async with asyncio.timeout(_OPERATION_TIMEOUT_SECONDS):
-                while not path.is_socket():
-                    if process.returncode is not None:
-                        raise CodexConnectionUnavailable()
-                    await asyncio.sleep(0.025)
-            yield endpoint
-        finally:
-            await endpoint.drain()
+    owner = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        str(Path(__file__).with_name("_codex_owner.py")),
+        str(executable),
+        str(owner_fd) if owner_fd is not None else "",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=environment,
+        pass_fds=(owner_fd,) if owner_fd is not None else (),
+        start_new_session=True,
+    )
+    try:
+        assert owner.stdout is not None
+        async with asyncio.timeout(_OPERATION_TIMEOUT_SECONDS):
+            started = await owner.stdout.readline()
+            if not started:
+                raise CodexConnectionUnavailable()
+            pid, location = json.loads(started)
+            path = Path(location)
+            while not path.is_socket():
+                if owner.returncode is not None:
+                    raise CodexConnectionUnavailable()
+                await asyncio.sleep(0.025)
+        yield ManagedCodexEndpoint(path, owner, pid)
+    finally:
+        assert owner.stdin is not None
+        owner.stdin.close()
+        await asyncio.shield(owner.wait())
 
 
 class _StdioConnection:

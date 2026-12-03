@@ -107,6 +107,7 @@ type model struct {
 	rail                  rail
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
+	freshContexts         map[api.ReviewThreadRef]freshThreadState
 	readerTTY             *readerTerminal
 	terminalLent          bool
 	side                  side

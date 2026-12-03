@@ -465,6 +465,32 @@ def claude_rows(
     return {"conversations": rows[:_PAGE_SIZE], "truncated": len(rows) > _PAGE_SIZE}
 
 
+async def native_absent(
+    executable: Path, provider: str, home: Path, account: str, native: str
+) -> bool:
+    """Check the exact address across the selected account, including archived conversations."""
+    if scope(provider.title(), home) != account or not uuid(native):
+        raise ArchiveError("source_conflict")
+    if provider == "claude":
+        # An unreadable, moved or partial journal must never authorize a replacement.
+        return not any((home / "projects").glob(f"*/{native}.jsonl"))
+    env = {
+        k: os.environ[k]
+        for k in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR")
+        if k in os.environ
+    }
+    env["CODEX_HOME"] = str(home)
+    async with CodexAppServerClient(
+        CodexAppServerConfig(
+            endpoint=CodexStdioEndpoint(executable, env),
+            request_policy="observe_only",
+            experimental_api=True,
+        )
+    ) as client:
+        page = await codex_rows(client, account, "", "", native)
+    return not page["truncated"] and not page["conversations"]
+
+
 async def _reference_page(
     home: ArchiveHome,
     native: str,
@@ -548,7 +574,8 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
     query, thread = options.query.strip(), options.thread
     if not thread and uuid(query):
         query, thread = "", query
-    from ._conversations import find_conversation
+    from ._app_history import AppHistory
+    from ._conversations import _records, find_conversation
 
     def binding(ident: str, *, native: bool = False) -> dict[str, Any] | None:
         return find_conversation(
@@ -573,10 +600,6 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
 
         visible = []
         for row in page["conversations"]:
-            if marker := registration(options.results, Path(row["cwd"])):
-                row["project"] = (
-                    json.loads(marker.read_bytes())["title"] if marker.exists() else "No project"
-                )
             identity = row["conversation"]
             if known := binding(identity["thread"], native=True):
                 if known.get("closedUnused"):
@@ -590,7 +613,57 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                 if not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)
-        return {**page, "conversations": visible}
+        # A native provider may discard its empty thread at exit. The app still owns
+        # its parked editor and lifecycle. Native archive actions require a native row.
+        present = {r["conversation"]["thread"] for r in visible}
+        if included is None and not options.operation and not options.reference_page:
+            candidates = [selected] if thread else _records(options.results, options.environment)
+            for known in sorted(
+                (k for k in candidates if k), key=lambda k: k["updated"], reverse=True
+            ):
+                app = known["thread"]
+                if (
+                    app in present
+                    or known.get("closedUnused")
+                    or known["provider"] != provider.lower()
+                    or known["account"] != account
+                    or options.cwd
+                    and known["cwd"] != options.cwd
+                    or query
+                    and query.casefold() not in known["title"].casefold()
+                    or not AppHistory.empty_visit(options.results, known)
+                ):
+                    continue
+                from . import _app_lifecycle
+
+                extra = _row(
+                    provider,
+                    account,
+                    app,
+                    known["cwd"],
+                    known["title"],
+                    datetime.fromtimestamp(known["updated"], UTC),
+                )
+                extra.update(appOnly=True, lifecycle=_app_lifecycle.read(options.results, known))
+                visible.append(extra)
+                present.add(app)
+        # Keep the provider's pin order. App-only sessions participate by their app time.
+        if any(row.get("appOnly") for row in visible):
+            pins = [r for r in visible if r.get("pinned")]
+            visible = pins + sorted(
+                (r for r in visible if not r.get("pinned")),
+                key=lambda r: r["updatedAt"],
+                reverse=True,
+            )
+        for row in visible[:_PAGE_SIZE]:
+            if marker := registration(options.results, Path(row["cwd"])):
+                row["project"] = (
+                    json.loads(marker.read_bytes())["title"] if marker.exists() else "No project"
+                )
+        return {
+            "conversations": visible[:_PAGE_SIZE],
+            "truncated": page["truncated"] or len(visible) > _PAGE_SIZE,
+        }
 
     included = set(json.loads(options.reference_ids)) if options.reference_ids else None
     if included is not None and (

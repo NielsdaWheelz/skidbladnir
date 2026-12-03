@@ -146,6 +146,7 @@ type passageView struct {
 	sending           bool
 	queueReadInFlight bool
 	sendAfterEdit     *passageSendIntent
+	deliveryArm       freshContextArm
 	attachmentPicker  *passageAttachmentPicker
 	workspacePicker   *passageWorkspacePicker
 	threadPicker      *passageThreadPicker
@@ -1132,6 +1133,13 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.retryPending()
 	case "alt+u":
 		return p.freshDraft()
+	case "alt+c":
+		if arm := p.freshArm(); arm.id != "" && !p.sending && p.local.Delivery == nil {
+			p.disarmFresh(arm)
+			p.sendAfterEdit = nil
+			p.notice = "fresh context canceled"
+		}
+		return nil
 	case "alt+n":
 		if p.canReferenceThreads() || len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0 || len(p.attachmentRecoveries(true)) != 0 {
 			p.note, p.child, p.focus = true, nil, passageEditor

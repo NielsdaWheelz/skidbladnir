@@ -381,15 +381,17 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 		return out, err
 	}
-	if request.Observe {
+	if request.Observe && request.Operation == "action" {
 		out, err := observe(ctx)
 		if err != nil {
 			return reviewFailure(err)
 		}
 		return success(out)
 	}
-	if err := client.checkManagedSession(ctx, ref.Machine); err != nil {
-		return reviewFailure(err)
+	if !request.Observe {
+		if err := client.checkManagedSession(ctx, ref.Machine); err != nil {
+			return reviewFailure(err)
+		}
 	}
 	deliveryPath := "/v1/reviews/" + ref.Handle() + "/deliveries/" + request.ID
 	var attachments []api.ReviewAttachment
@@ -401,13 +403,18 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		err := client.Review(ctx, ref.Machine, http.MethodGet, deliveryPath, nil, &prior)
 		if err == nil {
 			if prior.ID != request.ID || !api.ValidSHA256(prior.Digest) || !matchesTarget(prior.Input.Target) ||
-				request.Epoch != "" && prior.Input.Epoch != request.Epoch ||
-				prior.Input.Payload != request.Text ||
-				prior.Input.Mode != request.Mode || prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
-				!slices.Equal(prior.Input.Attachments, attachments) ||
-				!slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
-				prior.Input.Scope != "note" || prior.Input.Home != ref.Handle() || len(prior.Citations) != 0 ||
-				prior.Input.SessionProtocol != api.ManagedSessionProtocol {
+				request.Epoch != "" && prior.Input.Epoch != request.Epoch || prior.Input.Home != ref.Handle() ||
+				prior.Input.SessionProtocol != api.ManagedSessionProtocol || prior.Input.Action != nil ||
+				prior.Input.Mode != "queue" && prior.Input.Mode != "direct" {
+				return Failed("ReviewStale", "not_sent")
+			}
+			if request.Observe {
+				// An observer supplies the action id. Its disposition belongs to the sealed send.
+				request.Mode, request.FreshContext = prior.Input.Mode, prior.Input.FreshContext
+			} else if prior.Input.Payload != request.Text || prior.Input.Mode != request.Mode ||
+				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
+				!slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
+				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
 				return Failed("ReviewStale", "not_sent")
 			}
 			encoded, err := api.EncodeJSON(prior.Input)
@@ -424,7 +431,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			}
 			return success(out)
 		}
-		if !asideFailure(err, "ReviewNotFound") {
+		if request.Observe || !asideFailure(err, "ReviewNotFound") {
 			return reviewFailure(err)
 		}
 	}

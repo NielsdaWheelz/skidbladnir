@@ -239,10 +239,10 @@ class CodexWorker:
                 from .claude_control import ClaudeControlError, process_start_identity
 
                 try:
-                    start = process_start_identity(endpoint.process.pid)
+                    start = process_start_identity(endpoint.native_pid)
                 except ClaudeControlError:
                     raise SessionMismatch("cannot verify the Codex app-server process") from None
-                on_native_start(endpoint.process.pid, start, endpoint.path)
+                on_native_start(endpoint.native_pid, start, endpoint.path)
             await cls.check_account(client)
             config: dict[str, object] = {}
             if effort:
