@@ -150,7 +150,8 @@ function open(result: Exclude<Preview["result"], { type: "error" }>) {
       return;
     }
     const page = result.pages[current]!;
-    details.textContent = [ordinal, size].join(" · ");
+    const extent = unit === "chapter" ? ordinal : count + " " + unit + (count === 1 ? "" : "s");
+    details.textContent = [extent, size].join(" · ");
     notice.hidden = preview.format === "epub";
     notice.textContent = "Text and images. Layout and embedded objects may differ from the original.";
     paper.hidden = false;
