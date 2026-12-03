@@ -1,0 +1,204 @@
+package sessionui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+)
+
+type lifecycleMenu struct {
+	ctx             context.Context
+	client          *fleetclient.Client
+	machine, thread string
+	current         *api.AppLifecycle
+	id              string
+	change          *api.AppLifecycleChange
+	busy, custom    bool
+	text, notice    string
+}
+type lifecycleReply struct {
+	menu   *lifecycleMenu
+	result api.AppLifecycleReceipt
+	err    error
+}
+
+func (l *lifecycleMenu) send(change *api.AppLifecycleChange, observe bool) tea.Cmd {
+	if l.busy {
+		return nil
+	}
+	l.busy = true
+	if change != nil {
+		l.change, l.id = change, newUUID()
+	}
+	id, q := l.id, l.change
+	if observe {
+		q = nil
+	}
+	return func() tea.Msg {
+		result, err := l.client.ConversationLifecycle(l.ctx, l.machine, l.thread, id, q)
+		return lifecycleReply{l, result, err}
+	}
+}
+func (l *lifecycleMenu) accept(r lifecycleReply) {
+	l.busy = false
+	if r.err != nil {
+		if l.id != "" {
+			l.notice = "change unconfirmed · press r to check"
+		} else {
+			l.notice = "visibility unavailable · press r to check"
+		}
+		return
+	}
+	l.id, l.change = "", nil
+	l.current, l.notice = r.result.Lifecycle, r.result.Reason
+}
+func lifecycleLabel(s *api.AppLifecycle) string {
+	if s == nil {
+		return ""
+	}
+	if s.State == "snoozed" {
+		if until, e := time.Parse(time.RFC3339Nano, s.SnoozedUntil); e == nil {
+			return "snoozed until " + until.Local().Format("Mon 2 Jan 15:04")
+		}
+	}
+	return s.State
+}
+func (l *lifecycleMenu) lines() []string {
+	lines := []string{"conversation visibility"}
+	if l.current != nil {
+		lines = append(lines, lifecycleLabel(l.current))
+	}
+	if l.notice != "" {
+		lines = append(lines, l.notice)
+	}
+	if l.busy {
+		return append(lines, "checking…")
+	}
+	if l.id != "" || l.current == nil {
+		return append(lines, "r   check", "esc back")
+	}
+	if l.custom {
+		return append(lines, "wake at · local date and time", l.text, "yyyy-mm-dd hh:mm · enter to snooze · esc back")
+	}
+	if l.current.State == "settled" {
+		lines = append(lines, "s   return to active")
+	} else {
+		lines = append(lines, "s   settle when idle")
+		if l.current.SnoozedUntil != "" {
+			lines = append(lines, "w   wake now")
+		}
+		lines = append(lines, "1   snooze for an hour", "9   snooze until tomorrow at 9", "c   choose wake time")
+	}
+	return append(lines, "esc back")
+}
+func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
+	key := k.String()
+	if key == "esc" {
+		if l.custom {
+			l.custom = false
+			l.text = ""
+			return nil, false
+		}
+		return nil, true
+	}
+	if l.busy {
+		return nil, false
+	}
+	if l.custom {
+		switch key {
+		case "enter":
+			t, e := time.ParseInLocation("2006-01-02 15:04", l.text, time.Local)
+			if e != nil || !t.After(time.Now()) {
+				l.notice = "enter a future local date and time"
+				return nil, false
+			}
+			l.custom = false
+			l.notice = ""
+			return l.send(&api.AppLifecycleChange{Operation: "snooze", Until: t.Format(time.RFC3339)}, false), false
+		case "backspace":
+			if len(l.text) > 0 {
+				l.text = l.text[:len(l.text)-1]
+			}
+		default:
+			if len(l.text) < 16 && len(k.Text) == 1 && strings.Contains("0123456789- :", k.Text) {
+				l.text += k.Text
+			}
+		}
+		return nil, false
+	}
+	if key == "r" {
+		return l.send(nil, true), false
+	}
+	if l.current == nil || l.id != "" {
+		return nil, false
+	}
+	q := api.AppLifecycleChange{}
+	switch key {
+	case "s":
+		q.Operation = "settle"
+		if l.current.State == "settled" {
+			q.Operation = "unsettle"
+		}
+	case "w":
+		if l.current.SnoozedUntil == "" {
+			return nil, false
+		}
+		q.Operation = "unsnooze"
+	case "1", "9", "c":
+		if l.current.State == "settled" {
+			return nil, false
+		}
+		if key == "c" {
+			l.custom = true
+			l.notice = ""
+			return nil, false
+		}
+		now := time.Now()
+		until := now.Add(time.Hour)
+		if key == "9" {
+			future := now.AddDate(0, 0, 1)
+			until = time.Date(future.Year(), future.Month(), future.Day(), 9, 0, 0, 0, now.Location())
+		}
+		q = api.AppLifecycleChange{Operation: "snooze", Until: until.Format(time.RFC3339)}
+	default:
+		return nil, false
+	}
+	return l.send(&q, false), false
+}
+
+func (p *conversationPicker) filtered() {
+	p.page.Conversations = nil
+	for _, row := range p.all {
+		state := "active"
+		if row.Lifecycle != nil {
+			state = row.Lifecycle.State
+		}
+		if state == p.shelf || p.shelf == "" && state == "active" {
+			p.page.Conversations = append(p.page.Conversations, row)
+		}
+	}
+	p.cursor = 0
+}
+func (p *conversationPicker) nextShelf() {
+	switch p.shelf {
+	case "", "active":
+		p.shelf = "snoozed"
+	case "snoozed":
+		p.shelf = "settled"
+	default:
+		p.shelf = "active"
+	}
+	p.filtered()
+}
+func (p *conversationPicker) shelfLabel() string {
+	s := p.shelf
+	if s == "" {
+		s = "active"
+	}
+	return fmt.Sprintf("%s conversations", s)
+}

@@ -279,6 +279,7 @@ type ReviewQueuedMessage struct {
 }
 
 type ReviewPage struct {
+	Lifecycle           *AppLifecycle           `json:"lifecycle,omitempty"`
 	QueuedMessage       *ReviewQueuedMessage    `json:"queuedMessage,omitempty"`
 	EnvironmentID       string                  `json:"environmentId,omitempty"`
 	WorkInspection      *ReviewWorkInspection   `json:"workInspection,omitempty"`

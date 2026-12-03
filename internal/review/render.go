@@ -123,7 +123,7 @@ func renderCitation(number int, text string) string {
 // QueueNoteRecovery projects the editable note from its original home reservation.
 func QueueNoteRecovery(delivery api.ReviewDelivery) (recalled, refused *[]api.ReviewSegment) {
 	receipt, input := delivery.Receipt, delivery.Input
-	if input.Scope != "note" || input.Mode != "queue" || receipt == nil ||
+	if input.Scope != "note" || receiptMode(input) != "queue" || receipt == nil ||
 		input.Home != input.Target.Session.Handle() || delivery.Digest != digest(input) ||
 		receipt.ActionID != delivery.ID || receipt.Digest != delivery.Digest ||
 		receipt.Target != input.Target || receipt.Epoch != input.Epoch ||

@@ -10,6 +10,7 @@ type AgentConversationsRequest struct {
 }
 
 type AgentConversationRow struct {
+	Lifecycle      *AppLifecycle     `json:"lifecycle,omitempty"`
 	Conversation   AgentConversation `json:"conversation"`
 	CWD            string            `json:"cwd"`
 	Name           string            `json:"name,omitempty"`

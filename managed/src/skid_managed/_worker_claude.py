@@ -123,6 +123,7 @@ class ClaudeWorker:
         self.client = client
         self.terminal = terminal
         self.root: _Root | None = None
+        self._automatic_observer: asyncio.Task[None] | None = None
         self.pending: dict[str, _Root] = {}
         self.completed: OrderedDict[str, Outcome] = OrderedDict()
         self.tasks = ClaudeWork()
@@ -254,6 +255,15 @@ class ClaudeWorker:
                         message="Claude did not identify the work that requested permission"
                     )
             scope = "child" if work_id else "root"
+            if name == "ExitPlanMode":
+                # The native tool's proposed plan is displayed in the conversation.
+                # Implementation requires a separate user input, as in T3's adapter.
+                return sdk.PermissionResultDeny(
+                    message=(
+                        "The client captured your proposed plan. Stop here and wait for the "
+                        "user's feedback or implementation request in a later turn."
+                    )
+                )
             if name == "AskUserQuestion":
                 operation = f"request.answer.question.{scope}"
                 result = await _ask(terminal, command, work_id, request_id, operation)
@@ -269,7 +279,7 @@ class ClaudeWorker:
             # This callback can answer only the selected native tool use. Its
             # proposed persistent rule changes are never part of allow-once.
             operation = ""
-            if name and name != "ExitPlanMode" and request_id and context.tool_use_id:
+            if name and request_id and context.tool_use_id:
                 family = "bash" if name == "Bash" else "tool"
                 operation = f"request.answer.{family}.{scope}"
             root = worker.root
@@ -1299,6 +1309,22 @@ class ClaudeWorker:
         self.pending[root_id] = self.root = root
         return root
 
+    async def _await_automatic_root(self, item: str) -> None:
+        # The SDK can start a turn before its main-chain user row reaches the journal.
+        # Its next stream frame may wait on a running tool. Observe only this live turn.
+        try:
+            while self.connected and self.synthetic and self.root is None:
+                active = await asyncio.to_thread(self.history.active_automatic, item)
+                if not self.synthetic or self.root is not None:
+                    return
+                if active and active[0] not in self.completed:
+                    self._observe_root(*active)
+                    self.terminal.changed()
+                    return
+                await asyncio.sleep(0.15)
+        except _INIT_JOURNAL_ERRORS:
+            self.terminal.review_view.note_gap("provider_projection_unverified")
+
     def _finish(self, root: _Root, outcome: Outcome) -> None:
         self.completed[root.id] = outcome
         # Accepted results are sealed by the worker. Bridge its handoff to independent steers.
@@ -1322,6 +1348,9 @@ class ClaudeWorker:
             self.terminal.review_view.note_gap("provider_connection_lost")
         finally:
             self.connected = False
+            if self._automatic_observer is not None:
+                self._automatic_observer.cancel()
+                await asyncio.gather(self._automatic_observer, return_exceptions=True)
             guidance.disconnected()
             self.changed.set()
             if self.steering:
@@ -1407,17 +1436,34 @@ class ClaudeWorker:
                     [message.get("user_message_uuid")] if message.get("user_message_uuid") else []
                 )
             automatic = self.root if self.root and self.root.origin else None
+            origin = message.get("origin") or {}
             if (
                 not nested
                 and not echoes
                 and kind == "stream_event"
                 and (message.get("event") or {}).get("type") == "message_start"
-                and automatic is None
             ):
-                active = await asyncio.to_thread(self.history.active_automatic)
-                if active:
+                self.synthetic = True
+            if (
+                not nested
+                and self.root is None
+                and not message.get("isReplay")
+                and (
+                    kind == "assistant"
+                    and self.synthetic
+                    or kind == "user"
+                    and origin.get("kind") not in (None, "human")
+                )
+                and isinstance(item := message.get("uuid"), str)
+            ):
+                self.synthetic = True
+                active = await asyncio.to_thread(self.history.active_automatic, item)
+                if active and active[0] not in self.completed:
                     automatic = self._observe_root(*active)
-            origin = message.get("origin") or {}
+                else:
+                    if self._automatic_observer is not None:
+                        self._automatic_observer.cancel()
+                    self._automatic_observer = asyncio.create_task(self._await_automatic_root(item))
             auto_result = bool(
                 automatic
                 and automatic.origin
@@ -1475,14 +1521,11 @@ class ClaudeWorker:
                 self.unowned.discard(command)
                 if root and not root.result.done() and state != "completed":
                     root.result.set_exception(ProtocolDefect("Claude did not deliver the command"))
-            if (
-                kind == "stream_event"
-                and not echoes
-                and (message.get("event") or {}).get("type") == "message_start"
-            ):
-                self.synthetic = True
             if kind == "result":
                 self.synthetic = False
+                if self._automatic_observer is not None:
+                    self._automatic_observer.cancel()
+                    self._automatic_observer = None
                 self.unowned.difference_update(echoes)
                 await self._observe_goal_result(message, error_item)
                 error_item = ""

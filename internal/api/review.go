@@ -116,11 +116,15 @@ func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*map[string]json.RawMessage)(a))
 }
 
+const ReviewFreshContextCapability = "review-fresh-context/1"
+
 type ReviewDeliveryRequest struct {
+	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
 	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
 	WantResult       bool                    `json:"wantResult,omitempty"`
+	FreshContext     bool                    `json:"freshContext,omitempty"`
 	Scope            string                  `json:"scope,omitempty"`
 	Epoch            string                  `json:"epoch,omitempty"`
 	Segments         []ReviewSegment         `json:"segments,omitempty"`
@@ -132,6 +136,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	Automatic        string                  `json:"automatic,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	Attachments      []ReviewAttachment      `json:"attachments,omitempty"`
 	SessionProtocol  string                  `json:"sessionProtocol,omitempty"`
@@ -141,6 +146,7 @@ type ReviewInput struct {
 	Epoch            string                  `json:"epoch,omitempty"`
 	Home             string                  `json:"home,omitempty"`
 	WantResult       bool                    `json:"wantResult,omitempty"`
+	FreshContext     bool                    `json:"freshContext,omitempty"`
 	Target           ReviewTarget            `json:"target"`
 	Mode             string                  `json:"mode"`
 	ObservedRoot     string                  `json:"observedRoot,omitempty"`

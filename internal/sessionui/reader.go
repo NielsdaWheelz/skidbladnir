@@ -240,6 +240,11 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		}
 	case readerTerminalEnded:
 		return m.restoreReaderTerminal(event), true
+	case lifecycleReply:
+		if p == nil || p.lifecycle != event.menu {
+			return nil, false
+		}
+		owner = p
 	case passageRead:
 		owner = event.view
 	case passageDetailRead:

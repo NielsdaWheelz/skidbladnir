@@ -44,6 +44,24 @@ type PaneProcess struct {
 	CWD                    string
 }
 
+// ManagedLaunchReleases returns the start helper recorded by tmux for each
+// managed pane, even while its login shell is still starting. Project only
+// the release name: the encoded launch command stays inside tmux.
+func (client Client) ManagedLaunchReleases(ctx context.Context, expected ServerIdentity) ([]string, error) {
+	const arguments = `/skidbladnir[^ ]* terminal-exec [A-Za-z0-9_-]+ [A-Za-z0-9_-]+ [A-Za-z0-9_-]+$`
+	const release = `/releases/(v[0-9.]+-[0-9a-f]+)` + arguments
+	const format = `#{?#{m/r:` + release + `,#{pane_start_command}},#{s|.*` + release + `|\1|:pane_start_command},#{?#{m/r:/current` + arguments + `,#{pane_start_command}},current,}}`
+	list := commandText("list-panes", "-a", "-F", format)
+	server, text, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
+	if err != nil {
+		return nil, err
+	}
+	if server != expected {
+		return nil, WorkspaceSourceChanged
+	}
+	return strings.Fields(string(text)), nil
+}
+
 // AutomaticWindowNames marks labels tmux recomputes as the foreground
 // changes. A restart may expect that single change when a worker stops.
 func (client Client) AutomaticWindowNames(ctx context.Context, expected ServerIdentity) (map[string]bool, error) {

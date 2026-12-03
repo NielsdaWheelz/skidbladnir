@@ -237,6 +237,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         reader.notice?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Gold, style = MaterialTheme.typography.labelMedium) }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             DraftRecoveryEntry(controller.draftRecovery)
+            if (page?.workId == null && page?.conversation != null && page.lifecycle != null)
+                ConversationVisibilityButton(controller.reviewGateway, target.machineHandle, page.conversation.thread, page.lifecycle, !busy)
             if (drafts.providerSwitch != null || reader.workCurrent && providerOptions.isNotEmpty()) {
                 TextButton(enabled = !busy, onClick = {
                     if (drafts.providerSwitch != null) act { controller.switchProvider(target, null) }

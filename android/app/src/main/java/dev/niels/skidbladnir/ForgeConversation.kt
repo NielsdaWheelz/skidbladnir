@@ -20,11 +20,12 @@ internal data class RetainedConversation(
     val pinOperation: String? = null,
     val readRevision: String? = null,
     val deleteArchived: Boolean = false,
+    val lifecycle: ConversationVisibility? = null,
 ) {
     val title get() = label(name) ?: "Unnamed conversation"
 
     val detail get() = listOfNotNull(
-        if (archived) "Archived" else "Retained",
+        if (archived) "Archived" else lifecycle?.label ?: "Retained",
         threadDiscriminator,
         if (pinned == true) "Pinned" else null,
         if (read == false) "Unread" else null,

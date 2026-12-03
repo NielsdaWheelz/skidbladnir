@@ -14,13 +14,15 @@ import signal
 import socket
 import sys
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID, uuid4
 
+from . import _app_lifecycle
 from ._action_forms import WORKFLOW_START_GRANTS, describe_action
 from ._claude_diagnostics import SESSION_DIAGNOSTIC_STARTED, SESSION_DIAGNOSTICS
 from ._context_transfer import valid_context_request
@@ -84,7 +86,6 @@ LAUNCH_ENVIRONMENT = (
     "SKID_MANAGED_ENVIRONMENT",
     "SKID_MANAGED_PROFILE",
 )
-
 
 
 class Attention(TypedDict):
@@ -235,6 +236,7 @@ class Worker:
         self.conversation: ConversationBinding
         self.binding_reads: dict[str, asyncio.Task[None]] = {}
         self.queue_task: asyncio.Task[None] | None = None
+        self.fresh_session: asyncio.Queue[tuple[str, asyncio.Future[None]]] = asyncio.Queue(1)
         self.review_changed: dict[str, asyncio.Event] = {}
         self.closed = asyncio.Event()
         self.retiring: str | None = None
@@ -245,7 +247,7 @@ class Worker:
     def qualified_operations(self) -> frozenset[str]:
         return self.check_operations(self.provider.qualification_settings())
 
-    async def serve(self, path: Path, provider: Provider) -> None:
+    def bind_provider(self, provider: Provider) -> None:
         self.provider = provider
         provider.permits = lambda op: (
             (
@@ -257,6 +259,9 @@ class Worker:
             and (op != "thread.recap.automatic" or not self.closed.is_set())
         )
         self.terminal.answers_enabled = provider.permits
+
+    async def serve(self, path: Path, provider: Provider) -> None:
+        self.bind_provider(provider)
         self.socket = path
         self.socket_name = path.name
         self.inputs = ReviewInputs(
@@ -279,6 +284,12 @@ class Worker:
                 )
                 self.inputs.data["received_switch"] = switch_id
                 self.inputs.save()
+        if history := self.conversation.history:
+            _app_lifecycle.restore(history.db, self)
+            self.terminal.requests_changed = lambda: _app_lifecycle.prompts(
+                history.db, self.terminal.pending_interactions, self.provider.root_id
+            )
+            self.terminal.requests_changed()
         self._wake_queue()
         self.terminal.attach(self.editor)
         key_file = os.getenv("SKID_MANAGED_INPUT_KEY_FILE")
@@ -325,14 +336,14 @@ class Worker:
     async def _run_terminal(self) -> None:
         from ._worker_terminal_focus import Focus
 
-        thread, epoch = self.provider.thread_id, self.editor.epoch
+        epoch = self.editor.epoch
 
         def report(viewer: str, sequence: int, focus: Focus) -> str:
             return self._review_focus(
                 {
                     "op": "review-focus",
                     "session_protocol": _SESSION_PROTOCOL,
-                    "thread": thread,
+                    "thread": self.provider.thread_id,
                     "epoch": epoch,
                     "viewer": viewer,
                     "sequence": sequence,
@@ -504,6 +515,8 @@ class Worker:
                 and history.admit(action, root, item, body)
             ):
                 self.conversation.note_user(body)
+                if not entry.get("queued"):
+                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
             if history and (switch := entry.get("portable_inline")):
                 with history.db:
                     history.db.execute(
@@ -587,6 +600,27 @@ class Worker:
             self.provider.attachment_provider,
         )
 
+    def _queue_waiting(self, entry: dict[str, Any]) -> bool:
+        if self.turn or self.steering or self.provider.busy() or self.provider.input_blocked():
+            return True
+        if not entry.get("fresh_context"):
+            return False
+        if (
+            self.terminal.interaction
+            or self.tty_submission
+            or self.pending_work
+            or self.binding_reads
+        ):
+            return True
+        if any(
+            other.get("start_dispatched")
+            and not other.get("accepted_item")
+            and other["state"] in ("claimed", "accepted", "unknown")
+            for other in self.inputs.entries.values()
+        ):
+            return True
+        return self.session_background_work()
+
     async def _dispatch_queue(self) -> None:
         try:
             while not self.closed.is_set() and self.provider.connected:
@@ -602,16 +636,11 @@ class Worker:
                 ]
                 if not pending:
                     return
-                if (
-                    self.turn
-                    or self.steering
-                    or self.provider.busy()
-                    or self.provider.input_blocked()
-                ):
+                action, entry = pending[0]
+                if self._queue_waiting(entry):
                     # Provider-initiated turns can finish while every client is detached.
                     await asyncio.sleep(0.2)
                     continue
-                action, entry = pending[0]
                 digest = entry["payload_sha256"]
                 if entry["thread"] != self.conversation.public:
                     self._record(action, "refused", reason="target_changed")
@@ -632,12 +661,7 @@ class Worker:
                     entry["state"] == "queued"
                     and entry["payload_sha256"] == digest
                     and not self.inputs.data.get("queue_paused")
-                    and not (
-                        self.turn
-                        or self.steering
-                        or self.provider.busy()
-                        or self.provider.input_blocked()
-                    )
+                    and not self._queue_waiting(entry)
                 ):
                     await self._turn(text, action, queued=True)
         finally:
@@ -742,6 +766,8 @@ class Worker:
     def _finish_result(self, action: str, root: str, outcome: Outcome) -> None:
         if outcome.state == "unknown":
             return
+        if history := self.conversation.history:
+            _app_lifecycle.completed(history.db, root, outcome.state == "failed")
         self.inputs.finish_attachments(action, root)
         entry = self.inputs.entries[action]
         if entry.get("want_result"):
@@ -1099,6 +1125,7 @@ class Worker:
             "work": work,
             "commands": self.provider.commands_catalog(),
             "available_actions": offers,
+            **({"lifecycle": _app_lifecycle.status(history.db)} if (history := self.conversation.history) else {}),
             "editor_revision": self.terminal.revision,
             "epoch": self.editor.epoch,
             "editor": self.editor.snapshot(),
@@ -1392,6 +1419,9 @@ class Worker:
     async def _review_input(self, request: dict[str, Any]) -> dict[str, Any]:
         action, mode = request["action_id"], request["mode"]
         scope = request.get("scope", "")
+        fresh_context = request.get("fresh_context", False)
+        if fresh_context:
+            mode = "queue"
         composed = None
         brief = request.get("brief", "")
         references = request.get("thread_references", [])
@@ -1464,6 +1494,12 @@ class Worker:
             self._record(action, "refused", reason="child_first_input_only")
         elif unavailable := self._review_controls()["unavailable_modes"].get(mode):
             self._record(action, "refused", reason=unavailable)
+        elif (
+            mode == "direct"
+            and not active_root
+            and any(other.get("fresh_context") for _, other in self.inputs.queued())
+        ):
+            self._record(action, "refused", reason="fresh_context_queued")
         elif mode == "direct" and request.get("observed_root", "") != active_root:
             self._record(action, "refused", reason="turn_changed")
         elif rich_question:
@@ -1473,6 +1509,8 @@ class Worker:
         elif attachment_error:
             self._record(action, "refused", reason=attachment_error)
         else:
+            if fresh_context:
+                entry["fresh_context"] = True
             entry["authored_text"] = request.get("brief", "")
             if references:
                 entry["thread_references"] = references
@@ -1492,6 +1530,8 @@ class Worker:
             if mode == "queue":
                 entry["queue_text"] = request.get("brief", "")
                 self.inputs.admit_queue(action, text)
+                if history := self.conversation.history:
+                    _app_lifecycle.sent(history.db, scheduled=entry.get("automatic") == "schedule")
                 self._wake_queue()
                 return self.inputs.receipt(entry)
             event = self.review_changed[action] = asyncio.Event()
@@ -1600,6 +1640,26 @@ class Worker:
                 self._record(action, "refused", reason="control_unavailable")
                 return
             self.terminal.show("working…")
+            if self.inputs.entries[action].get("fresh_context"):
+                history = self.conversation.history
+                if (
+                    history is None
+                    or self.provider.review_workspace != self.conversation.scope["cwd"]
+                ):
+                    self._record(action, "refused", reason="fresh_context_unavailable")
+                    return
+                previous = history.fresh_destination(action)
+                if previous is None:
+                    self.retiring = action
+                    ready = asyncio.get_running_loop().create_future()
+                    self.fresh_session.put_nowait((action, ready))
+                    try:
+                        await ready
+                    finally:
+                        self.retiring = None
+                elif previous != self.provider.thread_id:
+                    self._record(action, "refused", reason="target_changed")
+                    return
             try:
                 text = await self._portable_input(text, action, queued)
             except ValueError:
@@ -1725,6 +1785,25 @@ class Worker:
                     page[key] = child_cursor(work_id, position)
         return page
 
+    def session_background_work(self) -> bool:
+        return any(
+            row["kind"] in ("child", "workflow", "phase", "shell", "background", "hook")
+            and row["state"].lower()
+            not in (
+                "completed",
+                "complete",
+                "done",
+                "failed",
+                "interrupted",
+                "idle",
+                "stopped",
+                "killed",
+                "closed",
+                "notloaded",
+            )
+            for row in self.provider.work()
+        )
+
     def _stop_for_handoff(self, ident: str, thread: str, epoch: str) -> dict[str, str]:
         from ._conversations import handoff
 
@@ -1751,23 +1830,7 @@ class Worker:
         ):
             # A sealed return stays independently readable after its writer closes.
             reason = ""
-        if self.provider.input_blocked() or any(
-            row["kind"] in ("child", "workflow", "phase", "shell", "background", "hook")
-            and row["state"].lower()
-            not in (
-                "completed",
-                "complete",
-                "done",
-                "failed",
-                "interrupted",
-                "idle",
-                "stopped",
-                "killed",
-                "closed",
-                "notloaded",
-            )
-            for row in self.provider.work()
-        ):
+        if self.provider.input_blocked() or self.session_background_work():
             reason = "work_pending"
         if reason:
             return {"state": "blocked", "reason": reason}
@@ -2136,6 +2199,27 @@ class Worker:
                     source["thread"] = native
             match request:
                 case {
+                    "op": "app-lifecycle",
+                    "session_protocol": protocol,
+                    "thread": str(thread),
+                    "account": str(account),
+                    "id": str(ident),
+                    "lifecycle": dict(command),
+                } if (
+                    request.keys()
+                    == {"op", "session_protocol", "thread", "account", "id", "lifecycle"}
+                    and protocol == _SESSION_PROTOCOL
+                    and _valid_uuid(ident)
+                ):
+                    history = self.conversation.history
+                    if thread != native or self.input_account != account or history is None:
+                        response = {"state": "changed"}
+                    else:
+                        response = _app_lifecycle.change(history.db, app, ident, command, self)
+                        end_writer = bool(
+                            self.retiring == ident and command.get("operation") == "settle"
+                        )
+                case {
                     "op": "session-handoff-stop",
                     "session_protocol": protocol,
                     "id": str(ident),
@@ -2189,6 +2273,7 @@ class Worker:
                     ):
                         response.update(
                             workspace=workspace,
+                            fresh_context="review-fresh-context/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )
@@ -2478,12 +2563,14 @@ class Worker:
                         "digest",
                         "editor_revision",
                         "want_result",
+                        "fresh_context",
                         "scope",
                         "epoch",
                         "sealed_input",
                         "attachments",
                         "thread_references",
                         "verified_thread_references",
+                        "automatic",
                         "home",
                     }
                     and _valid_uuid(action)
@@ -2518,7 +2605,10 @@ class Worker:
                         and 0 < len(request["thread_references"]) <= 64
                         and isinstance(request.get("verified_thread_references", []), list)
                     )
+                    and request.get("automatic", "") in ("", "schedule", "workflow")
                     and isinstance(request.get("want_result", False), bool)
+                    and isinstance(request.get("fresh_context", False), bool)
+                    and (not request.get("fresh_context") or "sealed_input" not in request)
                     and mode in ("direct", "queue")
                 ):
                     response = await self._review_input(request)
@@ -2823,7 +2913,13 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         )
         resume = binding.resolve(requested or saved or None) or ""
         if saved and resume != saved:
-            raise ValueError("native thread changed")
+            from ._app_history import AppHistory
+
+            replacements, _ = AppHistory.context_visits(options.results, binding.public)
+            if replacements.get(saved) != resume:
+                raise ValueError("native thread changed")
+            saved_state["nativeThread"] = resume
+            replace_file(state, json.dumps(saved_state).encode())
         if options.fork_from:
             binding.parent = options.fork_from
     except (OSError, ValueError, KeyError):
@@ -2849,7 +2945,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
     ):
         raise LaunchRefused("restore_unverified")
 
-    async def serve(provider: Provider) -> None:
+    async def bind_initial(provider: Provider) -> None:
         if options.add_dir and "session.add_dirs.effect" not in check_operations(
             provider.qualification_settings()
         ):
@@ -2869,78 +2965,164 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             _worktrees.bind(
                 options.results, options.socket.name, generation, cwd, app, provider.thread_id
             )
-        await worker.serve(options.socket, provider)
 
-    if options.provider == "codex":
-        from ._codex_worker_controls import ArchiveSelectionUnavailable
-        from ._worker_codex import CodexWorker
+    @asynccontextmanager
+    async def open_provider(fresh: bool, selection: dict[str, str]) -> AsyncIterator[Provider]:
+        model = selection.get("model") or options.model
+        effort = selection.get("effort") or options.effort
+        initial_fork = "" if fresh else fork_native
+        if options.provider == "codex":
+            from ._codex_worker_controls import ArchiveSelectionUnavailable
+            from ._worker_codex import CodexWorker
 
-        def record_native_owner(pid: int, start_identity: str, socket_path: Path) -> None:
-            replace_file(
-                options.results / f"managed-{options.socket.name}.native.json",
-                json.dumps(
-                    {
-                        "launchId": os.environ.get("SKID_LAUNCH_ID", ""),
-                        "pid": pid,
-                        "startIdentity": start_identity,
-                        "socket": str(socket_path),
-                    }
-                ).encode(),
-            )
+            def record_native_owner(pid: int, start_identity: str, socket_path: Path) -> None:
+                replace_file(
+                    options.results / f"managed-{options.socket.name}.native.json",
+                    json.dumps(
+                        {
+                            "launchId": os.environ.get("SKID_LAUNCH_ID", ""),
+                            "pid": pid,
+                            "startIdentity": start_identity,
+                            "socket": str(socket_path),
+                        }
+                    ).encode(),
+                )
 
-        try:
-            async with CodexWorker.open(
+            approval = selection.get("approval_policy") or options.approval_policy
+            if not isinstance(approval, str) or approval.startswith("{"):
+                approval = options.approval_policy
+            try:
+                async with CodexWorker.open(
+                    executable,
+                    cwd,
+                    worker.terminal,
+                    model,
+                    effort,
+                    approval,
+                    options.sandbox,
+                    resume,
+                    additional_dirs=tuple(options.add_dir),
+                    fork_from=initial_fork,
+                    fork_cwd=source_cwd,
+                    restore_archive=bool(restore) and not fresh,
+                    retained_account="" if fresh else retained,
+                    owner_fd=owner_fd,
+                    on_native_start=record_native_owner,
+                ) as provider:
+                    provider.has_thread_references = lambda action: bool(
+                        worker.inputs.entries.get(action, {}).get("thread_references")
+                    )
+                    yield provider
+            except ArchiveSelectionUnavailable as error:
+                raise LaunchRefused(str(error)) from None
+        else:
+            permission = selection.get("permission_mode") or options.permission_mode
+            from ._worker_claude import ClaudeWorker
+
+            if retained and not fresh:
+                from ._retained_conversations import claude_rows
+
+                page = await asyncio.to_thread(
+                    claude_rows, profile_home, retained, str(source_cwd), "", fork_native or resume
+                )
+                if not page["conversations"]:
+                    raise LaunchRefused("retained_selection_changed")
+            await ClaudeWorker.check_account(executable, cwd)
+            async with ClaudeWorker.open(
                 executable,
                 cwd,
                 worker.terminal,
-                options.model,
-                options.effort,
-                options.approval_policy,
-                options.sandbox,
+                model,
+                effort,
+                permission,
                 resume,
+                stopping=worker.closed,
                 additional_dirs=tuple(options.add_dir),
-                fork_from=fork_native,
+                qualification=check_operations,
+                fork_from=initial_fork,
                 fork_cwd=source_cwd,
-                restore_archive=bool(restore),
-                retained_account=retained,
-                owner_fd=owner_fd,
-                on_native_start=record_native_owner,
+                on_workspace=os.chdir,
+                session_home=session_home,
             ) as provider:
-                provider.has_thread_references = lambda action: bool(
-                    worker.inputs.entries.get(action, {}).get("thread_references")
+                yield provider
+
+    service: asyncio.Task[None] | None = None
+    request: asyncio.Task[tuple[str, asyncio.Future[None]]] | None = None
+    action = ""
+    ready: asyncio.Future[None] | None = None
+    selection: dict[str, str] = {}
+    try:
+        while True:
+            async with open_provider(bool(action), selection) as provider:
+                if service is None:
+                    await bind_initial(provider)
+                    service = asyncio.create_task(worker.serve(options.socket, provider))
+                else:
+                    if provider.review_workspace != str(cwd):
+                        raise SessionMismatch("fresh context opened in another working directory")
+                    actual = provider.qualification_settings()
+                    if any(actual.get(k) != v for k, v in selection.items()):
+                        raise SessionMismatch(
+                            "fresh context opened with different provider settings"
+                        )
+                    binding.start_fresh(action, provider.thread_id)
+                    if options.worktree:
+                        _worktrees.bind(
+                            options.results,
+                            options.socket.name,
+                            generation,
+                            cwd,
+                            binding.public,
+                            provider.thread_id,
+                        )
+                    worker.inputs.data["nativeThread"] = provider.thread_id
+                    worker.inputs.data["occupied"] = False
+                    worker.inputs.save()
+                    worker.view = worker.terminal.review_view
+                    worker.view.history = binding.history
+                    worker.work_views.clear()
+                    worker.bind_provider(provider)
+                    assert ready is not None
+                    ready.set_result(None)
+                    ready = None
+                request = asyncio.create_task(worker.fresh_session.get())
+                done, _ = await asyncio.wait(
+                    (service, request), return_when=asyncio.FIRST_COMPLETED
                 )
-                await serve(provider)
-        except ArchiveSelectionUnavailable as error:
-            raise LaunchRefused(str(error)) from None
-    else:
-        from ._worker_claude import ClaudeWorker
-
-        if retained:
-            from ._retained_conversations import claude_rows
-
-            page = await asyncio.to_thread(
-                claude_rows, profile_home, retained, str(source_cwd), "", fork_native or resume
-            )
-            if not page["conversations"]:
-                raise LaunchRefused("retained_selection_changed")
-        await ClaudeWorker.check_account(executable, cwd)
-        async with ClaudeWorker.open(
-            executable,
-            cwd,
-            worker.terminal,
-            options.model,
-            options.effort,
-            options.permission_mode,
-            resume,
-            stopping=worker.closed,
-            additional_dirs=tuple(options.add_dir),
-            qualification=check_operations,
-            fork_from=fork_native,
-            fork_cwd=source_cwd,
-            on_workspace=os.chdir,
-            session_home=session_home,
-        ) as provider:
-            await serve(provider)
+                if service in done:
+                    await service
+                    return
+                action, ready = request.result()
+                request = None
+                # Capture the actual capability and permission settings before disconnect.
+                await provider.capture_settings()
+                captured = provider.qualification_settings()
+                keys = (
+                    "model",
+                    "model_provider",
+                    "effort",
+                    "approval_policy",
+                    "sandbox",
+                    "permission_mode",
+                    "permission_profile",
+                    "approvals_reviewer",
+                    "service_tier",
+                )
+                selection = {k: v for k in keys if isinstance(v := captured.get(k), str)}
+            # The old receiver is closed before any callbacks from the fresh native session.
+            worker.terminal.review_view = ReviewView()
+            worker.terminal.review_view.bind_window(options.results, options.socket, resumed=False)
+            resume = ""
+    finally:
+        if ready is not None and not ready.done():
+            worker._record(action, "refused", reason="fresh_context_unavailable")
+            ready.cancel()
+        if request is not None:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        if service is not None:
+            worker.closed.set()
+            await asyncio.gather(service, return_exceptions=True)
 
 
 def main() -> None:

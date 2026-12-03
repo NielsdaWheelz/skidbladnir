@@ -60,6 +60,14 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 
 // onKey applies the same admission rule used by the hint and verdict.
 func (m *model) onKey(message tea.KeyPressMsg) tea.Cmd {
+	if p := m.fold.conversations; p != nil && p.lifecycle != nil {
+		action, back := p.lifecycle.key(message)
+		if back {
+			p.lifecycle = nil
+			return m.searchConversations(p.query)
+		}
+		return action
+	}
 	pressed := message.String()
 	if m.quotaDetails.pending != nil {
 		return nil

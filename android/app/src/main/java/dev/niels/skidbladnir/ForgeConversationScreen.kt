@@ -39,6 +39,7 @@ internal fun ForgeConversationScreen(
         ForgeWorktreeScreen(picker, enabled, controller)
         return
     }
+    var shelf by remember(request.scope) { mutableStateOf("active") }
     val directoryMatched = request.cwd != null
     var deleteSelection by remember(request) { mutableStateOf<RetainedConversation?>(null) }
     deleteSelection?.takeIf { enabled }?.let { row ->
@@ -80,6 +81,11 @@ internal fun ForgeConversationScreen(
                 label = { Text("Match working directory") },
             )
         }
+        Row {
+            for (value in listOf("active", "snoozed", "settled")) FilterChip(
+                selected=shelf==value, onClick={shelf=value}, label={Text(value.replaceFirstChar(Char::uppercase))},
+            )
+        }
         picker.notice?.let { Text(it, color = Muted) }
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f),
@@ -98,9 +104,10 @@ internal fun ForgeConversationScreen(
                     }
                 }
                 is GatewayResult.Success -> {
-                    if (result.value.conversations.isEmpty()) item { Text("No matching conversations.", color = Muted) }
+                    val rows = result.value.conversations.filter { (it.lifecycle?.state ?: "active") == shelf }
+                    if (rows.isEmpty()) item { Text("No matching $shelf conversations.", color = Muted) }
                     if (result.value.truncated) item { Text("More conversations match. Refine the search.", color = Muted) }
-                    items(result.value.conversations, key = { it.conversation.thread }) { row ->
+                    items(rows, key = { it.conversation.thread }) { row ->
                         Row(Modifier.fillMaxWidth()) {
                             TextButton(
                                 onClick = { controller.selectForgeConversation(request, row) },
@@ -112,6 +119,9 @@ internal fun ForgeConversationScreen(
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            if (row.lifecycle != null && !row.archived) ConversationVisibilityButton(
+                                controller.reviewGateway, request.scope.machine, row.conversation.thread, row.lifecycle, enabled,
+                            ) { controller.refineForgeConversations(request) }
                             if (row.pinOperation in setOf("thread.pin", "thread.unpin")) TextButton(
                                 enabled = picker.pendingAction?.running != true,
                                 onClick = { controller.changeForgeConversation(request, row) },

@@ -14,6 +14,8 @@ import (
 )
 
 type Request struct {
+	Automatic                string                      `json:"automatic,omitempty"`
+	Lifecycle                *api.AppLifecycleChange     `json:"lifecycle,omitempty"`
 	ThreadCandidates         []api.ReviewThreadRef       `json:"candidates,omitempty"`
 	Detail                   *api.ReviewItemDetail       `json:"detail,omitempty"`
 	ThreadReferences         []api.ReviewThreadReference `json:"thread_references,omitempty"`
@@ -42,6 +44,7 @@ type Request struct {
 	Since                    string                      `json:"since,omitempty"`
 	SealedInput              *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
 	WantResult               bool                        `json:"want_result,omitempty"`
+	FreshContext             bool                        `json:"fresh_context,omitempty"`
 	ActionID                 string                      `json:"action_id,omitempty"`
 	Thread                   string                      `json:"thread,omitempty"`
 	Mode                     string                      `json:"mode,omitempty"`
@@ -53,6 +56,7 @@ type Request struct {
 }
 
 type Response struct {
+	ID                      string                `json:"id"`
 	ForkPoint               string                `json:"fork_point"`
 	ForkEmpty               bool                  `json:"fork_empty"`
 	UnavailableEnvironments []string              `json:"unavailable_environments"`
@@ -98,6 +102,7 @@ type Response struct {
 }
 
 type WorkView struct {
+	Lifecycle        *api.AppLifecycle `json:"lifecycle"`
 	ReadRevision     string            `json:"read_revision"`
 	SessionProtocol  string            `json:"session_protocol"`
 	UnavailableModes map[string]string `json:"unavailable_modes"`

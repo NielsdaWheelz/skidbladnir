@@ -94,6 +94,9 @@ func (p *passageView) paint() string {
 	bold := ansi.Style{}.Bold()
 	dim := ansi.Style{}.Faint()
 	title := p.name
+	if s := p.latest.Lifecycle; s != nil && s.State != "active" {
+		title += " · " + lifecycleLabel(s)
+	}
 	if p.latest.Conversation != nil {
 		title = p.latest.Conversation.Provider + " · " + title
 	}
@@ -270,6 +273,12 @@ func (p *passageView) paint() string {
 			stage(4+i, row)
 		}
 		stage(p.height-2, "enter inserts at caret · esc discards · ↑↓ scroll")
+		return strings.Join(lines, "\n")
+	}
+	if p.lifecycle != nil {
+		for i, v := range p.lifecycle.lines() {
+			stage(2+i, v)
+		}
 		return strings.Join(lines, "\n")
 	}
 	if len(p.switchChoices) != 0 {

@@ -234,6 +234,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		if view.SessionProtocol == api.ManagedSessionProtocol || managedworker.CheckSessionProtocol(ctx, session.Agent.WorkerSocket) == nil {
 			out.Capabilities = append(out.Capabilities, api.ManagedSessionProtocol)
 			out.AvailableActions = view.AvailableActions
+			out.Lifecycle = view.Lifecycle
 			if in.Latest && actor.Foreground.Provider == "Codex" && view.FeedbackAvailable &&
 				api.ValidSHA256(actor.Account) && api.ValidUUID(view.Thread) && api.ValidUUID(view.Epoch) {
 				out.Capabilities = append(out.Capabilities, api.ReviewFeedbackCapability)
@@ -245,6 +246,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			if composition.Attachments == api.ReviewAttachmentsCapability && len(composition.Types) != 0 {
 				out.AttachmentTypes = composition.Types
 				out.Capabilities = append(out.Capabilities, api.ReviewAttachmentsCapability)
+			}
+			if composition.FreshContext == api.ReviewFreshContextCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewFreshContextCapability)
 			}
 			if composition.InputHistory == api.ReviewInputHistoryCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewInputHistoryCapability)

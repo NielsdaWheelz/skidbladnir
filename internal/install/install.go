@@ -337,25 +337,35 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if retained, err = i.preflightWorkers(ctx, restartConfig, false); err != nil {
 			return err
 		}
-		if retained[final] || retained[""] {
-			if _, err := os.Lstat(final); err == nil {
-				return &ActionRequired{errors.New("close the managed sessions using this release before reinstalling its files")}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		// A shell can still be entering a launch admitted by the stopped gateway.
-		// Keep its source through this update even before the worker becomes visible.
+		// An admitted shell can still need its original router even across
+		// several updates before a worker becomes visible.
 		after, _, err := i.inspectTerminal(ctx, false)
 		if err != nil {
 			return err
 		}
 		if after.SessionCount != 0 {
-			previous, err := filepath.EvalSymlinks(current)
+			client, err := terminalClient()
 			if err != nil {
 				return err
 			}
-			retained[previous] = true
+			starts, err := client.ManagedLaunchReleases(ctx, after.Identity)
+			if err != nil {
+				return err
+			}
+			for _, name := range starts {
+				if name == "current" {
+					retained[""] = true
+				} else {
+					retained[filepath.Join(releases, name)] = true
+				}
+			}
+		}
+		if retained[final] || retained[""] {
+			if _, err := os.Lstat(final); err == nil {
+				return &ActionRequired{errors.New("close the managed sessions and launch panes using this release before reinstalling its files")}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if runtimeChange || *restartTerminals {

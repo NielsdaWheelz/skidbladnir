@@ -101,6 +101,7 @@ internal val SessionTarget.pane get() = PaneRef(lifetime, session.activePaneId)
     val currentRoot: String? = null,
     val model: String? = null,
     val activity: String? = null,
+    val lifecycle: ConversationVisibility? = null,
     val modes: List<String> = emptyList(),
     val unavailableModes: Map<String, String> = emptyMap(),
     val editorRevision: Long = 0,

@@ -62,6 +62,7 @@ class WorkerTerminal:
         self.review_view = ReviewView()
         self.answers_enabled: Callable[[str], bool] = lambda _: False
         self._prompts: list[_Prompt] = []
+        self.requests_changed: Callable[[], None] = lambda: None
         self._editor: ReviewInputs | None = None
         self._caret = 0
         self._draft_positions = [0]
@@ -393,6 +394,7 @@ class WorkerTerminal:
                 stop_search()
             self._parked_draft = buffer.document
         self._prompts.append(prompt)
+        self.requests_changed()
         if first:
             buffer.reset()
             self._show_prompt()
@@ -401,6 +403,7 @@ class WorkerTerminal:
         finally:
             active = self._prompts[0] is prompt
             self._prompts.remove(prompt)
+            self.requests_changed()
             if active:
                 buffer.reset()
                 if self._prompts:

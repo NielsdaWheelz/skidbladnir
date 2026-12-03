@@ -242,7 +242,7 @@ func (g *Gateway) startWorkflowAgent(ctx context.Context, data json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
+	r, err := g.submitManagedDelivery(ctx, target.Session.Handle(), id, "host workflow", api.ReviewDeliveryRequest{Automatic: "workflow", SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", ObservedRoot: c.CurrentRoot, WantResult: true, Segments: []api.ReviewSegment{{Text: &in.Prompt}}})
 	return workflowStart(r, err)
 }
 func (g *Gateway) workflowAgentResult(ctx context.Context, t stepTurn) (any, error) {

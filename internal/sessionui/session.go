@@ -356,6 +356,10 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.settleCreateWorkspace(message)
 	case worktreeRemovalMsg:
 		command = m.settleWorktreeRemoval(message)
+	case lifecycleReply:
+		if p := m.fold.conversations; p != nil && p.lifecycle == message.menu {
+			p.lifecycle.accept(message)
+		}
 	case savedConversationActionMsg:
 		command = m.settleSavedConversationAction(message)
 	case conversationSearchMsg:

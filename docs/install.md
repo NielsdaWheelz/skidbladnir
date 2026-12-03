@@ -154,9 +154,10 @@ notarized. The release signature covers it, and the installer also checks its
 code signature. The installer downloads it with curl, which does not quarantine
 files, so Gatekeeper does not ask about it.
 
-gateway-only updates preserve tmux sessions and programs. a running worker keeps
-its original release files. a later update frees them after it exits. close the
-workers using a release before reinstalling that exact copy. terminal runtime
+gateway-only updates preserve tmux sessions and programs. a managed launch pane
+keeps its original release, including while its login shell is still starting.
+a later update frees the files after the pane closes and its worker exits.
+close the sessions using a release before reinstalling that exact copy. terminal runtime
 replacement and uninstall have separate preflight requirements; see
 [installation](architecture.md#installation).
 

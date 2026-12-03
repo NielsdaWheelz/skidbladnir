@@ -51,7 +51,7 @@ func (g *Gateway) putReviewInput(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	// Managed messages must go through the home reservation.
-	if input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
+	if input.Automatic != "" || input.Action == nil && input.Scope != "child" || discard && input.Action != nil {
 		reviewError(w, review.ErrInvalid)
 		return
 	}
@@ -108,6 +108,12 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	if err != nil {
 		return api.ReviewReceipt{}, err
 	}
+	if input.FreshContext {
+		version, err := managedworker.ReviewCompositionTarget(ctx, socket, input.Target.Thread, input.Epoch)
+		if err != nil || version.FreshContext != api.ReviewFreshContextCapability {
+			return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
+		}
+	}
 	receipt, owned, err := g.reviews.ClaimInput(id, input)
 	if err != nil {
 		return receipt, err
@@ -149,7 +155,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 			return g.reviews.FinishInput(receipt)
 		}
 	}
-	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot), input.Attachments); err != nil {
+	if err := g.verifyReviewAttachments(ctx, socket, id, input.Target, input.Epoch, api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot, input.FreshContext), input.Attachments); err != nil {
 		receipt.State, receipt.Reason = "conflict", "sealed attachments unavailable or destination changed."
 		return g.reviews.FinishInput(receipt)
 	}
@@ -161,8 +167,8 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 		}
 	}
 	request := managedworker.Request{
-		ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
-		WantResult: input.WantResult, Op: "review-input", ActionID: id, Thread: thread,
+		Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
+		WantResult: input.WantResult, FreshContext: input.FreshContext, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,

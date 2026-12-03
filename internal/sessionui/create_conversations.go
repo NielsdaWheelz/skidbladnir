@@ -23,6 +23,9 @@ type retainedSelection struct {
 }
 
 type conversationPicker struct {
+	lifecycle      *lifecycleMenu
+	shelf          string
+	all            []api.AgentConversationRow
 	draft          fold
 	scope          retainedScope
 	cwd, query     string
@@ -164,6 +167,7 @@ func (m *model) searchConversations(query string) tea.Cmd {
 	p.stop()
 	p.confirmDelete, p.confirmRemoval = nil, nil
 	p.query, p.page, p.cursor, p.problem = query, api.AgentConversationPage{}, 0, ""
+	p.all = nil
 	if m.conversationScopeProblem() != "" {
 		return nil
 	}
@@ -231,10 +235,14 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 	for _, row := range page.Conversations {
 		cwd, _, _ := parseDirectoryDraft(row.CWD)
 		if row.Conversation.MatchesAccount(p.scope.provider, p.scope.account) && api.ValidAgentThread(row.Conversation.Thread) && strings.HasPrefix(cwd, "/") {
-			p.page.Conversations = append(p.page.Conversations, row)
-			if row.Conversation.Thread == p.keepThread {
-				p.cursor = len(p.page.Conversations) - 1
-			}
+			p.all = append(p.all, row)
+		}
+	}
+	p.filtered()
+	for i, row := range p.page.Conversations {
+		if row.Conversation.Thread == p.keepThread {
+			p.cursor = i
+			break
 		}
 	}
 	p.keepThread = ""
@@ -296,6 +304,7 @@ func (m *model) conversationKeys() []key {
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true,
 			act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
 	}
+	keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "active / snoozed / settled", rank: 2, act: func(*model) tea.Cmd { p.nextShelf(); return nil }})
 	if p.cwd != "" {
 		keys = append(keys, key{keys: []string{"ctrl+a"}, show: "ctrl-a", label: "all directories", rank: 3,
 			act: func(m *model) tea.Cmd {
@@ -305,6 +314,12 @@ func (m *model) conversationKeys() []key {
 	}
 	if len(p.page.Conversations) > 0 {
 		row := p.page.Conversations[p.cursor]
+		if row.Lifecycle != nil && !row.Archived {
+			keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "conversation visibility", rank: 2, can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd {
+				p.lifecycle = &lifecycleMenu{ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle}
+				return p.lifecycle.send(nil, true)
+			}})
+		}
 		if row.Archived && row.DeleteArchived {
 			keys = append(keys, key{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "delete archive", rank: 2,
 				can: func(m *model) string {
@@ -329,6 +344,13 @@ func (m *model) conversationKeys() []key {
 
 func (m *model) conversationLines(capacity, width int) []line {
 	p := m.fold.conversations
+	if menu := p.lifecycle; menu != nil {
+		var lines []line
+		for _, s := range menu.lines() {
+			lines = append(lines, line{{text: s}})
+		}
+		return lines
+	}
 	if p.worktrees != nil {
 		return m.worktreeLines(p, capacity, width)
 	}
@@ -344,7 +366,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		directory = "selected directory"
 	}
 	lines := []line{
-		{{text: "saved conversations · " + m.form.launch.label() + " · " + directory, bold: true}},
+		{{text: p.shelfLabel() + " · " + m.form.launch.label() + " · " + directory, bold: true}},
 		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true), bold: true}},
 	}
 	problem := m.conversationScopeProblem()
@@ -390,6 +412,9 @@ func retainedLabel(row api.AgentConversationRow) string {
 		name = "untitled"
 	}
 	parts = append(parts, name)
+	if row.Lifecycle != nil && row.Lifecycle.State != "active" {
+		parts = append(parts, lifecycleLabel(row.Lifecycle))
+	}
 	if row.Pinned != nil && *row.Pinned {
 		parts = append(parts, "pinned")
 	}

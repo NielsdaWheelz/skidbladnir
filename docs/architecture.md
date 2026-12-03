@@ -3543,10 +3543,10 @@ installation operation runs at a time (`install.lock`).
    other volumes use staged displacement and restoration.
    gateway-only updates stop only the gateway/notification jobs, switch `current`,
    prove readiness, then prune unoccupied releases. a live worker keeps its resolved
-   interpreter tree. open panes also keep the previous selection through that update
-   while admitted launches finish. an unattributed compatible interpreter keeps all
-   release trees until a later update can identify it or prove exit. replacing an
-   occupied copy of the same release requires closing its managed workers.
+   interpreter tree. tmux records the original release helper for each managed launch.
+   its files remain until the pane closes, even if shell startup spans several updates.
+   an unattributed compatible interpreter or an older launch through the mutable
+   selection keeps all releases. replacing an occupied release requires its sessions to close.
    an unchanged normalized runtime payload,
    signer/requirement and effective service definition leave its files/job/pid intact.
    after signature verification, comparison excludes code signatures and the Go

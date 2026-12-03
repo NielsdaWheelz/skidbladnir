@@ -92,6 +92,19 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 		return client.switchProvider(ctx, request.Ref, request)
 	}
 	switch request.Operation {
+	case "lifecycle":
+		target, ok := client.managedPeer(request)
+		if !ok {
+			return Failed("machine_unknown", "not_sent")
+		}
+		out, err := client.ConversationLifecycle(ctx, target.Machine, request.Text, request.ID, request.Lifecycle)
+		if err != nil {
+			return reviewFailure(err)
+		}
+		if request.ID == "" {
+			return success(out.Lifecycle)
+		}
+		return success(out)
 	case "history":
 		return client.appHistory(ctx, request)
 	case "reference-read":

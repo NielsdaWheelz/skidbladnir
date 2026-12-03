@@ -72,6 +72,7 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	lifecycle         *lifecycleMenu
 	shortcutsOpen     bool
 	speechHelper      string
 	speechConfirm     bool
@@ -759,6 +760,10 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !wasWide && p.width >= compositor.WideColumns {
 			return p, p.readCheckout()
 		}
+	case lifecycleReply:
+		if p.lifecycle == event.menu {
+			p.lifecycle.accept(event)
+		}
 	case passageCheckout:
 		return p, p.acceptCheckout(event)
 	case passageReviewHandoff:
@@ -971,6 +976,13 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
+	if p.lifecycle != nil && key.String() != "ctrl+]" {
+		cmd, back := p.lifecycle.key(key)
+		if back {
+			p.lifecycle = nil
+		}
+		return cmd
+	}
 	if p.speechConfirm {
 		switch key.String() {
 		case "enter":
@@ -1079,6 +1091,12 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	case "alt+m":
 		p.speechConfirm = p.speechHelper != "" && p.focus == passageEditor && p.child == nil
 		return nil
+	case "alt+l":
+		if p.latest.Conversation == nil || p.latest.Lifecycle == nil || p.child != nil {
+			return nil
+		}
+		p.lifecycle = &lifecycleMenu{ctx: p.ctx, client: p.client, machine: p.ref.Machine, thread: p.latest.Conversation.Thread, current: p.latest.Lifecycle}
+		return p.lifecycle.send(nil, true)
 	case "alt+v":
 		return p.openSwitch()
 	case "alt+w":

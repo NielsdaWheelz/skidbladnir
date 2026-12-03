@@ -21,6 +21,7 @@ const (
 
 // Request is shared by command parsing and the session browser. It is never a wire DTO.
 type Request struct {
+	Lifecycle        *api.AppLifecycleChange
 	Operation        string
 	TrustVerb        string
 	TrustLaunchID    string
@@ -30,6 +31,7 @@ type Request struct {
 	Mode             string
 	Observe          bool
 	WantResult       bool
+	FreshContext     bool
 	Objective        string
 	Conversation     *api.ReviewConversation
 	RestoreArchive   bool

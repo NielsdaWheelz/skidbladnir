@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS authored(
   body TEXT NOT NULL, UNIQUE(session,turn,item));
 CREATE TABLE IF NOT EXISTS fork_items(
   sequence INTEGER PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, action TEXT);
+CREATE TABLE IF NOT EXISTS context_breaks(
+  action TEXT PRIMARY KEY, prior INTEGER NOT NULL, destination INTEGER UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS handoffs(
   id TEXT PRIMARY KEY, source INTEGER NOT NULL, through INTEGER NOT NULL,
   editor TEXT NOT NULL, destination INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
@@ -66,7 +68,9 @@ class AppHistory:
         path = _path(results, self.thread)
         path.touch(mode=0o600, exist_ok=True)
         self.db = sqlite3.connect(path)
-        self.db.executescript(_SCHEMA)
+        from . import _app_lifecycle
+
+        self.db.executescript(_SCHEMA + _app_lifecycle.SCHEMA)
         with self.db:
             saved = self.db.execute("SELECT environment,thread FROM app").fetchall()
             owner = binding["environment"], self.thread
@@ -237,11 +241,75 @@ class AppHistory:
                     )
             self.db.execute("UPDATE sessions SET imported=0,omitted=0 WHERE id=?", (self.session,))
 
+    def fresh_destination(self, action: str) -> str | None:
+        row = self.db.execute(
+            "SELECT s.native FROM context_breaks b JOIN sessions s ON s.id=b.destination WHERE b.action=?",
+            (action,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def start_fresh(self, action: str, native: str) -> None:
+        """Commit the new native address and its visible boundary before dispatching the input."""
+        if native == self.native or str(UUID(action)) != action or str(UUID(native)) != native:
+            raise ValueError("fresh session did not receive a new native address")
+        previous = self.session
+        source = {"kind": "pane-output", "itemKind": "sessionBoundary", "item": action}
+        with self.db:
+            address = self.db.execute(
+                "SELECT provider,account FROM sessions WHERE id=?", (previous,)
+            ).fetchone()
+            destination = self.db.execute(
+                "INSERT INTO sessions(provider,account,native,imported,omitted) VALUES (?,?,?,0,0)",
+                (*address, native),
+            ).lastrowid
+            self.db.execute(
+                """INSERT INTO messages(session,turn,item,kind,role,body,source,origin)
+                   VALUES (?,?,?,'sessionBoundary','activity','New session',?,'fresh')""",
+                (destination, action, action, _json(source)),
+            )
+            self.db.execute(
+                "INSERT INTO context_breaks VALUES (?,?,?)", (action, previous, destination)
+            )
+        self.session, self.native = destination, native
+
+    @staticmethod
+    def context_visits(
+        results: Path, thread: str
+    ) -> tuple[dict[str, str], set[tuple[str, str, str]]]:
+        """Direct resets replace a visit. A provider visited only before the last reset must start fresh."""
+        path = _path(results, thread)
+        if not path.exists():
+            return {}, set()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            # A retained conversation may never have run the worker which introduced breaks.
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context_breaks'").fetchone():
+                return {}, set()
+            changes = db.execute(
+                """SELECT p.native,n.native,n.id FROM context_breaks b
+                   JOIN sessions p ON p.id=b.prior JOIN sessions n ON n.id=b.destination ORDER BY b.destination"""
+            ).fetchall()
+            if not changes:
+                return {}, set()
+            # Forks copy other conversations into sessions for display. Only a visit
+            # that actually owned this app is retired as a writable native address.
+            retired = set(
+                db.execute(
+                    """SELECT provider,account,native FROM sessions WHERE id<? AND id IN (
+                     SELECT source FROM handoffs UNION SELECT destination FROM handoffs
+                     UNION SELECT prior FROM context_breaks UNION SELECT destination FROM context_breaks)""",
+                    (changes[-1][2],),
+                )
+            )
+            replacements = {}
+            for prior, current, _ in reversed(changes):
+                replacements[prior] = replacements.get(current, current)
+            return replacements, retired
+
     def uses_app_timeline(self) -> bool:
         return bool(
             self.db.execute(
                 """SELECT EXISTS(SELECT 1 FROM handoffs WHERE destination IS NOT NULL)
-               OR EXISTS(SELECT 1 FROM fork_items)"""
+               OR EXISTS(SELECT 1 FROM messages WHERE kind='sessionBoundary') OR EXISTS(SELECT 1 FROM fork_items)"""
             ).fetchone()[0]
         )
 
@@ -271,6 +339,21 @@ class AppHistory:
         blocks = []
         for _, session, account, native, source_json, body, detail in found[:16]:
             source = json.loads(source_json)
+            if source.get("itemKind") == "sessionBoundary":
+                blocks.append(
+                    {
+                        "id": "pane-output:" + UUID(source["item"]).hex,
+                        "source": {
+                            "kind": "pane-output",
+                            "provider": self.provider,
+                            "thread": self.native,
+                            "itemKind": "sessionBoundary",
+                        },
+                        "sealed": False,
+                        "visibleText": body,
+                    }
+                )
+                continue
             if session != self.session:
                 source.update(thread=self.native, originThread=native, account=account)
                 # App admission can precede the provider's sealed user echo.

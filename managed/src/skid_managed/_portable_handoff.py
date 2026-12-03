@@ -61,7 +61,12 @@ def selection(
         "SELECT coalesce(max(through),0) FROM handoffs WHERE destination=? AND delivered=1",
         (history.session,),
     ).fetchone()[0]
-    lower = max(previous, covered)
+    # A later switch may carry only context written after the most recent /clear, including inherited breaks.
+    boundary = db.execute(
+        "SELECT coalesce(max(sequence),0) FROM messages WHERE kind='sessionBoundary' AND sequence<=?",
+        (through,),
+    ).fetchone()[0]
+    lower = max(previous, covered, boundary)
     text = prompt.text if isinstance(prompt, ComposedInput) else prompt
     attachments = prompt.attachments if isinstance(prompt, ComposedInput) else ()
     try:

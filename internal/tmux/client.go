@@ -106,6 +106,10 @@ func (client Client) TerminalCommand(directory, launch string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
+	executable, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		return nil, err
+	}
 	return []string{"--", executable, "terminal-exec",
 		base64.RawURLEncoding.EncodeToString([]byte(directory)),
 		launch, base64.RawURLEncoding.EncodeToString([]byte(client.shellPath))}, nil

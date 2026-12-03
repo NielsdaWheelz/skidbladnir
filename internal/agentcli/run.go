@@ -286,6 +286,9 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   to require the open conversation. --json returns the conversation, epoch and
   log selection after saving the archive locally.
 `},
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation settle|unsettle|snooze|unsnooze [--until RFC3339] | --id UUID --observe] --json
+  read a saved conversation's visibility, settle it when its work has finished, or snooze it until the chosen time.
+`},
 	{"history", `skid history --machine-id HOST --thread-id UUID [--message-id UUID] [--cursor CURSOR] --json
   reads saved app messages across provider changes. each message includes its original source; --cursor continues the returned page.
 `},
@@ -301,7 +304,7 @@ skid switch --ref REF --id UUID --observe --json
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
 `},
-	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--image PATH | --document PATH]... [--thread-reference JSON]... [--stdin]
+	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context] [--image PATH | --document PATH]... [--thread-reference JSON]... [--stdin]
 skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
@@ -477,11 +480,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			return nil, errors.New("duplicate option")
 		}
 		switch name {
-		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs":
+		case "--json", "--stdin", "--terminal", "--help", "--unassigned", "--clear", "--terminal-only", "--explain", "--delegate", "--want-result", "--fresh-context", "--observe", "--last-response", "--restore-archive", "--worktree", "--scratch", "--include-provider-logs", "--edits", "--trust-additional-dirs":
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread-id", "--message-id", "--image", "--document", "--output", "--turn", "--cursor", "--thread-reference", "--query", "--add-dir", "--operation", "--until":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -565,6 +568,7 @@ func parse(args []string) (command, error) {
 	result.request.NewWorktree = values.has("--worktree")
 	result.request.Scratch = values.has("--scratch")
 	result.request.WantResult = values.has("--want-result")
+	result.request.FreshContext = values.has("--fresh-context")
 	result.request.Objective = values["--objective"]
 	if model := values["--model"]; model != "" {
 		result.request.Model = new(model)
@@ -618,6 +622,9 @@ func parse(args []string) (command, error) {
 	if result.request.TrustAdditionalDirs && len(result.request.AdditionalDirectories) == 0 {
 		return result, errors.New("--trust-additional-dirs requires --add-dir")
 	}
+	if result.request.FreshContext && (result.request.Operation != "send" || result.request.Observe) {
+		return result, errors.New("--fresh-context requires a new send")
+	}
 	if len(result.request.ThreadReferences) != 0 && (result.request.Operation != "send" || result.request.Observe ||
 		!values.has("--id")) {
 		return result, errors.New("--thread-reference requires send with an explicit action id")
@@ -627,6 +634,35 @@ func parse(args []string) (command, error) {
 			return result, errors.New("query is a conversations option")
 		}
 		result.request.Text = values["--query"]
+	}
+	if result.request.Operation == "lifecycle" {
+		if len(operands) != 0 || !result.json || !api.ValidUUID(values["--thread-id"]) || result.request.MachineID.String() == "" {
+			return result, errors.New("lifecycle needs --machine-id, --thread-id and --json")
+		}
+		for key := range values {
+			switch key {
+			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--observe":
+			default:
+				return result, errors.New("invalid lifecycle option")
+			}
+		}
+		result.request.Text, result.request.ID = values["--thread-id"], values["--id"]
+		if values.has("--id") && !api.ValidUUID(result.request.ID) {
+			return result, errors.New("invalid lifecycle action id")
+		}
+		if values.has("--operation") {
+			q := api.AppLifecycleChange{Operation: values["--operation"], Until: values["--until"]}
+			if !q.Valid() || result.request.ID == "" || values.has("--observe") {
+				return result, errors.New("invalid lifecycle change")
+			}
+			result.request.Lifecycle = &q
+		} else if values.has("--until") || (result.request.ID != "") != values.has("--observe") {
+			return result, errors.New("observe requires the original action id")
+		}
+		return result, nil
+	}
+	if values.has("--operation") || values.has("--until") {
+		return result, errors.New("operation and until are lifecycle options")
 	}
 	if result.request.Operation == "workspace-trust" {
 		err := result.workspaceTrustOptions(operands, values)

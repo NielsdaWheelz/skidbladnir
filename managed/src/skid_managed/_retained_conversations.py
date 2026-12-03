@@ -583,7 +583,10 @@ async def _read(options: argparse.Namespace) -> dict[str, Any]:
                     continue
                 if known["cwd"] != row["cwd"]:
                     raise ArchiveError("source_conflict")
+                from . import _app_lifecycle
+
                 identity["thread"] = known["thread"]
+                row["lifecycle"] = _app_lifecycle.read(options.results, known)
                 if not row.get("name"):
                     row["name"] = known["title"]
             visible.append(row)

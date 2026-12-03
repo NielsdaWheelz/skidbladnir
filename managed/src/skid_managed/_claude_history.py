@@ -239,6 +239,15 @@ def _parallel_rows(rows: list[dict[str, Any]], chain: list[dict[str, Any]]) -> l
     return sorted([*chain, *extra.values()], key=lambda row: row["offset"]) if extra else chain
 
 
+def proposed_plan(value: object) -> str | None:
+    if isinstance(value, dict) and value.get("type") == "record":
+        value = value.get("value")
+    plan = value.get("plan") if isinstance(value, dict) else None
+    if isinstance(plan, str):
+        return plan.strip() or None
+    return None
+
+
 def content_blocks(
     thread: str,
     turn: str,
@@ -276,6 +285,11 @@ def content_blocks(
             continue
         if isinstance(text, str) and text:
             result.append(block("claude", thread, turn, f"{item}/{i}", kind, cutoff, text))
+        if kind == "tool_use" and part.get("name") == "ExitPlanMode":
+            if plan := proposed_plan(part.get("input")):
+                result.append(
+                    block("claude", thread, turn, f"{item}/plan-{i}", "proposed_plan", cutoff, plan)
+                )
     if declined:
         result.append(
             block(
@@ -1530,20 +1544,20 @@ class ClaudeHistory:
                     return candidates[0]["turn"], item["source"]["item"]
             return None
 
-    def active_automatic(self) -> tuple[str, dict[str, Any]] | None:
+    def active_automatic(self, item: str) -> tuple[str, dict[str, Any]] | None:
+        """The unfinished main-chain root that owns this exact live SDK message."""
         path = self.locate(self.thread, str(self.cwd))
         if path is None:
             return None
-
         with self.lock, path.open("rb") as stream:
             self._refresh(stream)
-            if not self.visible:
+            if (member := self.positions.get(item)) is None:
                 return None
-            root = self.visible[-1]["turn"]
+            root = self.visible[member]["turn"]
+            if root != self.visible[-1]["turn"] or root in self.finished:
+                return None
             address = self.positions.get(root)
-            if address is None or root in self.finished:
-                return None
-            origin = self.visible[address]["origin"]
+            origin = self.visible[address]["origin"] if address is not None else None
             if isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
                 return root, origin
             return None

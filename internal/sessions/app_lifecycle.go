@@ -1,0 +1,133 @@
+package sessions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/managedworker"
+)
+
+var ErrAppLifecycleUnknown = errors.New("conversation change unconfirmed")
+
+func (m *Manager) lifecycleCatalog(ctx context.Context, target map[string]any, out any) error {
+	data, err := json.Marshal(map[string]any{"environment": m.recovery.machine.String(), "lifecycle": target})
+	if err != nil {
+		return err
+	}
+	return m.readConversationCatalog(ctx, data, out)
+}
+
+func (m *Manager) ReadAppLifecycle(ctx context.Context, thread string) (api.AppLifecycle, error) {
+	var state api.AppLifecycle
+	if _, err := m.describeConversation(ctx, thread, true); err != nil {
+		return state, err
+	}
+	err := m.lifecycleCatalog(ctx, map[string]any{"thread": thread}, &state)
+	return state, err
+}
+
+func (m *Manager) AppLifecycleAction(ctx context.Context, thread, id string, request *api.AppLifecycleChange) (api.AppLifecycleReceipt, error) {
+	var out api.AppLifecycleReceipt
+	if !api.ValidUUID(id) || !api.ValidUUID(thread) || request != nil && !request.Valid() {
+		return out, ErrConversationActionInvalid
+	}
+	if request != nil {
+		if err := m.acquire(ctx); err != nil {
+			return out, err
+		}
+		defer m.release()
+	}
+	owner, err := m.describeConversation(ctx, thread, true)
+	if err != nil {
+		return out, err
+	}
+	query := map[string]any{"thread": thread, "id": id}
+	if request != nil {
+		query["match"] = request
+	}
+	if err = m.lifecycleCatalog(ctx, query, &out); err != nil {
+		return out, err
+	}
+	if out.State == "conflict" {
+		return api.AppLifecycleReceipt{}, ErrConversationActionConflict
+	}
+	if out.State != "missing" {
+		if out.ID != id || out.Thread != thread || out.Lifecycle == nil {
+			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
+		}
+		return out, nil
+	}
+	if request == nil {
+		return api.AppLifecycleReceipt{}, os.ErrNotExist
+	}
+	owner, err = m.CurrentConversation(ctx, thread)
+	if err != nil {
+		return out, err
+	}
+	query["command"], query["owner"] = request, owner
+	delete(query, "match")
+	selected := api.AgentConversation{Provider: owner.Provider, Account: owner.Account, Thread: thread}
+	var writer *agentWriter
+	_, present, err := m.tmux.InspectServer(ctx)
+	if err != nil {
+		return out, err
+	}
+	if present {
+		writer, err = m.liveConversation(ctx, selected, nil, "")
+		if err != nil {
+			return out, err
+		}
+	}
+	if writer != nil {
+		reply, err := managedworker.Call(ctx, writer.Socket, managedworker.Request{Op: "app-lifecycle", SessionProtocol: api.ManagedSessionProtocol, Thread: thread, Account: owner.Account, ID: id, Lifecycle: request})
+		if err != nil {
+			// A writer may have stopped after durably recording settlement and before its reply.
+			var prior api.AppLifecycleReceipt
+			if m.lifecycleCatalog(ctx, map[string]any{"thread": thread, "id": id}, &prior) == nil && prior.ID == id && prior.Thread == thread {
+				return prior, nil
+			}
+			return api.AppLifecycleReceipt{}, errors.Join(ErrAppLifecycleUnknown, err)
+		}
+		if reply.State == "conflict" {
+			return api.AppLifecycleReceipt{}, ErrConversationActionConflict
+		}
+		if reply.ID != id || reply.Thread != thread || reply.Lifecycle == nil {
+			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
+		}
+		return api.AppLifecycleReceipt{ID: id, Thread: thread, State: reply.State, Reason: reply.Reason, Lifecycle: reply.Lifecycle}, nil
+	}
+	if !m.dormantConversation(ctx, selected) {
+		return out, errors.New("the previous conversation writer has not exited")
+	}
+	p, ok := m.Profile(agentruntime.ProfileKey(owner.Profile))
+	if !ok {
+		return out, ErrRetainedUnavailable
+	}
+	page, err := m.readAgentConversations(ctx, p, owner.CWD, "", thread)
+	if err != nil || page.Truncated || len(page.Conversations) > 1 {
+		return out, ErrRetainedUnavailable
+	}
+	if len(page.Conversations) == 0 {
+		// An unopened conversation can have an app shell before its provider
+		// saves a rollout. Only that empty case may lack a native catalog row.
+		query["requireEmpty"] = true
+	} else if row := page.Conversations[0]; row.Conversation != selected {
+		return out, ErrRetainedUnavailable
+	} else if row.Archived {
+		query["blocked"] = "restore the archived conversation first"
+	}
+	if err = m.lifecycleCatalog(ctx, query, &out); err != nil {
+		return out, err
+	}
+	if out.State == "conflict" {
+		return api.AppLifecycleReceipt{}, ErrConversationActionConflict
+	}
+	if out.ID != id || out.Thread != thread || out.Lifecycle == nil {
+		return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
+	}
+	return out, nil
+}

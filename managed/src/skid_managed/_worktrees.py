@@ -160,15 +160,25 @@ def bind(
         fcntl.flock(lock, fcntl.LOCK_EX)
         row = json.loads(path.read_bytes())
         if (
+            row["state"] == "bound"
+            and row["thread"] == app_thread
+            and row["nativeThread"] != native_thread
+        ):
+            from ._app_history import AppHistory
+
+            replacements, _ = AppHistory.context_visits(results, app_thread)
+            if replacements.get(row["nativeThread"]) != native_thread:
+                raise LaunchRefused("worktree_selection_changed")
+        if (
             row["socket"] != socket_name
             or row["cwd"] != str(checkout)
             or _stamp(Path(row["root"])) != row["registration"]
             or row["state"] not in ("allocated", "bound")
             or row["state"] == "bound"
-            and (row["thread"], row["nativeThread"]) != (app_thread, native_thread)
+            and row["thread"] != app_thread
         ):
             raise LaunchRefused("worktree_selection_changed")
-        if row["state"] == "allocated":
+        if row["state"] == "allocated" or row["nativeThread"] != native_thread:
             row.update(state="bound", thread=app_thread, nativeThread=native_thread)
             replace_file(path, json.dumps(row).encode())
 

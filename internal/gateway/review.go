@@ -157,6 +157,10 @@ func (g *Gateway) reviewDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Automatic != "" {
+		writeError(w, errorInvalidRequest)
+		return
+	}
 	device, _ := r.Context().Value(deviceContextKey{}).(string)
 	if _, err := g.submitManagedDelivery(r.Context(), h, id, device, req); err != nil {
 		reviewError(w, err)

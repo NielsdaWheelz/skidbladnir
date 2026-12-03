@@ -261,6 +261,7 @@ func (manager *Manager) CheckConversationWriter(ctx context.Context, target api.
 // claimConversation runs under the host mutation gate. It returns a verified
 // live target to reattach, or a durable reservation for a new worker.
 func (manager *Manager) claimConversation(ctx context.Context, id string, c api.AgentConversation, expected *api.ReviewTarget, beforeReserve func() error, recoveryOf string) (agentWriter, error) {
+	newNative := false
 	if transfer, err := manager.threadHandoff(c.Thread); err == nil {
 		switch transfer.Phase {
 		case "committed":
@@ -271,6 +272,7 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 			if id != transfer.ID {
 				return agentWriter{}, ErrConversationTransition
 			}
+			newNative = transfer.Destination.Native == ""
 		case "failed", "blocked":
 			if !c.MatchesAccount(transfer.Source.Provider, transfer.Source.Account) {
 				return agentWriter{}, errors.New("the provider switch did not complete")
@@ -346,6 +348,11 @@ func (manager *Manager) claimConversation(ctx context.Context, id string, c api.
 				return agentWriter{}, errors.New("the previous native retirement remains unresolved")
 			}
 		}
+	}
+	if newNative {
+		// A visit before /clear may still have receipts in the old socket journal.
+		// A fresh native binding gets a new journal. The old one remains readable.
+		socket = manager.AgentLaunchSocket(id)
 	}
 	if beforeReserve != nil {
 		if err := beforeReserve(); err != nil {

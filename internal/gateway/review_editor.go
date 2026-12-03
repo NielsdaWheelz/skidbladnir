@@ -111,7 +111,7 @@ func (g *Gateway) projectRecalledInput(editor *api.ReviewEditor, socket string, 
 		return
 	}
 	action := editor.RecalledInput.ActionID
-	editor.RecalledInput.ThreadReferences = g.reviews.RecalledMainThreads(socket, target, action, proofs[action])
+	editor.RecalledInput = g.reviews.RecalledMainInput(socket, target, action, proofs[action])
 }
 
 func (g *Gateway) cancelManagedPending(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +287,7 @@ func (g *Gateway) existingManagedDelivery(handle, id string, req api.ReviewDeliv
 	in := delivery.Input
 	if req.Target != in.Target || req.Scope != in.Scope || req.Mode != in.Mode || req.Epoch != in.Epoch ||
 		req.EditorRevision != in.EditorRevision || req.ObservedRoot != in.ObservedRoot ||
-		req.WantResult != in.WantResult || req.SessionProtocol != in.SessionProtocol ||
+		req.WantResult != in.WantResult || req.FreshContext != in.FreshContext || req.SessionProtocol != in.SessionProtocol ||
 		!slices.Equal(req.Attachments, in.Attachments) || !tty && (req.Scope == "note" || req.ThreadReferences != nil) && !slices.Equal(req.ThreadReferences, in.ThreadReferences) {
 		return api.ReviewDelivery{}, review.ErrStale
 	}
@@ -307,10 +307,16 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 	if err != nil {
 		return api.ReviewDelivery{}, err
 	}
+	if req.FreshContext {
+		version, err := managedworker.ReviewCompositionTarget(ctx, socket, req.Target.Thread, req.Epoch)
+		if err != nil || version.FreshContext != api.ReviewFreshContextCapability {
+			return api.ReviewDelivery{}, managedworker.ErrSessionProtocol
+		}
+	}
 	if out.Epoch != req.Epoch || out.Thread != req.Target.Thread {
 		return api.ReviewDelivery{}, review.ErrStale
 	}
-	if err := g.verifyReviewAttachments(ctx, socket, id, req.Target, req.Epoch, api.ReviewAttachmentOperation(req.Mode, req.ObservedRoot), req.Attachments); err != nil {
+	if err := g.verifyReviewAttachments(ctx, socket, id, req.Target, req.Epoch, api.ReviewAttachmentOperation(req.Mode, req.ObservedRoot, req.FreshContext), req.Attachments); err != nil {
 		return api.ReviewDelivery{}, err
 	}
 	if req.Scope == "main" {
@@ -337,7 +343,7 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 		if out.Editor.RecalledInput != nil {
 			proofs, _ := managedworker.RecalledInputs(g.stateDir, socket)
 			g.projectRecalledInput(out.Editor, socket, req.Target, proofs)
-			if len(out.Editor.RecalledInput.ThreadReferences) == 0 {
+			if out.Editor.RecalledInput == nil {
 				return api.ReviewDelivery{}, review.ErrStale
 			}
 		}

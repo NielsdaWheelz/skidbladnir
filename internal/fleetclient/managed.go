@@ -355,16 +355,16 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	validReceipt := func(r api.ReviewReceipt) bool {
 		if r.ActionID != request.ID || !api.ValidSHA256(r.Digest) || !api.ValidUUID(r.Epoch) ||
 			request.Epoch != "" && r.Epoch != request.Epoch ||
-			r.NativeID != "" && request.Operation == "send" && request.Mode == "direct" ||
+			r.NativeID != "" && request.Operation == "send" && request.Mode == "direct" && !request.FreshContext ||
 			!matchesTarget(r.Target) {
 			return false
 		}
 		switch r.State {
 		case "accepted", "steered":
-			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue") &&
+			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext) &&
 				r.ActualRoot != "" && r.AcceptedItem != ""
 		case "queued":
-			return request.Operation == "send" && request.Mode != "direct" && r.ActualRoot == "" && r.AcceptedItem == ""
+			return request.Operation == "send" && (request.Mode != "direct" || request.FreshContext) && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "applied":
 			return request.Operation == "action" && r.NativeID != "" && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "claimed", "unknown", "refused", "failed", "interrupted", "invalid", "conflict":
@@ -403,7 +403,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if prior.ID != request.ID || !api.ValidSHA256(prior.Digest) || !matchesTarget(prior.Input.Target) ||
 				request.Epoch != "" && prior.Input.Epoch != request.Epoch ||
 				prior.Input.Payload != request.Text ||
-				prior.Input.Mode != request.Mode || prior.Input.WantResult != request.WantResult ||
+				prior.Input.Mode != request.Mode || prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
 				!slices.Equal(prior.Input.Attachments, attachments) ||
 				!slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || prior.Input.Home != ref.Handle() || len(prior.Citations) != 0 ||
@@ -435,6 +435,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent")
 	}
+	if request.FreshContext && !slices.Contains(view.Capabilities, api.ReviewFreshContextCapability) {
+		return Failed("ManagedSessionProtocolMismatch", "not_sent")
+	}
 	if !matchesTarget(*view.Target) {
 		return Failed("ReviewStale", "not_sent")
 	}
@@ -457,7 +460,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			if !descriptor.Valid(view.Target.Foreground.Provider) {
 				return Failed("invalid_attachment", "not_sent")
 			}
-			if !slices.Contains(view.AttachmentTypes[api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot)], descriptor.MediaType) {
+			if !slices.Contains(view.AttachmentTypes[api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot, request.FreshContext)], descriptor.MediaType) {
 				return Failed("ReviewAttachmentsUnavailable", "not_sent")
 			}
 		}
@@ -472,10 +475,11 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	input := api.ReviewInput{SessionProtocol: api.ManagedSessionProtocol, Target: *view.Target, Epoch: view.Epoch, Attachments: attachments}
 	if request.Operation == "send" {
 		input.Scope, input.Home = "note", ref.Handle()
+		input.FreshContext = request.FreshContext
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
 		body := api.ReviewDeliveryRequest{
-			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, Scope: input.Scope,
+			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
 		}

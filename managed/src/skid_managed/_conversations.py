@@ -23,12 +23,25 @@ def _uuid(value: object) -> bool:
         return False
 
 
-def _records(results: Path, environment: str) -> list[dict[str, Any]]:
+def _records(
+    results: Path, environment: str, retired_visits: set[tuple[str, str, str]] | None = None
+) -> list[dict[str, Any]]:
     records = []
+    contexts = {}
     sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for path in sorted(results.glob("managed-*.identity.json")):
         row = json.loads(path.read_bytes())
         if row["environment"] != environment:
+            continue
+        thread = row["thread"]
+        if thread not in contexts:
+            contexts[thread] = AppHistory.context_visits(results, thread)
+            if retired_visits is not None:
+                retired_visits.update(contexts[thread][1])
+        replacements, retired = contexts[thread]
+        native = row["native"]
+        row["native"] = replacements.get(native, native)
+        if (row["provider"], row["account"], row["native"]) in retired:
             continue
         records.append(row)
         if row["side"]:
@@ -97,11 +110,18 @@ def find_conversation(
     include_closed: bool = False,
 ) -> dict[str, Any] | None:
     key = "native" if by_native else "thread"
-    matches = [row for row in _records(results, environment) if row[key] == thread]
+    retired: set[tuple[str, str, str]] = set()
+    matches = [
+        row
+        for row in _records(results, environment, retired if by_native else None)
+        if row[key] == thread
+    ]
     matches = [
         row for row in matches if row["provider"] == provider.lower() and row["account"] == account
     ]
     if not matches:
+        if by_native and (provider.lower(), account, thread) in retired:
+            raise ValueError("this native conversation predates a clear")
         return None
     if not include_closed and any(row.get("closedUnused") for row in matches):
         raise ValueError("this unused side chat was closed")
@@ -160,7 +180,7 @@ class ConversationBinding:
             raise ValueError("invalid saved fork identity")
 
     def resolve(self, resume: str | None) -> str | None:
-        if self.switch:
+        if self.switch and not self.path.exists():
             transition = handoff(self.results, self.environment, self.switch)
             if (
                 transition is None
@@ -193,6 +213,12 @@ class ConversationBinding:
             self.public, self.expected = self.switch, resume
         elif self.path.exists():
             self.row = json.loads(self.path.read_bytes())
+            replacements, retired = AppHistory.context_visits(self.results, self.row["thread"])
+            self.row["native"] = replacements.get(self.row["native"], self.row["native"])
+            if (self.row["provider"], self.row["account"], self.row["native"]) in retired:
+                raise ValueError("this provider visit predates a clear")
+            if resume:
+                resume = replacements.get(resume, resume)
             if self.row["side"] and self.row["userAt"] is None:
                 find_conversation(
                     self.results,
@@ -287,6 +313,13 @@ class ConversationBinding:
         self.expected = native_thread
         return self.public
 
+    def start_fresh(self, action: str, native: str) -> None:
+        if self.history is None:
+            raise ValueError("no app history for the active visit")
+        self.history.start_fresh(action, native)
+        self.row["native"] = self.expected = native
+        self._save()
+
     def _save(self) -> None:
         replace_file(
             self.path, json.dumps(self.row, ensure_ascii=False, separators=(",", ":")).encode()
@@ -370,6 +403,36 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
 
     if query["environment"] != environment:
         raise ValueError("different reference host")
+    if "lifecycle" in query:
+        from . import _app_lifecycle
+
+        target = query["lifecycle"]
+        rows = [r for r in _records(results, environment) if r["thread"] == target["thread"]]
+        if not rows or any(r.get("closedUnused") for r in rows):
+            raise ValueError("unknown app conversation")
+        row = max(rows, key=lambda x: x["updated"])
+        if "command" not in target:
+            return _app_lifecycle.read(results, row, target.get("id", ""), target.get("match"))
+        owner = target["owner"]
+        row = next(r for r in rows if all(r[k] == owner[k] for k in ("native", "account", "cwd")))
+        history = AppHistory(results, row)
+        try:
+            if target.get("requireEmpty") and (
+                row.get("userAt") is not None
+                or history.db.execute(
+                    "SELECT EXISTS(SELECT 1 FROM messages) OR EXISTS(SELECT 1 FROM authored)"
+                ).fetchone()[0]
+            ):
+                raise ValueError("the retained provider conversation is unavailable")
+            return _app_lifecycle.change(
+                history.db,
+                row["thread"],
+                target["id"],
+                target["command"],
+                blocked=target.get("blocked", ""),
+            )
+        finally:
+            history.db.close()
     if "history" in query:
         from ._app_history import reference_page
 
@@ -406,7 +469,10 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
                     row.get("recoveredHandoff") == transition["id"] for row in rows
                 ):
                     raise ValueError("provider handoff needs explicit resume")
-            target = transition["destination" if state == "committed" else "source"]
+            target = dict(transition["destination" if state == "committed" else "source"])
+            replacements, _ = AppHistory.context_visits(results, thread)
+            if native := target.get("native"):
+                target["native"] = replacements.get(native, native)
             rows = [
                 row
                 for row in rows
@@ -456,7 +522,12 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
             continue
         transfer = handoff(results, environment, thread)
         if transfer:
-            desired = transfer["destination" if transfer["phase"] == "committed" else "source"]
+            desired = dict(
+                transfer["destination" if transfer["phase"] == "committed" else "source"]
+            )
+            replacements, _ = AppHistory.context_visits(results, thread)
+            if native := desired.get("native"):
+                desired["native"] = replacements.get(native, native)
             if row["provider"] != desired["provider"].lower() or any(
                 row[k] != desired[k] for k in ("account", "native", "profile", "cwd")
             ):

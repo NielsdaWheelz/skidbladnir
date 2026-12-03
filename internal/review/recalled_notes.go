@@ -14,8 +14,8 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/privatefile"
 )
 
-// RecalledMainThreads reads the original sealed input after a verified withdrawal.
-func (s *Store) RecalledMainThreads(socket string, target api.ReviewTarget, action string, proof managedworker.Response) (threads []api.ReviewThreadReference) {
+// RecalledMainInput reads the original sealed input after a verified withdrawal.
+func (s *Store) RecalledMainInput(socket string, target api.ReviewTarget, action string, proof managedworker.Response) (result *api.ReviewRecalledInput) {
 	_ = s.read(func(d *document) error {
 		home, err := d.collection(target.Session.Handle())
 		if err != nil {
@@ -32,16 +32,16 @@ func (s *Store) RecalledMainThreads(socket string, target api.ReviewTarget, acti
 			claim.Receipt.Digest == delivery.Digest && claim.Receipt.Epoch == in.Epoch &&
 			in.Target.Session == target.Session && in.Target.Account == target.Account &&
 			in.Target.Thread == target.Thread && in.Target.Foreground.Provider == target.Foreground.Provider &&
-			in.Scope == "main" && in.Mode == "queue" && in.SessionProtocol == api.ManagedSessionProtocol &&
+			in.Scope == "main" && receiptMode(in) == "queue" && in.SessionProtocol == api.ManagedSessionProtocol &&
 			proof.ActionID == action && proof.Digest == delivery.Digest && proof.Epoch == in.Epoch &&
 			proof.State == "interrupted" && proof.Reason == "queue_recalled" &&
 			proof.Thread == target.Thread && delivery.Digest == digest(in) &&
 			api.ValidReviewThreadReferences(in.Payload, in.ThreadReferences) {
-			threads = in.ThreadReferences
+			result = &api.ReviewRecalledInput{ActionID: action, ThreadReferences: in.ThreadReferences, FreshContext: in.FreshContext}
 		}
 		return nil
 	})
-	return threads
+	return result
 }
 
 // RecalledNotes joins durable withdrawal proofs with the exact home reservations.
@@ -55,7 +55,7 @@ func (s *Store) RecalledNotes(socket string, target api.ReviewTarget, epoch stri
 			delivery := home.Deliveries[i].Delivery
 			input := delivery.Input
 			claim, witnessed := d.Inputs[delivery.ID], observed[delivery.ID]
-			if delivery.Digest == digest(input) && input.Target == target && input.Epoch == epoch && input.Scope == "note" && input.Mode == "queue" &&
+			if delivery.Digest == digest(input) && input.Target == target && input.Epoch == epoch && input.Scope == "note" && receiptMode(input) == "queue" &&
 				claim.Socket == socket && claim.Receipt.Digest == delivery.Digest &&
 				witnessed.ActionID == delivery.ID && witnessed.Digest == delivery.Digest &&
 				witnessed.Thread == target.Thread && witnessed.Epoch == epoch {
@@ -95,7 +95,7 @@ func (s *Store) StageRecalledAttachment(socket, originalSocket, action string, i
 		}
 		old := home.reservation(source.Action)
 		if old == nil || old.Delivery.Digest != r.Digest || old.Delivery.Input.Scope != "note" ||
-			old.Delivery.Input.Mode != "queue" || source.Index >= len(old.Delivery.Input.Attachments) ||
+			receiptMode(old.Delivery.Input) != "queue" || source.Index >= len(old.Delivery.Input.Attachments) ||
 			old.Delivery.Input.Attachments[source.Index] != attachment {
 			return ErrStale
 		}

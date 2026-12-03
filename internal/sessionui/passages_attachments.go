@@ -100,7 +100,7 @@ func (p *passageView) attachmentTypes(mode string) []string {
 	if !p.workCurrent || !p.candidatePage() || !slices.Contains(p.latest.Modes, mode) {
 		return nil
 	}
-	return p.latest.AttachmentTypes[api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot)]
+	return p.latest.AttachmentTypes[api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, false)]
 }
 
 func (p *passageView) composerAttachmentTypes() []string {

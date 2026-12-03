@@ -148,7 +148,7 @@ func (g *Gateway) dispatchScheduled(ctx context.Context, task automation.Task) e
 	if !slices.Contains(controls.AvailableModes, "queue") {
 		return g.schedules.Finish(task, "failed", "this conversation cannot accept a queued message", target.Thread, false, time.Now())
 	}
-	receipt, err := g.submitManagedDelivery(ctx, target.Session.Handle(), task.InputID, "host schedule", api.ReviewDeliveryRequest{
+	receipt, err := g.submitManagedDelivery(ctx, target.Session.Handle(), task.InputID, "host schedule", api.ReviewDeliveryRequest{Automatic: "schedule",
 		SessionProtocol: api.ManagedSessionProtocol, WantResult: true, Session: &target.Session, Target: target, Epoch: controls.Epoch,
 		Mode: "queue", Scope: "note", ObservedRoot: controls.CurrentRoot, Segments: []api.ReviewSegment{{Text: &task.Prompt}},
 	})

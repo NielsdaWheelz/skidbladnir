@@ -7,6 +7,9 @@ type passageShortcut struct {
 
 func (p *passageView) shortcuts() []passageShortcut {
 	var choices []passageShortcut
+	if p.latest.Lifecycle != nil && p.child == nil {
+		choices = append(choices, passageShortcut{'l', "conversation visibility"})
+	}
 	if len(p.switchOptions()) > 0 || p.local.Switch != nil {
 		choices = append(choices, passageShortcut{'v', "switch provider"})
 	}

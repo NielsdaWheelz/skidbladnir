@@ -18,6 +18,9 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.FreshContext && (input.Action != nil || input.SealedInput != nil || input.Scope != "main" && input.Scope != "note") {
+		return ErrInvalid
+	}
 	if len(input.ThreadReferences) != 0 && (input.Action != nil || input.SealedInput != nil ||
 		input.Scope != "main" && input.Scope != "note" || !api.ValidReviewThreadReferences(input.Payload, input.ThreadReferences)) {
 		return ErrInvalid
@@ -137,8 +140,9 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 		return out, err
 	}
 	input := api.ReviewInput{
+		Automatic:        req.Automatic,
 		ThreadReferences: req.ThreadReferences,
-		SessionProtocol:  req.SessionProtocol, WantResult: req.WantResult, Attachments: req.Attachments,
+		SessionProtocol:  req.SessionProtocol, WantResult: req.WantResult, FreshContext: req.FreshContext, Attachments: req.Attachments,
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
 	}
@@ -194,6 +198,16 @@ func (s *Store) Delivery(handle, id string) (out api.ReviewDelivery, err error) 
 		return nil
 	})
 	return
+}
+
+func receiptMode(input api.ReviewInput) string {
+	if input.Action != nil {
+		return "action"
+	}
+	if input.FreshContext {
+		return "queue" // A fresh input starts a new turn, even if it was submitted with enter.
+	}
+	return input.Mode
 }
 
 func validReceipt(mode string, r api.ReviewReceipt) bool {
@@ -256,7 +270,7 @@ func (s *Store) Receipt(handle, id string, next api.ReviewReceipt) error {
 		if next.ActionID != id || next.Target != a.Input.Target || next.Digest != a.Digest || next.Epoch != a.Input.Epoch {
 			return ErrStale
 		}
-		if !validReceipt(a.Input.Mode, next) {
+		if !validReceipt(receiptMode(a.Input), next) {
 			return ErrInvalid
 		}
 		if !advance(a.Receipt, next) {
@@ -329,10 +343,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 		if discard {
 			out.State, out.Reason = "refused", "discarded before dispatch"
 		}
-		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: input.Mode, Receipt: out, WantResult: input.WantResult}
-		if input.Action != nil {
-			claim.Mode = "action"
-		}
+		claim := InputClaim{ThreadReferences: input.ThreadReferences, Home: input.Home, Mode: receiptMode(input), Receipt: out, WantResult: input.WantResult}
 		if input.SealedInput != nil {
 			claim.ContextAside = input.SealedInput.AsideID
 			if context := input.SealedInput.Manifest; context.CitationSHA256 != "" {

@@ -327,6 +327,8 @@ class ReviewInputs:
             entry.update(action_id=action, request_digest=digest, epoch=request["epoch"])
         if request.get("op") == "review-input":
             entry["input_mode"] = request["mode"]
+            if request.get("automatic"):
+                entry["automatic"] = request["automatic"]
             if self.account:
                 entry["input_account"] = self.account
         if request.get("operation") == "project.promote":
@@ -530,7 +532,7 @@ class ReviewInputs:
             self.editor["threadReferences"] = refs
         else:
             self.editor.pop("threadReferences", None)
-        if entry.get("home") and refs:
+        if entry.get("home") and (refs or entry.get("fresh_context")):
             self.editor["recalledInput"] = {"actionId": action}
 
     def settle(

@@ -22,6 +22,7 @@ type ReviewEditor struct {
 // ReviewRecalledInput identifies the withdrawn main delivery behind the draft.
 // The gateway obtains the scoped thread references from that delivery's sealed home.
 type ReviewRecalledInput struct {
+	FreshContext     bool                    `json:"freshContext,omitempty"`
 	ThreadReferences []ReviewThreadReference `json:"threadReferences,omitempty"`
 	ActionID         string                  `json:"actionId"`
 }

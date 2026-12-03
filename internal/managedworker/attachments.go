@@ -23,6 +23,7 @@ func ReviewAttachmentTarget(ctx context.Context, socket, thread, epoch string) (
 }
 
 type ReviewComposition struct {
+	FreshContext     string              `json:"fresh_context"`
 	ExecutionBackend string              `json:"execution_backend"`
 	Protocol         string              `json:"session_protocol"`
 	Attachments      string              `json:"review_attachments"`

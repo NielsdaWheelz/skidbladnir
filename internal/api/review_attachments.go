@@ -44,8 +44,8 @@ type ReviewAttachmentStage struct {
 	Page            string                  `json:"page"`
 }
 
-func ReviewAttachmentOperation(mode, root string) string {
-	if mode == "queue" {
+func ReviewAttachmentOperation(mode, root string, fresh bool) string {
+	if mode == "queue" || fresh {
 		return "queue"
 	}
 	if root != "" {
