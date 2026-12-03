@@ -108,6 +108,9 @@ def compact(units: list[str | dict[str, Any]]) -> list[dict[str, Any]]:
     return parts
 
 
+GOAL_REPLACEMENT_UNCONFIRMED = "previous_goal_cleared_new_goal_unconfirmed"
+
+
 class ReviewInputs:
     """One event-loop owner atomically commits the draft and its input receipts."""
 
@@ -162,6 +165,8 @@ class ReviewInputs:
                 entry.pop("attachment_input", None)
             else:
                 entry.update(state="unknown")
+                if entry.get("previous_goal_cleared"):
+                    entry["reason"] = GOAL_REPLACEMENT_UNCONFIRMED
                 if entry.get("recalling"):
                     entry["reason"] = "recall_unconfirmed"
             if not entry.get("queued") or entry["state"] != "unknown":
@@ -647,6 +652,8 @@ class ReviewInputs:
         attachments_consumed: bool = False,
     ) -> None:
         entry = self.entries[action]
+        if state == "unknown" and entry.get("previous_goal_cleared"):
+            reason = GOAL_REPLACEMENT_UNCONFIRMED
         if not entry.get("queued") or state not in ("claimed", "unknown"):
             entry.pop("payload", None)
         if state not in ("claimed", "unknown"):
@@ -726,7 +733,7 @@ class ReviewInputs:
             entry["state"] == "claimed"
             or entry["state"] == "unknown"
             and entry.get("native_id")
-            and not entry.get("recalling")
+            and not (entry.get("recalling") or entry.get("goal_control") or entry.get("goal_clear"))
         ):
             receipt["state"] = "queued"
         if "request_digest" in entry:

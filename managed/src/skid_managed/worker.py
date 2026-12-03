@@ -1875,8 +1875,7 @@ class Worker:
                 else:
                     self.inputs.settle(action, "unknown", reason="outcome_unconfirmed")
             except Exception:
-                reason = "previous_goal_cleared_new_goal_unconfirmed" if entry.get("previous_goal_cleared") else "outcome_unconfirmed"
-                self.inputs.settle(action, "unknown", reason=reason)
+                self.inputs.settle(action, "unknown", reason="outcome_unconfirmed")
             else:
                 self.inputs.settle(action, state, reason=reason)
             finally:

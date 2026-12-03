@@ -1071,11 +1071,13 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			p.notice += " · ctrl+r to add your new words"
 		}
 	case "unknown":
+		p.notice = "delivery unknown · inspect " + p.name
+		if receipt.Reason == "previous_goal_cleared_new_goal_unconfirmed" {
+			p.notice = "previous goal cleared · new goal unconfirmed · inspect " + p.name
+		}
 		if p.local.Delivery.Scope == "main" {
 			p.local.WaitRevision, p.local.WaitUnknown = p.local.Delivery.EditorRevision, true
-			p.notice = "delivery unknown · inspect " + p.name + " · option+u starts a fresh draft"
-		} else {
-			p.notice = "delivery unknown · inspect " + p.name
+			p.notice += " · option+u starts a fresh draft"
 		}
 	case "claimed":
 		p.notice = "delivery pending"

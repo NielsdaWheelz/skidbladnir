@@ -202,7 +202,9 @@ internal fun String.modeUnavailableLabel() = when (this) {
             "steered" -> if (reason == "next_turn") "sent as next turn" else "steered turn ${actualRoot.orEmpty()}"
             "queued" -> "queued for next turn"
             "inserted" -> "inserted as text"
-            "unknown" -> "delivery unknown · inspect $destination"
+            "unknown" -> if (reason == "previous_goal_cleared_new_goal_unconfirmed") {
+                "previous goal cleared · new goal unconfirmed · inspect $destination"
+            } else "delivery unknown · inspect $destination"
             "refused" -> "refused by $destination"
             "claimed" -> "delivery claimed · awaiting outcome"
             "applied" -> reason ?: "applied by $destination"
