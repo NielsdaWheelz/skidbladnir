@@ -53,7 +53,7 @@ ten policy cases passed on signed providers. after a crash during a change from 
 
 the mac terminal, android emulator and jarvis each sent a draft once after confirmed claude compaction. keeping history sent without compacting. with before-expiry compaction enabled, signed claude compacted once at 180.46 seconds on a five-minute cache entry. turning the setting off or reopening the conversation skipped the timer. the native resume dialog passed protocol replay. the signed reference cli did not emit that optional dialog in the backdated-session rehearsal. evidence in `skid-native/worker/compaction-return-verification.json`, `skid-owned/claude-expiry-timer-completed`, `skid-owned/claude-expiry-reopened-before-window` and `skid-owned/return-dialog-joined`.
 
-the pr stays in draft. open work includes active goal clearing, typed composer commands and [rich file previews](managed-rich-file-preview.md). check each [reference family](../managed-session-references.md), then verify the assembled release through host drain, terminal and physical handset actions. earlier machine and phone results apply to the revisions exercised.
+the pr stays in draft. open work includes active goal clearing, typed composer commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). check each [reference family](../managed-session-references.md), then verify the assembled release through host drain, terminal and physical handset actions. earlier machine and phone results apply to the revisions exercised.
 
 ## earlier service-backed evidence
 
