@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS messages(
   origin TEXT NOT NULL, UNIQUE(session,turn,item,kind));
 CREATE TABLE IF NOT EXISTS issue_links(
   address TEXT PRIMARY KEY, link TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conversation_modes(
+  kind TEXT PRIMARY KEY, choice TEXT NOT NULL, visit INTEGER NOT NULL REFERENCES sessions(id),
+  prior TEXT);
+CREATE TABLE IF NOT EXISTS pending_modes(action TEXT PRIMARY KEY, kind TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS details(
   session INTEGER NOT NULL, item TEXT NOT NULL, revision TEXT NOT NULL, block TEXT NOT NULL,
   PRIMARY KEY(session,item,revision));
@@ -102,6 +106,74 @@ class AppHistory:
             self.session = self.db.execute(
                 "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
             ).fetchone()[0]
+
+    def begin_mode(self, action: str, operation: str) -> None:
+        # A crash after native contact must never restore an older broad permission.
+        with self.db:
+            self.db.execute(
+                "INSERT INTO pending_modes VALUES (?,?)",
+                (action, "interaction" if operation == "settings.mode" else "permission"),
+            )
+
+    def cancel_mode(self, action: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM pending_modes WHERE action=?", (action,))
+
+    def remember_mode(self, action: str, operation: str, arguments: dict[str, Any], prior: object) -> None:
+        """Save the human's selection only after the provider confirms its effect."""
+        interaction = operation == "settings.mode"
+        kind = "interaction" if interaction else "permission"
+        choice = arguments["preset" if operation == "settings.permissions" else "mode"]
+        if choice == "Full access" and arguments.get("confirm") is not True:
+            raise ValueError("full access needs scoped confirmation")
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO conversation_modes VALUES (?,?,?,?)",
+                (
+                    kind,
+                    choice,
+                    self.session,
+                    prior if interaction and isinstance(prior, str) else None,
+                ),
+            )
+            self.db.execute(
+                """DELETE FROM pending_modes WHERE kind=? AND rowid <=
+                   (SELECT rowid FROM pending_modes WHERE action=?)""",
+                (kind, action),
+            )
+
+    @staticmethod
+    def saved_modes(
+        results: Path, thread: str, environment: str, provider: str, account: str, native: str
+    ) -> dict[str, str]:
+        path = _path(results, thread)
+        if not path.exists():
+            return {}
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("SELECT environment,thread FROM app").fetchall() != [
+                (environment, thread)
+            ]:
+                raise ValueError("conversation policy belongs to a different scope")
+            if not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='conversation_modes'"
+            ).fetchone():
+                return {}
+            modes: dict[str, str] = {}
+            for kind, choice, prior, owner, profile, visit in db.execute(
+                """SELECT m.kind,m.choice,m.prior,s.provider,s.account,s.native FROM conversation_modes m
+                   JOIN sessions s ON s.id=m.visit"""
+            ):
+                same_authority = (owner, profile) == (provider, account)
+                modes[kind] = (
+                    "Supervised" if choice == "Full access" and not same_authority else choice
+                )
+                if kind == "interaction" and prior and same_authority and visit == native:
+                    modes["prior"] = prior
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='pending_modes'").fetchone():
+                for (kind,) in db.execute("SELECT DISTINCT kind FROM pending_modes"):
+                    modes[kind] = "Supervised" if kind == "permission" else "plan"
+                    modes["unconfirmed_" + kind] = "true"
+            return modes
 
     def link_issue(self, issue: dict[str, str]) -> dict[str, str]:
         key = _json([issue[k] for k in ("projectId", "tracker", "host", "scope", "key")])

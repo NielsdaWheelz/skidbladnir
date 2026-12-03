@@ -205,6 +205,7 @@ class ClaudeWorker:
         output: WorkflowOutput | None = None,
         additional_dirs: tuple[Path, ...] = (),
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
+        saved_modes: Mapping[str, str] | None = None,
         on_workspace: Callable[[Path], None] | None = None,
         session_home: bool = False,
         fork_from: str = "",
@@ -411,6 +412,17 @@ class ClaudeWorker:
             hooks["PreToolUse"] = [matcher]
             for event in ("PostToolUse", "PostToolUseFailure"):
                 hooks[event].append(matcher)
+        saved_modes = saved_modes or {}
+        permission = _claude_controls.saved_permission(saved_modes, permission)
+        allow_auto, allow_full = _claude_controls.cached_permission_limits()
+        # Start restrictive while revalidating a previously selected elevated mode.
+        launch_permission = permission
+        if (
+            permission == "bypassPermissions"
+            and (saved_modes or not allow_full)
+            or (permission == "auto" and (saved_modes or not allow_auto))
+        ):
+            launch_permission = "default"
         options = sdk.ClaudeAgentOptions(
             session_id=None if resume else thread,
             resume=resume or None,
@@ -419,7 +431,7 @@ class ClaudeWorker:
             add_dirs=list(additional_dirs),
             model=model,
             effort=effort,
-            permission_mode=permission,
+            permission_mode=launch_permission,
             system_prompt={"type": "preset", "preset": "claude_code"},
             setting_sources=["user", "project", "local"],
             settings=json.dumps({"env": _STARTUP_ENV}),
@@ -430,6 +442,9 @@ class ClaudeWorker:
             allowed_tools=[CLAUDE_TOOL] if output else [],
             hooks=hooks,
             extra_args={
+                # This makes an explicit later selection possible. Native keeps
+                # the initial permission mode and enforces project and admin limits.
+                **({"allow-dangerously-skip-permissions": None} if allow_full else {}),
                 "replay-user-messages": None,
                 "forward-subagent-text": None,
                 "include-hook-events": None,
@@ -446,6 +461,7 @@ class ClaudeWorker:
             options, cwd if session_home else None, permissions=permissions, guidance=guidance
         )
         worker = cls(sdk, client, terminal, thread, cwd)
+        worker.claude_controls.full_at_launch = allow_full
         worker.fresh_conversation = not (resume or fork_from)
         worker.on_workspace = on_workspace
         try:
@@ -477,6 +493,49 @@ class ClaudeWorker:
         try:
             await worker._load_settings(pin_endpoint=True)
             await worker._model_choices()
+            await _claude_controls.apply_permission_limits(worker)
+            if saved_modes:
+                state = worker.claude_controls
+                if saved_modes.get("unconfirmed_permission"):
+                    state.permission_notice = "the previous permission change was not confirmed"
+                state.interaction_unconfirmed = bool(saved_modes.get("unconfirmed_interaction"))
+                available = _claude_controls._mode_choices(worker)
+                selected = saved_modes.get("permission")
+                if not selected and permission in ("bypassPermissions", "auto"):
+                    selected = "Full access" if permission == "bypassPermissions" else "Auto"
+                if selected and (
+                    not qualification
+                    or "mode.set" not in qualification(worker.qualification_settings())
+                ):
+                    raise LaunchRefused("saved_permission_unavailable")
+                if selected and selected not in available:
+                    if selected not in ("Full access", "Auto") or "Supervised" not in available:
+                        raise LaunchRefused("saved_permission_unavailable")
+                    state.permission_notice = f"settings limit the saved choice {selected}"
+                    selected = (
+                        "Auto"
+                        if selected == "Full access" and "Auto" in available
+                        else "Supervised"
+                    )
+                    if permission != "plan":
+                        permission = available[selected]
+                if saved_modes.get("interaction") == "plan":
+                    state.before_plan = available.get(selected or "") or saved_modes.get("prior")
+                if permission and state.mode != permission:
+                    if (
+                        permission not in (*available.values(), "plan", "dontAsk")
+                        or not qualification
+                        or ("settings.mode" if permission == "plan" else "mode.set")
+                        not in qualification(worker.qualification_settings())
+                    ):
+                        raise LaunchRefused("saved_permission_unavailable")
+                    _, effect = await _claude_controls._request(
+                        worker, "set_permission_mode", mode=permission
+                    )
+                    if effect.get("mode") != permission:
+                        raise LaunchRefused("saved_permission_unavailable")
+                    state.mode = permission
+                await _claude_controls.apply_permission_limits(worker)
             if additional_dirs:
                 _, directory_rules = await _claude_controls._request(
                     worker, "list_permission_rules"
@@ -647,6 +706,8 @@ class ClaudeWorker:
             effective = await query({"subtype": "get_settings"})
             settings = effective.get("effective")
         self.observe_settings(effective["applied"])
+        self.claude_controls.permission_limits = _claude_controls.permission_limits(effective)
+        await _claude_controls.apply_permission_limits(self)
         self.enrolled_inference_route = (
             (pin_endpoint or self.enrolled_inference_route)
             and self._flag_environment.get(CLAUDE_ENDPOINT_KEY) == CLAUDE_ENROLLED_ENDPOINT
@@ -753,12 +814,14 @@ class ClaudeWorker:
                 ("model_provider", self.model_provider),
                 ("effort", self.claude_controls.effort),
                 ("permission_mode", self.claude_controls.mode),
+                ("permission_before_plan", self.claude_controls.before_plan if self.claude_controls.mode == "plan" else None),
                 ("inference_route", "enrolled" if self.enrolled_inference_route else None),
             )
             if isinstance(value, str) and value
         }
         settings["goal_builtin"] = self.commands.get("goal", {}).get("builtin") is True
         settings["manual_compaction"] = self.commands.get("compact", {}).get("builtin") is True
+        settings["session_policy_protocol"] = self.claude_controls.permission_limits is not None
         settings["interrupt_receipts"] = self.interrupt_receipts
         return settings
 
@@ -1494,7 +1557,10 @@ class ClaudeWorker:
                 and message.get("subtype") == "init"
                 and isinstance(message.get("permissionMode"), str)
             ):
-                self.claude_controls.mode = message["permissionMode"]
+                observed_mode = message["permissionMode"]
+                if observed_mode == "plan" and self.claude_controls.mode != "plan":
+                    self.claude_controls.before_plan = self.claude_controls.mode
+                self.claude_controls.mode = observed_mode
             nested = bool(message.get("agent_id") or message.get("parent_tool_use_id"))
             tool = message.get("tool_use_result")
             if (

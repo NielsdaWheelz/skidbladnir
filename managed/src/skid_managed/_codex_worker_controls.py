@@ -7,7 +7,7 @@ import json
 import re
 import shlex
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +35,7 @@ from .errors import (
     AgentRuntimeError,
     IncompleteNativeAction,
     InvalidAgentRequest,
+    LaunchRefused,
     ProtocolDefect,
     UnsupportedCapability,
 )
@@ -72,15 +73,28 @@ _IDLE_CONTROL = {
 }
 _PAGE = {"limit": 32}
 _MEMORY_SETTINGS = {"useMemories": "use_memories", "generateMemories": "generate_memories"}
-_APPROVALS = ("never", "on-request", "untrusted")
+# T3's Full access preserves browser and app questions in Codex. "never"
+# would reject those before the client could show them.
+_FULL_POLICY = {
+    "granular": {
+        "mcp_elicitations": True,
+        "request_permissions": False,
+        "rules": False,
+        "sandbox_approval": False,
+        "skill_approval": False,
+    }
+}
+_APPROVALS = ("on-request", "untrusted", _FULL_POLICY)
+_FULL_ACCESS = "Full access"
 _PERMISSION_PRESETS = {
-    "Read Only": (":read-only", "on-request", "user"),
-    "Ask for Approval": (":workspace", "on-request", "user"),
-    "Approve for Me": (":workspace", "on-request", "auto_review"),
-    "Full Access": (":danger-full-access", "never", "user"),
+    "Supervised": (":read-only", "untrusted", "user"),
+    "Auto-accept edits": (":workspace", "on-request", "user"),
+    "Auto": (":workspace", "on-request", "auto_review"),
+    _FULL_ACCESS: (":danger-full-access", _FULL_POLICY, "user"),
 }
 _PERMISSION_KEYS = ("permissions", "approvalPolicy", "approvalsReviewer")
-_FULL_ACCESS = "Full Access"
+
+
 # Explicit built-in profiles use these native policies. Legacy workspace
 # overrides apply only to an implicit selection.
 _BUILTIN_SANDBOXES = {
@@ -202,6 +216,8 @@ class _Controls:
     models: dict[str, _Args] = field(default_factory=dict)
     default_model: str | None = None
     modes: dict[str, _Args] = field(default_factory=dict)
+    permission_notice: str | None = None
+    interaction_unconfirmed: bool = False
     default_effort: str | None = None
     memory_active: bool | None = None
     memory_saved: bool | None = None
@@ -449,19 +465,6 @@ def _current_mode(worker: CodexWorker, state: _Controls) -> str:
     if isinstance(effective, dict) and isinstance(mode := effective.get("mode"), str):
         return mode
     return "default"
-
-
-def _mode_effort(state: _Controls, mode: str, configured: _Args) -> str | None:
-    effort = (
-        (configured.get("plan_mode_reasoning_effort") if mode == "plan" else None)
-        or state.modes[mode].get("reasoning_effort")
-        or state.default_effort
-    )
-    if mode == "default" and effort is None:
-        effort = configured.get("model_reasoning_effort")
-    if effort is not None and not isinstance(effort, str):
-        raise ProtocolDefect("Codex returned an invalid mode effort")
-    return effort
 
 
 async def _read_memory_config(worker: CodexWorker, state: _Controls) -> None:
@@ -948,19 +951,16 @@ def _preset_command(
                 return None
             if profile in (":ask-for-approval", ":approve-for-me"):
                 args["permissions"] = ":workspace"
-            for builtin, policy, reviewer in _PERMISSION_PRESETS.values():
-                if builtin == args["permissions"]:
-                    args.setdefault("approvalPolicy", policy)
-                    args.setdefault(
-                        "approvalsReviewer",
-                        "auto_review" if profile == ":approve-for-me" else reviewer,
-                    )
-                    break
-            choices = _permission_choices(state)
-            if any(value not in choices.get(key, ()) for key, value in args.items()):
-                return None
-            for label, native in _permission_presets(choices).items():
-                if args == native and _permission_grant(worker, label):
+            # The native slash command has its own defaults. Only an exact
+            # match to an offered session policy may enter the typed action.
+            args.setdefault(
+                "approvalPolicy", "never" if profile == ":danger-full-access" else "on-request"
+            )
+            args.setdefault(
+                "approvalsReviewer", "auto_review" if profile == ":approve-for-me" else "user"
+            )
+            for label, native in _offered_permissions(state).items():
+                if args == native and _can_change_permission(worker, state, label):
                     return "settings.permissions", None, {"preset": label}
             return None
         case ("mcp", arguments):
@@ -1105,32 +1105,41 @@ async def _marketplace(
     return f"codex-rpc/{ids[0]}"
 
 
-async def _permissions(worker: CodexWorker, state: _Controls) -> None:
-    profiles = await _pages(
-        worker.client, "permissionProfile/list", {"cwd": worker.effective.get("cwd")}
+async def _read_permissions(
+    client: CodexAppServerClient, cwd: str
+) -> tuple[tuple[str, ...], _Args]:
+    profiles = await _pages(client, "permissionProfile/list", {"cwd": cwd})
+    requirements = _object(await client.request("configRequirements/read", {}))
+    return (
+        tuple(_id(row["id"]) for row in profiles if row.get("allowed") is True),
+        _object(requirements.get("requirements") or {}),
     )
-    requirements = _object(await worker.client.request("configRequirements/read", {}))
-    state.profiles = tuple(_id(row["id"]) for row in profiles if row.get("allowed") is True)
-    state.requirements = _object(requirements.get("requirements") or {})
 
 
-def _permission_choices(state: _Controls) -> dict[str, tuple[str, ...]]:
-    if state.requirements is None:
+async def _permissions(worker: CodexWorker, state: _Controls) -> None:
+    cwd = worker.review_workspace
+    if not cwd:
+        raise ProtocolDefect("Codex omitted its workspace while reading permission settings")
+    state.profiles, state.requirements = await _read_permissions(worker.client, cwd)
+
+
+def _permission_choices(
+    profiles: tuple[str, ...], requirements: _Args | None, guardian: bool
+) -> dict[str, tuple[Any, ...]]:
+    if requirements is None:
         return {}
-    reviewers = ("user",)
-    if state.features.get("guardian_approval") is True:
-        reviewers += ("auto_review",)
-    choices = {"permissions": state.profiles}
+    reviewers = ("user", "auto_review") if guardian else ("user",)
+    choices: dict[str, tuple[Any, ...]] = {"permissions": profiles}
     for key, offered, requirement in (
         ("approvalPolicy", _APPROVALS, "allowedApprovalPolicies"),
         ("approvalsReviewer", reviewers, "allowedApprovalsReviewers"),
     ):
-        allowed = state.requirements.get(requirement)
+        allowed = requirements.get(requirement)
         choices[key] = tuple(item for item in offered if allowed is None or item in allowed)
     return choices
 
 
-def _permission_presets(choices: dict[str, tuple[str, ...]]) -> dict[str, _Args]:
+def _permission_presets(choices: dict[str, tuple[Any, ...]]) -> dict[str, _Args]:
     return {
         name: dict(zip(_PERMISSION_KEYS, values, strict=True))
         for name, values in _PERMISSION_PRESETS.items()
@@ -1139,6 +1148,72 @@ def _permission_presets(choices: dict[str, tuple[str, ...]]) -> dict[str, _Args]
             for key, value in zip(_PERMISSION_KEYS, values, strict=True)
         )
     }
+
+
+def _offered_permissions(state: _Controls) -> dict[str, _Args]:
+    choices = _permission_choices(
+        state.profiles, state.requirements, state.features.get("guardian_approval") is True
+    )
+    return _permission_presets(choices)
+
+
+def stock_session_protocol(client: CodexAppServerClient) -> bool:
+    agent = client.metadata.get("userAgent")
+    return (
+        isinstance(agent, str) and agent.partition(" ")[0] == f"{client.config.client_name}/0.171.0"
+    )
+
+
+async def launch_permission(client: CodexAppServerClient, cwd: str, saved: str) -> _Args:
+    """Apply a saved preset only within current native constraints, before any resumed work."""
+    if not stock_session_protocol(client) or saved not in _PERMISSION_PRESETS:
+        raise LaunchRefused("saved_permission_unavailable")
+    profiles, limits = await _read_permissions(client, cwd)
+    # The project's auto reviewer can be checked only on the actual loaded thread.
+    allowed = _permission_presets(_permission_choices(profiles, limits, False))
+    for label in (saved, "Supervised", "Auto-accept edits"):
+        if label in allowed and (saved != "Supervised" or label == saved):
+            return allowed[label]
+    raise LaunchRefused("saved_permission_unavailable")
+
+
+async def restore_modes(worker: CodexWorker, modes: Mapping[str, str]) -> None:
+    state = _state(worker)
+    if not state:
+        raise LaunchRefused("saved_permission_unavailable")
+    if saved := modes.get("permission"):
+        if not worker.permits("settings.permissions"):
+            raise LaunchRefused("saved_permission_unavailable")
+        offered = _offered_permissions(state)
+        preferred = (
+            (saved, "Auto-accept edits", "Supervised")
+            if saved == "Auto"
+            else (saved, "Supervised", "Auto-accept edits")
+        )
+        selected = next(
+            (
+                label
+                for label in preferred
+                if label in offered and (label == saved or saved != "Supervised")
+            ),
+            None,
+        )
+        if selected is None:
+            raise LaunchRefused("saved_permission_unavailable")
+        if _current_permission(worker) != selected:
+            arguments: _Args = {"preset": selected}
+            if selected == _FULL_ACCESS:
+                # AppHistory scopes the original affirmative choice to this authority.
+                arguments["confirm"] = True
+            await worker.act("settings.permissions", worker.thread.id, arguments)
+        if selected != saved:
+            state.permission_notice = f"settings limit the saved choice {saved}"
+    if modes.get("unconfirmed_permission"):
+        state.permission_notice = "the previous permission change was not confirmed"
+    interaction = modes.get("interaction")
+    if interaction and _current_mode(worker, state) != interaction:
+        await worker.act("settings.mode", worker.thread.id, {"mode": interaction})
+    state.interaction_unconfirmed = bool(modes.get("unconfirmed_interaction"))
 
 
 def _current_permission(worker: CodexWorker) -> str | None:
@@ -1164,22 +1239,16 @@ def _current_permission(worker: CodexWorker) -> str | None:
     return next((label for label, values in _PERMISSION_PRESETS.items() if values == native), None)
 
 
-def _permission_grant(worker: CodexWorker, destination: str) -> str | None:
-    source = _current_permission(worker)
-    if source is None or (
-        source == destination and worker.effective["activePermissionProfile"] is not None
-    ):
-        return None
-    grant = "settings.permissions." + ".".join(
-        label.lower().replace(" ", "-") for label in (source, destination)
+def _can_change_permission(worker: CodexWorker, state: _Controls, destination: str) -> bool:
+    return worker.permits("settings.permissions") and (
+        _current_permission(worker) != destination or state.permission_notice is not None
     )
-    return grant if worker.permits(grant) else None
 
 
 def _confirm_full_access() -> _Args:
     return action_field(
         "confirm",
-        "For this session, allow Codex to edit any file and use the network without asking",
+        "Allow this conversation to edit outside the workspace and run unsandboxed commands",
         "boolean",
         required=True,
         mustBeTrue=True,
@@ -1372,12 +1441,11 @@ def available(worker: CodexWorker) -> list[_Args]:
                 for name in sorted(state.oauth_servers)
                 if state.oauth_attempts.get(name, ("", ""))[1] != "authorizing"
             )
-        permission_choices = _permission_choices(state)
-        if any(permission_choices.values()):
+        if state.requirements is not None:
             choices = [
                 label
-                for label in _permission_presets(permission_choices)
-                if _permission_grant(worker, label)
+                for label in _offered_permissions(state)
+                if _can_change_permission(worker, state, label)
             ]
             ordinary = [label for label in choices if label != _FULL_ACCESS]
             forms = []
@@ -1400,11 +1468,7 @@ def available(worker: CodexWorker) -> list[_Args]:
                             required=True,
                         ),
                         _confirm_full_access(),
-                        label=(
-                            "Set full access explicitly for this session"
-                            if _current_permission(worker) == _FULL_ACCESS
-                            else "Full access for this session"
-                        ),
+                        label="Full access for this session",
                     )
                 )
             rows.append(
@@ -1412,8 +1476,12 @@ def available(worker: CodexWorker) -> list[_Args]:
                     "operation": "settings.permissions",
                     "target": thread,
                     "label": "Change conversation permissions",
-                    "scope": "subsequent turns",
-                    "current": _current_permission(worker),
+                    "scope": (
+                        f"subsequent turns · {state.permission_notice}"
+                        if state.permission_notice
+                        else "subsequent turns"
+                    ),
+                    "current": _current_permission(worker) or "Custom native policy",
                     "forms": forms,
                     **(
                         {}
@@ -1489,12 +1557,11 @@ def available(worker: CodexWorker) -> list[_Args]:
                 for mode, preset in state.modes.items()
                 if mode != current
                 and preset.get("model") in (None, worker.model)
-                and state.registry.mode_efforts is not None
-                and worker.permits(
-                    f"settings.mode.{current}.{mode}.{_mode_effort(state, mode, state.registry.mode_efforts)}"
-                )
+                and worker.permits("settings.mode")
             )
             row: _Args = {"operation": "settings.mode", "target": thread, "current": current}
+            if state.interaction_unconfirmed:
+                row["scope"] = "this conversation · the previous collaboration mode change was not confirmed"
             if modes:
                 row["choices"] = modes
                 row["forms"] = [
@@ -1623,6 +1690,11 @@ def available(worker: CodexWorker) -> list[_Args]:
                     "target": f"preset/{slot}/{identity}",
                     "label": f"Run preset {slot} · /{slash[0]}",
                     "forms": preset_forms,
+                    **(
+                        {"_permission_preset": command_args["preset"]}
+                        if operation == "settings.permissions"
+                        else {}
+                    ),
                     **(
                         {"_grant": _project_init.PRESET_GRANT, "_project_init": True}
                         if is_project_init
@@ -2093,17 +2165,17 @@ async def _update_settings(
         raise InvalidAgentRequest("unknown permission preset")
     if (
         _current_permission(worker) == label
+        and not state.permission_notice
         and worker.effective.get("activePermissionProfile") is not None
     ):
         raise UnsupportedCapability(
             "this permission preset is already effective", reason="settings_already_effective"
         )
-    grant = _permission_grant(worker, label)
-    if grant is None:
+    if not _can_change_permission(worker, state, label):
         raise UnsupportedCapability("this permission change is unverified for the current settings")
     before = worker.qualification_settings()
     await _permissions(worker, state)
-    preset = _permission_presets(_permission_choices(state)).get(label)
+    preset = _offered_permissions(state).get(label)
     if preset is None:
         raise InvalidAgentRequest("the native permission preset is unavailable")
     args = preset
@@ -2111,15 +2183,33 @@ async def _update_settings(
     def authorize_permission() -> None:
         authorize()
         if (
-            _permission_grant(worker, label) != grant
+            not _can_change_permission(worker, state, label)
             or worker.qualification_settings() != before
-            or label not in _permission_presets(_permission_choices(state))
+            or label not in _offered_permissions(state)
             or worker.root_id
             or worker._waiting
         ):
             raise UnsupportedCapability(
                 "the native permission source, choices or active work changed"
             )
+
+    if state.permission_notice and _current_permission(worker) == label:
+        # The native policy is already effective. Accepting it as the saved
+        # app preference yields a native acknowledgement and no change event.
+        ids: list[int] = []
+        await worker.client.request(
+            "thread/settings/update",
+            {"threadId": worker.thread.id, **args},
+            on_result_id=ids.append,
+            on_write=authorize_permission,
+        )
+        if worker.qualification_settings() != before or _current_permission(worker) != label:
+            raise ProtocolDefect("Codex changed policy while confirming the current selection")
+        native = f"codex-rpc/{ids[0]}"
+        if on_native_reply:
+            on_native_reply(native)
+        state.permission_notice = None
+        return native
 
     request_id, _ = await _witness(
         worker,
@@ -2143,6 +2233,7 @@ async def _update_settings(
             "Codex did not report the verified settings for this permission preset"
         )
     worker.effort = state.settings.get("effort")
+    state.permission_notice = None
     return f"codex-rpc/{request_id}"
 
 
@@ -3477,20 +3568,21 @@ async def _dispatch(
             if mode not in state.modes or current == mode:
                 raise InvalidAgentRequest("invalid or already effective collaboration mode")
             await _require_idle(worker)
-            configured = _object(
-                await worker.client.request("config/read", {"cwd": worker.effective["cwd"]})
-            )["config"]
             preset = state.modes[mode]
             model = worker.effective["model"]
             if preset.get("model") not in (None, model):
                 raise UnsupportedCapability("the mode preset would change the active model")
-            effort = _mode_effort(state, mode, configured)
-            grant = f"settings.mode.{current}.{mode}.{effort}"
+            effort = worker.effective.get("reasoningEffort")
 
             def authorize_mode() -> None:
                 authorize()
-                worker.require_permits(grant)
-                if current != _current_mode(worker, state) or worker.root_id or worker._waiting:
+                if (
+                    current != _current_mode(worker, state)
+                    or model != worker.effective.get("model")
+                    or effort != worker.effective.get("reasoningEffort")
+                    or worker.root_id
+                    or worker._waiting
+                ):
                     raise UnsupportedCapability("Codex work or mode changed before dispatch")
 
             def seen(event: str, _params: _Args) -> str | None:
@@ -3519,6 +3611,7 @@ async def _dispatch(
                 seen,
             )
             worker.effort = state.settings["effort"]
+            state.interaction_unconfirmed = False
             native = f"codex-rpc/{rpc}"
         case "settings.memory" | "settings.memory.enable" | "memory.reset":
             native = await _memory_action(worker, state, operation, args)

@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,7 +50,12 @@ _FileVersion = tuple[int, int, int, int, int, int] | None
 _FILE_REWIND_COPYING = (
     "The file backups are still being copied. Nothing was changed. Try again in a moment."
 )
-_MODES = ("default", "acceptEdits", "plan")
+_PERMISSION_MODES = {
+    "Supervised": "default",
+    "Auto-accept edits": "acceptEdits",
+    "Auto": "auto",
+    "Full access": "bypassPermissions",
+}
 _IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 _INSPECTIONS = {
     "claude.settings.inspect": ("Inspect Claude settings", "get_settings", {}),
@@ -186,6 +191,11 @@ class _PluginSelection:
 class ControlState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     mode: str | None = None
+    before_plan: str | None = None
+    permission_limits: tuple[bool, bool] | None = None
+    full_at_launch: bool = False
+    permission_notice: str | None = None
+    interaction_unconfirmed: bool = False
     effort: str | None = None
     compact: _Compaction | None = None
     loop_start: _LoopStart | None = None
@@ -245,6 +255,94 @@ def _idle(worker: ClaudeWorker) -> bool:
         or worker.tasks.stoppable
         or worker.terminal.interaction
     )
+
+
+def cached_permission_limits() -> tuple[bool, bool]:
+    # The native SDK can omit this account's cached organization policy from its sources.
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+    try:
+        cached = json.loads((home / "remote-settings.json").read_bytes())
+    except FileNotFoundError:
+        return True, True
+    except (OSError, UnicodeError, ValueError):
+        return False, False
+    if not isinstance(cached, dict) or not isinstance(rules := cached.get("permissions", {}), dict):
+        return False, False
+    auto = (cached.get("disableAutoMode"), rules.get("disableAutoMode"))
+    full = rules.get("disableBypassPermissionsMode")
+    return all(value is None or value is False for value in auto), full is None or full is False
+
+
+def permission_limits(reply: dict[str, Any]) -> tuple[bool, bool] | None:
+    effective = reply.get("effective")
+    sources = reply.get("sources")
+    if not isinstance(effective, dict) or not isinstance(sources, list):
+        return None
+    settings = [effective]
+    for source in sources:
+        if not isinstance(source, dict) or not isinstance(source.get("settings"), dict):
+            return None
+        settings.append(source["settings"])
+    auto, full = cached_permission_limits()
+    for layer in settings:
+        permissions = layer.get("permissions", {})
+        if not isinstance(permissions, dict):
+            return None
+        if "disable" in (layer.get("disableAutoMode"), permissions.get("disableAutoMode")):
+            auto = False
+        if permissions.get("disableBypassPermissionsMode") == "disable":
+            full = False
+    return auto, full
+
+
+def _mode_choices(worker: ClaudeWorker) -> dict[str, str]:
+    state = worker.claude_controls
+    if state.permission_limits is None:
+        return {}
+    auto, full = state.permission_limits
+    auto = auto and any(
+        isinstance(item, dict)
+        and item.get("resolvedModel") == worker.model
+        and item.get("supportsAutoMode") is True
+        for item in _info(worker).get("models", ())
+    )
+    return {
+        label: value
+        for label, value in _PERMISSION_MODES.items()
+        if (value != "auto" or auto)
+        and (value != "bypassPermissions" or full and state.full_at_launch)
+    }
+
+
+def saved_permission(modes: Mapping[str, str], launch: str | None) -> str | None:
+    if modes.get("interaction") == "plan":
+        return "plan"
+    if selected := modes.get("permission"):
+        return _PERMISSION_MODES[selected]
+    if modes.get("interaction") == "default":
+        return modes.get("prior") or launch or "default"
+    return launch
+
+
+async def apply_permission_limits(worker: ClaudeWorker) -> None:
+    state = worker.claude_controls
+    native = state.before_plan if state.mode == "plan" else state.mode
+    if native not in ("auto", "bypassPermissions"):
+        return
+    available = _mode_choices(worker)
+    if native in available.values():
+        return
+    # A newly restrictive organization or project policy also governs a saved choice.
+    limited = "Full access" if native == "bypassPermissions" else "Auto"
+    state.permission_notice = f"settings limit the saved choice {limited}"
+    permitted = available.get("Auto", "default") if native == "bypassPermissions" else "default"
+    if state.mode == "plan":
+        state.before_plan = permitted
+        return
+    _, effect = await _request(worker, "set_permission_mode", mode=permitted)
+    if effect.get("mode") != permitted:
+        raise ProtocolDefect("Claude did not confirm the restricted permission mode")
+    state.mode = permitted
 
 
 def _plugin_scopes(worker: ClaudeWorker, operation: str) -> tuple[str, ...]:
@@ -727,14 +825,90 @@ def available(worker: ClaudeWorker) -> list[dict[str, Any]]:
                     ),
                 }
             )
-        actions.append(
-            {
-                "operation": "mode.set",
-                "target": target,
-                "choices": list(_MODES),
-                "current": state.mode or info.get("current_permission_mode"),
-            }
-        )
+        mode = state.mode or info.get("current_permission_mode")
+        if isinstance(mode, str) and (modes := _mode_choices(worker)):
+            planning = mode == "plan"
+            active = state.before_plan if planning else mode
+            current = next(
+                (label for label, value in _PERMISSION_MODES.items() if value == active),
+                "Deny unapproved actions" if active == "dontAsk" else None,
+            )
+            choices = [label for label in modes if label != current or state.permission_notice]
+            ordinary = [label for label in choices if label != "Full access"]
+            forms = (
+                [
+                    form(
+                        action_field(
+                            "mode", "Permissions", "choice", required=True, choices=ordinary
+                        )
+                    )
+                ]
+                if ordinary
+                else []
+            )
+            if "Full access" in choices:
+                forms.append(
+                    form(
+                        action_field(
+                            "mode", "Permissions", "choice", required=True, choices=["Full access"]
+                        ),
+                        action_field(
+                            "confirm",
+                            "Allow this conversation to edit outside the workspace and run unsandboxed commands",
+                            "boolean",
+                            required=True,
+                            mustBeTrue=True,
+                        ),
+                    )
+                )
+            actions.append(
+                {
+                    "operation": "mode.set",
+                    "label": "Change conversation permissions",
+                    "target": target,
+                    "current": current or "Custom native policy",
+                    "scope": (
+                        f"this conversation · {state.permission_notice}"
+                        if state.permission_notice
+                        else "this conversation"
+                    ),
+                    **(
+                        {"reason": "Leave plan mode to change the active permissions"}
+                        if planning
+                        else {"forms": forms}
+                    ),
+                }
+            )
+            leaving_full = planning and active == "bypassPermissions"
+            new_interaction = "default" if planning else "plan"
+            mode_fields = [
+                action_field("mode", "Mode", "choice", required=True, choices=[new_interaction])
+            ]
+            if leaving_full:
+                mode_fields.append(
+                    action_field(
+                        "confirm",
+                        "Return this conversation to full access after planning",
+                        "boolean",
+                        required=True,
+                        mustBeTrue=True,
+                    )
+                )
+            actions.append(
+                {
+                    "operation": "settings.mode",
+                    "label": "Change collaboration mode",
+                    "target": target,
+                    "scope": (
+                        "this conversation · the previous collaboration mode change was not confirmed"
+                        if state.interaction_unconfirmed
+                        else "this conversation"
+                    ),
+                    "current": "plan" if planning else "default",
+                    "choices": [new_interaction],
+                    "forms": [form(*mode_fields)],
+                }
+            )
         if effort:
             actions.append(
                 {
@@ -1002,6 +1176,19 @@ async def _request(worker: ClaudeWorker, subtype: str, **inputs: Any) -> tuple[s
         reply = query.pending_control_results.get(identifier)
         if isinstance(reply, Exception):
             # The pinned SDK turns correlated native error replies into plain Exceptions.
+            if (
+                subtype == "set_permission_mode"
+                and type(reply) is Exception
+                and str(reply)
+                .removeprefix("Error: ")
+                .startswith(
+                    (
+                        f"Cannot set permission mode to {inputs.get('mode')}:",
+                        f"Cannot set permission mode to {inputs.get('mode')} because ",
+                    )
+                )
+            ):
+                raise UnsupportedCapability("Claude refused this mode under its current settings") from None
             if subtype == "rewind_files" and not inputs.get("dry_run") and type(reply) is Exception:
                 message = str(reply).removeprefix("Error: ")
                 if _FILE_REWIND_NO_CHANGES.fullmatch(message):
@@ -2934,17 +3121,63 @@ async def apply(
                     )
             return identifier
 
-        key = {"model.set": "model", "mode.set": "mode", "effort.set": "effort"}[operation]
-        value = _argument(arguments, key)
-        if value not in row["choices"]:
-            raise InvalidAgentRequest(f"Claude did not advertise that {key} choice")
-        if key == "mode":
+        if operation in ("mode.set", "settings.mode"):
+            await worker._load_settings()
+            if not _idle(worker) or not worker.permits(operation):
+                raise UnsupportedCapability("Claude is busy or its permission policy has changed")
+            selected = arguments.get("mode")
+            before = state.mode
+            if operation == "mode.set":
+                if before == "plan":
+                    raise UnsupportedCapability("Leave plan mode to change the active permissions")
+                if not isinstance(selected, str) or selected not in _mode_choices(worker):
+                    raise InvalidAgentRequest("Claude does not offer the selected permission mode")
+                value = _PERMISSION_MODES[selected]
+                if value == "bypassPermissions":
+                    if arguments.keys() != {"mode", "confirm"} or arguments["confirm"] is not True:
+                        raise InvalidAgentRequest(
+                            "Full access requires explicit confirmation for this conversation"
+                        )
+                elif arguments.keys() != {"mode"}:
+                    raise InvalidAgentRequest("Unexpected permission arguments")
+            else:
+                leaving_full = before == "plan" and state.before_plan == "bypassPermissions"
+                if leaving_full:
+                    if arguments.keys() != {"mode", "confirm"} or arguments["confirm"] is not True:
+                        raise InvalidAgentRequest(
+                            "Returning to full access requires explicit confirmation"
+                        )
+                elif arguments.keys() != {"mode"}:
+                    raise InvalidAgentRequest("Unexpected collaboration mode arguments")
+                selected = arguments.get("mode")
+                if selected not in row["choices"]:
+                    raise InvalidAgentRequest(
+                        "Claude does not offer the selected collaboration mode"
+                    )
+                value = "plan" if selected == "plan" else state.before_plan or "default"
+                if value not in ("plan", "dontAsk") and value not in _mode_choices(worker).values():
+                    raise UnsupportedCapability(
+                        "The permission mode in use before planning is no longer available"
+                    )
+            if before == value and not (operation == "mode.set" and state.permission_notice):
+                raise InvalidAgentRequest("The selected mode is already active")
             with _confirm_mutation(worker):
                 identifier, effect = await _request(worker, "set_permission_mode", mode=value)
                 if effect.get("mode") != value:
                     raise ProtocolDefect("Claude did not confirm the requested permission mode")
+                if value == "plan":
+                    state.before_plan = before
                 state.mode = value
+                if operation == "mode.set":
+                    state.permission_notice = None
+                else:
+                    state.interaction_unconfirmed = False
             return identifier
+
+        key = {"model.set": "model", "effort.set": "effort"}[operation]
+        value = _argument(arguments, key)
+        if value not in row["choices"]:
+            raise InvalidAgentRequest(f"Claude did not advertise that {key} choice")
 
         expected_model = worker.model
         expected_provider = worker.model_provider

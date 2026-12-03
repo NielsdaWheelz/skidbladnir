@@ -12,10 +12,11 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import sys
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -1072,7 +1073,7 @@ class Worker:
                 {
                     key: value
                     for key, value in item.items()
-                    if key not in ("_grant", "_project_init")
+                    if not key.startswith("_")
                 },
                 "session is retiring"
                 if self.retiring
@@ -1257,6 +1258,15 @@ class Worker:
         else:
             saved_init = operation == "preset.command" and offer.get("_project_init") is True
             initializes_project = operation == PROJECT_INIT or saved_init
+            preset_permission = (
+                offer.get("_permission_preset") if operation == "preset.command" else None
+            )
+            policy_operation = (
+                "settings.permissions" if preset_permission is not None else operation
+            )
+            changes_mode = policy_operation in ("settings.permissions", "mode.set", "settings.mode")
+            policy_history = self.conversation.history if changes_mode else None
+            policy_pending = False
 
             def bind_native_id(native_id: str) -> None:
                 if not isinstance(native_id, str) or not native_id:
@@ -1289,6 +1299,18 @@ class Worker:
                             **({"preset_target": target} if saved_init else {}),
                         )
                     else:
+                        if changes_mode:
+                            if policy_history is None:
+                                raise UnsupportedCapability(
+                                    "Conversation policy storage is unavailable"
+                                )
+                            try:
+                                policy_history.begin_mode(action, policy_operation)
+                                policy_pending = True
+                            except sqlite3.Error:
+                                raise UnsupportedCapability(
+                                    "Conversation policy storage is unavailable"
+                                ) from None
                         if (
                             operation in ("work.stop", "session.interrupt")
                             and target in (self.provider.root_id, self.provider.thread_id)
@@ -1299,6 +1321,19 @@ class Worker:
                         native = await self.provider.act(
                             operation, target, arguments, record_native_reply
                         )
+                        if policy_history is not None:
+                            policy_history.remember_mode(
+                                action,
+                                policy_operation,
+                                {**arguments, "preset": preset_permission}
+                                if preset_permission is not None
+                                else arguments,
+                                self.provider.qualification_settings().get(
+                                    "permission_before_plan"
+                                    if arguments.get("mode") == "plan"
+                                    else "permission_mode"
+                                ),
+                            )
                         state = "applied"
                         reason = (
                             SESSION_DIAGNOSTIC_STARTED if operation in SESSION_DIAGNOSTICS else ""
@@ -1339,6 +1374,14 @@ class Worker:
             else:
                 self.inputs.settle(action, state, reason=reason)
             finally:
+                if (
+                    policy_pending
+                    and policy_history is not None
+                    and entry.get("state") in ("invalid", "refused")
+                ):
+                    # A storage error leaves the conservative recovery fence in place.
+                    with suppress(sqlite3.Error):
+                        policy_history.cancel_mode(action)
                 if any(entry["state"] == "queued" for entry in self.inputs.entries.values()):
                     self._wake_queue()
         return self.inputs.receipt(entry)
@@ -2885,6 +2928,8 @@ def _check_additional_directories(options: argparse.Namespace) -> str | None:
 
 
 async def _run(options: argparse.Namespace, owner_fd: int) -> None:
+    from ._app_history import AppHistory
+
     state = options.results / f"managed-{options.socket.name}.json"
     retired = options.results / f"managed-{options.socket.name}.retired.json"
     saved_state = json.loads(state.read_bytes()) if state.exists() else {}
@@ -3000,8 +3045,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         )
         resume = binding.resolve(requested or saved or None) or ""
         if saved and resume != saved:
-            from ._app_history import AppHistory
-
             replacements, _ = AppHistory.context_visits(options.results, binding.public)
             if replacements.get(saved) != resume:
                 raise ValueError("native thread changed")
@@ -3016,7 +3059,6 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         resume and binding.row and not options.fork_from
         and not binding.switch and not os.environ.get("SKID_RESTORE_ARCHIVE")
     ):
-        from ._app_history import AppHistory
         from ._retained_conversations import native_absent
 
         eligible = AppHistory.empty_visit(options.results, binding.row)
@@ -3085,6 +3127,14 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
         model = selection.get("model") or options.model
         effort = selection.get("effort") or options.effort
         initial_fork = "" if fresh else fork_native
+        saved_modes = AppHistory.saved_modes(
+            options.results,
+            binding.public,
+            binding.environment,
+            options.provider,
+            worker.input_account,
+            binding.row.get("native") or resume,
+        )
         if options.provider == "codex":
             from ._codex_worker_controls import ArchiveSelectionUnavailable
             from ._worker_codex import CodexWorker
@@ -3120,6 +3170,8 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     fork_cwd=source_cwd,
                     restore_archive=bool(restore) and not fresh,
                     retained_account="" if fresh else retained,
+                    saved_modes=saved_modes,
+                    qualification=check_operations,
                     owner_fd=owner_fd,
                     output=worker.outputs,
                     on_native_start=record_native_owner,
@@ -3155,6 +3207,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 stopping=worker.closed,
                 additional_dirs=tuple(options.add_dir),
                 qualification=check_operations,
+                saved_modes=saved_modes,
                 fork_from=initial_fork,
                 fork_cwd=source_cwd,
                 on_workspace=os.chdir,

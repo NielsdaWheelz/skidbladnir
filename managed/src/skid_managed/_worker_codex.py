@@ -218,6 +218,8 @@ class CodexWorker:
         fork_cwd: Path | None = None,
         restore_archive: bool = False,
         retained_account: str = "",
+        saved_modes: Mapping[str, str] | None = None,
+        qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
         owner_fd: int | None = None,
         output: WorkflowOutput | None = None,
         on_native_start: Callable[[int, str, Path], None] | None = None,
@@ -260,6 +262,11 @@ class CodexWorker:
             settings: dict[str, object] = dict(cwd=str(cwd), model=model, config=config)
             if not resume:
                 settings.update(approvalPolicy=approval, sandbox=sandbox)
+            saved_modes = saved_modes or {}
+            if permission := saved_modes.get("permission"):
+                # The API accepts either sandbox or a named permissions profile.
+                settings.pop("sandbox", None)
+                settings.update(await controls.launch_permission(client, str(cwd), permission))
             workspace_roots = list(dict.fromkeys(map(str, (cwd, *additional_dirs))))
             if additional_dirs:
                 settings["runtimeWorkspaceRoots"] = workspace_roots
@@ -344,6 +351,12 @@ class CodexWorker:
                 worker.daemon_cli = executable, Path(home).resolve()
             try:
                 await controls.initialize(worker)
+                if saved_modes:
+                    worker.permits = lambda operation: bool(
+                        qualification
+                        and operation in qualification(worker.qualification_settings())
+                    )
+                    await controls.restore_modes(worker, saved_modes)
                 try:
                     await worker.goal("get", {})
                 except CodexAppServerResponseError:
@@ -558,14 +571,14 @@ class CodexWorker:
     def qualification_settings(self) -> dict[str, object]:
         native = self.effective
         settings: dict[str, object] = {"goal_readable": self._goals_available}
-        agent = self.client.metadata.get("userAgent")
-        pinned = isinstance(agent, str) and agent.partition(" ")[0] == f"{self.client.config.client_name}/0.171.0"
+        pinned = controls.stock_session_protocol(self.client)
         settings["manual_compaction"] = pinned
         state = self._native_controls
         settings["feedback_upload"] = bool(
             pinned and self.feedback_account and state
             and state.registry.can_read_config and state.registry.feedback_enabled
         )
+        settings["session_policy_protocol"] = bool(pinned and state and state.requirements is not None)
         profile = native.get("activePermissionProfile")
         if "activePermissionProfile" in native and (
             profile is None or isinstance(profile, dict) and isinstance(profile.get("id"), str)

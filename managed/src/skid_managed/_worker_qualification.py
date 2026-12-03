@@ -172,11 +172,6 @@ def _verified_grants(
                 continue
             if provider == "codex":
                 if (
-                    operation == "settings.permissions"
-                    or operation.startswith("settings.permissions.")
-                ) and not {"permission_profile", "approvals_reviewer"} <= effective_values.keys():
-                    continue
-                if (
                     operation in ("send", "steer", "queue", "queue.recall")
                     or operation.startswith("input.")
                 ) and effective_values.get("history_mode") not in ("legacy", "paginated"):
@@ -333,6 +328,8 @@ def qualification_checker(
             for mode in ("send", "steer", "queue"):
                 media = CLAUDE_TYPES if provider == "claude" and mode != "steer" else IMAGE_TYPES
                 operations |= {attachment_grant(mode, kind) for kind in media}
+            if settings.get("session_policy_protocol") is True:
+                operations |= {"settings.mode", "settings.permissions" if provider == "codex" else "mode.set"}
             if settings.get("manual_compaction") is True:
                 operations |= {"thread.compact" if provider == "codex" else "compact"}
             if provider == "codex":
