@@ -101,6 +101,7 @@ at skid `f6b86759` and jarvis `b2cfce28`, both caller orders passed on both prov
 
 | remaining work | what closes it |
 | --- | --- |
+| additional session controls | reconcile the [ordinary thread and composer actions](managed-thread-surfaces.md) found outside the original 17-family comparison. |
 | composer and workspace | verify large-paste conversion and plain-text override, ordinary attachment limits across clients, and working-file previews against the pinned desktop and mobile surfaces. |
 | account changes | check what happens to an in-flight turn under the selected credential and to another account’s writer when using the native account tools. |
 | upgrades and recovery | install the same frozen candidate on mac and linux. verify both mixed-version directions, old-host settlement, occupied-shell updates and exact reattachment after process loss. on linux, reopen claude by both ids and send through the same writer. |
