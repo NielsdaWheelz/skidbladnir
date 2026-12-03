@@ -592,6 +592,20 @@ func modeUnavailableLabel(reason string) string {
 		return "previous queue outcome is unknown"
 	case "session_unavailable":
 		return "session is unavailable"
+	case "compaction_instructions_unsupported":
+		return "codex accepts /compact without instructions"
+	case "compaction_history_unavailable":
+		return "conversation history unavailable · reconnect to compact"
+	case "queue_command_changed":
+		return "recall this message to change it into a different command"
+	case "start_a_conversation_before_compacting":
+		return "send a message before compacting"
+	case "compaction_unavailable":
+		return "this agent cannot compact this conversation"
+	case "compaction_in_progress":
+		return "compacting · queue a message for the next turn"
+	case "wait_for_current_turn":
+		return "wait for the current turn"
 	case "dialog":
 		return "agent needs an answer"
 	case "busy":
@@ -704,8 +718,13 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	if p.clearCommand(*current) {
 		return p.submitClear(*current)
 	}
+	typedCompact := p.explicitCompactCommand()
+	if typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewComposerCompactionCapability) {
+		p.notice = "this session cannot run a typed /compact command"
+		return nil
+	}
 	arm := p.freshArm()
-	if arm.id != "" && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
+	if arm.id != "" && !typedCompact && !slices.Contains(p.latest.Capabilities, api.ReviewFreshContextCapability) {
 		p.notice = "fresh context unavailable · option+c cancels"
 		return nil
 	}
@@ -738,8 +757,8 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	}
 	target := *p.latest.Target
 	req := &api.ReviewDeliveryRequest{SessionProtocol: api.ManagedSessionProtocol, Target: target, Session: &target.Session, Scope: "main",
-		CompactBeforeSend: p.compactBeforeSend(),
-		Epoch:             p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != ""}
+		CompactBeforeSend: p.compactBeforeSend(), CompactCommand: typedCompact,
+		Epoch: p.latest.Epoch, EditorRevision: p.local.Revision, Mode: mode, ObservedRoot: p.latest.CurrentRoot, ThreadReferences: threads, FreshContext: arm.id != "" && !typedCompact}
 	p.deliveryArm = arm
 	if p.note {
 		req.Scope, req.EditorRevision = "note", 0
@@ -806,9 +825,9 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 	}
 	receipt := msg.delivery.Receipt
 	delivery := p.local.Delivery
-	if msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
-		(delivery.FreshContext || delivery.CompactBeforeSend != "") && receipt.State == "steered" {
-		p.notice = "fresh context receipt changed · inspect " + p.name
+	if msg.delivery.Input.CompactCommand != delivery.CompactCommand || msg.delivery.Input.CompactBeforeSend != delivery.CompactBeforeSend || msg.delivery.Input.FreshContext != delivery.FreshContext ||
+		(delivery.FreshContext || delivery.CompactBeforeSend != "" || msg.delivery.Input.CompactCommand) && receipt.State == "steered" {
+		p.notice = "delivery context changed · inspect " + p.name
 		return
 	}
 	if msg.delivery.ID != msg.action || receipt.ActionID != msg.action || receipt.Digest == "" ||
@@ -823,7 +842,7 @@ func (p *passageView) settleDelivery(msg passageSendResponse) {
 			input.Scope != delivery.Scope || input.Mode != delivery.Mode ||
 			!slices.Equal(input.Attachments, delivery.Attachments) ||
 			!slices.Equal(input.ThreadReferences, delivery.ThreadReferences) ||
-			receipt.State == "queued" && delivery.Mode != "queue" && !delivery.FreshContext) {
+			receipt.State == "queued" && delivery.Mode != "queue" && !delivery.FreshContext && !input.CompactCommand) {
 		p.notice = "delivery input changed · inspect " + p.name
 		return
 	}

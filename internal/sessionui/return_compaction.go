@@ -6,6 +6,21 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
+func (p *passageView) explicitCompactCommand() bool {
+	words, _ := p.editorText()
+	if len(*p.composerAttachments(p.note)) != 0 || len(*p.threadReferences(p.note)) != 0 {
+		return false
+	}
+	var text strings.Builder
+	for _, segment := range *words {
+		if segment.Text == nil {
+			return false
+		}
+		text.WriteString(*segment.Text)
+	}
+	return api.IsCompactCommand(text.String())
+}
+
 func (p *passageView) returnCompaction() (api.ReviewThreadRef, *api.ReviewResumeCompaction) {
 	if p.browser == nil || p.child != nil || !p.workCurrent || p.freshArm().id != "" ||
 		p.latest.EnvironmentID == "" || p.latest.Conversation == nil || p.latest.ResumeCompaction == nil {

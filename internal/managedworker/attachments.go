@@ -23,15 +23,16 @@ func ReviewAttachmentTarget(ctx context.Context, socket, thread, epoch string) (
 }
 
 type ReviewComposition struct {
-	FreshContext     string              `json:"fresh_context"`
-	ExecutionBackend string              `json:"execution_backend"`
-	Protocol         string              `json:"session_protocol"`
-	Attachments      string              `json:"review_attachments"`
-	Types            map[string][]string `json:"attachment_types"`
-	Thread           string              `json:"thread"`
-	Epoch            string              `json:"epoch"`
-	Workspace        string              `json:"workspace"`
-	InputHistory     string              `json:"review_input_history"`
+	ComposerCompaction string              `json:"composer_compaction"`
+	FreshContext       string              `json:"fresh_context"`
+	ExecutionBackend   string              `json:"execution_backend"`
+	Protocol           string              `json:"session_protocol"`
+	Attachments        string              `json:"review_attachments"`
+	Types              map[string][]string `json:"attachment_types"`
+	Thread             string              `json:"thread"`
+	Epoch              string              `json:"epoch"`
+	Workspace          string              `json:"workspace"`
+	InputHistory       string              `json:"review_input_history"`
 }
 
 func ReviewCompositionTarget(ctx context.Context, socket, thread, epoch string) (ReviewComposition, error) {

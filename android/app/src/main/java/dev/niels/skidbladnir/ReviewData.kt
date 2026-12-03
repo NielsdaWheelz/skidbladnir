@@ -147,6 +147,13 @@ internal fun String.modeUnavailableLabel() = when (this) {
     "queue_unverified" -> "queueing is unverified for this build"
     "previous_queue_unconfirmed" -> "previous queue outcome is unknown"
     "session_unavailable" -> "session is unavailable"
+    "compaction_instructions_unsupported" -> "codex accepts /compact without instructions"
+    "compaction_history_unavailable" -> "conversation history unavailable · reconnect to compact"
+    "queue_command_changed" -> "recall this message to change it into a different command"
+    "start_a_conversation_before_compacting" -> "send a message before compacting"
+    "compaction_unavailable" -> "this agent cannot compact this conversation"
+    "compaction_in_progress" -> "compacting · queue a message for the next turn"
+    "wait_for_current_turn" -> "wait for the current turn"
     "dialog" -> "agent needs an answer"
     "busy" -> "agent is busy"
     else -> this

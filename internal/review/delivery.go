@@ -19,6 +19,12 @@ func validTarget(t api.ReviewTarget) bool {
 }
 
 func validateInput(input api.ReviewInput) error {
+	if input.CompactCommand {
+		if !api.IsCompactCommand(input.Payload) || input.FreshContext || input.Action != nil || input.SealedInput != nil || input.Automatic != "" ||
+			len(input.OutputSchema) != 0 || len(input.Attachments) != 0 || len(input.ThreadReferences) != 0 || input.CompactBeforeSend != "" {
+			return ErrInvalid
+		}
+	}
 	if input.CompactBeforeSend != "" && (!api.ValidUUID(input.CompactBeforeSend) ||
 		input.Target.Foreground.Provider != "Claude" || input.Action != nil || input.SealedInput != nil ||
 		input.FreshContext || input.Automatic != "" || input.ObservedRoot != "" ||
@@ -181,12 +187,18 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	}
 	input := api.ReviewInput{
 		CompactBeforeSend: req.CompactBeforeSend,
+		CompactCommand:    req.CompactCommand,
 		OutputSchema:      req.OutputSchema,
 		Automatic:         req.Automatic,
 		ThreadReferences:  req.ThreadReferences,
 		SessionProtocol:   req.SessionProtocol, WantResult: req.WantResult, FreshContext: req.FreshContext, Attachments: req.Attachments,
 		Target: req.Target, Mode: req.Mode, ObservedRoot: req.ObservedRoot, EditorRevision: req.EditorRevision,
 		Payload: text, Scope: req.Scope, Epoch: req.Epoch, Home: handle,
+	}
+	typedCompact := len(markers) == 0 && len(req.Attachments) == 0 && len(req.ThreadReferences) == 0 &&
+		len(req.OutputSchema) == 0 && req.Automatic == "" && api.IsCompactCommand(text)
+	if req.CompactCommand != typedCompact {
+		return out, ErrInvalid
 	}
 	if err := validateInput(input); err != nil {
 		return out, err
@@ -246,8 +258,8 @@ func receiptMode(input api.ReviewInput) string {
 	if input.Action != nil {
 		return "action"
 	}
-	if input.FreshContext || input.CompactBeforeSend != "" {
-		return "queue" // Both start a distinct turn, including submissions made with enter.
+	if input.FreshContext || input.CompactBeforeSend != "" || input.CompactCommand {
+		return "queue" // These start a distinct turn, including submissions made with enter.
 	}
 	return input.Mode
 }

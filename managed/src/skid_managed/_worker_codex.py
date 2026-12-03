@@ -904,6 +904,21 @@ class CodexWorker:
                 state.blocks_input = False
                 self.terminal.changed()
 
+    async def compact_boundary(self, action: str) -> str | None:
+        # The native compact request accepts a thread id only. Its archived turns cannot
+        # distinguish this action from a different manual or automatic compaction.
+        return None
+
+    async def compact(
+        self, action: str, instructions: str, completed: Callable[[str, str], None]
+    ) -> None:
+        if instructions:
+            raise UnsupportedCapability(
+                "Codex compaction accepts no instructions",
+                reason="compaction_instructions_unsupported",
+            )
+        await controls.apply(self, "thread.compact", self.thread_id, {}, compacted=completed)
+
     async def enqueue(self, text: Input, action: str, admitted: Callable[..., None]) -> Outcome:
         return await self._send("queue", text, action, admitted)
 

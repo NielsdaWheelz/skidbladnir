@@ -254,6 +254,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				out.AttachmentTypes = composition.Types
 				out.Capabilities = append(out.Capabilities, api.ReviewAttachmentsCapability)
 			}
+			if composition.ComposerCompaction == api.ReviewComposerCompactionCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewComposerCompactionCapability)
+			}
 			if composition.FreshContext == api.ReviewFreshContextCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewFreshContextCapability)
 			}

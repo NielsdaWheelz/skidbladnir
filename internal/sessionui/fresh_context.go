@@ -95,7 +95,7 @@ func (p *passageView) submitClear(words []api.ReviewSegment) tea.Cmd {
 }
 
 func (p *passageView) supportsDelivery(mode string) bool {
-	if mode == "direct" && p.freshArm().id != "" && p.latest.CurrentRoot != "" {
+	if mode == "direct" && (p.explicitCompactCommand() || p.freshArm().id != "" && p.latest.CurrentRoot != "") {
 		mode = "queue"
 	}
 	return slices.Contains(p.latest.Modes, mode)

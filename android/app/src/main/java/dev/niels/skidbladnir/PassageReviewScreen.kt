@@ -734,7 +734,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val sideCommand = !unsettled && !page?.environmentId.isNullOrBlank() &&
         sideChatQuestion(field.segments.firstOrNull()?.text) != null
     val clearCommand = !note && !unsettled && drafts.isClearCommand()
-    val fresh = !note && (if (heldMain) drafts.queuedMain?.send?.freshArm else drafts.freshArm) != null
+    val compactCommand = drafts.explicitCompactCommand(note)
+    val fresh = !note && (if (heldMain) drafts.queuedMain?.send?.freshArm else drafts.freshArm) != null && !compactCommand
     val resumeCompaction = if (live && !heldMain && !clearCommand && !sideCommand) drafts.resumeCompaction(note) else null
     val directLabel = when {
         clearCommand -> "Start fresh on next message"
@@ -777,7 +778,8 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         }
     } }
     val canSend = !busy && !unsettled && !heldMain && referencesCurrent && (field.value.text.isNotBlank() || files.isNotEmpty())
-    fun supports(mode: String) = page?.offersDelivery(mode, fresh) == true &&
+    fun supports(mode: String) = page?.offersDelivery(if (compactCommand) "queue" else mode, fresh) == true &&
+        (!compactCommand || COMPOSER_COMPACTION_CAPABILITY in page.capabilities) &&
         files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
     val direct = { send("direct") }.takeIf { live && canSend &&
         if (clearCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }

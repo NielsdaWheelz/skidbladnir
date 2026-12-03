@@ -374,6 +374,13 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	if len(request.ThreadRecords) != 0 {
 		threadReferences = request.ThreadRecords
 	}
+	var compactCommand bool
+	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 {
+		compactCommand = api.IsCompactCommand(request.Text)
+		if compactCommand && (request.FreshContext || request.CompactBeforeSend != "") {
+			return Failed("invalid_input", "not_sent")
+		}
+	}
 	matchesTarget := func(target api.ReviewTarget) bool {
 		return managedTargetMatches(ref, target) && sameConversation(target, request.Conversation) &&
 			(request.ReviewForeground == nil || target.Foreground == *request.ReviewForeground) &&
@@ -382,16 +389,16 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	validReceipt := func(r api.ReviewReceipt) bool {
 		if r.ActionID != request.ID || !api.ValidSHA256(r.Digest) || !api.ValidUUID(r.Epoch) ||
 			request.Epoch != "" && r.Epoch != request.Epoch ||
-			r.NativeID != "" && request.Operation == "send" && request.Mode == "direct" && !request.FreshContext ||
+			r.NativeID != "" && request.Operation == "send" && request.Mode == "direct" && !request.FreshContext && !compactCommand ||
 			!matchesTarget(r.Target) {
 			return false
 		}
 		switch r.State {
 		case "accepted", "steered":
-			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext && request.CompactBeforeSend == "") &&
+			return request.Operation == "send" && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext && request.CompactBeforeSend == "" && !compactCommand) &&
 				r.ActualRoot != "" && r.AcceptedItem != ""
 		case "queued":
-			return request.Operation == "send" && (request.Mode != "direct" || request.FreshContext) && r.ActualRoot == "" && r.AcceptedItem == ""
+			return request.Operation == "send" && (request.Mode != "direct" || request.FreshContext || compactCommand) && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "applied":
 			return request.Operation == "action" && r.NativeID != "" && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "claimed", "unknown", "refused", "failed", "interrupted", "invalid", "conflict":
@@ -439,9 +446,10 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 				// An observer supplies the action id. Its disposition belongs to the sealed send.
 				request.Mode, request.FreshContext = prior.Input.Mode, prior.Input.FreshContext
 				request.CompactBeforeSend = prior.Input.CompactBeforeSend
+				compactCommand = prior.Input.CompactCommand
 			} else if prior.Input.Payload != request.Text || prior.Input.Mode != request.Mode ||
 				prior.Input.WantResult != request.WantResult || prior.Input.FreshContext != request.FreshContext ||
-				prior.Input.CompactBeforeSend != request.CompactBeforeSend ||
+				prior.Input.CompactBeforeSend != request.CompactBeforeSend || prior.Input.CompactCommand != compactCommand ||
 				!slices.Equal(prior.Input.Attachments, attachments) || !slices.Equal(prior.Input.ThreadReferences, threadReferences) ||
 				prior.Input.Scope != "note" || len(prior.Citations) != 0 {
 				return Failed("ReviewStale", "not_sent")
@@ -470,6 +478,9 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 	}
 	if !slices.Contains(view.Capabilities, api.ManagedSessionProtocol) {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent")
+	}
+	if compactCommand && !slices.Contains(view.Capabilities, api.ReviewComposerCompactionCapability) {
+		return Failed("ReviewComposerCompactionUnavailable", "not_sent")
 	}
 	if request.FreshContext && !slices.Contains(view.Capabilities, api.ReviewFreshContextCapability) {
 		return Failed("ManagedSessionProtocolMismatch", "not_sent")
@@ -513,11 +524,12 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.Scope, input.Home = "note", ref.Handle()
 		input.FreshContext = request.FreshContext
 		input.CompactBeforeSend = request.CompactBeforeSend
+		input.CompactCommand = compactCommand
 		input.Mode, input.ObservedRoot, input.Payload, input.WantResult = request.Mode, view.CurrentRoot, request.Text, request.WantResult
 		input.ThreadReferences = threadReferences
 		body := api.ReviewDeliveryRequest{
-			CompactBeforeSend: input.CompactBeforeSend,
-			SessionProtocol:   input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
+			CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand,
+			SessionProtocol: input.SessionProtocol, WantResult: input.WantResult, FreshContext: input.FreshContext, Scope: input.Scope,
 			Epoch: input.Epoch, Session: &input.Target.Session, Attachments: attachments,
 			Target: input.Target, Mode: input.Mode, ObservedRoot: input.ObservedRoot, ThreadReferences: input.ThreadReferences,
 		}
@@ -527,7 +539,7 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		var delivery api.ReviewDelivery
 		err = client.Review(ctx, ref.Machine, http.MethodPut, deliveryPath, body, &delivery)
 		if err == nil {
-			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest {
+			if delivery.ID != request.ID || delivery.Receipt == nil || delivery.Digest != delivery.Receipt.Digest || delivery.Input.CompactCommand != input.CompactCommand {
 				err = Failed("protocol_error", "unknown").Error
 			} else {
 				out = *delivery.Receipt

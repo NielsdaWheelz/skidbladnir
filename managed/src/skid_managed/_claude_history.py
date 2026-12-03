@@ -363,6 +363,32 @@ def child_items(
     return dict(reversed(result.items()))
 
 
+def _bind_manual_compactions(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Use Claude's parent UUIDs and shared prompt id to bind a completed local command."""
+    by_id = {
+        row["uuid"]: row
+        for row in rows
+        if row["local"] and not row["isSidechain"] and not row["teamName"]
+    }
+    result = {}
+    for output in by_id.values():
+        if not (prompt := output.get("compact_output")):
+            continue
+        command = by_id.get(output["parentUuid"], {})
+        if command.get("compact_command") != prompt:
+            continue
+        prior = by_id.get(command["parentUuid"], {})
+        if prior.get("harness_prompt") == prompt:
+            prior = by_id.get(prior["parentUuid"], {})
+        if prior.get("compact_summary") != prompt:
+            continue
+        boundary = by_id.get(prior["parentUuid"], {})
+        if boundary.get("manual_boundary"):
+            result[command["uuid"]] = boundary["uuid"]
+            output["compact_echo"] = command["uuid"]
+    return result
+
+
 class ClaudeHistory:
     """Keep native row addresses in memory and read visible bytes from their source."""
 
@@ -388,6 +414,7 @@ class ClaudeHistory:
         self.finished: dict[str, list[int]] = {}
         self.goal: dict[str, Any] | None = None
         self.command_effects: dict[str, dict[str, Any]] = {}
+        self.compact_receipts: dict[str, str] = {}
         self.last_cut: tuple[int, str] | None = None
         self.removed: set[str] = set()
         self.identity: tuple[int, int] | None = None
@@ -410,6 +437,7 @@ class ClaudeHistory:
             self.finished.clear()
             self.goal = None
             self.command_effects.clear()
+            self.compact_receipts.clear()
             self.last_cut = None
             self.removed.clear()
             self.end = 0
@@ -466,6 +494,24 @@ class ClaudeHistory:
                 if row.get("sessionId") == self.thread and not row.get("isSidechain")
                 else {}
             )
+            if kind == "user" and isinstance(prompt := row.get("promptId"), str) and prompt:
+                if row.get("rowSource") == "harness" and row.get("isMeta") is True:
+                    extra["harness_prompt"] = prompt
+                elif row.get("rowSource") == "local":
+                    if row.get("isCompactSummary") is True:
+                        extra["compact_summary"] = prompt
+                    elif isinstance(content, str):
+                        if "<command-name>/compact</command-name>" in content.split("\n", 2)[:2]:
+                            extra["compact_command"] = prompt
+                        elif (
+                            content.startswith("<local-command-stdout>")
+                            and content.endswith("</local-command-stdout>")
+                            and content.removeprefix("<local-command-stdout>")
+                            .removesuffix("</local-command-stdout>")
+                            .strip()
+                            == "Compacted"
+                        ):
+                            extra["compact_output"] = prompt
             if (
                 kind == "assistant"
                 and isinstance(content, list)
@@ -490,6 +536,7 @@ class ClaudeHistory:
                 extra["compaction"] = True
                 metadata = row.get("compactMetadata")
                 if isinstance(metadata, dict):
+                    extra["manual_boundary"] = metadata.get("trigger") == "manual"
                     extra["preservation"] = (
                         row.get("logicalParentUuid"),
                         metadata.get("preservedSegment"),
@@ -607,6 +654,8 @@ class ClaudeHistory:
             rows = prefix + kept
         self.rows, self.end, self.last_cut = rows, end, last_cut
         self.removed = removed
+        if any(row.get("compact_output") or "cut" in row for row in added):
+            self.compact_receipts = _bind_manual_compactions(rows)
         self.visible.clear()
         self.positions.clear()
         self.finished.clear()
@@ -645,6 +694,11 @@ class ClaudeHistory:
         review = []
         for addr in chain:
             if not addr["local"] or addr["isSidechain"] or addr["teamName"]:
+                continue
+            if (
+                addr["uuid"] in self.compact_receipts
+                or addr.get("compact_echo") in self.compact_receipts
+            ):
                 continue
             if addr.get("away_summary"):
                 review.append(addr)
@@ -691,6 +745,11 @@ class ClaudeHistory:
             historical = []
             turn = ""
             for addr in prefix:
+                if (
+                    addr["uuid"] in self.compact_receipts
+                    or addr.get("compact_echo") in self.compact_receipts
+                ):
+                    continue
                 if addr.get("away_summary"):
                     historical.append((addr, ""))
                     continue
@@ -796,6 +855,14 @@ class ClaudeHistory:
             return [], set()
         segment_ids = {row["uuid"] for row in prefix[positions[head] : positions[tail] + 1]}
         return (prefix, selected) if selected <= segment_ids else ([], set())
+
+    def compact_boundary(self, action: str) -> str | None:
+        path = self.locate(self.thread, str(self.cwd))
+        if path is None:
+            return None
+        with self.lock, path.open("rb") as stream:
+            self._refresh(stream)
+            return self.compact_receipts.get(action)
 
     def command_state(
         self, action: str = "", *, diagnostic: str | None = None

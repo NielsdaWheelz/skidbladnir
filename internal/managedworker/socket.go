@@ -53,6 +53,7 @@ type Request struct {
 	Since                    string                      `json:"since,omitempty"`
 	SealedInput              *api.ReviewSealedInput      `json:"sealed_input,omitempty"`
 	WantResult               bool                        `json:"want_result,omitempty"`
+	CompactCommand           bool                        `json:"compact_command,omitempty"`
 	FreshContext             bool                        `json:"fresh_context,omitempty"`
 	CompactBeforeSend        string                      `json:"compact_before_send,omitempty"`
 	ActionID                 string                      `json:"action_id,omitempty"`

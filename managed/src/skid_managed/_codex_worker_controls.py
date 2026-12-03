@@ -3415,6 +3415,8 @@ async def apply(
     target: str,
     args: _Args,
     on_native_reply: Callable[[str], None] | None = None,
+    *,
+    compacted: Callable[[str, str], None] | None = None,
 ) -> str:
     if not isinstance(args, dict):
         raise InvalidAgentRequest("Codex control arguments must be an object")
@@ -3492,6 +3494,7 @@ async def apply(
                 args,
                 via_preset=via_preset,
                 on_native_reply=on_native_reply,
+                compacted=compacted,
             )
         except CodexAppServerResponseError as error:
             raise AgentRuntimeError(
@@ -3512,6 +3515,7 @@ async def _dispatch(
     *,
     via_preset: bool,
     on_native_reply: Callable[[str], None] | None,
+    compacted: Callable[[str, str], None] | None,
 ) -> str:
     thread_id = worker.thread.id
     args = dict(args)
@@ -3805,6 +3809,10 @@ async def _dispatch(
             )
             if not native:
                 raise ProtocolDefect("Codex did not complete the requested compaction")
+            if compacted is not None:
+                # The completed native maintenance turn has a compaction item, no user prompt.
+                turn_id = next(turn for turn, item in completed.items() if item == native)
+                compacted(turn_id, native)
         case "skills.update":
             _keys(args, "enabled")
             enabled = args.get("enabled")

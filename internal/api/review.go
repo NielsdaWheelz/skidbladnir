@@ -117,6 +117,13 @@ func (a *ReviewArguments) UnmarshalJSON(data []byte) error {
 }
 
 const ReviewFreshContextCapability = "review-fresh-context/1"
+const ReviewComposerCompactionCapability = "review-composer-compaction/1"
+
+// IsCompactCommand recognizes a command only within plain, authored composer text.
+func IsCompactCommand(text string) bool {
+	words := strings.Fields(text)
+	return len(words) > 0 && strings.EqualFold(words[0], "/compact")
+}
 
 // A peer workflow owns its frozen step through its enrolled machine and exact request.
 type ReviewWorkflowSource struct {
@@ -125,6 +132,7 @@ type ReviewWorkflowSource struct {
 }
 
 type ReviewDeliveryRequest struct {
+	CompactCommand    bool   `json:"compactCommand,omitempty"`
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
 
 	WorkflowSource   ReviewWorkflowSource    `json:"-"` // supplied by the authenticated receiving gateway
@@ -146,6 +154,7 @@ type ReviewDeliveryRequest struct {
 }
 
 type ReviewInput struct {
+	CompactCommand    bool   `json:"compactCommand,omitempty"` // Frozen from the original text-only composer.
 	CompactBeforeSend string `json:"compactBeforeSend,omitempty"`
 
 	OutputSchema     json.RawMessage         `json:"outputSchema,omitempty"`

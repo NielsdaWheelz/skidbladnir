@@ -303,6 +303,13 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun chooseKeepHistory(keep: Boolean) {
         freshKey?.let { if (keep) keepFullHistory[it] = true else keepFullHistory.remove(it) }
     }
+    fun explicitCompactCommand(note: Boolean): Boolean {
+        val field = if (note) this.note else main
+        return attachments(note).isEmpty() && threadReferences(note).isEmpty() &&
+            field.segments.all { it.citation == null } &&
+            field.value.text.trimStart().takeWhile { !it.isWhitespace() }.equals("/compact", ignoreCase = true)
+    }
+
     fun resumeCompaction(note: Boolean): ResumeCompaction? {
         val current = composerPage ?: return null
         if (freshKey == null || !note && freshArm != null) return null
@@ -1458,8 +1465,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val threads = send.request["threadReferences"] ?: noThreads
         val reservedThreads = delivery.input["threadReferences"] ?: noThreads
         val fresh = send.request.word("freshContext") == "true"
-        if (delivery.input["compactBeforeSend"] != send.request["compactBeforeSend"] ||
-            send.request["compactBeforeSend"] != null && receipt.state == "steered") {
+        if (delivery.input["compactCommand"] != send.request["compactCommand"] || delivery.input["compactBeforeSend"] != send.request["compactBeforeSend"] ||
+            (send.request["compactBeforeSend"] != null || delivery.input.word("compactCommand") == "true") && receipt.state == "steered") {
             throw ReviewCallFailure(null, "compaction receipt changed · check again")
         }
         if ((delivery.input.word("freshContext") == "true") != fresh || fresh && receipt.state == "steered") {
@@ -1478,7 +1485,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if ((outboxEntry != null || parts != null || threads != noThreads || reservedThreads != noThreads ||
                 note && receipt.state == "queued") &&
             (listOf("target", "epoch", "scope", "mode", "attachments").any { delivery.input[it] != send.request[it] } ||
-                receipt.state == "queued" && send.request.word("mode") != "queue" && !fresh ||
+                receipt.state == "queued" && send.request.word("mode") != "queue" && !fresh && delivery.input.word("compactCommand") != "true" ||
                 parts != null && parts != productJson.encodeToJsonElement((outboxEntry?.files ?: attachments(note)).map { it.descriptor }) ||
                 threads != reservedThreads)) {
             throw ReviewCallFailure(null, "delivery input changed · check again")
@@ -1489,16 +1496,21 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     private fun envelope(scope: String, mode: String) = buildJsonObject {
         val current = (if (mode == "queue") composerPage else page) ?: throw ReviewCallFailure(null, "conversation not loaded")
         if (MANAGED_SESSION_PROTOCOL !in current.capabilities) throw ReviewCallFailure(null, "Reconnect to the live conversation to send")
-        val fresh = scope == "main" && freshArm != null
+        val compactCommand = explicitCompactCommand(scope == "note")
+        val fresh = scope == "main" && freshArm != null && !compactCommand
         if (fresh && FRESH_CONTEXT_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null, "fresh context unavailable · cancel it to send")
-        if (!current.offersDelivery(mode, fresh)) throw ReviewCallFailure(null,
-            current.unavailableModes[mode]?.modeUnavailableLabel() ?: "this agent does not offer $mode now")
+        if (compactCommand && COMPOSER_COMPACTION_CAPABILITY !in current.capabilities) throw ReviewCallFailure(null,
+            "this session cannot run a typed /compact command")
+        val operation = if (compactCommand) "queue" else mode
+        if (!current.offersDelivery(operation, fresh)) throw ReviewCallFailure(null,
+            current.unavailableModes[operation]?.modeUnavailableLabel() ?: "this agent does not offer $operation now")
         put("session", productJson.encodeToJsonElement(pane.lifetime))
         val target = current.target ?: throw ReviewCallFailure(null, "conversation not loaded")
         put("target", target)
         put("scope", scope); put("mode", mode); put("epoch", current.epoch ?: throw ReviewCallFailure(null, "conversation not loaded"))
         put("sessionProtocol", MANAGED_SESSION_PROTOCOL)
         if (fresh) put("freshContext", true)
+        if (compactCommand) put("compactCommand", true)
         if (!keepingHistory) resumeCompaction(scope == "note")?.let { put("compactBeforeSend", it.item) }
         current.currentRoot?.let { put("observedRoot", it) }
         val note = scope == "note"
@@ -1566,7 +1578,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         }
         checkReviewPayload(words.deliveryText())
         val request = if (note) JsonObject(body + ("segments" to productJson.encodeToJsonElement(words))) else body
-        val message = OutboxMessage(PendingSend(reviewId(), request, freshArm.takeUnless { note }), words, files,
+        val message = OutboxMessage(PendingSend(reviewId(), request, freshArm?.takeIf { request.word("freshContext") == "true" }), words, files,
             editorId = base?.id.takeUnless { note })
         val saved = field.saved()
         val composing = field.composition
@@ -1651,6 +1663,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 if (current.session != pane.lifetime || current.target != request.objectAt("target") ||
                     current.epoch != request.word("epoch") || MANAGED_SESSION_PROTOCOL !in current.capabilities) {
                     record(entry.copy(failure = "conversation changed"))
+                    return null
+                }
+                if (request.word("compactCommand") == "true" && COMPOSER_COMPACTION_CAPABILITY !in current.capabilities) {
+                    record(entry.copy(failure = "this session cannot run a typed /compact command"))
                     return null
                 }
                 if ("queue" !in current.modes) {
@@ -1762,7 +1778,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 attachments(note = false) != files || files.any { it.descriptor.mediaType !in page?.attachmentTypesFor(mode, arm != null).orEmpty() }) {
                 throw ReviewCallFailure(null, "draft or turn changed · press send again")
             }
-            PendingSend(id, JsonObject(body + ("editorRevision" to JsonPrimitive(base.revision))), arm).also { persist { copy(mainSend = it) } }
+            PendingSend(id, JsonObject(body + ("editorRevision" to JsonPrimitive(base.revision))), arm.takeIf { frozen.word("freshContext") == "true" }).also { persist { copy(mainSend = it) } }
         }
         val receipt = deliver(send, submit = retained == null)
         settleAttachments(note = false, send = send, receipt = receipt)

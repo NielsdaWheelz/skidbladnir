@@ -14,6 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val MANAGED_SESSION_PROTOCOL = "managed-session/2"
+internal const val COMPOSER_COMPACTION_CAPABILITY = "review-composer-compaction/1"
 internal const val FRESH_CONTEXT_CAPABILITY = "review-fresh-context/1"
 
 @Serializable internal data class ReviewSchedule(

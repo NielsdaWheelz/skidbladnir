@@ -108,9 +108,10 @@ func (g *Gateway) submitReviewInput(ctx context.Context, id string, input api.Re
 	if err != nil {
 		return api.ReviewReceipt{}, err
 	}
-	if input.FreshContext {
+	if input.FreshContext || input.CompactCommand {
 		version, err := managedworker.ReviewCompositionTarget(ctx, socket, input.Target.Thread, input.Epoch)
-		if err != nil || version.FreshContext != api.ReviewFreshContextCapability {
+		if err != nil || input.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
+			input.CompactCommand && version.ComposerCompaction != api.ReviewComposerCompactionCapability {
 			return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
 		}
 	}
@@ -168,7 +169,7 @@ func (g *Gateway) submitWorkerReviewInput(ctx context.Context, socket string, in
 	}
 	request := managedworker.Request{
 		OutputSchema: input.OutputSchema, Automatic: input.Automatic, ThreadReferences: input.ThreadReferences, VerifiedThreadReferences: input.ThreadReferences,
-		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, Op: "review-input", ActionID: id, Thread: thread,
+		WantResult: input.WantResult, FreshContext: input.FreshContext, CompactBeforeSend: input.CompactBeforeSend, CompactCommand: input.CompactCommand, Op: "review-input", ActionID: id, Thread: thread,
 		SessionProtocol: input.SessionProtocol, Digest: receipt.Digest,
 		Mode: input.Mode, Brief: input.Payload, ObservedRoot: input.ObservedRoot,
 		EditorRevision: input.EditorRevision, Scope: input.Scope, Epoch: input.Epoch,

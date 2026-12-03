@@ -315,6 +315,8 @@ skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
   intact. --observe looks up the original input receipt.
+  a plain /compact runs native compaction after the current turn. claude also
+  accepts /compact INSTRUCTIONS. codex accepts /compact alone.
   with --epoch, --review-target takes the exact managed target from skid info --json.
   repeat attachment flags in input order. --file supplies a saved host path. omit --stdin for attachments only.
   repeat --thread-reference with exact rows from skid conversations --json.

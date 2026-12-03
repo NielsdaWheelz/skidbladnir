@@ -136,6 +136,13 @@ class Outcome:
                 object.__setattr__(self, "reason", reason)
 
 
+def _compact_instructions(text: str) -> str | None:
+    words = text.strip().split(maxsplit=1)
+    if not words or words[0].casefold() != "/compact":
+        return None
+    return words[1] if len(words) == 2 else ""
+
+
 class Provider(Protocol):
     permits: Callable[[str], bool]
     attachment_provider: str
@@ -185,6 +192,10 @@ class Provider(Protocol):
     async def enqueue(
         self, text: Input, action: str, admitted: Callable[[str, str], None]
     ) -> Outcome: ...
+    async def compact(
+        self, action: str, instructions: str, completed: Callable[[str, str], None]
+    ) -> None: ...
+    async def compact_boundary(self, action: str) -> str | None: ...
     async def prepare_restart(self) -> None: ...
     async def refresh_restart_catalog(self, executable: Path) -> None: ...
     async def retire_if_idle(self) -> bool: ...
@@ -519,10 +530,17 @@ class Worker:
                 "delivery unknown · inspect the conversation before writing a fresh draft"
             )
             return
+        segments = self.editor.editor["segments"]
+        compact = (
+            not self.editor.editor.get("threadReferences")
+            and all(set(segment) == {"text"} for segment in segments)
+            and _compact_instructions("".join(segment["text"] for segment in segments)) is not None
+        )
         controls = self._review_controls()
-        if mode not in controls["available_modes"]:
+        operation = "queue" if compact else mode
+        if operation not in controls["available_modes"]:
             self.terminal.show(
-                "send unavailable · " + controls["unavailable_modes"][mode].replace("_", " ")
+                "send unavailable · " + controls["unavailable_modes"][operation].replace("_", " ")
             )
             return
         root = controls["current_root"]
@@ -537,9 +555,9 @@ class Worker:
         else:
             action = str(uuid4())
             self.editor.prepare(action, mode, root)
-        self.tty_submission = asyncio.create_task(self._submit_main(action, mode, root))
+        self.tty_submission = asyncio.create_task(self._submit_main(action, mode, root, compact))
 
-    async def _submit_main(self, action: str, mode: str, root: str) -> None:
+    async def _submit_main(self, action: str, mode: str, root: str, compact: bool) -> None:
         try:
             if not self.input_key:
                 self.terminal.show("gateway offline · draft kept")
@@ -550,7 +568,12 @@ class Worker:
             receipt = await asyncio.to_thread(
                 self._gateway,
                 action,
-                {"mode": mode, "editorRevision": pending["revision"], "observedRoot": root},
+                {
+                    "mode": mode,
+                    "editorRevision": pending["revision"],
+                    "observedRoot": root,
+                    **({"compactCommand": True} if compact else {}),
+                },
             )
             if receipt["state"] == "refused":
                 self.editor.abandon_pending(action)
@@ -675,7 +698,12 @@ class Worker:
                     history.sync_question_files()
             if self.provider.root_id == root:
                 self.view.observe_run(self.provider.thread_id, root, "running")
-            body = entry.get("queue_text", entry.get("authored_text"))
+            # Native maintenance has a result item but no model-authored user-message row.
+            body = (
+                ""
+                if "compact_thread" in entry
+                else entry.get("queue_text", entry.get("authored_text"))
+            )
             history = self.conversation.history
             if (
                 isinstance(body, str)
@@ -954,7 +982,13 @@ class Worker:
 
     async def _return_result(self, action: str, root: str) -> None:
         try:
-            outcome = await self.provider.result_for_turn(root)
+            # Compaction admits only after the exact native boundary completes. An empty
+            # assistant answer from a replay of that maintenance turn is immaterial.
+            outcome = (
+                Outcome("answered", answer="conversation compacted")
+                if "compact_thread" in self.inputs.entries[action]
+                else await self.provider.result_for_turn(root)
+            )
             self._finish_result(action, root, outcome)
         except (
             AgentRuntimeError,
@@ -1069,6 +1103,15 @@ class Worker:
                 return
             text = args["text"]
             refs = original.get("thread_references", [])
+            if (
+                not refs
+                and not original.get("attachment_input")
+                and not original.get("automatic")
+                and "output_schema" not in original
+                and (_compact_instructions(text) is not None) != ("compact_thread" in original)
+            ):
+                self.inputs.settle(action, "refused", reason="queue_command_changed")
+                return
             try:
                 payload = self.conversation.resolve_references(text, refs, refs, target)
             except (KeyError, ValueError):
@@ -1101,6 +1144,8 @@ class Worker:
             mode = "steer" if root else "send"
             if (
                 mode not in self.qualified_operations
+                or root
+                and ("compact_thread" in original or original.get("fresh_context"))
                 or self.provider.input_blocked()
                 or self.steering
                 or (root and not self.provider.can_steer)
@@ -1228,6 +1273,10 @@ class Worker:
         reasons: dict[str, str] = {}
         if not self.can_receive or self.closed.is_set() or self.retiring:
             reasons = dict.fromkeys(("direct", "queue"), "session_unavailable")
+        elif self._compacting_input:
+            reasons["direct"] = "compaction_in_progress"
+            if "queue" not in verified:
+                reasons["queue"] = "queue_unverified"
         elif self.provider.input_blocked():
             reasons = dict.fromkeys(("direct", "queue"), "session_control_in_progress")
         else:
@@ -1319,7 +1368,14 @@ class Worker:
                             offers.append(
                                 describe_action(
                                     {"operation": operation, "target": ident},
-                                    reasons.get("direct", "")
+                                    (
+                                        "wait_for_current_turn"
+                                        if root
+                                        and (
+                                            "compact_thread" in entry or entry.get("fresh_context")
+                                        )
+                                        else reasons.get("direct", "")
+                                    )
                                     if operation == "queue.send_now"
                                     else "",
                                 )
@@ -1728,6 +1784,13 @@ class Worker:
         if view.cut_pending or entry.get("files_native", provider.thread_id) != provider.thread_id:
             return
         try:
+            if "compact_thread" in entry:
+                if entry["compact_thread"] == self.provider.thread_id:
+                    if boundary := await self.provider.compact_boundary(action):
+                        self._record(action, "accepted", root=action, item=boundary)
+                        self._track_result(action)
+                        self._wake_queue()
+                return
             staged = entry.get("attachment_input")
             if staged:
                 expected = await self._load_attachments(staged)
@@ -1786,11 +1849,63 @@ class Worker:
             self._record(action, state, root=root, item=item, reason="next_turn" if moved else "")
             self._wake_queue()
 
+    async def _compaction_history(self) -> str:
+        history = self.conversation.history
+        try:
+            if history and history.has_messages():
+                return ""
+            # An imported thread can have native messages before Skid has opened its transcript.
+            cursor = ""
+            async with asyncio.timeout(5):
+                while True:
+                    page = await self.provider.page(cursor, "desc")
+                    if not isinstance(page, dict) or not isinstance(
+                        rows := page.get("blocks"), list
+                    ):
+                        return "compaction_history_unavailable"
+                    for row in rows:
+                        source = row.get("source") if isinstance(row, dict) else None
+                        if not isinstance(source, dict):
+                            return "compaction_history_unavailable"
+                        if source.get("itemKind") in (
+                            "user",
+                            "assistant",
+                            "image",
+                            "document",
+                            "tool_use",
+                            "tool_result",
+                            "userMessage",
+                            "agentMessage",
+                            "contextCompaction",
+                        ):
+                            return ""
+                    following = page.get("next_cursor", "")
+                    if not isinstance(following, str) or following and following == cursor:
+                        return "compaction_history_unavailable"
+                    if not following:
+                        return "start_a_conversation_before_compacting"
+                    cursor = following
+        except (
+            AgentRuntimeError,
+            AgentRuntimeDefect,
+            CodexAppServerResponseError,
+            sqlite3.Error,
+            OSError,
+            TimeoutError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            return "compaction_history_unavailable"
+
     async def _review_input(self, request: dict[str, Any]) -> dict[str, Any]:
         action, mode = request["action_id"], request["mode"]
         scope = request.get("scope", "")
         fresh_context = request.get("fresh_context", False)
-        if fresh_context:
+        explicit_compact = (
+            _compact_instructions(request["brief"]) if request.get("compact_command") else None
+        )
+        if fresh_context or explicit_compact is not None:
             mode = "queue"
         composed = None
         brief = request.get("brief", "")
@@ -1850,6 +1965,23 @@ class Worker:
             and request.get("epoch") != self.editor.epoch
         ):
             self._record(action, "refused", reason="target_changed")
+        elif explicit_compact is not None and fresh_context:
+            self._record(action, "refused", reason="start_a_conversation_before_compacting")
+        elif explicit_compact and self.provider.attachment_provider == "Codex":
+            self._record(action, "refused", reason="compaction_instructions_unsupported")
+        elif (
+            explicit_compact is not None
+            and ("thread.compact" if self.provider.attachment_provider == "Codex" else "compact")
+            not in self.qualified_operations
+        ):
+            self._record(action, "refused", reason="compaction_unavailable")
+        elif (
+            explicit_compact is not None
+            and not active_root
+            and not self.inputs.queued()
+            and (reason := await self._compaction_history())
+        ):
+            self._record(action, "refused", reason=reason)
         elif not destination_valid:
             self._record(action, "refused", reason="model_changed")
         elif compact_item and (
@@ -1888,6 +2020,8 @@ class Worker:
         elif attachment_error:
             self._record(action, "refused", reason=attachment_error)
         else:
+            if explicit_compact is not None:
+                entry["compact_thread"] = self.provider.thread_id
             if fresh_context:
                 entry["fresh_context"] = True
             entry["authored_text"] = request.get("brief", "")
@@ -2059,10 +2193,25 @@ class Worker:
                 except UnsupportedCapability as error:
                     self._record(action, "refused", reason=error.reason)
                     return
+            entry = self.inputs.entries[action]
+            command = (
+                _compact_instructions(text)
+                if "compact_thread" in entry and isinstance(text, str)
+                else None
+            )
+            if "compact_thread" in entry and (
+                command is None or entry["compact_thread"] != self.provider.thread_id
+            ):
+                self._record(action, "refused", reason="target_changed")
+                return
+            if command is not None and (reason := await self._compaction_history()):
+                self._record(action, "refused", reason=reason)
+                return
             if history := self.conversation.history:
                 history.occupy()
             try:
-                text = await self._portable_input(text, action, queued)
+                if command is None:
+                    text = await self._portable_input(text, action, queued)
             except ValueError:
                 self._record(action, "refused", reason="portable_context_unavailable")
                 return
@@ -2070,7 +2219,6 @@ class Worker:
                 if not queued:
                     self._record(action, "refused", reason="session_unavailable")
                 return
-            entry = self.inputs.entries[action]
             recovery = entry.get("operation") == "usage.resume"
             if recovery:
                 history = self.conversation.history
@@ -2085,7 +2233,7 @@ class Worker:
                     self._record(action, "refused", reason="usage_limit_changed")
                     return
             self.inputs.data["occupied"] = True
-            if isinstance(text, str) and text.strip().lower() in ("/compact", "/logout"):
+            if command is not None or isinstance(text, str) and text.strip().lower() == "/logout":
                 entry["native_maintenance"] = True
             if self.provider.connected:
                 entry["start_dispatched"] = True
@@ -2109,6 +2257,10 @@ class Worker:
 
                 if not self.provider.connected:
                     outcome = Outcome("failed", "unavailable")
+                elif command is not None:
+                    self._compacting_input = action
+                    await self.provider.compact(action, command, admitted)
+                    outcome = Outcome("answered", answer="conversation compacted")
                 elif queued or recovery or compact:
                     # Native queue admission always starts a distinct turn, even if automatic work wins a race.
                     outcome = await self.provider.enqueue(text, action, admitted)
@@ -2125,6 +2277,8 @@ class Worker:
                 "busy",
                 "provider_refused",
                 "control_unavailable",
+                "compaction_instructions_unsupported",
+                "start_a_conversation_before_compacting",
                 "unavailable",
                 "capacity_refused",
             )
@@ -2770,6 +2924,7 @@ class Worker:
                         response.update(
                             workspace=workspace,
                             fresh_context="review-fresh-context/1",
+                            composer_compaction="review-composer-compaction/1",
                             thread=self.provider.thread_id,
                             epoch=self.editor.epoch,
                         )
@@ -3119,6 +3274,7 @@ class Worker:
                         "want_result",
                         "fresh_context",
                         "compact_before_send",
+                        "compact_command",
                         "scope",
                         "epoch",
                         "sealed_input",
@@ -3171,15 +3327,35 @@ class Worker:
                     )
                     and request.get("automatic", "") in ("", "schedule", "workflow", "worktree-continuation")
                     and (request.get("automatic") != "worktree-continuation" or (mode == "queue" and request.get("scope") == "note" and not request.get("attachments") and not request.get("thread_references")))
+                    and (
+                        "compact_command" not in request
+                        or request["compact_command"] is True
+                        and _compact_instructions(request["brief"]) is not None
+                        and request.get("scope") in ("main", "note")
+                        and not any(
+                            request.get(key)
+                            for key in (
+                                "sealed_input",
+                                "output_schema",
+                                "automatic",
+                                "attachments",
+                                "thread_references",
+                                "compact_before_send",
+                                "fresh_context",
+                            )
+                        )
+                    )
                     and isinstance(request.get("want_result", False), bool)
                     and isinstance(request.get("fresh_context", False), bool)
                     and (
-                        "compact_before_send" not in request or
-                        isinstance(request["compact_before_send"], str)
+                        "compact_before_send" not in request
+                        or isinstance(request["compact_before_send"], str)
                         and _valid_uuid(request["compact_before_send"])
                         and request.get("scope") in ("main", "note")
-                        and not request.get("fresh_context") and not request.get("observed_root")
-                        and not request.get("automatic") and "sealed_input" not in request
+                        and not request.get("fresh_context")
+                        and not request.get("observed_root")
+                        and not request.get("automatic")
+                        and "sealed_input" not in request
                     )
                     and (not request.get("fresh_context") or "sealed_input" not in request)
                     and mode in ("direct", "queue")

@@ -15,6 +15,7 @@ import (
 const managedSubmitPath = "/v1/internal/managed-submit"
 
 type managedSubmitRequest struct {
+	CompactCommand  bool    `json:"compactCommand,omitempty"`
 	Socket          string  `json:"socket"`
 	ActionID        string  `json:"actionId"`
 	Mode            string  `json:"mode"`
@@ -62,7 +63,7 @@ func (g *Gateway) managedSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !api.ValidUUID(in.ActionID) || !api.ValidUUID(in.Epoch) ||
-		(answer || control) && (in.Mode != "" || in.EditorRevision != 0 || in.ObservedRoot != "") ||
+		(answer || control) && (in.CompactCommand || in.Mode != "" || in.EditorRevision != 0 || in.ObservedRoot != "") ||
 		answer && (control || !api.ValidUUID(in.InteractionID) || in.Answer == nil) ||
 		control && (in.Operation != "work.stop" && in.Operation != "session.interrupt" && in.Operation != "queue.recall" && in.Operation != "draft.restore" || in.TargetID == "") ||
 		!answer && !control && (in.EditorRevision <= 0 || in.Mode != "direct" && in.Mode != "queue") {
@@ -122,7 +123,7 @@ func (g *Gateway) managedSubmit(w http.ResponseWriter, r *http.Request) {
 		req := api.ReviewDeliveryRequest{
 			Session: &target.Session, Target: target, Scope: "main", Mode: in.Mode,
 			Epoch: in.Epoch, ObservedRoot: in.ObservedRoot, EditorRevision: in.EditorRevision,
-			SessionProtocol: in.SessionProtocol,
+			SessionProtocol: in.SessionProtocol, CompactCommand: in.CompactCommand,
 		}
 		receipt, err := g.submitManagedDelivery(ctx, target.Session.Handle(), in.ActionID, "", req)
 		reviewResult(w, receipt, err)

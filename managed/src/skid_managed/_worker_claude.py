@@ -654,7 +654,11 @@ class ClaudeWorker:
         literal_slash = operation in ("send", "steer", "queue") and raw.lstrip().startswith("/")
         if literal_slash:
             name = raw.lstrip().split(None, 1)[0][1:]
-            if name in self.commands or name in self.native_command_names:
+            # Only the gateway's plain composer command may compact. With extra context
+            # the signed client_composed envelope delivers its literal words to the model.
+            if name.casefold() != "compact" and (
+                name in self.commands or name in self.native_command_names
+            ):
                 raise UnsupportedCapability("Use the dedicated control for this Claude command")
         checkpoints = self.claude_controls.file_checkpointing or any(
             self.permits(action) for action in _CHECKPOINT_REWINDS
@@ -1509,6 +1513,22 @@ class ClaudeWorker:
                 for name, _, result, command in results:
                     init.observe(name, result, command)
         return init.readback(outcome, item)
+
+    async def compact_boundary(self, action: str) -> str | None:
+        return await asyncio.to_thread(self.history.compact_boundary, action)
+
+    async def compact(
+        self, action: str, instructions: str, completed: Callable[[str, str], None]
+    ) -> None:
+        boundary = await _claude_controls.apply(
+            self,
+            "compact",
+            self.thread_id,
+            {"instructions": instructions} if instructions else {},
+            compact_id=action,
+        )
+        # Native init and result named this exact command uuid around a manual compaction boundary.
+        completed(action, boundary)
 
     async def enqueue(
         self, text: Input, action: str, admitted: Callable[[str, str], None]

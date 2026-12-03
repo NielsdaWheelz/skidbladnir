@@ -324,7 +324,7 @@ func (g *Gateway) existingManagedDelivery(handle, id string, req api.ReviewDeliv
 	in := delivery.Input
 	if req.Target != in.Target || req.Scope != in.Scope || req.Mode != in.Mode || req.Epoch != in.Epoch ||
 		req.EditorRevision != in.EditorRevision || req.ObservedRoot != in.ObservedRoot ||
-		req.WantResult != in.WantResult || req.FreshContext != in.FreshContext || req.CompactBeforeSend != in.CompactBeforeSend || req.SessionProtocol != in.SessionProtocol ||
+		req.WantResult != in.WantResult || req.FreshContext != in.FreshContext || req.CompactCommand != in.CompactCommand || req.CompactBeforeSend != in.CompactBeforeSend || req.SessionProtocol != in.SessionProtocol ||
 		!slices.Equal(req.Attachments, in.Attachments) || !tty && (req.Scope == "note" || req.ThreadReferences != nil) && !slices.Equal(req.ThreadReferences, in.ThreadReferences) {
 		return api.ReviewDelivery{}, review.ErrStale
 	}
@@ -344,9 +344,10 @@ func (g *Gateway) reserveManagedDelivery(ctx context.Context, handle, id, device
 	if err != nil {
 		return api.ReviewDelivery{}, err
 	}
-	if req.FreshContext {
+	if req.FreshContext || req.CompactCommand {
 		version, err := managedworker.ReviewCompositionTarget(ctx, socket, req.Target.Thread, req.Epoch)
-		if err != nil || version.FreshContext != api.ReviewFreshContextCapability {
+		if err != nil || req.FreshContext && version.FreshContext != api.ReviewFreshContextCapability ||
+			req.CompactCommand && version.ComposerCompaction != api.ReviewComposerCompactionCapability {
 			return api.ReviewDelivery{}, managedworker.ErrSessionProtocol
 		}
 	}

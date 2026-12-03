@@ -108,6 +108,15 @@ class AppHistory:
                 "SELECT id FROM sessions WHERE provider=? AND account=? AND native=?", address
             ).fetchone()[0]
 
+    def has_messages(self) -> bool:
+        return (
+            self.db.execute(
+                "SELECT 1 FROM messages WHERE session=? AND role IN ('user','assistant') LIMIT 1",
+                (self.session,),
+            ).fetchone()
+            is not None
+        )
+
     def begin_mode(self, action: str, operation: str) -> None:
         # A crash after native contact must never restore an older broad permission.
         with self.db:
