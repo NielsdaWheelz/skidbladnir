@@ -430,10 +430,10 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
             }
         }
         if (reader.window?.omittedBefore == true) Text("Unavailable text before this window",
-            Modifier.padding(horizontal = 12.dp), color = Gold, style = MaterialTheme.typography.labelMedium)
+            Modifier.padding(horizontal = 12.dp), color = Muted, style = MaterialTheme.typography.labelMedium)
         if (reader.window?.gaps.orEmpty().isNotEmpty()) Text("Conversation incomplete · " +
             reader.window?.gaps.orEmpty().joinToString { it.replace('_', ' ') },
-            Modifier.padding(horizontal = 12.dp), color = Gold, style = MaterialTheme.typography.labelMedium)
+            Modifier.padding(horizontal = 12.dp), color = Muted, style = MaterialTheme.typography.labelMedium)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp)) {
             val inspection = page?.workInspection
             if (inspection != null) {

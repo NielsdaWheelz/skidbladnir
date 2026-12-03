@@ -39,20 +39,33 @@ private val ReviewFigure.title get(): String {
 @Composable
 internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Boolean, OutputStream) -> Boolean,
     initial: ReviewFigure? = null, close: () -> Unit) {
-    var selection by remember(block, initial) { mutableStateOf(initial) }
+    val titleOnly = block.singlePublication?.takeIf { block.visibleText == it.label }
+    var selection by remember(block, initial) { mutableStateOf(initial ?: titleOnly) }
     var source by remember(selection) { mutableStateOf(false) }
     val selected = selection
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (selected?.kind == "html") selected.label else selected?.title?.replaceFirstChar { it.uppercase() } ?: "Item details", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    val title = if (selected?.kind == "html") selected.label else selected?.title?.replaceFirstChar { it.uppercase() } ?: "Item details"
+                    SelectionContainer(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium) }
                     TextButton(onClick = close) { Text("Close") }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    if (selected != null) TextButton(onClick = { selection = null }) { Text("Item text") }
-                    block.figures.forEach { f ->
-                        TextButton(onClick = { selection = f; source = false }) { Text(if (f.kind == "html") f.label else "View ${f.title}") }
+                if (titleOnly == null) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val colors = FilterChipDefaults.filterChipColors(
+                        disabledSelectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        disabledLabelColor = MaterialTheme.colorScheme.onSecondaryContainer)
+                    for (figure in listOf<ReviewFigure?>(null) + block.figures) {
+                        val current = figure == selected
+                        val label = when {
+                            figure == null -> "Item text"
+                            figure.kind == "html" -> figure.label
+                            current -> figure.title.replaceFirstChar { it.uppercase() }
+                            else -> "View ${figure.title}"
+                        }
+                        FilterChip(selected = current, enabled = !current, onClick = { selection = figure },
+                            colors = colors, label = { Text(label) })
                     }
                     if (selected?.kind == "diagram") TextButton(onClick = { source = !source }) {
                         Text(if (source) "View diagram" else "View source")

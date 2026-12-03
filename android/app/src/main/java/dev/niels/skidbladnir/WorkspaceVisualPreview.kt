@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -223,7 +224,10 @@ internal fun LocalImagePreview(file: File, name: String, failed: (String) -> Uni
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageDrawable(drawable)
                 (drawable as? Animatable)?.start()
-            } }, onRelease = { (drawable as? Animatable)?.stop(); it.setImageDrawable(null) })
+            } }, update = {
+                // Keep normal photo fitting smooth. At large magnification, show individual source pixels.
+                (it.drawable as? BitmapDrawable)?.isFilterBitmap = fit * zoom < 4f
+            }, onRelease = { (drawable as? Animatable)?.stop(); it.setImageDrawable(null) })
         }
         Surface(Modifier.padding(start = 16.dp, top = 4.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .9f)) {
             Text("${source.width} × ${source.height}  ·  ${(fit * zoom * 100).roundToInt()}%",
