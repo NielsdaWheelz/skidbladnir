@@ -120,21 +120,25 @@ def claude_input_digest(
     return result if next(images, None) is None else None
 
 
+def image_header_type(header: bytes) -> str | None:
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def original_image_digest(path: Path) -> PartDigest | None:
     try:
         if not path.is_file():
             return None
         with path.open("rb") as image:
-            header = image.read(12)
-            if header.startswith(b"\x89PNG\r\n\x1a\n"):
-                media = "image/png"
-            elif header.startswith(b"\xff\xd8\xff"):
-                media = "image/jpeg"
-            elif header.startswith((b"GIF87a", b"GIF89a")):
-                media = "image/gif"
-            elif header.startswith(b"RIFF") and header[8:] == b"WEBP":
-                media = "image/webp"
-            else:
+            media = image_header_type(image.read(12))
+            if media is None:
                 return None
             image.seek(0)
             return "image", media, hashlib.file_digest(image, "sha256").hexdigest()

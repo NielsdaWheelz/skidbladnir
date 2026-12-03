@@ -21,7 +21,14 @@ from types import ModuleType
 from typing import Any
 from uuid import uuid4
 
-from . import _claude_background, _claude_controls, _claude_daemon, _project_init, claude_control
+from . import (
+    _claude_background,
+    _claude_controls,
+    _claude_daemon,
+    _project_init,
+    _tool_images,
+    claude_control,
+)
 from ._action_forms import WORKFLOW_LOCATIONS
 from ._claude_commands import command_actions, run_command
 from ._claude_diagnostics import SESSION_DIAGNOSTICS
@@ -141,6 +148,7 @@ class ClaudeWorker:
         self.terminal = terminal
         terminal.review_view.question_owner = (terminal.question_files, "claude", thread)
         self.sent_calls: set[str] = set()
+        self.image_calls: dict[tuple[str, str], dict[str, Any]] = {}
         self.root: _Root | None = None
         self.context_request: tuple[str, str, int] | None = None
         self._root_observer: asyncio.Task[None] | None = None
@@ -2205,6 +2213,10 @@ class ClaudeWorker:
                 if owner:
                     row["workId"] = owner
                 item_kind = row["source"]["itemKind"]
+                if kind == "assistant" and item_kind == "tool_use" and isinstance(content, list):
+                    part = content[int(row["id"].rsplit("/", 1)[1])]
+                    if isinstance(call := part.get("id"), str):
+                        self.image_calls[scope, call] = row
                 rendered = item_kind != "user" and not message.get("isReplay")
                 if rendered:
                     self.terminal.show(row["visibleText"])
@@ -2213,6 +2225,14 @@ class ClaudeWorker:
                 if view:
                     view.observe(row, retain=bool(owner), rendered=rendered)
             if kind == "user" and isinstance(content, list):
+                outputs = _tool_images.claude_outputs(content, message.get("tool_use_result"))
+                for part in content:
+                    if not isinstance(part, dict) or not isinstance(call := part.get("tool_use_id"), str):
+                        continue
+                    original = self.image_calls.pop((scope, call), None)
+                    if original and original["source"]["turn"] == turn and view:
+                        if media := _tool_images.images(outputs.get(call)):
+                            view.observe(_tool_images.ToolImages(original, media), retain=bool(owner))
                 self.sent_calls.difference_update(
                     p["tool_use_id"] for p in content if isinstance(p, dict) and "tool_use_id" in p
                 )
