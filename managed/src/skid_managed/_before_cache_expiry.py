@@ -30,7 +30,7 @@ async def compact_before_expiry(worker: Worker) -> None:
             pass
         changed.clear()
         delay = None
-        edge = worker.last_compaction_run
+        edge = worker.latest_native_run
         if not edge or edge[2] != "completed":
             armed = None
             continue

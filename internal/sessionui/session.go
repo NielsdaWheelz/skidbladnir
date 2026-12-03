@@ -110,6 +110,7 @@ type model struct {
 	managed               *passageView
 	managedViews          map[fleetclient.Reference]*passageView
 	freshContexts         map[api.ReviewThreadRef]freshThreadState
+	dismissedPrompts      map[api.ReviewThreadRef]string
 	keepFullHistory       map[api.ReviewThreadRef]bool
 	readerTTY             *readerTerminal
 	terminalLent          bool

@@ -319,6 +319,11 @@ type ReviewQueuedMessage struct {
 	Digest           string                  `json:"digest"`
 }
 
+type ReviewPromptSuggestion struct {
+	RunID string `json:"runId"`
+	Text  string `json:"text"`
+}
+
 type ReviewResumeCompaction struct {
 	Item       string `json:"item"`
 	Turn       string `json:"turn"`
@@ -333,6 +338,7 @@ type ReviewPage struct {
 	WorktreeHandoff     *WorktreeHandoffOrigin   `json:"worktreeHandoff,omitempty"`
 	FilePreview         *WorkspaceFilePreview    `json:"filePreview,omitempty"`
 	ResumeCompaction    *ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
+	PromptSuggestion    *ReviewPromptSuggestion  `json:"promptSuggestion,omitempty"`
 	Issues              []WorkflowIssueLink      `json:"issues,omitempty"`
 	Lifecycle           *AppLifecycle            `json:"lifecycle,omitempty"`
 	QueuedMessage       *ReviewQueuedMessage     `json:"queuedMessage,omitempty"`

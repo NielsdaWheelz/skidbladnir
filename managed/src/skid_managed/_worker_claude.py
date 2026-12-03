@@ -146,6 +146,7 @@ class ClaudeWorker:
         self._root_observer: asyncio.Task[None] | None = None
         self.pending: dict[str, _Root] = {}
         self.completed: OrderedDict[str, Outcome] = OrderedDict()
+        self.prompt_suggestion: tuple[str, str] | None = None
         self.tasks = ClaudeWork()
         self.cut_children: dict[str, str] | None = None
         self.claude_controls = _claude_controls.ControlState(rewind_enabled=True)
@@ -224,6 +225,7 @@ class ClaudeWorker:
         checkpoint_restore: bool = False,
         empty_session_id: str = "",
         resume_dialogs: ClaudeResumeDialogs | None = None,
+        prompt_suggestions: bool = False,
         output: WorkflowOutput | None = None,
         additional_dirs: tuple[Path, ...] = (),
         qualification: Callable[[Mapping[str, object] | None], frozenset[str]] | None = None,
@@ -504,7 +506,7 @@ class ClaudeWorker:
         sdk_logger.propagate = False
         client = session_client(
             options, cwd if session_home else None, permissions=permissions, guidance=guidance,
-            resume_dialogs=resume_dialogs,
+            resume_dialogs=resume_dialogs, prompt_suggestions=prompt_suggestions,
         )
         worker = cls(sdk, client, terminal, thread, cwd)
         worker.claude_controls.full_at_launch = allow_full
@@ -1785,6 +1787,7 @@ class ClaudeWorker:
         query = self.client._query
         assert query is not None
         error_item = ""
+        suggestion_root = ""
         async for message in query.receive_messages():
             kind = message.get("type")
             thread = message.get("session_id")
@@ -1793,6 +1796,17 @@ class ClaudeWorker:
                     raise SessionMismatch("Claude opened a different conversation")
                 continue
             if thread != self.thread_id:
+                continue
+            if kind == "prompt_suggestion":
+                from ._prompt_suggestions import hint_text
+
+                text = hint_text(message.get("suggestion"))
+                if (
+                    suggestion_root and not self.busy() and not message.get("parent_tool_use_id")
+                    and not message.get("agent_id") and text
+                ):
+                    self.prompt_suggestion = (suggestion_root, text)
+                    self.terminal.changed()
                 continue
             if kind == "user" and not message.get("isReplay"):
                 guidance.tool_result(message)
@@ -1962,6 +1976,8 @@ class ClaudeWorker:
             ):
                 self._root_observer = asyncio.create_task(self._await_native_root(pending=self.root))
             if kind == "result":
+                if not nested:
+                    suggestion_root = ""
                 self.synthetic = False
                 if self._root_observer is not None:
                     self._root_observer.cancel()
@@ -1993,6 +2009,8 @@ class ClaudeWorker:
                 await self._bind_native_input(root)
                 outcome = self._for_root(root, message, automatic is root and auto_result)
                 if outcome is not None:
+                    if not root.observed and outcome.state == "answered":
+                        suggestion_root = root.id
                     self.terminal.review_view.observe_run(
                         self.thread_id,
                         root.id,

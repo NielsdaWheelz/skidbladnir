@@ -89,6 +89,7 @@ def session_client(
     permissions: ClaudePermissionRequests | None = None,
     guidance: ClaudeApprovalGuidance | None = None,
     resume_dialogs: ClaudeResumeDialogs | None = None,
+    prompt_suggestions: bool | None = None,
 ):
     """Use the pinned SDK transport with Skid's native control handlers."""
     from claude_agent_sdk import ClaudeSDKClient
@@ -97,6 +98,7 @@ def session_client(
     class SessionTransport(SubprocessCLITransport):
         attest = directory is not None
         advertise_dialog = resume_dialogs is not None
+        configure_suggestions = prompt_suggestions is not None
         initialize_id = ""
 
         async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
@@ -135,6 +137,7 @@ def session_client(
             if (
                 self.attest
                 or self.advertise_dialog
+                or self.configure_suggestions
                 or permissions is not None
                 and permissions.tools
                 or guidance is not None
@@ -143,11 +146,14 @@ def session_client(
                 packet = json.loads(data)
                 request = packet.get("request")
                 if (
-                    (self.attest or self.advertise_dialog)
+                    (self.attest or self.advertise_dialog or self.configure_suggestions)
                     and packet.get("type") == "control_request"
                     and isinstance(request, dict)
                     and request.get("subtype") == "initialize"
                 ):
+                    if self.configure_suggestions:
+                        self.configure_suggestions = False
+                        request["promptSuggestions"] = prompt_suggestions
                     if self.attest:
                         self.attest = False
                         request["workspaceTrust"] = {"accepted": True, "directory": str(directory)}

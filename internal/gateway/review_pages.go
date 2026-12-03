@@ -282,6 +282,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			out.Lifecycle = view.Lifecycle
 			if in.Latest && in.WorkID == "" {
 				out.ResumeCompaction = view.ResumeCompaction
+				out.PromptSuggestion = view.PromptSuggestion
 			}
 			out.Issues = view.Issues
 			if in.Latest && actor.Foreground.Provider == "Codex" && view.FeedbackAvailable &&

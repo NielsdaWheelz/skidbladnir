@@ -10,8 +10,9 @@ type NewThreadSelection struct {
 }
 
 type NewThreadPreferences struct {
-	Selection  *NewThreadSelection `json:"selection"`
-	Permission string              `json:"permission,omitempty"`
+	Selection                *NewThreadSelection `json:"selection"`
+	Permission               string              `json:"permission,omitempty"`
+	PromptSuggestionsEnabled *bool               `json:"promptSuggestionsEnabled,omitempty"`
 }
 
 type NewThreadDefaults struct {

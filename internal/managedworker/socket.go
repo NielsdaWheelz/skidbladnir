@@ -128,6 +128,7 @@ type Response struct {
 
 type WorkView struct {
 	ResumeCompaction *api.ReviewResumeCompaction `json:"resume_compaction"`
+	PromptSuggestion *api.ReviewPromptSuggestion `json:"prompt_suggestion"`
 
 	Issues           []api.WorkflowIssueLink `json:"issues"`
 	Lifecycle        *api.AppLifecycle       `json:"lifecycle"`

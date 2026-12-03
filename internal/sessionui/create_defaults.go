@@ -25,6 +25,7 @@ type draftDefaults struct {
 type newThreadEditor struct {
 	scope, field                                int
 	profile, account, model, effort, permission string
+	suggestedPrompts                            bool
 	waiting                                     bool
 	models                                      []string
 }
@@ -189,6 +190,7 @@ func (m *model) seedDefaultEditor() {
 		e.profile, e.account, e.model, e.effort = s.Profile, s.Account, s.Model, s.Effort
 	}
 	e.permission = prefs.Permission
+	e.suggestedPrompts = v.page.Environment.PromptSuggestionsEnabled != nil && *v.page.Environment.PromptSuggestionsEnabled
 	if options := m.form.options; e.scope == 0 && options != nil && e.profile == options.Profile && e.account == options.Account {
 		e.model, e.effort = options.Model, options.Effort
 	}
@@ -252,6 +254,8 @@ func (m *model) changeDefaultOption(dir int) tea.Cmd {
 		}
 	case 4:
 		e.permission = cycleChoice(append([]string{""}, api.PermissionLabels[:]...), e.permission, dir)
+	case 5:
+		e.suggestedPrompts = !e.suggestedPrompts
 	}
 	return nil
 }
@@ -289,10 +293,14 @@ func (m *model) saveDefaultEditor() tea.Cmd {
 		cwd = ""
 	}
 	body := struct {
-		CWD        string                  `json:"cwd"`
-		Selection  *api.NewThreadSelection `json:"selection"`
-		Permission string                  `json:"permission"`
-	}{cwd, s, e.permission}
+		CWD                      string                  `json:"cwd"`
+		Selection                *api.NewThreadSelection `json:"selection"`
+		Permission               string                  `json:"permission"`
+		PromptSuggestionsEnabled *bool                   `json:"promptSuggestionsEnabled,omitempty"`
+	}{CWD: cwd, Selection: s, Permission: e.permission}
+	if e.scope == 2 {
+		body.PromptSuggestionsEnabled = &e.suggestedPrompts
+	}
 	e.waiting = true
 	client, ctx := m.client, m.ctx
 	return func() tea.Msg {
@@ -311,9 +319,11 @@ func (m *model) newThreadEditorKeys() []key {
 		return nil
 	}
 	step := func(delta int) tea.Cmd {
-		e.field = (e.field + 6 + delta) % 6
-		if e.scope == 0 && e.field == 4 {
-			e.field += delta
+		for {
+			e.field = (e.field + 7 + delta) % 7
+			if (e.field != 4 || e.scope != 0) && (e.field != 5 || e.scope == 2) {
+				break
+			}
 		}
 		return nil
 	}
@@ -324,7 +334,7 @@ func (m *model) newThreadEditorKeys() []key {
 		{keys: []string{"enter"}, show: "enter", label: "apply", keep: true, act: (*model).saveDefaultEditor},
 		{keys: []string{"backspace"}, act: (*model).backspace},
 	}
-	if e.field == 0 || e.field == 1 || e.field == 4 || (e.field == 2 && len(e.models) > 0) {
+	if e.field == 0 || e.field == 1 || e.field == 4 || e.field == 5 || (e.field == 2 && len(e.models) > 0) {
 		keys = append(keys,
 			key{keys: []string{"left"}, show: "←→", label: "choose", rank: 2, act: func(*model) tea.Cmd { return m.changeDefaultOption(-1) }},
 			key{keys: []string{"right"}, act: func(*model) tea.Cmd { return m.changeDefaultOption(1) }},
@@ -360,20 +370,27 @@ func (m *model) newThreadEditorKeys() []key {
 func (m *model) newThreadEditorLines(width int) []line {
 	v := m.form.defaults
 	e := v.editor
-	labels := []string{"apply to", "profile", "model", "effort", "access", "apply"}
-	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), ""}
+	labels := []string{"apply to", "profile", "model", "effort", "access", "suggest next prompt", "apply"}
+	suggestion := "off"
+	if e.suggestedPrompts {
+		suggestion = "on"
+	}
+	values := []string{defaultScopes[e.scope], cmp.Or(m.newThreadProfileLabel(e.profile), "inherit"), cmp.Or(e.model, "provider default"), cmp.Or(e.effort, "provider default"), cmp.Or(e.permission, "inherit"), suggestion, ""}
 	rows := []line{{{text: "new-thread settings", bold: true}}}
 	for i, label := range labels {
-		if i == 4 && e.scope == 0 {
+		if i == 4 && e.scope == 0 || i == 5 && e.scope != 2 {
 			continue
 		}
-		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4, i == 2 || i == 3))
+		rows = append(rows, sessionFormField(label, displaytext.SingleLine(values[i]), width, e.field == i, i == 0 || i == 1 || i == 4 || i == 5, i == 2 || i == 3))
 	}
 	if e.field == 2 {
 		rows = append(rows, line{{text: "type a model id or use ctrl-l for available models", role: quietRole}})
 	}
 	if e.field == 3 {
 		rows = append(rows, line{{text: "type an effort supported by the selected model", role: quietRole}})
+	}
+	if e.field == 5 {
+		rows = append(rows, line{{text: "uses an extra provider request · claude applies changes on restart", role: quietRole}})
 	}
 	if v.problem != "" {
 		rows = append(rows, line{{text: displaytext.SingleLine(v.problem), role: quietRole}})

@@ -74,6 +74,8 @@ type passageCheckoutHit struct {
 }
 
 type passageView struct {
+	promptHit         promptHint
+	promptClick       promptHint
 	triage            *triageNotice
 	pasteTarget       string
 	pasteSequence     int
@@ -429,6 +431,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 			case next.Unchanged && valid && next.Revision == previous.Revision && next.RetainBlocks == nil && next.BaseRevision == "":
 				p.receiveWorktreeDraft(next)
 				p.latest.RecalledNotes = next.RecalledNotes
+				p.latest.PromptSuggestion = next.PromptSuggestion
 				p.latest.Capabilities = next.Capabilities
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
@@ -696,6 +699,13 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 		p.familyShelf.press = passageHit{}
 		p.familyShelf.pressChanged = false
 		if event.Button != tea.MouseLeft {
+			return nil
+		}
+		if p.promptClick.text.RunID != "" {
+			if p.promptClick == p.promptHit {
+				cmd, _ := p.takePrompt(false)
+				return cmd
+			}
 			return nil
 		}
 		if hit := hitFamily(p.familyShelf.hits, m.X, m.Y); hit.target.kind != 0 || painted.target.kind != 0 {
@@ -1462,6 +1472,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.leave
 	case "esc":
 		p.sendAfterEdit = nil
+		if cmd, handled := p.takePrompt(true); handled {
+			return cmd
+		}
 		p.windowGeneration++
 		if p.seekCancel != nil {
 			p.notice = ""

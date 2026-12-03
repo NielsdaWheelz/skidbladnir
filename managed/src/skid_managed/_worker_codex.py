@@ -201,6 +201,7 @@ class CodexWorker:
         self.root_id: str | None = None
         self._active: dict[str, _Turn] = {}
         self._last_turn: dict[str, dict[str, Any]] = {}
+        self.prompt_suggestion: tuple[str, str] | None = None
         self._stop_lineage = _codex_stop.Lineage()
         self.portable_window: int | None = None
         self.portable_used: int | None = None
@@ -210,6 +211,7 @@ class CodexWorker:
         self._threads: dict[str, dict[str, Any]] = {}
         self._hooks: dict[tuple[str, str], dict[str, str]] = {}
         self._goal: dict[str, Any] | None = None
+        self.goal_changed = asyncio.Event()
         self._goals_available = False
         self._reader = asyncio.create_task(self._receive())
         if isinstance(metadata, dict):
@@ -1666,6 +1668,7 @@ class CodexWorker:
             return
         if method in ("thread/goal/updated", "thread/goal/cleared") and thread == self.thread.id:
             self._goal = params.get("goal")
+            self.goal_changed.set()
             self._goals_available = True
             self._show_output(
                 f"goal {self._goal['status']} · {self._goal['objective']}"
@@ -2069,6 +2072,7 @@ class CodexWorker:
                 )
             ):
                 raise ProtocolDefect("Codex acknowledged different goal settings")
+        self.goal_changed.set()
         self._goals_available = True
         return reply
 
