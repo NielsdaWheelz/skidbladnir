@@ -74,6 +74,7 @@ type passageCheckoutHit struct {
 type passageView struct {
 	lifecycle         *lifecycleMenu
 	shortcutsOpen     bool
+	stashPicker       *passageStashPicker
 	speechHelper      string
 	speechConfirm     bool
 	speech            *speechCapture
@@ -937,6 +938,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	case tea.MouseMsg:
+		if p.stashPicker != nil {
+			return p, nil
+		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
 			return p, nil
 		}
@@ -956,6 +960,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return p, p.pointer(event)
 	case tea.PasteMsg:
+		if p.stashPicker != nil {
+			return p, nil
+		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
 			return p, nil
 		}
@@ -1058,6 +1065,12 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if p.stashPicker != nil {
+		if key.String() != "ctrl+]" {
+			return p.stashKey(key.String())
+		}
+		p.stashPicker = nil
+	}
 	if p.shortcutsOpen {
 		p.shortcutsOpen = false
 		for _, choice := range p.shortcuts() {
@@ -1116,6 +1129,10 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.treeKey(key.String())
 	}
 	switch key.String() {
+	case "ctrl+s":
+		return p.promptStash(false)
+	case "alt+b":
+		return p.promptStash(true)
 	case "ctrl+g":
 		p.shortcutsOpen = true
 		return nil

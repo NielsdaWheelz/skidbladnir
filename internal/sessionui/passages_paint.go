@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
@@ -345,6 +346,10 @@ func (p *passageView) paint() string {
 		p.paintTranscript(stage)
 		return strings.Join(lines, "\n")
 	}
+	if p.stashPicker != nil {
+		p.paintStash(stage)
+		return strings.Join(lines, "\n")
+	}
 	if p.shortcutsOpen {
 		stage(2, bold.Styled("conversation actions"))
 		choices := p.shortcuts()
@@ -387,7 +392,11 @@ func (p *passageView) paint() string {
 		if files := *p.composerAttachments(p.note); len(files) != 0 {
 			names := make([]string, 0, len(files))
 			for _, file := range files {
-				names = append(names, file.Descriptor.Name)
+				name := file.Descriptor.Name
+				if file.stashUsable(p.latest.EnvironmentID, time.Now()) != nil {
+					name += " (reattach)"
+				}
+				names = append(names, name)
 			}
 			caption += " · " + strings.Join(names, ", ")
 		}

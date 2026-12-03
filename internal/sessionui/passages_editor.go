@@ -420,6 +420,24 @@ func (p *passageView) insertText(text string) tea.Cmd {
 	return p.changeEditor(*caret, *caret, []api.ReviewSegment{{Text: &text}})
 }
 
+func (p *passageView) newLocalEdit(requireIdle bool) *passageLocalEdit {
+	local, page := &p.local, p.latest
+	threads := matchingThreadReferences(local.Draft, local.MainThreads)
+	added := slices.DeleteFunc(slices.Clone(threads), func(ref api.ReviewThreadReference) bool {
+		return slices.Contains(page.Editor.ThreadReferences, ref)
+	})
+	change := passageDelta(local.Base, local.Draft, added)
+	edit := &passageLocalEdit{ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
+		Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
+		RequireIdle: requireIdle, ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
+		Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
+	}}
+	if edit.Request.Segments == nil {
+		edit.Request.Segments = []api.ReviewSegment{}
+	}
+	return edit
+}
+
 func (p *passageView) flushEditor() tea.Cmd {
 	local, page := &p.local, p.latest
 	if !p.candidatePage() || p.editing || !local.Dirty || local.Conflict || local.Delivery != nil || page.Editor == nil ||
@@ -432,19 +450,7 @@ func (p *passageView) flushEditor() tea.Cmd {
 			p.notice = "draft changed elsewhere · ctrl+r to reapply your edit"
 			return nil
 		}
-		threads := matchingThreadReferences(local.Draft, local.MainThreads)
-		added := slices.DeleteFunc(slices.Clone(threads), func(ref api.ReviewThreadReference) bool {
-			return slices.Contains(page.Editor.ThreadReferences, ref)
-		})
-		change := passageDelta(local.Base, local.Draft, added)
-		local.Edit = &passageLocalEdit{ID: newUUID(), Draft: slices.Clone(local.Draft), Threads: threads, Request: api.ReviewEditorEdit{
-			Target: *page.Target, Epoch: page.Epoch, Editor: local.ID,
-			ExpectedRevision: local.Revision, Start: change.start, End: change.end, Caret: local.Caret,
-			Segments: change.segments, ThreadReferences: matchingThreadReferences(change.segments, local.MainThreads),
-		}}
-		if local.Edit.Request.Segments == nil {
-			local.Edit.Request.Segments = []api.ReviewSegment{}
-		}
+		local.Edit = p.newLocalEdit(false)
 		if !p.persist() {
 			local.Edit = nil
 			return nil
@@ -484,6 +490,14 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	result := msg.result
 	switch result.State {
 	case "applied", "same":
+		// A replay may return our receipt with a newer editor snapshot.
+		// Keep the transferred draft and its attached files together.
+		if msg.edit.Request.RequireIdle && result.AppliedRevision != 0 && result.AppliedRevision != result.Editor.Revision {
+			p.local.Dirty, p.local.Conflict = true, true
+			p.sendAfterEdit = nil
+			p.notice = "draft changed after the stash edit · review the local draft"
+			break
+		}
 		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
 			p.local.Conflict = true
@@ -654,6 +668,12 @@ func (p *passageView) submit(mode string) tea.Cmd {
 	if p.latest.Target == nil || !p.workCurrent || !p.candidatePage() {
 		p.notice = "message controls unavailable"
 		return nil
+	}
+	for _, file := range *p.composerAttachments(p.note) {
+		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
+			p.notice = err.Error()
+			return nil
+		}
 	}
 	if p.latest.EnvironmentID != "" {
 		current, _ := p.editorText()

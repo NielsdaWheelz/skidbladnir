@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,10 +18,12 @@ import (
 )
 
 type passageAttachment struct {
-	Source     api.ReviewAttachmentSource `json:"source,omitzero"`
-	Path       string                     `json:"path,omitempty"`
-	CacheID    string                     `json:"cacheId,omitempty"`
-	Descriptor api.ReviewAttachment       `json:"descriptor"`
+	StashEnvironment string                     `json:"stashEnvironment,omitempty"`
+	StashExpires     int64                      `json:"stashExpires,omitempty"`
+	Source           api.ReviewAttachmentSource `json:"source,omitzero"`
+	Path             string                     `json:"path,omitempty"`
+	CacheID          string                     `json:"cacheId,omitempty"`
+	Descriptor       api.ReviewAttachment       `json:"descriptor"`
 }
 
 type passageAttachmentPicker struct {
@@ -525,6 +528,13 @@ func (p *passageView) acceptStagedAttachments(event passageAttachmentsStaged) te
 		p.notice = "conversation or draft changed during upload · send again"
 		discardCopies()
 		return nil
+	}
+	for _, file := range event.files {
+		if err := file.stashUsable(p.latest.EnvironmentID, time.Now()); err != nil {
+			p.notice = err.Error()
+			discardCopies()
+			return nil
+		}
 	}
 	files := p.composerAttachments(note)
 	*files = event.staged

@@ -28,6 +28,8 @@ and choose the file, then **view file** or **open in editor on host**. the file
 reader shows up to one mib of utf-8 text. a service restart or missing file can
 leave an old edit readable after its working copy is unavailable.
 
+in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
+
 ## files in a question answer
 
 when an agent accepts a custom answer, open **question files** with alt+f in the terminal or tap **attach files** on android. selecting a file keeps a private copy with that question. **answer** sends the selected files to the conversation’s host. the files can be the whole answer.
