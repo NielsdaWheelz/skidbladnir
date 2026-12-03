@@ -262,6 +262,12 @@ func (m *model) conversationKeys() []key {
 	if p.worktrees != nil {
 		return m.worktreeKeys(p)
 	}
+	if p.lifecycle != nil {
+		return []key{{keys: []string{"esc"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+			p.lifecycle = nil
+			return m.searchConversations(p.query)
+		}}}
+	}
 	if selected := p.confirmDelete; selected != nil {
 		return []key{
 			{keys: []string{"enter"}, show: "enter", label: "delete permanently", rank: 1,
@@ -278,8 +284,12 @@ func (m *model) conversationKeys() []key {
 		p.cursor = min(max(0, p.cursor+by), max(0, len(p.page.Conversations)-1))
 		return nil
 	}
+	choose := "choose"
+	if len(p.page.Conversations) > 0 && p.page.Conversations[p.cursor].Archived {
+		choose = "choose for restore"
+	}
 	keys := []key{
-		{keys: []string{"enter"}, show: "enter", label: "choose", rank: 1,
+		{keys: []string{"enter"}, show: "enter", label: choose, rank: 1,
 			can: func(m *model) string {
 				if problem := m.conversationScopeProblem(); problem != "" {
 					return problem
@@ -317,6 +327,7 @@ func (m *model) conversationKeys() []key {
 		row := p.page.Conversations[p.cursor]
 		if row.Lifecycle != nil && (!row.Archived || row.Lifecycle.State == "archived") {
 			keys = append(keys, key{keys: []string{"ctrl+o"}, show: "ctrl-o", label: "conversation visibility", rank: 2, can: (*model).conversationScopeProblem, act: func(m *model) tea.Cmd {
+				p.keepThread = row.Conversation.Thread
 				p.lifecycle = &lifecycleMenu{ctx: m.ctx, client: m.client, machine: p.scope.machine, thread: row.Conversation.Thread, current: row.Lifecycle, selection: &api.SavedConversationScope{Profile: p.scope.profile, Account: row.Conversation.Account, CWD: row.CWD}}
 				return p.lifecycle.send(nil, true)
 			}})
@@ -370,7 +381,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 		directory = "selected directory"
 	}
 	lines := []line{
-		{{text: p.shelfLabel() + " · " + m.form.launch.label() + " · " + directory, bold: true}},
+		{{text: p.shelfLabel() + " · profile " + m.form.launch.label() + " · " + directory, bold: true}},
 		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true), bold: true}},
 	}
 	problem := m.conversationScopeProblem()
@@ -408,7 +419,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 func retainedLabel(row api.AgentConversationRow) string {
 	key := sha256.Sum256([]byte(row.Conversation.Thread))
 	parts := []string{fmt.Sprintf("%x", key[:4])}
-	if row.Archived {
+	if row.Archived && (row.Lifecycle == nil || row.Lifecycle.State != "archived") {
 		parts[0] = "archived " + parts[0]
 	}
 	name := displaytext.SingleLine(row.Name)

@@ -126,6 +126,7 @@ type model struct {
 	usageNext     time.Time
 	usageDemand   []quotaDemand
 	quotaDetails  quotaDetails
+	usageHistory  *usageHistoryView
 	quotaReceipts map[quotaReceiptKey]quotaReceipt
 	// sessionSearch is whether the search box has the keys, and the view and row
 	// a search returns to.
@@ -328,14 +329,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case usageMsg:
 		m.acceptUsage(message)
 	case usageHistoryMsg:
-		if v := m.fold.usageHistory; v == message.view && v.generation == message.generation {
-			if message.err != nil {
-				v.failure = "usage history unavailable · " + reviewError(message.err)
-			} else {
-				v.page = &message.page
-				v.accounts = message.page.Accounts
-			}
+		if m.fold.usageHistory == message.view {
+			message.view.accept(message)
 		}
+	case usagePriceMsg:
+		command = m.acceptUsagePrice(message)
 	case quotaPrepareMsg:
 		m.acceptQuotaPreparation(message)
 	case quotaRedeemMsg:

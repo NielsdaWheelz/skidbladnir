@@ -51,6 +51,7 @@ internal fun ForgeSheet(
     machines: List<MachineState>,
     controller: SkidbladnirController,
 ) {
+    val savingUsagePrice = remember { mutableStateOf(false) }
     val pageVisible = forge.surface != ForgeSurface.Form
     var lit by remember { mutableStateOf(false) }
     var focusDirectoryOnReturn by remember { mutableStateOf(false) }
@@ -64,7 +65,7 @@ internal fun ForgeSheet(
     ModalBottomSheet(
         onDismissRequest = when (forge.surface) {
             ForgeSurface.Quota -> controller::closeForgeQuota
-            ForgeSurface.UsageHistory -> controller::closeUsageHistory
+            ForgeSurface.UsageHistory -> { { if (!savingUsagePrice.value) controller.closeUsageHistory() } }
             is ForgeSurface.Conversations -> controller::closeForgeConversations
             else -> controller::dismissForge
         },
@@ -72,8 +73,8 @@ internal fun ForgeSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = NidavellirShapes.Sheet,
         containerColor = containerColor,
-        sheetGesturesEnabled = forge.quota?.spending == null,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pageVisible),
+        sheetGesturesEnabled = forge.quota?.spending == null && !savingUsagePrice.value,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !pageVisible, shouldDismissOnClickOutside = !savingUsagePrice.value),
     ) {
         when (val surface = forge.surface) {
             ForgeSurface.Form -> ForgeFormContent(forge, machines, controller, focusDirectoryOnReturn) {
@@ -95,10 +96,7 @@ internal fun ForgeSheet(
                 val quota = checkNotNull(forge.quota)
                 ForgeQuotaScreen(quota, machines.any { it.machine.handle == quota.route?.machine && it.access == MachineAccess.Ready }, controller)
             }
-            ForgeSurface.UsageHistory -> {
-                val machine = machines.singleOrNull { it.machine.handle == forge.form.machineHandle }
-                UsageHistoryScreen(machine?.machine, controller)
-            }
+            ForgeSurface.UsageHistory -> UsageHistoryScreen(machines.map { it.machine }.distinctBy { it.handle }, controller, savingUsagePrice)
         }
     }
 }
@@ -213,8 +211,8 @@ private fun ForgeFormContent(
             machines.map { SessionFormChoice(it.machine.handle, forgeMachineChoiceLabel(it), editable && it.canMutate) },
             forge.form.machineHandle,
         ) { handle -> controller.updateForgeDraft { it.copy(machineHandle = handle) } }
-        if (selected != null && editable) {
-            TextButton(onClick = controller::openUsageHistory, enabled = selected.access == MachineAccess.Ready) {
+        if (machines.isNotEmpty() && editable) {
+            TextButton(onClick = controller::openUsageHistory) {
                 Text("Usage history")
             }
         }

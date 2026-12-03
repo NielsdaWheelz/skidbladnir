@@ -476,6 +476,9 @@ func (m *model) noticeLines(width int) []line {
 	for _, peer := range m.peers {
 		if !peer.OK && peer.Error != nil {
 			suffix := " unavailable (" + displaytext.SingleLine(peer.Error.Code) + ")"
+			if m.fold.kind == foldUsageHistory {
+				suffix = " · terminal list unavailable"
+			}
 			if len(peer.Sessions) > 0 {
 				suffix += "; its listing is stale"
 			}

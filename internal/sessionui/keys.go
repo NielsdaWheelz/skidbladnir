@@ -34,6 +34,13 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 	case m.fold.lost != nil:
 		draft := m.fold.lost
 		draft.text = change(draft.text)
+	case m.fold.usageHistory != nil && m.fold.usageHistory.priceScreen == "edit":
+		d := m.fold.usageHistory.draft
+		if next := change(d.fields[d.field]); (d.field != 0 || !d.existing) && next != d.fields[d.field] {
+			d.fields[d.field] = next
+			d.touched[d.field] = true
+			d.error = ""
+		}
 	case m.busy:
 	case m.fold.kind == foldNone && m.sessionSearch.typing:
 		if !erase {
@@ -44,7 +51,7 @@ func (m *model) editText(text string, erase bool) tea.Cmd {
 		m.editMetadataText(change(m.metadata.draft))
 	case m.fold.kind == foldParent && !m.parentEditor.settling && m.parentEditor.choosing():
 		m.editParentQuery(change(m.parentEditor.query))
-	case m.fold.kind == foldConversations && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
+	case m.fold.kind == foldConversations && m.fold.conversations.lifecycle == nil && m.fold.conversations.confirmDelete == nil && m.fold.conversations.confirmRemoval == nil && m.fold.conversations.layoutCommands == nil:
 		query := m.fold.conversations.query
 		if value := change(query); value != query {
 			return m.searchConversations(value)

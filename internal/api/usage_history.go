@@ -3,6 +3,19 @@ package api
 import "time"
 
 const UsageHistoryPath = "/v1/usage-history"
+const UsagePricePath = UsageHistoryPath + "/price"
+
+// Rates are USD per million tokens. Missing cache rates use the input rate.
+type UsagePrice struct {
+	Input      *float64 `json:"inputCostPerMillionTokens"`
+	Output     *float64 `json:"outputCostPerMillionTokens"`
+	CacheRead  *float64 `json:"cacheReadCostPerMillionTokens,omitempty"`
+	CacheWrite *float64 `json:"cacheWriteCostPerMillionTokens,omitempty"`
+}
+type UsagePriceChange struct {
+	Model string      `json:"model"`
+	Price *UsagePrice `json:"price"`
+}
 
 // Input, output, cache read and cache write are disjoint. Reasoning is part
 // of output. CostUSD is the priced subtotal, nil if no record has a price.
@@ -34,14 +47,15 @@ type UsageHistoryRow struct {
 }
 
 type UsageHistory struct {
-	Days         int                   `json:"days"`
-	From         time.Time             `json:"from"`
-	Until        time.Time             `json:"until"`                  // exclusive
-	RetainedFrom *time.Time            `json:"retainedFrom,omitempty"` // only when retention cuts into the requested window
-	TimeZone     string                `json:"timeZone"`
-	Accounts     []UsageHistoryAccount `json:"accounts"`
-	Incomplete   []string              `json:"incomplete"`
-	Totals       UsageHistoryTotals    `json:"totals"`
-	Models       []UsageHistoryRow     `json:"models"`
-	Periods      []UsageHistoryRow     `json:"periods"` // newest first, including empty buckets
+	PriceOverrides map[string]UsagePrice `json:"priceOverrides,omitempty"`
+	Days           int                   `json:"days"`
+	From           time.Time             `json:"from"`
+	Until          time.Time             `json:"until"`                  // exclusive
+	RetainedFrom   *time.Time            `json:"retainedFrom,omitempty"` // only when retention cuts into the requested window
+	TimeZone       string                `json:"timeZone"`
+	Accounts       []UsageHistoryAccount `json:"accounts"`
+	Incomplete     []string              `json:"incomplete"`
+	Totals         UsageHistoryTotals    `json:"totals"`
+	Models         []UsageHistoryRow     `json:"models"`
+	Periods        []UsageHistoryRow     `json:"periods"` // newest first, including empty buckets
 }

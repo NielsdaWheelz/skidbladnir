@@ -2,10 +2,8 @@ package sessionui
 
 import (
 	"cmp"
-	"context"
 	"fmt"
-	"net/http"
-	"net/url"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,121 +12,160 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
-	hostmachine "github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
 
-type usageHistoryView struct {
-	machine           fleetclient.Machine
-	days              int
-	provider, account string
-	accounts          []api.UsageHistoryAccount
-	hasMachinePicker  bool
-	byTime, showKeys  bool
-	offset            int
-	generation        uint64
-	cancel            context.CancelFunc
-	page              *api.UsageHistory
-	failure           string
-}
-
-type usageHistoryMsg struct {
-	view       *usageHistoryView
-	generation uint64
-	page       api.UsageHistory
-	err        error
-}
-
-func (m *model) openUsageHistory() tea.Cmd {
-	machine := m.client.DefaultMachine()
-	if row := m.selectedRow(); row != nil {
-		machine = fleetclient.Machine{Label: row.Label, Handle: row.Machine}
-	} else if machines := m.client.Machines(); len(machines) > 0 && !slices.Contains(machines, machine) {
-		machine = machines[0]
+func usageDollars(amount float64) string {
+	if amount > 0 && amount < 0.01 {
+		return "<$0.01"
 	}
-	m.fold = fold{kind: foldUsageHistory, usageHistory: &usageHistoryView{machine: machine, days: 30, hasMachinePicker: len(m.client.Machines()) > 1}}
-	return m.loadUsageHistory()
-}
-
-func (m *model) loadUsageHistory() tea.Cmd {
-	v := m.fold.usageHistory
-	if v.cancel != nil {
-		v.cancel()
+	// Intl rounds decimal ties up. Nudge an exact decimal half-cent above the binary rounding boundary.
+	if _, fraction, _ := strings.Cut(strconv.FormatFloat(amount, 'f', -1, 64), "."); len(fraction) == 3 && fraction[2] == '5' {
+		amount = math.Nextafter(amount, math.Inf(1))
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, 90*time.Second)
-	v.cancel = cancel
-	v.generation++
-	generation, machine, client := v.generation, v.machine.Handle, m.client
-	v.page, v.failure, v.offset = nil, "", 0
-	q := url.Values{"days": {strconv.Itoa(v.days)}}
-	if v.provider != "" {
-		q.Set("provider", v.provider)
-	}
-	if v.account != "" {
-		q.Set("account", v.account)
-	}
-	if location := hostmachine.TimeZone(); location.String() != "Local" {
-		q.Set("timeZone", location.String())
-	}
-	path := api.UsageHistoryPath + "?" + q.Encode()
-	return func() tea.Msg {
-		defer cancel()
-		msg := usageHistoryMsg{view: v, generation: generation}
-		msg.err = client.Review(ctx, machine, http.MethodGet, path, nil, &msg.page)
-		return msg
-	}
+	return fmt.Sprintf("$%.2f", amount)
 }
 
 func usageCost(t api.UsageHistoryTotals) string {
-	if t.CostUSD == nil {
-		return "cost unavailable"
-	}
-	amount := fmt.Sprintf("$%.2f", *t.CostUSD)
-	if *t.CostUSD > 0 && *t.CostUSD < 0.01 {
-		amount = "$" + strings.TrimRight(fmt.Sprintf("%.6f", *t.CostUSD), "0")
-		if *t.CostUSD < 0.000001 {
-			amount = "<$0.000001"
+	amount := "cost unavailable"
+	if t.CostUSD != nil {
+		source := "estimated"
+		if t.Reported == t.Records-t.Unpriced {
+			source = "reported"
+		} else if t.Reported > 0 {
+			source = "reported + estimated"
 		}
-	}
-	source := "model estimate"
-	if t.Reported == t.Records-t.Unpriced {
-		source = "reported"
-	} else if t.Reported > 0 {
-		source = "reported + estimated"
+		amount = usageDollars(*t.CostUSD)
+		if t.Unpriced > 0 {
+			amount += " priced subtotal ·"
+		}
+		amount += " " + source
 	}
 	if t.Unpriced > 0 {
-		return fmt.Sprintf("%s %s subtotal · %d unpriced", amount, source, t.Unpriced)
+		return fmt.Sprintf("%s · no known rate for %d of %d records", amount, t.Unpriced, t.Records)
 	}
-	return amount + " " + source
+	return amount
+}
+
+// Cutoffs bound what the reporting machines could observe. Bucket labels are
+// local calendar dates for day views and elapsed hours for the rolling window.
+type usageCoverage struct {
+	first, full time.Time
+	missing     bool
+}
+
+func (c *usageCoverage) add(start time.Time) {
+	if c.first.IsZero() || start.Before(c.first) {
+		c.first = start
+	}
+	if c.full.IsZero() || c.full.Before(start) {
+		c.full = start
+	}
+}
+func (c usageCoverage) bucket(p *api.UsageHistory, i int, zone *time.Location) string {
+	if !c.full.After(p.From) && !c.missing {
+		return ""
+	}
+	var unretained, partial bool
+	if p.Days == 1 {
+		start := p.From.Add(time.Duration(len(p.Periods)-1-i) * time.Hour)
+		unretained = !start.Add(time.Hour).After(c.first)
+		partial = start.Before(c.full)
+	} else {
+		date := p.Periods[i].Label
+		unretained = date < c.first.In(zone).Format(time.DateOnly)
+		// Exclude the cutoff instant: a midnight cutoff still covers that whole date.
+		partial = date <= c.full.Add(-time.Nanosecond).In(zone).Format(time.DateOnly)
+	}
+	if unretained {
+		return "outside retained history"
+	}
+	if partial || c.missing {
+		return "partial coverage"
+	}
+	return ""
 }
 
 func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
-	account := "all accounts"
-	for _, a := range v.accounts {
-		if a.ID == v.account {
-			account = a.Label
-			break
+	if v.priceScreen != "" {
+		return v.priceWindow(capacity, width)
+	}
+	if v.picking != nil {
+		text := []string{"space toggle · a all · n none · enter apply · esc cancel"}
+		for i, machine := range v.machines {
+			mark := "[ ]"
+			if v.picking[machine.Handle] {
+				mark = "[x]"
+			}
+			cursor := "  "
+			if i == v.cursor {
+				cursor = "› "
+			}
+			text = append(text, cursor+mark+" "+displaytext.SingleLine(machine.Label))
 		}
+		return usageWindowLines("select machines", text, capacity, width, v)
+	}
+	account := "all accounts"
+	if v.account.ID != "" {
+		account = displaytext.SingleLine(v.account.machine.Label + " · " + v.account.Label)
 	}
 	period := fmt.Sprintf("%dd", v.days)
 	if v.days == 1 {
 		period = "24h"
 	}
-	header := []line{{{text: "usage history · " + displaytext.SingleLine(v.machine.Label), bold: true}}}
+	names := make([]string, 0, len(v.selected))
+	for _, machine := range v.selected {
+		names = append(names, displaytext.SingleLine(machine.Label))
+	}
+	title := "usage history · " + cmp.Or(strings.Join(names, ", "), "no machines selected")
 	filters := period + " · " + cmp.Or(v.provider, "all providers") + " · " + account
-	text := []string{filters}
+	text := []string{filters, "m machines · c custom prices"}
 	if v.showKeys {
-		text = append(text, "1–4  range     tab  model/time", "p  provider     a  account", "↑↓  scroll     pgup/pgdown  page", "ctrl-r  refresh     esc  back")
-		if v.hasMachinePicker {
-			text = append(text, "m  machine")
+		text = append(text, "1–4 range · tab model/time · p provider · a account", "↑↓ scroll · pgup/pgdown page · ctrl-r refresh · esc back")
+	}
+	var coverage usageCoverage
+	for _, machine := range v.selected {
+		if v.account.ID != "" && v.account.machine.Handle != machine.Handle {
+			continue
+		}
+		msg, ok := v.sources[machine.Handle]
+		label := displaytext.SingleLine(machine.Label)
+		if !ok {
+			coverage.missing = true
+			text = append(text, label+" · reading local usage…")
+			continue
+		}
+		if msg.err != nil {
+			coverage.missing = true
+			text = append(text, label+" · usage history unavailable · "+reviewError(msg.err))
+			continue
+		}
+		p := msg.page
+		if msg.windowMismatch {
+			coverage.missing = true
+			text = append(text, label+" · partial history · usage window differs")
+			continue
+		}
+		if len(v.selected) > 1 {
+			text = append(text, fmt.Sprintf("%s · %d tokens · %s", label, p.Totals.Tokens, usageCost(p.Totals)))
+		}
+		start := p.From
+		if p.RetainedFrom != nil {
+			start = *p.RetainedFrom
+			text = append(text, label+" · retained from "+p.RetainedFrom.Format("Jan 02 2006 15:04 -07:00"))
+		}
+		coverage.add(start)
+		if len(p.Incomplete) > 0 {
+			coverage.missing = true
+			var missing []string
+			for _, a := range p.Accounts {
+				if slices.Contains(p.Incomplete, a.ID) {
+					missing = append(missing, displaytext.SingleLine(a.Label))
+				}
+			}
+			text = append(text, label+" · partial history · "+strings.Join(missing, ", "))
 		}
 	}
-	switch {
-	case v.failure != "":
-		text = append(text, v.failure)
-	case v.page == nil:
-		text = append(text, "reading local usage…")
-	default:
+	if v.page != nil {
 		p := v.page
 		dateFormat := time.DateOnly
 		if v.days == 1 {
@@ -138,19 +175,12 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		if v.days != 1 {
 			end = end.Add(-time.Nanosecond)
 		}
-		text = append(text, p.From.Format(dateFormat)+" – "+end.Format(dateFormat))
-		if p.RetainedFrom != nil {
-			text = append(text, "retained from "+p.RetainedFrom.Format("Jan 02 2006 15:04 -07:00"))
+		dates := p.From.Format(dateFormat) + " – " + end.Format(dateFormat)
+		partial := coverage.missing || coverage.full.After(p.From)
+		if partial {
+			dates = "partial · requested " + dates
 		}
-		if len(p.Incomplete) > 0 {
-			var missing []string
-			for _, a := range p.Accounts {
-				if slices.Contains(p.Incomplete, a.ID) {
-					missing = append(missing, a.Label)
-				}
-			}
-			text = append(text, "partial history · "+strings.Join(missing, ", "))
-		}
+		text = append(text, dates+" · as of "+v.asOf.Format("15:04 MST"))
 		t := p.Totals
 		sessionNoun := "sessions"
 		if t.Sessions == 1 {
@@ -158,7 +188,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		}
 		text = append(text, fmt.Sprintf("%d tokens · %d %s", t.Tokens, t.Sessions, sessionNoun), usageCost(t))
 		if t.PremiumUSD > 0 {
-			text = append(text, fmt.Sprintf("includes $%.4f speed premium", t.PremiumUSD))
+			text = append(text, "includes "+usageDollars(t.PremiumUSD)+" speed premium")
 		}
 		text = append(text, fmt.Sprintf("%d input · %d output (%d reasoning)", t.Input, t.Output, t.Reasoning), fmt.Sprintf("%d cache read · %d cache write", t.CacheRead, t.CacheWrite))
 		rows := p.Models
@@ -167,14 +197,37 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			rows = p.Periods
 			title = "by day"
 			if v.days == 1 {
-				title = "by hour"
+				title = "by hour · bucket start"
 			}
 		}
 		if t.Records == 0 {
-			text = append(text, "no usage in this range")
+			if partial {
+				text = append(text, "no usage records in available history")
+			} else {
+				text = append(text, "no usage in this range")
+			}
 		} else {
 			text = append(text, "", title)
-			for _, row := range rows {
+			for i := 0; i < len(rows); i++ {
+				row := rows[i]
+				available := ""
+				if v.byTime {
+					available = coverage.bucket(p, i, v.asOf.Location())
+				}
+				if v.byTime && row.Totals.Records == 0 {
+					first := i
+					for i+1 < len(rows) && rows[i+1].Totals.Records == 0 && coverage.bucket(p, i+1, v.asOf.Location()) == available {
+						i++
+					}
+					if i > first {
+						status := "empty buckets"
+						if available != "" {
+							status = "buckets · " + available
+						}
+						text = append(text, fmt.Sprintf("%s – %s · %d %s", rows[i].Label, row.Label, i-first+1, status))
+						continue
+					}
+				}
 				label := row.Label
 				if row.Provider != "" {
 					label = row.Provider + " · " + label
@@ -183,10 +236,22 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 				if row.Totals.Records == 0 {
 					cost = "—"
 				}
+				if row.Totals.Records == 0 && available != "" {
+					text = append(text, label+" · "+available)
+					continue
+				}
+				if available != "" {
+					cost += " · " + available
+				}
 				text = append(text, fmt.Sprintf("%s  %d tokens · %s", label, row.Totals.Tokens, cost))
 			}
 		}
 	}
+	return usageWindowLines(title, text, capacity, width, v)
+}
+
+func usageWindowLines(title string, text []string, capacity, width int, v *usageHistoryView) ([]line, textWindow) {
+	header := []line{{{text: title, bold: true}}}
 	window := textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
 	if window.last() > 0 && window.room > 0 {
 		start := min(v.offset, window.last())
@@ -197,6 +262,12 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 
 func (m *model) usageHistoryKeys() []key {
 	v := m.fold.usageHistory
+	if v.priceScreen != "" {
+		return m.usagePriceKeys()
+	}
+	if v.picking != nil {
+		return m.usageMachineKeys()
+	}
 	scroll := func(step int) tea.Cmd {
 		f := m.chrome()
 		_, window := v.window(m.fold.capacity(f.body), max(0, f.rowWidth-rowNameStart))
@@ -205,22 +276,23 @@ func (m *model) usageHistoryKeys() []key {
 	}
 	keys := []key{
 		{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: func(*model) tea.Cmd { v.showKeys = !v.showKeys; v.offset = 0; return nil }},
-		{keys: []string{"esc", "q"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { v.cancel(); m.fold = fold{}; return nil }},
+		{keys: []string{"esc", "q"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd {
+			if v.cancel != nil {
+				v.cancel()
+			}
+			m.fold = fold{}
+			return nil
+		}},
 		{keys: []string{"tab"}, show: "tab", label: "model/time", rank: 1, act: func(*model) tea.Cmd { v.byTime = !v.byTime; v.offset = 0; return nil }},
 		{keys: []string{"p"}, show: "p", label: "provider", rank: 2, act: func(m *model) tea.Cmd {
 			providers := []string{"", "Codex", "Claude"}
 			v.provider = providers[(slices.Index(providers, v.provider)+1)%len(providers)]
-			v.account = ""
+			v.account = usageAccount{}
 			return m.loadUsageHistory()
 		}},
 		{keys: []string{"a"}, show: "a", label: "account", rank: 3, act: func(m *model) tea.Cmd {
-			ids := []string{""}
-			for _, a := range v.accounts {
-				if v.provider == "" || a.Provider == v.provider {
-					ids = append(ids, a.ID)
-				}
-			}
-			v.account = ids[(slices.Index(ids, v.account)+1)%len(ids)]
+			accounts := v.accounts()
+			v.account = accounts[(slices.Index(accounts, v.account)+1)%len(accounts)]
 			return m.loadUsageHistory()
 		}},
 		{keys: []string{"up", "k"}, show: "↑↓", label: "scroll", act: func(*model) tea.Cmd { return scroll(-1) }},
@@ -238,13 +310,63 @@ func (m *model) usageHistoryKeys() []key {
 		}
 		keys = append(keys, k)
 	}
-	if machines := m.client.Machines(); len(machines) > 1 {
-		keys = append(keys, key{keys: []string{"m"}, show: "m", label: "machine", act: func(m *model) tea.Cmd {
-			v.machine = machines[(slices.Index(machines, v.machine)+1)%len(machines)]
-			v.account = ""
-			v.accounts = nil
-			return m.loadUsageHistory()
-		}})
-	}
+	keys = append(keys, key{keys: []string{"m"}, show: "m", label: "machines", act: func(*model) tea.Cmd {
+		v.picking = make(map[string]bool)
+		for _, machine := range v.selected {
+			v.picking[machine.Handle] = true
+		}
+		v.offset = 0
+		v.cursor = 0
+		return nil
+	}}, key{keys: []string{"c"}, show: "c", label: "custom prices", act: func(*model) tea.Cmd {
+		v.priceScreen = "list"
+		if v.save != nil {
+			v.priceScreen = "results"
+		}
+		v.offset = 0
+		return nil
+	}})
 	return keys
+}
+
+func (m *model) usageMachineKeys() []key {
+	v := m.fold.usageHistory
+	return []key{
+		{keys: []string{"esc", "q"}, show: "esc", label: "cancel", act: func(*model) tea.Cmd { v.picking = nil; v.offset = 0; return nil }},
+		{keys: []string{"up", "k"}, act: func(*model) tea.Cmd { v.cursor = max(0, v.cursor-1); v.offset = max(0, v.cursor-3); return nil }},
+		{keys: []string{"down", "j"}, act: func(*model) tea.Cmd {
+			v.cursor = min(len(v.machines)-1, v.cursor+1)
+			v.offset = max(0, v.cursor-3)
+			return nil
+		}},
+		{keys: []string{"space", " "}, show: "space", label: "toggle", act: func(*model) tea.Cmd {
+			if len(v.machines) == 0 {
+				return nil
+			}
+			h := v.machines[v.cursor].Handle
+			v.picking[h] = !v.picking[h]
+			return nil
+		}},
+		{keys: []string{"a"}, show: "a", label: "all", act: func(*model) tea.Cmd {
+			for _, machine := range v.machines {
+				v.picking[machine.Handle] = true
+			}
+			return nil
+		}},
+		{keys: []string{"n"}, show: "n", label: "none", act: func(*model) tea.Cmd { clear(v.picking); return nil }},
+		{keys: []string{"enter"}, show: "enter", label: "apply", act: func(m *model) tea.Cmd {
+			v.selected = nil
+			for _, machine := range v.machines {
+				if v.picking[machine.Handle] {
+					v.selected = append(v.selected, machine)
+				}
+			}
+			v.allMachines = len(v.selected) > 0 && len(v.selected) == len(v.machines)
+			if !v.picking[v.account.machine.Handle] {
+				v.account = usageAccount{}
+			}
+			v.picking = nil
+			return m.loadUsageHistory()
+		}},
+	}
 }

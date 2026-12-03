@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
+	"github.com/NielsdaWheelz/skidbladnir/internal/strictjson"
 	"github.com/NielsdaWheelz/skidbladnir/internal/usagehistory"
 )
 
@@ -23,7 +25,7 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for k, v := range q {
-		if len(v) != 1 || (k != "days" && k != "provider" && k != "account" && k != "timeZone") {
+		if len(v) != 1 || (k != "days" && k != "provider" && k != "account" && k != "timeZone" && k != "at") {
 			writeError(w, errorInvalidRequest)
 			return
 		}
@@ -71,16 +73,33 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().In(zone)
 	local, _ := g.fleet.Watch()
 	cutoff := local.Settings.UsageHistoryCutoff(now)
-	page := usageWindow(now, days)
+	at := now
+	if q.Has("at") {
+		stamp, err := time.Parse(time.RFC3339, q.Get("at"))
+		if err != nil || stamp.Year() < 2 || stamp.Year() > 9998 {
+			writeError(w, errorInvalidRequest)
+			return
+		}
+		at = stamp.In(zone)
+	}
+	page := usageWindow(at, days)
 	records, incomplete, err := usagehistory.Read(r.Context(), g.stateDir, profiles, cutoff, page.From, page.Until)
 	current, _ := g.fleet.Watch()
 	if err != nil || !current.Settings.UsageHistoryCutoff(now).Equal(cutoff) || !slices.Equal(profiles, g.sessions.Profiles()) {
 		writeError(w, apiError{api.Error{Code: "UsageHistoryUnavailable", Message: "could not read local usage history."}, http.StatusServiceUnavailable})
 		return
 	}
+	page.PriceOverrides, err = usagehistory.ReadPrices(g.stateDir)
+	if err != nil {
+		writeError(w, usagePricesUnavailable)
+		return
+	}
 	summarizeUsageHistory(&page, records, provider, account)
 	if cutoff.After(page.From) {
 		start := cutoff.In(zone)
+		if start.After(page.Until) {
+			start = page.Until
+		}
 		page.RetainedFrom = &start
 	}
 	page.Accounts = accounts
@@ -182,6 +201,9 @@ func summarizeUsageHistory(page *api.UsageHistory, records []usagehistory.Record
 		if r.At.Before(page.From) || !r.At.Before(page.Until) || provider != "" && provider != r.Provider || account != "" && account != r.Account {
 			continue
 		}
+		if rate, ok := page.PriceOverrides[strings.TrimSpace(r.Model)]; ok {
+			usagehistory.ApplyPrice(&r, rate)
+		}
 		at := r.At.In(page.From.Location())
 		i := dayIndex[at.Format(time.DateOnly)]
 		if page.Days == 1 {
@@ -205,4 +227,29 @@ func summarizeUsageHistory(page *api.UsageHistory, records []usagehistory.Record
 	slices.SortFunc(page.Models, func(a, b api.UsageHistoryRow) int {
 		return cmp.Or(cmp.Compare(b.Totals.Tokens, a.Totals.Tokens), strings.Compare(a.Provider, b.Provider), strings.Compare(a.Label, b.Label))
 	})
+}
+
+var usagePricesUnavailable = apiError{api.Error{Code: "UsagePricesUnavailable", Message: "could not read or save this machine's usage-prices.json."}, http.StatusServiceUnavailable}
+
+func (g *Gateway) setUsagePrice(w http.ResponseWriter, r *http.Request) {
+	// An omitted price is an incomplete edit. Only an explicit null clears it.
+	input, ok := decodeJSON[struct {
+		Model string          `json:"model"`
+		Price json.RawMessage `json:"price"`
+	}](w, r)
+	if !ok {
+		return
+	}
+	change := api.UsagePriceChange{Model: strings.TrimSpace(input.Model)}
+	if change.Model == "" || strings.ContainsFunc(change.Model, displaytext.IsControl) ||
+		len(input.Price) == 0 || strictjson.Decode(input.Price, &change.Price) != nil ||
+		change.Price != nil && !usagehistory.ValidPrice(*change.Price) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	if err := usagehistory.SetPrice(r.Context(), g.stateDir, change); err != nil {
+		writeError(w, usagePricesUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, change, nil)
 }

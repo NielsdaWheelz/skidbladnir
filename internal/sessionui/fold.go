@@ -46,6 +46,10 @@ type fold struct {
 	ownsNotice    bool // a deliberate save supersedes this opening's previous verdict
 }
 
+func (f fold) savedConversationPicker() bool {
+	return f.kind == foldConversations && f.conversations != nil && f.conversations.worktrees == nil
+}
+
 func (f fold) metadata() bool {
 	return f.kind == foldRename || f.kind == foldGroup
 }
@@ -324,6 +328,9 @@ func (m *model) foldLines(capacity, columns int) []line {
 			continue
 		}
 		spine := line{{text: "▌", role: goldRole}, {text: strings.Repeat(" ", min(rowNameStart-1, columns-1))}}
+		if m.fold.savedConversationPicker() || m.fold.kind == foldUsageHistory {
+			spine[0] = span{text: " "}
+		}
 		lines[index] = append(spine, lines[index]...).filled(background, columns)
 	}
 	return lines

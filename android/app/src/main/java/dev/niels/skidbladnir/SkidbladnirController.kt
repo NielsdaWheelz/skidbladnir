@@ -1120,7 +1120,7 @@ internal class SkidbladnirController(
     fun openUsageHistory() {
         val forge = activeForge() ?: return
         if (forge.surface != ForgeSurface.Form || forge.pending || forge.launchId != null ||
-            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt || forge.form.machineHandle == null) return
+            forge.workspaceTrust?.phase == WorkspaceTrustPhase.AwaitingReceipt) return
         cancelDirectorySearch()
         updateForge(userEdit = true) { it.copy(surface = ForgeSurface.UsageHistory, directorySearch = DirectorySearchState.Idle) }
     }
@@ -1135,6 +1135,19 @@ internal class SkidbladnirController(
         if (!machines.polled(machine)) return unavailable
         val result = GatewayClient.usageHistory(credential, filter)
         if (!sameAuthority(credential, machines.credential(machine))) return unavailable
+        if (result is GatewayResult.Failure) machines.accessFailure(machine, result.failure)
+        return result
+    }
+
+    suspend fun writeUsagePrice(machine: MachineHandle, change: UsagePriceChange): GatewayResult<UsagePriceChange> {
+        val credential = machines.credential(machine)
+        if (credential == null || !machines.polled(machine)) return GatewayResult.Failure(
+            GatewayFailure.Api(ApiErrorCode.InternalError, "Machine unavailable", MutationDispatch.NotSent))
+        val result = GatewayClient.call(credential, "PUT", listOf("v1", "usage-history", "price"),
+            change.body(), 200, { body ->
+                productJson.decodeFromString<UsagePriceChange>(body).also { require(it == change) }
+            })
+        if (!sameAuthority(credential, machines.credential(machine))) return GatewayResult.Failure(GatewayFailure.Transport)
         if (result is GatewayResult.Failure) machines.accessFailure(machine, result.failure)
         return result
     }

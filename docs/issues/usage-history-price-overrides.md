@@ -1,5 +1,0 @@
-# usage history price overrides
-
-stable t3’s usage page lets users select several environments and set a price for an unlisted model. skid shows one selected machine at a time and uses a bundled first-party rate catalog. a model without a native reported cost or bundled rate shows “cost unavailable”. comparing two machines requires opening each separately.
-
-to reproduce, select an enrolled account whose journal contains an unknown model without a reported price. inspect the model on the terminal or android. the total identifies the unpriced records. for the broader stable interface, verify that a user-entered price can be set and cleared, and that a multi-machine selection preserves each machine’s accounting identity. [pinned usage page](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/web/src/components/usage/UsagePage.tsx) · [pinned price editor](https://github.com/pingdotgg/t3code/blob/bc0f04da94f64b5e487c598761a43b4cf06b2ac9/apps/web/src/components/usage/UsagePriceOverrides.tsx)
