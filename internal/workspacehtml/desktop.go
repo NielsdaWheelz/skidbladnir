@@ -30,7 +30,8 @@ type localHTMLResource struct{ path, mediaType string }
 
 // Only the receiving browser gets this short-lived origin. The gateway bearer
 // remains in the fleet client. Each dependency is verified and frozen on its first read.
-// A nil readDependency serves only the provided snapshot.
+// The caller keeps file immutable and removes its private directory after closing the view.
+// A nil readDependency serves only that snapshot.
 func Open(ctx context.Context, name, file string, readDependency func(context.Context, string, io.Writer) (string, error)) (string, func(), error) {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
 		return "", nil, fs.ErrInvalid

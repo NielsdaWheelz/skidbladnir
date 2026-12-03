@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,13 +43,13 @@ private data class HTMLResource(val file: File, val mediaType: String)
 @SuppressLint("SetJavaScriptEnabled") // Only the sandboxed working document runs authored scripts.
 @Composable
 internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boolean = false,
-    readDependency: (suspend (relative: String, destination: File) -> String)? = null) {
+    readDependency: (suspend (relative: String, destination: File) -> String)? = null) = key(file, name) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val origin = remember(file) { "https://${UUID.randomUUID()}.skid-preview.invalid" }
-    val cached = remember(file) { ConcurrentHashMap<String, Deferred<HTMLResource?>>() }
-    var outside by remember(file) { mutableStateOf<Uri?>(null) }
-    var openFailed by remember(file) { mutableStateOf(false) }
+    val origin = remember { "https://${UUID.randomUUID()}.skid-preview.invalid" }
+    val cached = remember { ConcurrentHashMap<String, Deferred<HTMLResource?>>() }
+    var outside by remember { mutableStateOf<Uri?>(null) }
+    var openFailed by remember { mutableStateOf(false) }
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
         val shell = ctx.assets.open("working-file.html").use { it.readBytes() }
         val policy = ctx.assets.open("working-file-policy.txt").bufferedReader().use { it.readText() }.trim().replace("{origin}", origin)
