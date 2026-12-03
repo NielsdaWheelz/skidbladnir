@@ -574,9 +574,12 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val source = draftsAt(from)
         if (!source.hasSavedDraft) {
             persist { copy(receivedSwitch = move.id) }
-        } else if (source.journal.epoch == move.epoch && source.journal.target == move.from &&
+        } else if (source.journal.epoch == move.epoch && source.journal.target?.sameComposerAs(move.from) == true &&
             source.journal.base?.id == move.editorId) {
             receiveSwitch(move.id, source)
+        } else if (source.note.segments.isNotEmpty() || source.main.segments != source.journal.base?.segments.orEmpty() ||
+            source.attachments(false).isNotEmpty() || source.attachments(true).isNotEmpty()) {
+            throw ReviewCallFailure(null, "The original pane has a draft from another visit · kept there")
         }
     }
 
