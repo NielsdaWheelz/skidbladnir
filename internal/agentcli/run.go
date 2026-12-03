@@ -307,7 +307,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"saved-conversations", `skid saved-conversations --machine-id HOST --profile PROFILE [--cwd DIRECTORY] [--query TEXT] [--move THREAD --neighbor THREAD --visible UUID,UUID,...] --json
   read the active picker. to plan an adjacent move, supply its displayed pinned or unpinned ids in order.
   each assignment names its thread, new key and previous stored key. apply it through lifecycle.`},
-	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] | --id UUID --observe] --json
+	{"lifecycle", `skid lifecycle --machine-id HOST --thread-id UUID [--id UUID --operation delete --confirm | --id UUID --operation pin|unpin|archive|restore|mark-read|mark-unread|settle|unsettle|snooze|unsnooze|auto-settle-follow|auto-settle-never|reorder-pinned|reorder-active [--profile P --expected-account SHA --cwd DIR --order-key K [--previous-order-key K]] [--until RFC3339] [--turn ID] [--expected-triage SHA256] [--completed-revision SHA256] [--undo-of UUID] | --id UUID --observe] --json
   change a saved conversation's pin or visibility. restore returns it to the picker. archive closes its idle writer.
 `},
 	{"workflow", `skid workflow hooks (--machine NAME | --machine-id HOST) [--json]
@@ -517,7 +517,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -738,7 +738,7 @@ func parse(args []string) (command, error) {
 		}
 		for key := range values {
 			switch key {
-			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe", "--confirm", "--order-key", "--previous-order-key", "--profile", "--expected-account", "--cwd":
+			case "--config", "--machine-id", "--thread-id", "--json", "--id", "--operation", "--until", "--turn", "--observe", "--confirm", "--order-key", "--previous-order-key", "--profile", "--expected-account", "--cwd", "--expected-triage", "--completed-revision", "--undo-of":
 			default:
 				return result, errors.New("invalid lifecycle option")
 			}
@@ -748,7 +748,11 @@ func parse(args []string) (command, error) {
 			return result, errors.New("invalid lifecycle action id")
 		}
 		if values.has("--operation") {
-			q := api.AppLifecycleChange{Confirm: values.has("--confirm"), Operation: values["--operation"], Until: values["--until"], ExpectedLatestRunID: values["--turn"]}
+			q := api.AppLifecycleChange{
+				Confirm: values.has("--confirm"), Operation: values["--operation"], Until: values["--until"],
+				ExpectedLatestRunID: values["--turn"], ExpectedTriage: values["--expected-triage"],
+				CompletedRevision: values["--completed-revision"], UndoOf: values["--undo-of"],
+			}
 			if values.has("--order-key") || values.has("--previous-order-key") {
 				q.OrderKey, q.PreviousOrderKey = values["--order-key"], values["--previous-order-key"]
 			}
@@ -759,12 +763,12 @@ func parse(args []string) (command, error) {
 				return result, errors.New("invalid lifecycle change")
 			}
 			result.request.Lifecycle = &q
-		} else if values.has("--confirm") || values.has("--order-key") || values.has("--previous-order-key") || values.has("--profile") || values.has("--expected-account") || values.has("--cwd") || values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
+		} else if values.has("--confirm") || values.has("--order-key") || values.has("--previous-order-key") || values.has("--expected-triage") || values.has("--completed-revision") || values.has("--undo-of") || values.has("--profile") || values.has("--expected-account") || values.has("--cwd") || values.has("--until") || values.has("--turn") || (result.request.ID != "") != values.has("--observe") {
 			return result, errors.New("observe requires the original action id")
 		}
 		return result, nil
 	}
-	if values.has("--order-key") || values.has("--previous-order-key") || values.has("--operation") || values.has("--until") {
+	if values.has("--expected-triage") || values.has("--completed-revision") || values.has("--undo-of") || values.has("--order-key") || values.has("--previous-order-key") || values.has("--operation") || values.has("--until") {
 		return result, errors.New("operation and until are lifecycle options")
 	}
 	if result.request.Operation == "project-action" {
