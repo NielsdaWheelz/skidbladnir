@@ -32,7 +32,9 @@ func ValidateAttachments(provider string, attachments []api.ReviewAttachment) er
 		if !attachment.Valid(provider) {
 			return ErrInvalid
 		}
-		total += int64(attachment.Length)
+		if attachment.Kind != "file" {
+			total += int64(attachment.Length)
+		}
 	}
 	if strings.EqualFold(provider, "Claude") && total > api.ReviewClaudeMediaLimit {
 		return ErrOversize
@@ -150,11 +152,12 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 			return api.ReviewContextProgress{}, err
 		}
 		detected := http.DetectContentType(header)
-		generic := stage.InteractionID != "" && a.Kind == "file" && a.MediaType == "application/octet-stream" && !strings.HasPrefix(detected, "image/")
+		generic := a.Kind == "file" && a.MediaType == "application/octet-stream" &&
+			(stage.InteractionID == "" || !strings.HasPrefix(detected, "image/"))
 		if !generic && detected != a.MediaType {
 			return api.ReviewContextProgress{}, ErrInvalid
 		}
-		if stage.InteractionID != "" && a.Length <= 16<<20 {
+		if (stage.InteractionID != "" || a.Kind == "file") && a.Length <= 16<<20 {
 			extension := strings.ToLower(filepath.Ext(a.Name))
 			switch extension {
 			case ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub", ".ipynb":

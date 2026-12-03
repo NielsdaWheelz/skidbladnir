@@ -35,12 +35,14 @@ from ._input_attachments import (
 )
 from ._input_attachments import (
     CODEX_ROOT_QUESTION_STEER,
+    FILE_TYPE,
     ComposedInput,
     Input,
     attachment_grant,
     composed_digest,
     input_digest,
     load_composed_input,
+    provider_text,
     valid_attachment_request,
 )
 from ._input_history import CAPABILITY as _INPUT_HISTORY_PROTOCOL
@@ -50,7 +52,7 @@ from ._project_init import OPERATION as PROJECT_INIT
 from ._protocol import EXECUTION_BACKEND as _EXECUTION_BACKEND
 from ._protocol import PASSAGE_PROTOCOL as _PASSAGE_PROTOCOL
 from ._protocol import SESSION_PROTOCOL as _SESSION_PROTOCOL
-from ._question_files import attached_answer
+from ._question_files import attached_answer, prompt_files, retain_prompt_files
 from ._review_items import bounded_page, visible_text
 from ._review_view import ReviewView, SeekBusy, WindowExpired
 from ._worker_review import ReviewInputs, replace_file
@@ -625,6 +627,14 @@ class Worker:
     ) -> None:
         entry = self.inputs.entries[action]
         if state in ("accepted", "steered") and root and item:
+            staged = entry.get("attachment_input", {})
+            files = [(i, part["name"]) for i, part in prompt_files(staged)]
+            if files:
+                self.terminal.question_files.submitted(
+                    self.provider.thread_id, root, staged["thread"], action, "", files
+                )
+                if history := self.conversation.history:
+                    history.sync_question_files()
             if self.provider.root_id == root:
                 self.view.observe_run(self.provider.thread_id, root, "running")
             body = entry.get("queue_text", entry.get("authored_text"))
@@ -653,6 +663,10 @@ class Worker:
             state, root, item = "applied", "", ""
         # A bound Claude journal item already contains the verified inline bytes.
         # Codex uses a local path and can bind the item before materializing its rollout.
+        if state == "refused" and entry.get("files_prepared") and not entry.get("accepted_item"):
+            staged = entry["attachment_input"]
+            shutil.rmtree(self.terminal.question_files.root / staged["thread"] / action)
+            entry.pop("files_prepared")
         self.inputs.settle(
             action,
             state,
@@ -702,25 +716,21 @@ class Worker:
         grants = self.qualified_operations
         question = self.provider.blocking_question
         steer_operation = CODEX_ROOT_QUESTION_STEER if question else "steer"
-        return {
-            op: types
-            for op in ("send", "steer", "queue")
-            if op in grants
-            and (not question or op == "queue" or op == "steer" and self.provider.can_steer)
-            and (
-                types := [
-                    media
-                    for media in self.provider.attachment_types
-                    if attachment_grant(steer_operation if op == "steer" else op, media) in grants
-                    and (
-                        op != "send"
-                        or self.provider.attachment_provider != "Codex"
-                        or "steer" in grants
-                        and attachment_grant("steer", media) in grants
-                    )
-                ]
-            )
-        }
+        offers = {}
+        for op in ("send", "steer", "queue"):
+            if op not in grants or question and not (op == "queue" or op == "steer" and self.provider.can_steer):
+                continue
+            media_types = [
+                media for media in self.provider.attachment_types
+                if attachment_grant(steer_operation if op == "steer" else op, media) in grants
+                and (op != "send" or self.provider.attachment_provider != "Codex"
+                     or "steer" in grants and attachment_grant("steer", media) in grants)
+            ]
+            if not question or op == "queue":
+                media_types.append(FILE_TYPE)
+            if media_types:
+                offers[op] = media_types
+        return offers
 
     async def _load_attachments(self, request: dict[str, Any]) -> ComposedInput:
         # Upload manifests name the app thread. The current adapter receives its native id.
@@ -869,6 +879,18 @@ class Worker:
             self.retiring = None
         return receipt
 
+    def _prepare_prompt_files(self, action: str) -> bool:
+        entry = self.inputs.entries[action]
+        staged = entry.get("attachment_input", {})
+        if any(prompt_files(staged)):
+            try:
+                retain_prompt_files(self.results, self.socket_name, staged)
+            except (ValueError, OSError):
+                self._record(action, "refused", reason="sealed_attachments_invalid")
+                return False
+            entry["files_prepared"] = True
+        return True
+
     def _track_result(self, action: str) -> None:
         entry = self.inputs.entries[action]
         if (
@@ -936,6 +958,8 @@ class Worker:
             # Record the attempted boundary before the provider can take or move the input.
             self.inputs.entries[action]["steer_root"] = expected_root
             self.inputs.save()
+            if not self._prepare_prompt_files(action):
+                return
             accepted = await self.provider.steer(text, action)
             if accepted is None:
                 self._record(action, "refused", reason="turn_ended")
@@ -1006,10 +1030,10 @@ class Worker:
             if staged := original.get("attachment_input"):
                 staged["brief"] = payload
                 original["payload_sha256"] = input_digest(
-                    payload,
+                    provider_text(self.results, self.socket_name, staged),
                     (
                         (part["kind"], part["mediaType"], part["sha256"])
-                        for part in staged["attachments"]
+                        for part in staged["attachments"] if part["kind"] != "file"
                     ),
                 )
             else:
@@ -1976,6 +2000,8 @@ class Worker:
             if queued:
                 entry["state"] = "claimed"
             self.inputs.save()
+            if not self._prepare_prompt_files(action):
+                return
             try:
 
                 def admitted(root: str, item: str = "", *, steered: bool = False) -> None:

@@ -308,13 +308,13 @@ skid switch --ref REF --id UUID --observe --json
   forks a saved conversation and returns its handle when the child is ready.
   source pins come from skid info --json. --observe reads the original action.
 `},
-	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH]... [--thread-reference JSON]... [--stdin]
+	{"send", `skid send HANDLE --mode direct|queue --id UUID [--epoch UUID] [--want-result] [--fresh-context | --compact-before-send ITEM] [--image PATH | --document PATH | --file PATH]... [--thread-reference JSON]... [--stdin]
 skid send HANDLE --id UUID --observe
 skid send HANDLE (TEXT | --stdin)
   managed send uses a separate note reservation, leaving the current draft
   intact. --observe looks up the original input receipt.
   with --epoch, --review-target takes the exact managed target from skid info --json.
-  repeat --image or --document in input order. omit --stdin for attachments only.
+  repeat attachment flags in input order. --file supplies a saved host path. omit --stdin for attachments only.
   repeat --thread-reference with exact rows from skid conversations --json.
   without --id, sends one direct input to a managed session with a generated id.
 `},
@@ -813,7 +813,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		for _, part := range result.attachments {
-			if (operation == "answer") != (part.kind == "file") {
+			if operation == "answer" && part.kind != "file" {
 				return result, invalid
 			}
 		}

@@ -20,7 +20,7 @@ const (
 )
 
 // ReviewAttachment identifies exact bytes owned by the execution host. Name is
-// a display label. It is never a path or a request for the model to read a file.
+// a basename. Only the execution host supplies a path to the provider.
 type ReviewAttachment struct {
 	Kind      string `json:"kind"`
 	MediaType string `json:"mediaType"`
@@ -100,6 +100,9 @@ func (a ReviewAttachment) Valid(provider string) bool {
 			return strings.EqualFold(provider, "Codex") && a.Length <= ReviewImageLimit ||
 				strings.EqualFold(provider, "Claude") && a.Length <= ReviewClaudeMediaLimit
 		}
+	case "file":
+		return (strings.EqualFold(provider, "Codex") || strings.EqualFold(provider, "Claude")) &&
+			a.MediaType == "application/octet-stream" && a.Length <= QuestionFileLimit
 	case "document":
 		return strings.EqualFold(provider, "Claude") && a.MediaType == "application/pdf" && a.Length <= ReviewClaudeMediaLimit
 	}

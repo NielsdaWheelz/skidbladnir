@@ -281,29 +281,27 @@ class AppHistory:
         )
 
     def _question_activity(self, item: str, answer: SubmittedFiles) -> None:
-        source = {
-            "kind": "pane-output",
-            "itemKind": "questionAttachments",
-            "item": item,
-            "request": answer.request,
-        }
+        kind = "questionAttachments" if answer.request else "promptAttachments"
+        source = {"kind": "pane-output", "itemKind": kind, "item": item}
+        if answer.request:
+            source["request"] = answer.request
         self.db.execute(
             """INSERT OR IGNORE INTO messages(session,turn,item,kind,role,body,source,origin)
-               VALUES (?,?,?,'questionAttachments','activity',?,?,'question')""",
-            (self.session, answer.turn, item, answer.body, _json(source)),
+               VALUES (?,?,?,?,'activity',?,?,'question')""",
+            (self.session, answer.turn, item, kind, answer.body, _json(source)),
         )
 
     def sync_question_files(self) -> None:
         owners = self.question_files.history(self.native)
         with self.db:
             rows = self.db.execute(
-                "SELECT item FROM messages WHERE session=? AND kind='questionAttachments'",
+                "SELECT item FROM messages WHERE session=? AND origin='question'",
                 (self.session,),
             ).fetchall()
             for (action,) in rows:
                 if action not in owners:
                     self.db.execute(
-                        "DELETE FROM messages WHERE session=? AND kind='questionAttachments' AND item=?",
+                        "DELETE FROM messages WHERE session=? AND origin='question' AND item=?",
                         (self.session, action),
                     )
             for action, answer in owners.items():
@@ -359,7 +357,7 @@ class AppHistory:
                 inherited_id,
                 action,
             ) in rows:
-                if kind == "questionAttachments":
+                if kind in ("questionAttachments", "promptAttachments"):
                     if copied := copied_questions.get(item):
                         self._question_activity(item, copied)
                     continue

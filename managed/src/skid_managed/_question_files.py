@@ -1,12 +1,57 @@
-"""Keep the files named in a custom native question answer after its upload expires."""
+"""Named host paths for prompt and question uploads, independent of staging lifetime."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+
+def named_file(index: int, name: str) -> Path:
+    if not name or name in (".", "..") or Path(name).name != name:
+        raise ValueError("invalid attachment name")
+    return Path(str(index)) / name
+
+
+def extracted_path(path: Path) -> Path:
+    return path.with_name(path.name + ".txt" if len(os.fsencode(path.name)) <= 251 else "extracted.txt")
+
+
+def link_file(staged: Path, index: int, path: Path, length: int) -> bool:
+    path.parent.mkdir(mode=0o700)
+    os.link(staged / f"{index}.input", path)
+    if path.stat().st_size != length:
+        raise ValueError("staged attachment length changed")
+    try:
+        os.link(staged / f"{index}.text", extracted_path(path))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def prompt_files(request: dict[str, Any]) -> Iterator[tuple[int, dict[str, Any]]]:
+    for index, part in enumerate(request.get("attachments", ())):
+        if part["kind"] == "file":
+            yield index, part
+
+
+def retain_prompt_files(results: Path, socket_name: str, request: dict[str, Any]) -> None:
+    parts = list(prompt_files(request))
+    if not parts:
+        return
+    root = results.parent / "review-passages"
+    staged = root / "attachments" / socket_name / request["action_id"]
+    destination = root / "question-files" / request["thread"] / request["action_id"]
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        files = Path(temporary) / "files"
+        files.mkdir(mode=0o700)
+        for index, part in parts:
+            link_file(staged, index, files / named_file(index, part["name"]), part["length"])
+        files.rename(destination)
 
 
 def attached_answer(results: Path, socket_name: str, request: dict[str, Any]) -> str:
@@ -36,26 +81,13 @@ def attached_answer(results: Path, socket_name: str, request: dict[str, Any]) ->
             ):
                 raise ValueError("question attachment changed")
             name = attachment["name"]
-            if not name or name in (".", "..") or Path(name).name != name:
-                raise ValueError("invalid question attachment name")
-            relative = Path(str(index)) / name
-            path = files / relative
-            path.parent.mkdir(mode=0o700)
-            os.link(staged / f"{index}.input", path)
-            if path.stat().st_size != attachment["length"]:
-                raise ValueError("question attachment length changed")
+            relative = named_file(index, name)
+            extracted = link_file(staged, index, files / relative, attachment["length"])
             quoted = json.dumps(str(destination / relative), ensure_ascii=False)
             label = json.dumps(name, ensure_ascii=False)
             line = f"Attached {attachment['kind']} {label}: {quoted}"
-            # The gateway verified the original bytes and prepared any readable text
-            # before sealing the upload. Each ordinal owns its own file names.
-            text_name = name + ".txt" if len(os.fsencode(name)) <= 251 else "extracted.txt"
-            try:
-                os.link(staged / f"{index}.text", path.with_name(text_name))
-            except FileNotFoundError:
-                pass
-            else:
-                sidecar = json.dumps(str((destination / relative).with_name(text_name)), ensure_ascii=False)
+            if extracted:
+                sidecar = json.dumps(str(extracted_path(destination / relative)), ensure_ascii=False)
                 line += f" (text extracted to: {sidecar})"
             lines.append(line)
         index_line = ""

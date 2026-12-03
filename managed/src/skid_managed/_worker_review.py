@@ -480,7 +480,7 @@ class ReviewInputs:
                         entry["thread"],
                         entry["action_id"],
                         request_id,
-                        entry["question_names"],
+                        enumerate(entry["question_names"]),
                     )
                     if refresh_files is not None:
                         refresh_files()

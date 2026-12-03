@@ -24,20 +24,20 @@ type ReviewAttachmentFile struct {
 // OpenReviewAttachment opens a local user-selected file. Upload never passes
 // the filename's directory, and the final host verifies the byte digest.
 func OpenReviewAttachment(path, kind string) (*ReviewAttachmentFile, error) {
-	if kind != "image" && kind != "document" {
+	if kind != "image" && kind != "document" && kind != "file" {
 		return nil, Failed("invalid_attachment", "not_sent").Error
 	}
 	return openAttachment(path, kind)
 }
 
 func OpenQuestionAttachment(path string) (*ReviewAttachmentFile, error) {
-	return openAttachment(path, "file")
+	return openAttachment(path, "question")
 }
 
 func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 	var limit int64
 	switch kind {
-	case "file":
+	case "question", "file":
 		limit = api.QuestionFileLimit
 	case "image":
 		limit = api.ReviewImageLimit
@@ -79,8 +79,9 @@ func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 		Kind: kind, MediaType: http.DetectContentType(header[:n]), Name: filepath.Base(path),
 		Length: int(info.Size()),
 	}
-	if kind == "file" {
-		if strings.HasPrefix(a.MediaType, "image/") {
+	if kind == "file" || kind == "question" {
+		a.Kind = "file"
+		if kind == "question" && strings.HasPrefix(a.MediaType, "image/") {
 			a.Kind = "image"
 		} else {
 			a.MediaType = "application/octet-stream"
@@ -95,7 +96,7 @@ func openAttachment(path, kind string) (*ReviewAttachmentFile, error) {
 		return nil, Failed("attachment_changed", "not_sent").Error
 	}
 	a.SHA256 = hex.EncodeToString(hash.Sum(nil))
-	if kind == "file" && !a.ValidQuestionFile() || kind != "file" && !a.Valid("Codex") && !a.Valid("Claude") {
+	if kind == "question" && !a.ValidQuestionFile() || kind != "question" && !a.Valid("Codex") && !a.Valid("Claude") {
 		return nil, Failed("invalid_attachment", "not_sent").Error
 	}
 	ok = true

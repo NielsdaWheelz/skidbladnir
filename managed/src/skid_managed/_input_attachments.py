@@ -12,11 +12,18 @@ from pathlib import Path
 from typing import Any
 from unicodedata import category
 
+from ._question_files import extracted_path, named_file, prompt_files
 from .errors import UnsupportedCapability
 
 CAPABILITY = "review-attachments/1"
 CODEX_ROOT_QUESTION_STEER = "steer.question.root"
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+FILE_TYPE = "application/octet-stream"
+# T3 v0.1.13, packages/shared/src/composerContextReferences.ts (MIT, _conversation_search_LICENSE).
+ATTACHMENT_ONLY = (
+    "[User attached one or more files without additional text. "
+    "Respond using the conversation context and the attached files.]"
+)
 CLAUDE_TYPES = (*IMAGE_TYPES, "application/pdf")
 _CLAUDE_LIMIT = 32 << 20
 _IMAGE_LIMIT = 1 << 30
@@ -160,6 +167,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
                 and media in IMAGE_TYPES
                 or kind == "document"
                 and media == "application/pdf"
+                or kind == "file" and media == FILE_TYPE and length <= 50 << 20
             )
         ):
             return False
@@ -186,6 +194,7 @@ def load_composed_input(
         target = manifest.get("target", {})
         if (
             record.get("sealed") is not True
+            or manifest.get("interactionId")
             or manifest.get("attachment") != descriptor
             or manifest.get("epoch") != request["epoch"]
             or target.get("thread") != request["thread"]
@@ -205,7 +214,7 @@ def load_composed_input(
         if path.stat().st_size != length:
             raise ValueError("staged attachment length changed")
         with path.open("rb") as stream:
-            if staged_provider == "Codex" and kind == "image":
+            if kind == "file" or staged_provider == "Codex" and kind == "image":
                 data = None
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             elif staged_provider == "Claude":
@@ -220,5 +229,25 @@ def load_composed_input(
                 raise ValueError("unsupported staged media")
         if digest != sha256:
             raise ValueError("staged attachment digest changed")
-        loaded.append(InputAttachment(kind, media, name, sha256, path, data))
-    return ComposedInput(request.get("brief", ""), tuple(loaded))
+        if kind != "file":
+            loaded.append(InputAttachment(kind, media, name, sha256, path, data))
+    text = provider_text(results, socket_name, request)
+    return ComposedInput(text, tuple(loaded))
+
+
+def provider_text(results: Path, socket_name: str, request: dict[str, Any]) -> str:
+    root = results.parent / "review-passages"
+    action = request["action_id"]
+    staged = root / "attachments" / socket_name / action
+    destination = root / "question-files" / request["thread"] / action
+    text = request.get("brief", "")
+    for index, part in prompt_files(request):
+        path = destination / named_file(index, part["name"])
+        saved = json.dumps(str(path), ensure_ascii=False)
+        label = json.dumps(part["name"], ensure_ascii=False)
+        extra = ""
+        if (staged / f"{index}.text").is_file():
+            sidecar = json.dumps(str(extracted_path(path)), ensure_ascii=False)
+            extra = f" (text extracted to: {sidecar})"
+        text = f"{text or ATTACHMENT_ONLY}\n\n[Attached file {label} is saved at: {saved}{extra}]"
+    return text

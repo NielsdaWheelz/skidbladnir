@@ -691,7 +691,7 @@ class CodexWorker:
         return IMAGE_TYPES if "image" in model.get("inputModalities", ()) else ()
 
     def validate_input(self, prompt: ComposedInput, operation: str) -> None:
-        if not prompt.attachments or any(
+        if not (prompt.text or prompt.attachments) or any(
             part.kind != "image" or part.media_type not in self.attachment_types
             for part in prompt.attachments
         ):

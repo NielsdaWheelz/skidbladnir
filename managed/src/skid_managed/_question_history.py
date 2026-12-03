@@ -7,11 +7,13 @@ import json
 import os
 import shutil
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import NamedTuple
 from uuid import UUID, uuid4, uuid5
+
+from ._question_files import named_file
 
 
 class SubmittedFiles(NamedTuple):
@@ -43,14 +45,15 @@ class QuestionFiles:
             yield db
 
     def submitted(
-        self, native: str, turn: str, origin: str, action: str, question: str, names: list[str]
+        self, native: str, turn: str, origin: str, action: str, question: str, names: Iterable[tuple[int, str]]
     ) -> None:
         # Only these two, canonical app UUIDs can ever form a filesystem address.
-        if str(UUID(origin)) != origin or str(UUID(action)) != action or not turn or not question:
+        if str(UUID(origin)) != origin or str(UUID(action)) != action or not turn or not native:
             raise ValueError("incomplete submitted question owner")
         directory = self.root / origin / action
-        paths = [directory / str(index) / name for index, name in enumerate(names)]
-        body = "files attached to this answer\n" + "\n".join(
+        paths = [directory / named_file(index, name) for index, name in names]
+        label = "files attached to this answer" if question else "files attached to this prompt"
+        body = label + "\n" + "\n".join(
             json.dumps(str(path), ensure_ascii=False) for path in paths
         )
         with self._write() as db:
