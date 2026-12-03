@@ -73,7 +73,7 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
         elif part.keys() == {"pullRequest"} and isinstance(part["pullRequest"], dict):
             pr = part["pullRequest"]
             if (
-                set(pr) != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}
+                set(pr) - {"updatedAt"} != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}
                 or type(pr["number"]) is not int or pr["number"] <= 0
                 or type(pr["isDraft"]) is not bool or pr["state"] not in ("open", "closed", "merged")
                 or not all(isinstance(pr[k], str) and 0 < len(pr[k]) <= 2048 and pr[k].isprintable()

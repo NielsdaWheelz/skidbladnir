@@ -22,11 +22,11 @@ type forgePullSnapshot struct {
 	IsDraft                                                bool
 }
 
-func (row forgePullSnapshot) snapshot(scope string) (api.ThreadPullRequest, error) {
-	pr := api.ThreadPullRequest{PullRequestContext: api.PullRequestContext{Number: row.Number, Title: row.Title, URL: row.URL, HeadBranch: row.HeadRefName, BaseBranch: row.BaseRefName, State: strings.ToLower(row.State), IsDraft: row.IsDraft}, UpdatedAt: row.UpdatedAt}
+func (row forgePullSnapshot) snapshot(scope string) (api.PullRequestContext, error) {
+	pr := api.PullRequestContext{Number: row.Number, Title: row.Title, URL: row.URL, HeadBranch: row.HeadRefName, BaseBranch: row.BaseRefName, State: strings.ToLower(row.State), IsDraft: row.IsDraft, UpdatedAt: row.UpdatedAt}
 	repo, _ := api.GitHubPullRequest(pr.URL)
 	if _, err := time.Parse(time.RFC3339Nano, pr.UpdatedAt); err != nil || !strings.EqualFold(scope, repo) || !pr.Valid() {
-		return api.ThreadPullRequest{}, errors.New("GitHub returned a different or invalid pull request")
+		return api.PullRequestContext{}, errors.New("GitHub returned a different or invalid pull request")
 	}
 	return pr, nil
 }
@@ -42,8 +42,8 @@ func numberReference(reference string) int {
 
 // ResolvePullRequest accepts a project-relative number or a canonical URL in
 // that repository. The checkout's registered gh account performs the read.
-func (s *Service) ResolvePullRequest(ctx context.Context, folder, reference string) (api.ThreadPullRequest, error) {
-	var result api.ThreadPullRequest
+func (s *Service) ResolvePullRequest(ctx context.Context, folder, reference string) (api.PullRequestContext, error) {
+	var result api.PullRequestContext
 	repo, err := s.workflowRepository(ctx, folder)
 	if err != nil {
 		return result, err
@@ -73,8 +73,8 @@ func (s *Service) ResolvePullRequest(ctx context.Context, folder, reference stri
 	return data.Repository.PullRequest.snapshot(repo)
 }
 
-func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string, linked []api.ThreadPullRequest) (api.ThreadPullRequests, error) {
-	out := api.ThreadPullRequests{Linked: linked, Matches: []api.ThreadPullRequest{}}
+func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string, linked []api.PullRequestContext) (api.ThreadPullRequests, error) {
+	out := api.ThreadPullRequests{Linked: linked, Matches: []api.PullRequestContext{}}
 	repo, err := s.workflowRepository(ctx, folder)
 	if err != nil {
 		return out, err
@@ -91,7 +91,7 @@ func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string
 	out.Unavailable = err != nil
 	seen := map[string]bool{}
 	linkedKeys := map[string]bool{}
-	add := func(row api.ThreadPullRequest) {
+	add := func(row api.PullRequestContext) {
 		key := strings.ToLower(row.URL)
 		if !seen[key] {
 			seen[key] = true
@@ -138,7 +138,7 @@ func (s *Service) ComposerPullRequests(ctx context.Context, folder, query string
 			add(pr)
 		}
 	}
-	slices.SortStableFunc(out.Matches, func(a, b api.ThreadPullRequest) int {
+	slices.SortStableFunc(out.Matches, func(a, b api.PullRequestContext) int {
 		if x, y := a.Number == exact, b.Number == exact; x != y {
 			if x {
 				return -1

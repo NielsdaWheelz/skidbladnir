@@ -14,6 +14,7 @@ const ReviewPullRequestsCapability = "review-pull-requests/1"
 // PullRequestContext is the metadata selected from a forge. It contains no
 // credential, checkout command, or permission to link the PR to a conversation.
 type PullRequestContext struct {
+	UpdatedAt  string `json:"updatedAt,omitempty"`
 	Number     int    `json:"number"`
 	Title      string `json:"title"`
 	URL        string `json:"url"`
@@ -50,16 +51,11 @@ func (pr PullRequestContext) Valid() bool {
 	return true
 }
 
-type ThreadPullRequest struct {
-	PullRequestContext
-	UpdatedAt string `json:"updatedAt"`
-}
-
 type ThreadPullRequests struct {
-	Repository  string              `json:"repository"`
-	Matches     []ThreadPullRequest `json:"matches"`
-	Linked      []ThreadPullRequest `json:"linked"`
-	Unavailable bool                `json:"unavailable,omitempty"`
+	Repository  string               `json:"repository"`
+	Matches     []PullRequestContext `json:"matches"`
+	Linked      []PullRequestContext `json:"linked"`
+	Unavailable bool                 `json:"unavailable,omitempty"`
 }
 
 type ReviewPullRequestQuery struct {

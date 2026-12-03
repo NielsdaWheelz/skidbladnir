@@ -541,11 +541,11 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			continue
 		}
 		if name == "--pull-request" {
-			var row api.ThreadPullRequest
+			var row api.PullRequestContext
 			if strictjson.Decode([]byte(argument), &row) != nil || !row.Valid() {
 				return nil, errors.New("invalid selected pull request")
 			}
-			request.PullRequests = append(request.PullRequests, row.PullRequestContext)
+			request.PullRequests = append(request.PullRequests, row)
 			continue
 		}
 		if name == "--thread-reference" {

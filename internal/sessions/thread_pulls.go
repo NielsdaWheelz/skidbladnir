@@ -7,7 +7,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
 
-func (m *Manager) ThreadPullRequests(ctx context.Context, thread, op, id, url string, pr *api.ThreadPullRequest) ([]api.ThreadPullRequest, error) {
+func (m *Manager) ThreadPullRequests(ctx context.Context, thread, op, id, url string, pr *api.PullRequestContext) ([]api.PullRequestContext, error) {
 	if !api.ValidUUID(thread) {
 		return nil, ErrRetainedUnavailable
 	}
@@ -23,7 +23,7 @@ func (m *Manager) ThreadPullRequests(ctx context.Context, thread, op, id, url st
 		return nil, err
 	}
 	var out struct {
-		Linked []api.ThreadPullRequest `json:"linked"`
+		Linked []api.PullRequestContext `json:"linked"`
 	}
 	if err = m.readConversationCatalog(ctx, data, &out); err != nil {
 		return nil, err

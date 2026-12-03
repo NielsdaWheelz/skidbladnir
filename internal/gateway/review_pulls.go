@@ -37,7 +37,7 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		reviewError(w, review.ErrStale)
 		return
 	}
-	var selected *api.ThreadPullRequest
+	var selected *api.PullRequestContext
 	address := in.Reference
 	switch in.Operation {
 	case "link":
@@ -59,7 +59,7 @@ func (g *Gateway) reviewPullRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Operation != "" {
-		reviewResult(w, api.ThreadPullRequests{Linked: linked, Matches: []api.ThreadPullRequest{}}, nil)
+		reviewResult(w, api.ThreadPullRequests{Linked: linked, Matches: []api.PullRequestContext{}}, nil)
 		return
 	}
 	out, err := g.checkout.ComposerPullRequests(ctx, owner.CWD, in.Query, linked)
