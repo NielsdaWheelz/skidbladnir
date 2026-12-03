@@ -32,7 +32,13 @@ type ManagedLaunch struct {
 	AdmissionFailure *Failure `json:"admissionFailure,omitempty"`
 }
 
+type ManagedProposedPlan struct {
+	Detail  api.ReviewItemDetail `json:"detail"`
+	Preview string               `json:"preview"`
+}
+
 type ManagedView struct {
+	ProposedPlans       []ManagedProposedPlan       `json:"proposedPlans,omitempty"`
 	ResumeCompaction    *api.ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
 	Lifecycle           *api.AppLifecycle           `json:"lifecycle,omitempty"`
 	EnvironmentID       string                      `json:"environmentId,omitempty"`
@@ -314,11 +320,23 @@ func (client *Client) managedView(ctx context.Context, ref Reference, expected *
 	if out.Editor != nil {
 		out.ManagedView.RecalledInput = out.Editor.RecalledInput
 	}
+	if err == nil {
+		for _, block := range out.Blocks {
+			if block.IsProposedPlan() && block.Detail.Valid() && api.ValidSHA256(block.Detail.Revision) {
+				preview := []rune(block.VisibleText)
+				if len(preview) > 160 {
+					preview = append(preview[:160], '…')
+				}
+				out.ProposedPlans = append(out.ProposedPlans, ManagedProposedPlan{Detail: *block.Detail, Preview: string(preview)})
+			}
+		}
+	}
 	return out.ManagedView, err
 }
 
 type managedPage struct {
 	ManagedView
+	Blocks []api.ReviewBlock `json:"blocks"`
 	Editor *api.ReviewEditor `json:"editor"`
 }
 
