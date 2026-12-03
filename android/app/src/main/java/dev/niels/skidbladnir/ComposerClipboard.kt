@@ -88,7 +88,7 @@ private fun plainThreadFragment(text: String): ComposerFragment? {
     @Transient private val originalLinks: Map<String, String> = emptyMap()) {
     fun fallback(ref: ReviewThreadReference) = originalLinks[ref.contextId] ?: copiedThreadUrl(ref.environmentId, ref.threadId)
     fun readable() = segments.joinToString("") { segment ->
-        segment.pullRequest?.url ?: segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
+        segment.pullRequest?.remark?.url ?: segment.pullRequest?.url ?: segment.citation?.text ?: threadLinksAsText(segment.text.orEmpty()) { ref ->
             fallback(ref)
         }
     }

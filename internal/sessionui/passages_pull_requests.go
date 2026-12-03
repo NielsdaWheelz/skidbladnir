@@ -134,7 +134,7 @@ func pullChoices(page *api.ThreadPullRequests, query string) []api.ThreadPullReq
 	for _, linked := range page.Linked {
 		i := slices.IndexFunc(rows, func(row api.ThreadPullRequestLink) bool { return strings.EqualFold(row.URL, linked.URL) })
 		if i >= 0 {
-			rows[i].WatchUntil = linked.WatchUntil
+			rows[i].WatchUntil, rows[i].LastEvent, rows[i].ChecksPending = linked.WatchUntil, linked.LastEvent, linked.ChecksPending
 			continue
 		}
 		if linked.Snapshot == nil && strings.Contains(strings.ToLower(linked.URL), strings.ToLower(strings.TrimPrefix(query, "#"))) {
@@ -146,6 +146,35 @@ func pullChoices(page *api.ThreadPullRequests, query string) []api.ThreadPullReq
 
 func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 	picker := p.threadPicker
+	if selected := picker.remarkPull; selected != nil {
+		if !p.threadPickerCurrent() || selected.LastEvent == nil {
+			p.threadPicker = nil
+			return nil
+		}
+		remarks := selected.LastEvent.Remarks
+		switch key.String() {
+		case "esc":
+			picker.remarkPull = nil
+		case "up":
+			picker.remarkIndex = max(0, picker.remarkIndex-1)
+		case "down":
+			picker.remarkIndex = min(len(remarks)-1, picker.remarkIndex+1)
+		case "enter":
+			start, end, ok := p.pullRange(picker)
+			if !ok || selected.Snapshot == nil || picker.remarkIndex < 0 || picker.remarkIndex >= len(remarks) {
+				return nil
+			}
+			pr := *selected.Snapshot
+			pr.Remark = &remarks[picker.remarkIndex]
+			if !pr.Valid() {
+				p.notice = "this review excerpt has no verified source"
+				return nil
+			}
+			p.threadPicker = nil
+			return p.changeEditor(start, end, []api.ReviewSegment{{PullRequest: &pr}, {Text: new(" ")}})
+		}
+		return nil
+	}
 	if address := picker.watchPull; address != "" {
 		if !p.threadPickerCurrent() {
 			p.threadPicker = nil
@@ -180,7 +209,7 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "backspace":
 		return p.editPullQuery("", true)
-	case "enter", "ctrl+l", "ctrl+w":
+	case "enter", "ctrl+l", "ctrl+w", "ctrl+r":
 		start, end, ok := p.pullRange(picker)
 		if !ok {
 			p.threadPicker = nil
@@ -197,6 +226,14 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		choice := rows[picker.row]
 		switch key.String() {
+		case "ctrl+r":
+			if choice.LastEvent != nil && len(choice.LastEvent.Remarks) > 0 {
+				picker.remarkPull = &choice
+				picker.remarkIndex = 0
+			} else {
+				p.notice = "no review excerpts for this pull request"
+			}
+			return nil
 		case "ctrl+w":
 			picker.watchPull = choice.URL
 			return nil
@@ -222,6 +259,18 @@ func (p *passageView) pullPickerKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (p *passageView) paintPullPicker(stage func(int, string)) {
 	picker := p.threadPicker
+	if selected := picker.remarkPull; selected != nil && selected.LastEvent != nil {
+		stage(2, "review activity")
+		stage(3, displaytext.SingleLine(selected.URL))
+		if i := picker.remarkIndex; i >= 0 && i < len(selected.LastEvent.Remarks) {
+			r := selected.LastEvent.Remarks[i]
+			stage(5, fmt.Sprintf("%d/%d · %s · %s", i+1, len(selected.LastEvent.Remarks), displaytext.SingleLine(r.Author), r.At))
+			stage(6, displaytext.SingleLine(r.Excerpt))
+			stage(7, displaytext.SingleLine(r.URL))
+		}
+		stage(p.height-2, "up/down choose · enter attaches excerpt · esc returns")
+		return
+	}
 	if picker.watchPull != "" {
 		stage(2, "watch pull request")
 		stage(3, displaytext.SingleLine(picker.watchPull))
@@ -262,7 +311,11 @@ func (p *passageView) paintPullPicker(stage func(int, string)) {
 		}
 		stage(4+i, fmt.Sprintf("%s #%d · %s · %s", focus, choice.Number, displaytext.SingleLine(title), state))
 	}
-	stage(p.height-2, "enter attaches · ctrl+l links or unlinks · ctrl+w watch · esc closes")
+	controls := "enter attaches · ctrl+l link · ctrl+w watch · esc closes"
+	if picker.row < len(rows) && rows[picker.row].LastEvent != nil && len(rows[picker.row].LastEvent.Remarks) > 0 {
+		controls = "enter attaches · ctrl+r review activity · ctrl+w watch · ctrl+l link"
+	}
+	stage(p.height-2, controls)
 	if picker.loading {
 		stage(p.height-1, "reading pull requests…")
 	} else {

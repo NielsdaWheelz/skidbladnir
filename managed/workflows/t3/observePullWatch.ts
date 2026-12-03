@@ -57,7 +57,7 @@ export function observePullWatch(input: { before: ThreadPullRequestWatch; now: n
     // Third-party words remain a human-selectable source with author and permalink.
     // Only a fixed local description of each event goes to the automatic agent turn.
     remarks: evidence.slice(-10).map((c) => {
-      const body = Array.from(c.body.trim());
+      const body = Array.from(c.body.replace(/[\s\p{Cc}]+/gu, " ").trim());
       return { id: c.id, kind: c.kind, author: c.author?.login ?? "unknown",
         at: c.editedAt ?? c.createdAt, url: c.url, excerpt: body.slice(0, 200).join(""),
         clipped: body.length > 200, ...(c.path ? {path: c.path} : {}),

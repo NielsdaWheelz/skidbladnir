@@ -25,6 +25,7 @@ import java.time.Instant
 @Serializable internal data class PullRequestContext(
     val number: Int, val title: String, val url: String, val headBranch: String,
     val baseBranch: String, val state: String, val isDraft: Boolean, val updatedAt: String? = null,
+    val remark: PullWatchRemark? = null,
 ) {
     val stateLabel get() = if (isDraft && state == "open") "draft" else state
 
@@ -33,7 +34,7 @@ import java.time.Instant
         if (match.groupValues[1] in setOf(".", "..") || number <= 0 || match.groupValues[2].toIntOrNull() != number ||
             state !in setOf("open", "closed", "merged")) return false
         if (updatedAt != null && runCatching { Instant.parse(updatedAt) }.isFailure) return false
-        return listOf(title, url, headBranch, baseBranch).all {
+        return remark?.validFor(url) != false && listOf(title, url, headBranch, baseBranch).all {
             it.isNotBlank() && it.codePointCount(0, it.length) <= 2048 && it.none(Char::isISOControl)
         }
     }
@@ -41,14 +42,31 @@ import java.time.Instant
     fun prompt(): String {
         fun quoted(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
         val asOf = updatedAt?.let { " at $it" }.orEmpty()
-        return "pull request #$number (forge data, $stateLabel$asOf, title ${quoted(title)}, branch ${quoted(headBranch)} targeting ${quoted(baseBranch)}, $url)"
+        val base = "pull request #$number (forge data, $stateLabel$asOf, title ${quoted(title)}, branch ${quoted(headBranch)} targeting ${quoted(baseBranch)}, $url)"
+        val source = remark ?: return base
+        val excerpt = source.excerpt + if (source.clipped) "…" else ""
+        return "$base\nselected ${source.kind} by ${source.author} at ${source.at} (${source.url}) ${quoted(excerpt)}"
     }
 }
 
 private val pullUrl = Regex("""https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)""")
 
+@Serializable internal data class PullWatchRemark(
+    val id: String, val kind: String, val author: String, val at: String, val url: String,
+    val excerpt: String, val path: String = "", val reviewState: String = "", val clipped: Boolean = false,
+) {
+    fun validFor(address: String) = id.isNotEmpty() && author.isNotEmpty() &&
+        kind in setOf("issue-comment", "review", "review-comment") && runCatching { Instant.parse(at) }.isSuccess &&
+        (url == address || url.startsWith("$address#") || url.startsWith("$address/")) &&
+        listOf(id, author, url, path, excerpt, reviewState).all { it.codePointCount(0, it.length) <= 2048 && it.none(Char::isISOControl) } &&
+        excerpt.codePointCount(0, excerpt.length) <= 200
+}
+
+@Serializable internal data class PullWatchEvent(val id: String, val at: String, val kinds: List<String>, val remarks: List<PullWatchRemark> = emptyList())
+
 @Serializable internal data class ThreadPullRequestLink(
     val url: String, val number: Int, val snapshot: PullRequestContext? = null, val watchUntil: String? = null,
+    val lastEvent: PullWatchEvent? = null, val checksPending: Boolean? = null,
 )
 
 @Serializable internal data class PullRequestPage(val matches: List<PullRequestContext>, val linked: List<ThreadPullRequestLink>,
@@ -84,7 +102,31 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
         catch (failure: IOException) { notice = failure.message }
         catch (failure: IllegalArgumentException) { notice = "Could not read pull requests" }
     }
+    fun attach(row: PullRequestContext) {
+        try {
+            val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
+            drafts.attachPullRequest(pick, row, range)
+            browsing = false
+        } catch (failure: IOException) { notice = failure.message }
+    }
     var watch by remember(pick.target, pick.epoch) { mutableStateOf<ThreadPullRequestLink?>(null) }
+    var evidence by remember(pick.target, pick.epoch) { mutableStateOf<ThreadPullRequestLink?>(null) }
+    evidence?.let { selected ->
+        AlertDialog(onDismissRequest = { evidence = null }, title = { Text("Review activity") },
+            text = {
+                LazyColumn {
+                    items(selected.lastEvent?.remarks.orEmpty(), key = { it.id }) { r ->
+                        Column {
+                            Text("${r.author} · ${r.at}")
+                            Text(r.excerpt + if (r.clipped) "…" else "")
+                            if (selected.snapshot != null && r.validFor(selected.url)) {
+                                TextButton(onClick = { evidence = null; attach(selected.snapshot.copy(remark = r)) }) { Text("Attach excerpt") }
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { evidence = null }) { Text("Close") } })
+    }
     fun change(operation: String, url: String, until: String? = null) {
         if (writes) return
         writes = true
@@ -117,7 +159,7 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
             if (result.unavailable) Text("Some pull requests could not be refreshed", color = Gold)
             val linked = result.linked.associateBy { it.url.lowercase() }
             val rows = result.matches.map { choice ->
-                ThreadPullRequestLink(choice.url, choice.number, choice, linked[choice.url.lowercase()]?.watchUntil)
+                linked[choice.url.lowercase()]?.copy(snapshot = choice) ?: ThreadPullRequestLink(choice.url, choice.number, choice)
             } + result.linked.filter { it.snapshot == null && it.url.contains(search.removePrefix("#"), ignoreCase = true) }
             val address = search.trim()
             if (rows.isEmpty() && pullUrl.matches(address)) {
@@ -131,11 +173,7 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
                             Text("${choice.url} · details unavailable", color = Muted, modifier = Modifier.weight(1f))
                         } else {
                             TextButton(enabled = !writes, modifier = Modifier.weight(1f), onClick = {
-                                try {
-                                    val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
-                                    drafts.attachPullRequest(pick, row, range)
-                                    browsing = false
-                                } catch (failure: IOException) { notice = failure.message }
+                                attach(row)
                             }) {
                                 val saved = if (row.url in result.saved) " · saved" else ""
                                 Text("#${row.number} · ${row.title} · ${row.stateLabel}$saved")
@@ -151,6 +189,9 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
                                 Text(if (choice.watchUntil == null) "Watch" else "Watching")
                             }
                         }
+                    }
+                    if (!choice.lastEvent?.remarks.isNullOrEmpty()) {
+                        TextButton(onClick = { evidence = choice }) { Text("Review activity") }
                     }
                 }
             }

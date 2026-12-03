@@ -1,6 +1,7 @@
 """Explicit pull request links and watches in one saved app conversation."""
 
 import json
+import unicodedata
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +10,23 @@ from uuid import UUID
 
 from ._app_history import _path, open_history
 from ._app_lifecycle import _save, _state
+
+
+def valid_remark(url: str, row: Any) -> bool:
+    if not isinstance(row, dict) or not {"at", "id", "kind", "author", "url", "excerpt"} <= row.keys():
+        return False
+    if row.keys() - {"at", "id", "kind", "author", "url", "excerpt", "path", "clipped", "reviewState"}:
+        return False
+    if not all(isinstance(s, str) and len(s) <= 2048 and not any(unicodedata.category(c) == "Cc" for c in s)
+               for k, s in row.items() if k != "clipped"):
+        return False
+    try:
+        aware = datetime.fromisoformat(row["at"]).tzinfo is not None
+    except ValueError:
+        return False
+    return bool(aware and row["id"] and row["author"] and row["kind"] in ("issue-comment", "review", "review-comment")
+                and type(row.get("clipped", False)) is bool and len(row["excerpt"]) <= 200
+                and (row["url"] == url or row["url"].startswith((url + "#", url + "/"))))
 
 
 def public_links(links: dict) -> list[dict]:

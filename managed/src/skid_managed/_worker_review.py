@@ -74,7 +74,7 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
             units.extend(iter_graphemes(part["text"]))
         elif part.keys() == {"pullRequest"} and isinstance(part["pullRequest"], dict):
             pr = part["pullRequest"]
-            if set(pr) - {"updatedAt"} != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}:
+            if set(pr) - {"updatedAt", "remark"} != {"number", "url", "title", "headBranch", "baseBranch", "state", "isDraft"}:
                 raise ValueError("invalid pull request context")
             fields = (pr[k] for k in ("title", "url", "headBranch", "baseBranch"))
             if (
@@ -87,6 +87,10 @@ def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:
                 or "updatedAt" in pr and (not isinstance(pr["updatedAt"], str) or datetime.fromisoformat(pr["updatedAt"]).tzinfo is None)
             ):
                 raise ValueError("invalid pull request context")
+            if "remark" in pr:
+                from ._thread_pulls import valid_remark
+                if not valid_remark(pr["url"], pr["remark"]):
+                    raise ValueError("invalid pull request remark")
             units.append(part)
         elif part.keys() == {"citation"} and isinstance(part["citation"], dict):
             citation = part["citation"]

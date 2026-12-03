@@ -16,6 +16,8 @@ type passageThreadPicker struct {
 	pulls        *api.ThreadPullRequests
 	pullStart    int
 	watchPull    string
+	remarkPull   *api.ThreadPullRequestLink
+	remarkIndex  int
 	typedPull    bool
 	queue        *passageWorkConfirmation
 	target       api.ReviewTarget

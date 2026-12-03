@@ -15,14 +15,15 @@ const ReviewPullRequestsCapability = "review-pull-requests/1"
 // PullRequestContext is the metadata selected from a forge. It contains no
 // credential, checkout command, or permission to link the PR to a conversation.
 type PullRequestContext struct {
-	UpdatedAt  string `json:"updatedAt,omitempty"`
-	Number     int    `json:"number"`
-	Title      string `json:"title"`
-	URL        string `json:"url"`
-	HeadBranch string `json:"headBranch"`
-	BaseBranch string `json:"baseBranch"`
-	State      string `json:"state"`
-	IsDraft    bool   `json:"isDraft"`
+	Remark     *PullWatchRemark `json:"remark,omitempty"`
+	UpdatedAt  string           `json:"updatedAt,omitempty"`
+	Number     int              `json:"number"`
+	Title      string           `json:"title"`
+	URL        string           `json:"url"`
+	HeadBranch string           `json:"headBranch"`
+	BaseBranch string           `json:"baseBranch"`
+	State      string           `json:"state"`
+	IsDraft    bool             `json:"isDraft"`
 }
 
 var githubPullURL = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)/pull/([1-9][0-9]*)$`)
@@ -54,10 +55,10 @@ func (pr PullRequestContext) Valid() bool {
 			return false
 		}
 	}
-	return true
+	return pr.Remark == nil || pr.Remark.validFor(pr.URL)
 }
 
-// A saved address can exist before the forge has supplied any metadata.
+// A human may attach an observed remark and its source to one authored prompt.
 type PullWatchRemark struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
@@ -68,6 +69,24 @@ type PullWatchRemark struct {
 	Path        string `json:"path,omitempty"`
 	ReviewState string `json:"reviewState,omitempty"`
 	Clipped     bool   `json:"clipped,omitempty"`
+}
+
+func (r PullWatchRemark) validFor(address string) bool {
+	if r.Kind != "issue-comment" && r.Kind != "review" && r.Kind != "review-comment" {
+		return false
+	}
+	if r.ID == "" || r.Author == "" || (r.URL != address && !strings.HasPrefix(r.URL, address+"#") && !strings.HasPrefix(r.URL, address+"/")) {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.At); err != nil {
+		return false
+	}
+	for _, field := range []string{r.ID, r.Author, r.URL, r.Path, r.Excerpt, r.ReviewState} {
+		if !utf8.ValidString(field) || strings.ContainsFunc(field, unicode.IsControl) || utf8.RuneCountInString(field) > 2048 {
+			return false
+		}
+	}
+	return utf8.RuneCountInString(r.Excerpt) <= 200
 }
 
 type PullWatchEvent struct {
@@ -114,7 +133,15 @@ func (pr PullRequestContext) Prompt() string {
 	if pr.UpdatedAt != "" {
 		state += " at " + pr.UpdatedAt
 	}
-	return fmt.Sprintf("pull request #%d (forge data, %s, title %s, branch %s targeting %s, %s)", pr.Number, state, quotePullText(pr.Title), quotePullText(pr.HeadBranch), quotePullText(pr.BaseBranch), pr.URL)
+	text := fmt.Sprintf("pull request #%d (forge data, %s, title %s, branch %s targeting %s, %s)", pr.Number, state, quotePullText(pr.Title), quotePullText(pr.HeadBranch), quotePullText(pr.BaseBranch), pr.URL)
+	if r := pr.Remark; r != nil {
+		excerpt := r.Excerpt
+		if r.Clipped {
+			excerpt += "…"
+		}
+		text += fmt.Sprintf("\nselected %s by %s at %s (%s) %s", r.Kind, r.Author, r.At, r.URL, quotePullText(excerpt))
+	}
+	return text
 }
 
 // Native metadata contains no control characters. Use the same two escapes in

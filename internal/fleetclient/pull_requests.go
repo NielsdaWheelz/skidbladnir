@@ -3,6 +3,7 @@ package fleetclient
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 )
@@ -24,6 +25,31 @@ func (c *Client) threadPullRequests(ctx context.Context, ref Reference, request 
 	out, err := c.ReviewPullRequests(ctx, api.ReviewPullRequestQuery{Target: *view.Target, Epoch: view.Epoch, Query: request.Text, Operation: request.PullRequestOperation, Until: request.PullRequestUntil, Reference: request.PullRequestReference, ID: request.ID})
 	if err != nil {
 		return reviewFailure(err)
+	}
+	if id := request.PullRequestRemark; id != "" {
+		selected := []api.PullRequestContext{}
+		for _, link := range out.Linked {
+			if link.Snapshot == nil || link.LastEvent == nil {
+				continue
+			}
+			if request.Text != "" && !strings.EqualFold(request.Text, link.URL) {
+				continue
+			}
+			for _, remark := range link.LastEvent.Remarks {
+				if remark.ID != id {
+					continue
+				}
+				pr := *link.Snapshot
+				pr.Remark = &remark
+				if pr.Valid() {
+					selected = append(selected, pr)
+				}
+			}
+		}
+		if len(selected) != 1 {
+			return Failed("PullRequestRemarkUnavailable", "not_sent")
+		}
+		out.Matches = selected
 	}
 	return success(out)
 }

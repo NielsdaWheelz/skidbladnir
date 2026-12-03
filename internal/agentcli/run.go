@@ -177,7 +177,7 @@ skid info HANDLE --turn TURN --item ID --conversation JSON --epoch UUID --json
   reads a literal query from stdin. empty stdin lists recent inputs.
   returns the scoped history and the draft identity and revision.
 `},
-	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--json]
+	{"pull-requests", `skid pull-requests HANDLE [--machine HOST] [--query QUERY] [--remark REVIEW_ID] [--json]
 skid pull-requests --ref REF (--link NUMBER_OR_URL | --unlink URL | --watch NUMBER_OR_URL [--until checks|merged] | --unwatch URL) --id UUID [--json]
   chooses pull requests from the selected checkout. linking and unlinking change the saved thread.
   send --pull-request accepts a selected JSON row and attaches it to one prompt.
@@ -523,7 +523,7 @@ func (values optionValues) scan(args []string, request *fleetclient.Request, att
 			if attached {
 				return nil, errors.New("boolean option takes no value")
 			}
-		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
+		case "--config", "--machine", "--machine-id", "--ref", "--pane", "--reply-to", "--profile", "--model", "--effort", "--cwd", "--max-bytes", "--group", "--set", "--state", "--timeout", "--parent", "--parent-ref", "--id", "--action-id", "--launch-id", "--expected-account", "--resume-from", "--mode", "--conversation", "--review-target", "--fork-from", "--work-id", "--history-scope", "--objective", "--epoch", "--environment-id", "--context-id", "--thread", "--thread-id", "--message-id", "--image", "--document", "--file", "--output", "--turn", "--item", "--cursor", "--thread-reference", "--pull-request", "--remark", "--link", "--unlink", "--watch", "--unwatch", "--queue-part", "--compact-before-send", "--query", "--branch", "--base-ref", "--worktree-repo", "--add-dir", "--operation", "--until", "--order-key", "--previous-order-key", "--move", "--neighbor", "--visible", "--expected-triage", "--completed-revision", "--undo-of":
 			if !attached {
 				if len(args) == 0 {
 					return nil, errors.New("missing option value")
@@ -703,6 +703,12 @@ func parse(args []string) (command, error) {
 			}
 			result.request.PullRequestOperation, result.request.PullRequestReference = op, address
 		}
+	}
+	if values.has("--remark") {
+		if result.request.Operation != "pull-requests" || result.request.PullRequestOperation != "" || values["--remark"] == "" {
+			return result, errors.New("--remark requires a pull request read")
+		}
+		result.request.PullRequestRemark = values["--remark"]
 	}
 	if result.request.Operation == "pull-requests" && values.has("--until") {
 		setting := values["--until"]
@@ -1661,6 +1667,12 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 				label += " · watching " + link.WatchUntil
 			}
 			fmt.Fprintf(stdout, "linked  #%d  %s  %s\n", link.Number, label, link.URL)
+			if event := link.LastEvent; event != nil {
+				fmt.Fprintf(stdout, "  %s  %s\n", event.At, strings.Join(event.Kinds, ", "))
+				for _, r := range event.Remarks {
+					fmt.Fprintf(stdout, "  %s  %s  %s\n", displaytext.SingleLine(r.ID), displaytext.SingleLine(r.Author), displaytext.SingleLine(r.Excerpt))
+				}
+			}
 		}
 		for _, pr := range page.Matches {
 			fmt.Fprintf(stdout, "#%d  %s  %s\n", pr.Number, displaytext.SingleLine(pr.Title), pr.URL)
