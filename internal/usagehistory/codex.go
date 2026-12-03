@@ -208,7 +208,9 @@ func (s *codexState) parse(line []byte) ([]event, bool) {
 			return nil, true
 		}
 		if copy {
-			return nil, false
+			// An identified request on a legacy ledger lacks the spending thread.
+			// Keep stable fork suppression and show the gap on this date.
+			return nil, p.ResponseID != "" && p.ThreadID == ""
 		}
 		r := s.request(at, *c)
 		s.ledger = p.ResponseID != ""

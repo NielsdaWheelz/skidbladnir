@@ -15,6 +15,7 @@ type UsageHistoryTotals struct {
 	Tokens     int64    `json:"tokens"`
 	Sessions   int      `json:"sessions"`
 	Records    int      `json:"records"`
+	Reported   int      `json:"reported"` // records with usable provider-reported cost
 	Unpriced   int      `json:"unpriced"`
 	CostUSD    *float64 `json:"costUsd"`
 	PremiumUSD float64  `json:"premiumUsd"`

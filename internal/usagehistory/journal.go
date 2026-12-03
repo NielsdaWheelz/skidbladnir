@@ -5,7 +5,6 @@ package usagehistory
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +25,7 @@ type Record struct {
 	Input, CacheRead, CacheWrite, Output, Reasoning int64
 	CostUSD                                         *float64
 	PremiumUSD                                      float64
+	Reported                                        bool
 }
 
 // Key is a provider request identity, or a usage signature plus its ordinal
@@ -42,30 +42,29 @@ func identity(parts ...string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func readJournal(ctx context.Context, path, provider string, cutoff time.Time) ([]event, bool, error) {
+func readJournal(path, provider string, size int64, cutoff time.Time) (cachedFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, false, err
+		return cachedFile{}, err
 	}
 	defer f.Close()
-	var stream io.Reader = f
+	// Finish one bounded file even if the HTTP request disconnects. The
+	// caller checkpoints completed files, so a large journal is scanned once.
+	snapshot := &io.LimitedReader{R: f, N: size}
+	var stream io.Reader = snapshot
 	if strings.HasSuffix(path, ".zst") {
-		z, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+		z, err := zstd.NewReader(stream, zstd.WithDecoderConcurrency(1))
 		if err != nil {
-			return nil, false, err
+			return cachedFile{}, err
 		}
 		defer z.Close()
 		stream = z
 	}
 	reader := bufio.NewReaderSize(stream, 64<<10)
-	var records []event
+	file := cachedFile{Since: &cutoff}
 	var state codexState
-	partial := false
 	counts := make(map[string]int)
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			var rows []event
@@ -77,7 +76,14 @@ func readJournal(ctx context.Context, path, provider string, cutoff time.Time) (
 			}
 			// A writer may still be finishing the last JSON line. Its size or
 			// mtime changes on completion and invalidates this scan.
-			partial = partial || (bad && err != io.EOF)
+			if bad && (err != io.EOF || json.Valid(line)) {
+				var stamp struct{ Timestamp time.Time }
+				if json.Unmarshal(line, &stamp) != nil || stamp.Timestamp.IsZero() {
+					file.Partial = true
+				} else if !stamp.Timestamp.Before(cutoff) {
+					file.Gaps = append(file.Gaps, stamp.Timestamp)
+				}
+			}
 			for _, r := range rows {
 				if r.At.Before(cutoff) {
 					continue
@@ -96,14 +102,17 @@ func readJournal(ctx context.Context, path, provider string, cutoff time.Time) (
 					counts[signature]++
 					r.Key = signature + "/" + strconv.Itoa(counts[signature])
 				}
-				records = append(records, r)
+				file.Events = append(file.Events, r)
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return records, partial, nil
+			if snapshot.N != 0 {
+				return cachedFile{}, io.ErrUnexpectedEOF
+			}
+			return file, nil
 		}
 		if err != nil {
-			return nil, false, err
+			return cachedFile{}, err
 		}
 	}
 }

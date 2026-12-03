@@ -12,6 +12,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/agentruntime"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
+	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/usagehistory"
 )
 
@@ -36,7 +37,7 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errorInvalidRequest)
 		return
 	}
-	zone := time.Local
+	zone := machine.TimeZone()
 	if name := q.Get("timeZone"); name != "" {
 		zone, err = time.LoadLocation(name)
 		if err != nil {
@@ -70,13 +71,14 @@ func (g *Gateway) readUsageHistory(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().In(zone)
 	local, _ := g.fleet.Watch()
 	cutoff := local.Settings.UsageHistoryCutoff(now)
-	records, incomplete, err := usagehistory.Read(r.Context(), g.stateDir, profiles, cutoff)
+	page := usageWindow(now, days)
+	records, incomplete, err := usagehistory.Read(r.Context(), g.stateDir, profiles, cutoff, page.From, page.Until)
 	current, _ := g.fleet.Watch()
 	if err != nil || !current.Settings.UsageHistoryCutoff(now).Equal(cutoff) || !slices.Equal(profiles, g.sessions.Profiles()) {
 		writeError(w, apiError{api.Error{Code: "UsageHistoryUnavailable", Message: "could not read local usage history."}, http.StatusServiceUnavailable})
 		return
 	}
-	page := summarizeUsageHistory(records, now, days, provider, account)
+	summarizeUsageHistory(&page, records, provider, account)
 	if cutoff.After(page.From) {
 		start := cutoff.In(zone)
 		page.RetainedFrom = &start
@@ -98,6 +100,9 @@ type historyBucket struct {
 func (b *historyBucket) add(r usagehistory.Record) {
 	t := &b.totals
 	t.Records++
+	if r.Reported {
+		t.Reported++
+	}
 	t.Input += r.Input
 	t.Output += r.Output
 	t.CacheRead += r.CacheRead
@@ -141,7 +146,7 @@ func usageDayStart(date time.Time, zone *time.Location) time.Time {
 
 // Stable's 24 hourly buckets start at the same minute as the upper bound.
 // Longer windows use local calendar days, including DST changes.
-func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days int, provider, account string) api.UsageHistory {
+func usageWindow(now time.Time, days int) api.UsageHistory {
 	y, m, d := now.Date()
 	endDate := time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
 	firstDate := endDate.AddDate(0, 0, -days)
@@ -153,28 +158,34 @@ func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days in
 		count = 24
 	}
 	page := api.UsageHistory{Days: days, From: from, Until: until, TimeZone: now.Location().String(), Incomplete: []string{}, Models: []api.UsageHistoryRow{}, Periods: make([]api.UsageHistoryRow, count)}
-	var all historyBucket
-	models := map[[2]string]*historyBucket{}
-	periods := make([]historyBucket, count)
-	dayIndex := map[string]int{}
 	for i := 0; i < count; i++ {
 		var label string
 		if days == 1 {
 			label = from.Add(time.Duration(i) * time.Hour).Format("2006-01-02 15:04 -07:00")
 		} else {
 			label = firstDate.AddDate(0, 0, i).Format(time.DateOnly)
-			dayIndex[label] = i
 		}
 		page.Periods[count-1-i].Label = label
 	}
+	return page
+}
+
+func summarizeUsageHistory(page *api.UsageHistory, records []usagehistory.Record, provider, account string) {
+	var all historyBucket
+	models := map[[2]string]*historyBucket{}
+	periods := make([]historyBucket, len(page.Periods))
+	dayIndex := map[string]int{}
+	for i, period := range page.Periods {
+		dayIndex[period.Label] = i
+	}
 	for _, r := range records {
-		if r.At.Before(from) || !r.At.Before(until) || provider != "" && provider != r.Provider || account != "" && account != r.Account {
+		if r.At.Before(page.From) || !r.At.Before(page.Until) || provider != "" && provider != r.Provider || account != "" && account != r.Account {
 			continue
 		}
-		at := r.At.In(now.Location())
+		at := r.At.In(page.From.Location())
 		i := dayIndex[at.Format(time.DateOnly)]
-		if days == 1 {
-			i = int(at.Sub(from) / time.Hour)
+		if page.Days == 1 {
+			i = len(periods) - 1 - int(at.Sub(page.From)/time.Hour)
 		}
 		periods[i].add(r)
 		all.add(r)
@@ -186,7 +197,7 @@ func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days in
 	}
 	page.Totals = all.totals
 	for i := range periods {
-		page.Periods[count-1-i].Totals = periods[i].totals
+		page.Periods[i].Totals = periods[i].totals
 	}
 	for key, b := range models {
 		page.Models = append(page.Models, api.UsageHistoryRow{Provider: key[0], Label: displaytext.SingleLine(key[1]), Totals: b.totals})
@@ -194,5 +205,4 @@ func summarizeUsageHistory(records []usagehistory.Record, now time.Time, days in
 	slices.SortFunc(page.Models, func(a, b api.UsageHistoryRow) int {
 		return cmp.Or(cmp.Compare(b.Totals.Tokens, a.Totals.Tokens), strings.Compare(a.Provider, b.Provider), strings.Compare(a.Label, b.Label))
 	})
-	return page
 }

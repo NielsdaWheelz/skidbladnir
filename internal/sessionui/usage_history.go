@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
+	hostmachine "github.com/NielsdaWheelz/skidbladnir/internal/machine"
 )
 
 type usageHistoryView struct {
@@ -24,7 +23,8 @@ type usageHistoryView struct {
 	days              int
 	provider, account string
 	accounts          []api.UsageHistoryAccount
-	byTime            bool
+	hasMachinePicker  bool
+	byTime, showKeys  bool
 	offset            int
 	generation        uint64
 	cancel            context.CancelFunc
@@ -46,7 +46,7 @@ func (m *model) openUsageHistory() tea.Cmd {
 	} else if machines := m.client.Machines(); len(machines) > 0 && !slices.Contains(machines, machine) {
 		machine = machines[0]
 	}
-	m.fold = fold{kind: foldUsageHistory, usageHistory: &usageHistoryView{machine: machine, days: 30}}
+	m.fold = fold{kind: foldUsageHistory, usageHistory: &usageHistoryView{machine: machine, days: 30, hasMachinePicker: len(m.client.Machines()) > 1}}
 	return m.loadUsageHistory()
 }
 
@@ -67,15 +67,8 @@ func (m *model) loadUsageHistory() tea.Cmd {
 	if v.account != "" {
 		q.Set("account", v.account)
 	}
-	zone := os.Getenv("TZ")
-	if zone == "" {
-		path, _ := filepath.EvalSymlinks("/etc/localtime")
-		_, zone, _ = strings.Cut(path, "/zoneinfo/")
-	}
-	if zone != "" && zone != "Local" {
-		if _, err := time.LoadLocation(zone); err == nil {
-			q.Set("timeZone", zone)
-		}
+	if location := hostmachine.TimeZone(); location.String() != "Local" {
+		q.Set("timeZone", location.String())
 	}
 	path := api.UsageHistoryPath + "?" + q.Encode()
 	return func() tea.Msg {
@@ -97,10 +90,16 @@ func usageCost(t api.UsageHistoryTotals) string {
 			amount = "<$0.000001"
 		}
 	}
-	if t.Unpriced > 0 {
-		return fmt.Sprintf("%s priced · %d unpriced", amount, t.Unpriced)
+	source := "model estimate"
+	if t.Reported == t.Records-t.Unpriced {
+		source = "reported"
+	} else if t.Reported > 0 {
+		source = "reported + estimated"
 	}
-	return amount
+	if t.Unpriced > 0 {
+		return fmt.Sprintf("%s %s subtotal · %d unpriced", amount, source, t.Unpriced)
+	}
+	return amount + " " + source
 }
 
 func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
@@ -118,6 +117,12 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 	header := []line{{{text: "usage history · " + displaytext.SingleLine(v.machine.Label), bold: true}}}
 	filters := period + " · " + cmp.Or(v.provider, "all providers") + " · " + account
 	text := []string{filters}
+	if v.showKeys {
+		text = append(text, "1–4  range     tab  model/time", "p  provider     a  account", "↑↓  scroll     pgup/pgdown  page", "ctrl-r  refresh     esc  back")
+		if v.hasMachinePicker {
+			text = append(text, "m  machine")
+		}
+	}
 	switch {
 	case v.failure != "":
 		text = append(text, v.failure)
@@ -151,7 +156,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		if t.Sessions == 1 {
 			sessionNoun = "session"
 		}
-		text = append(text, fmt.Sprintf("%d tokens · %d %s", t.Tokens, t.Sessions, sessionNoun), "api estimate · "+usageCost(t))
+		text = append(text, fmt.Sprintf("%d tokens · %d %s", t.Tokens, t.Sessions, sessionNoun), usageCost(t))
 		if t.PremiumUSD > 0 {
 			text = append(text, fmt.Sprintf("includes $%.4f speed premium", t.PremiumUSD))
 		}
@@ -182,7 +187,12 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			}
 		}
 	}
-	return header, textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
+	window := textWindow{rows: wrappedParagraphs(text, width), room: max(0, capacity-len(header))}
+	if window.last() > 0 && window.room > 0 {
+		start := min(v.offset, window.last())
+		header[0] = append(header[0], span{text: fmt.Sprintf("  ↑↓ %d–%d/%d", start+1, start+window.room, len(window.rows)), role: quietRole})
+	}
+	return header, window
 }
 
 func (m *model) usageHistoryKeys() []key {
@@ -194,6 +204,7 @@ func (m *model) usageHistoryKeys() []key {
 		return nil
 	}
 	keys := []key{
+		{keys: []string{"?"}, show: "?", label: "keys", keep: true, act: func(*model) tea.Cmd { v.showKeys = !v.showKeys; v.offset = 0; return nil }},
 		{keys: []string{"esc", "q"}, show: "esc", label: "back", keep: true, act: func(m *model) tea.Cmd { v.cancel(); m.fold = fold{}; return nil }},
 		{keys: []string{"tab"}, show: "tab", label: "model/time", rank: 1, act: func(*model) tea.Cmd { v.byTime = !v.byTime; v.offset = 0; return nil }},
 		{keys: []string{"p"}, show: "p", label: "provider", rank: 2, act: func(m *model) tea.Cmd {

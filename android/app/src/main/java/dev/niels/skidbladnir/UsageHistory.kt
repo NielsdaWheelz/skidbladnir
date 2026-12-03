@@ -22,6 +22,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.time.Instant
@@ -40,7 +43,7 @@ internal data class UsageHistoryAccount(val id: String, val provider: String, va
 internal data class UsageHistoryTotals(
     val input: Long, val output: Long, val cacheRead: Long, val cacheWrite: Long, val reasoning: Long,
     val tokens: Long, val sessions: Long, val records: Long, val unpriced: Long, val costUsd: Double?,
-    val premiumUsd: Double = 0.0,
+    val premiumUsd: Double = 0.0, val reported: Long = 0,
 )
 
 @Serializable
@@ -74,7 +77,7 @@ internal suspend fun GatewayClient.usageHistory(
                 Instant.parse(report.until) > Instant.parse(report.from)
             }.getOrDefault(false))
         }
-    }, query = parameters, client = usageHistoryHttp, callTimeoutMillis = 120_000L, maximumResponseBytes = 2 * 1024 * 1024)
+    }, query = parameters, client = usageHistoryHttp, callTimeoutMillis = 120_000L, maximumResponseBytes = REVIEW_RESPONSE_BYTES)
 }
 
 private val Long.count: String get() = NumberFormat.getIntegerInstance().format(this)
@@ -87,15 +90,27 @@ private fun usd(cost: Double): String {
     return usd.format(cost)
 }
 
-private fun UsageHistoryTotals.estimatedCost(): String = costUsd?.let {
-    usd(it) + if (unpriced > 0) " priced subtotal" else " estimated"
-} ?: "Cost unavailable"
+private fun UsageHistoryTotals.costLabel(): String {
+    val amount = costUsd ?: return "Cost unavailable"
+    val source = when (reported) {
+        0L -> "estimated"
+        records - unpriced -> "reported"
+        else -> "reported + estimated"
+    }
+    return usd(amount) + if (unpriced > 0) " priced subtotal · $source" else " $source"
+}
 
 @Composable
-private fun HistoryMenu(label: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
+private fun HistoryMenu(name: String, label: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }) { Text(label) }
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.semantics {
+                contentDescription = "$name, $label"
+                stateDescription = if (open) "Expanded" else "Collapsed"
+            },
+        ) { Text(label) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((value, title) in choices) DropdownMenuItem(
                 text = { Text(title) }, onClick = { open = false; choose(value) },
@@ -136,11 +151,11 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
         }
         if (providers.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HistoryMenu(filter.provider.ifEmpty { "All providers" },
+                HistoryMenu("Filter by provider", filter.provider.ifEmpty { "All providers" },
                     listOf("" to "All providers") + providers.map { it to it }) {
                     filter = filter.copy(provider = it, account = "")
                 }
-                HistoryMenu(accountChoices.firstOrNull { it.first == filter.account }?.second ?: "All accounts",
+                HistoryMenu("Filter by account", accountChoices.firstOrNull { it.first == filter.account }?.second ?: "All accounts",
                     listOf("" to "All accounts") + accountChoices) { filter = filter.copy(account = it) }
             }
         }
@@ -166,8 +181,8 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
                     Text("No usage recorded for this selection.")
                 } else {
                     SessionChoiceField("Show", listOf(SessionFormChoice(false, "Cost"), SessionFormChoice(true, "Tokens")), tokens) { tokens = it }
-                    Text(if (tokens) "${totals.tokens.count} processed tokens" else totals.estimatedCost(), style = MaterialTheme.typography.headlineSmall)
-                    Text(if (tokens) totals.estimatedCost() else "API-equivalent USD · ${totals.tokens.count} processed tokens", color = Muted)
+                    Text(if (tokens) "${totals.tokens.count} processed tokens" else totals.costLabel(), style = MaterialTheme.typography.headlineSmall)
+                    Text(if (tokens) totals.costLabel() else "API-equivalent USD · ${totals.tokens.count} processed tokens", color = Muted)
                     if (totals.premiumUsd > 0) Text("Includes ${usd(totals.premiumUsd)} fast-tier premium", color = Muted)
                     if (totals.unpriced > 0) Text("No known rate for ${totals.unpriced.count} of ${totals.records.quantity("record")}.", color = Muted)
                     Text("${totals.sessions.quantity("session")} · ${totals.records.quantity("usage record")}", color = Muted)
@@ -182,7 +197,7 @@ internal fun UsageHistoryScreen(machine: PairedMachine?, controller: Skidbladnir
                             Column {
                                 Text(listOf(row.provider, row.label).filter(String::isNotEmpty).joinToString(" · "))
                                 val count = row.totals.tokens.quantity("token")
-                                val cost = row.totals.estimatedCost()
+                                val cost = row.totals.costLabel()
                                 Text(when {
                                     row.totals.records == 0L -> "No retained records"
                                     tokens -> "$count · $cost"
