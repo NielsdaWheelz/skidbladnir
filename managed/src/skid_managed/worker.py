@@ -3316,11 +3316,12 @@ class Worker:
                 case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
                     response = await self._delegation_parent(worktree=request["op"] == "delegation-parent-worktree")
                 case {"op": "usage-limit-due", "session_protocol": protocol, "thread": thread,
-                      "epoch": epoch, "id": str(ident)} if (
-                    request.keys() == {"op", "session_protocol", "thread", "epoch", "id"} and
-                    protocol == _SESSION_PROTOCOL and thread == native and epoch == self.editor.epoch and _valid_uuid(ident)
+                      "epoch": epoch, "id": str(ident), "digest": str(digest)} if (
+                    request.keys() == {"op", "session_protocol", "thread", "epoch", "id", "digest"} and
+                    protocol == _SESSION_PROTOCOL and thread == native and epoch == self.editor.epoch
+                    and _valid_uuid(ident) and _valid_digest(digest)
                 ):
-                    response = await _usage_recovery.dispatch_due(self, ident)
+                    response = await _usage_recovery.dispatch_due(self, ident, digest)
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()

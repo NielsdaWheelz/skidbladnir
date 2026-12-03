@@ -123,7 +123,7 @@ def _start(worker: Worker, action: str, entry: dict, target: str) -> asyncio.Eve
     return event
 
 
-async def dispatch_due(worker: Worker, ident: str) -> dict:
+async def dispatch_due(worker: Worker, ident: str, digest: str) -> dict:
     history = worker.conversation.history
     if history is None or not _receives(worker) or worker.session_background_work() or worker.inputs.draft_occupied():
         return {"state": "held"}
@@ -138,16 +138,16 @@ async def dispatch_due(worker: Worker, ident: str) -> dict:
         retry, target = failure["retryId"], _target(failure)
         if not _can_start(worker, target, retry):
             return {"state": "held"}
-        request = {"op": "review-action", "thread": worker.conversation.public, "action_id": retry,
-                   "operation": "usage.resume", "target_id": target, "arguments": {}}
-        entry, fresh = worker.inputs.reserve(request)
-        if not fresh and entry.get("state") != "claimed":
+        if retry in worker.inputs.entries:
             return {"state": "changed"}
-        entry["scheduled_limit"] = ident
-        worker.inputs.save()
         # After this commit a lost native response cannot cause a second send, even on a new writer.
         failure["recoveryState"] = "claimed"
         _app_lifecycle._save(db, state)
+    request = {"op": "review-action", "thread": worker.conversation.public, "action_id": retry,
+               "epoch": worker.editor.epoch, "digest": digest, "operation": "usage.resume",
+               "target_id": target, "arguments": {}}
+    entry, _ = worker.inputs.reserve(request)
+    entry["scheduled_limit"] = ident
     event = _start(worker, retry, entry, target)
     try:
         async with asyncio.timeout(8):
@@ -156,7 +156,7 @@ async def dispatch_due(worker: Worker, ident: str) -> dict:
         pass
     finally:
         worker.review_changed.pop(retry, None)
-    return {"state": entry["state"], "id": ident, "action_id": retry}
+    return {**worker.inputs.receipt(entry), "id": ident}
 
 
 def still_claimed(worker: Worker, action: str, entry: dict) -> bool:
