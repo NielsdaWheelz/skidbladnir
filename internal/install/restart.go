@@ -16,6 +16,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/hostconfig"
 	"github.com/NielsdaWheelz/skidbladnir/internal/machine"
 	"github.com/NielsdaWheelz/skidbladnir/internal/process"
+	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/terminalservice"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
@@ -92,10 +93,19 @@ func (i *installer) restartConfiguration() (restartSettings, error) {
 	return restartSettings{config: sessions.Config{NewThreadMaxPermission: local.Settings.NewThreadMaxPermission, Machine: handle, CheckpointPath: filepath.Join(i.dirs.State, "workspace.json"), TmuxPath: tmuxPath, ShellPath: local.Settings.Shell, Workdir: directory, Profiles: profiles}, path: path, encoded: encoded}, nil
 }
 
-func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire bool) (map[string]bool, error) {
+func (i *installer) preflightWorkers(ctx context.Context, settings restartSettings, retire, predecessor bool) (map[string]bool, error) {
 	manager, err := sessions.New(settings.config)
 	if err != nil {
 		return nil, err
+	}
+	if predecessor {
+		err := errors.Join(checkPredecessorWorkers(ctx, i.dirs.State),
+			checkPredecessorStarts(ctx),
+			manager.CheckPredecessorAdmissions(),
+			review.New(i.dirs.State, settings.config.Machine.String(), "").CheckPredecessorAdmissions())
+		if err != nil {
+			return nil, &ActionRequired{err}
+		}
 	}
 	rows, err := manager.RetirementInventory(ctx)
 	if err != nil {
@@ -104,6 +114,10 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 	var blockers []error
 	retained := make(map[string]bool)
 	for _, row := range rows {
+		if predecessor && (row.Managed || row.Provider != "") {
+			blockers = append(blockers, fmt.Errorf("settle and close the predecessor agent in pane %s before updating", row.PaneID))
+			continue
+		}
 		if !retire && !row.Managed {
 			continue
 		}
@@ -130,6 +144,9 @@ func (i *installer) preflightWorkers(ctx context.Context, settings restartSettin
 		if row.State != "ready" || !retire {
 			blockers = append(blockers, fmt.Errorf("%s: %s", target, row.Reason))
 		}
+	}
+	if predecessor && len(blockers) != 0 {
+		return nil, &ActionRequired{errors.Join(blockers...)}
 	}
 	return retained, errors.Join(blockers...)
 }

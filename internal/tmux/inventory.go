@@ -44,14 +44,19 @@ type PaneProcess struct {
 	CWD                    string
 }
 
-// ManagedLaunchReleases returns the start helper recorded by tmux for each
-// managed pane, even while its login shell is still starting. Project only
-// the release name: the encoded launch command stays inside tmux.
-func (client Client) ManagedLaunchReleases(ctx context.Context, expected ServerIdentity) ([]string, error) {
+type AgentStartPane struct {
+	PaneID, Release string
+}
+
+// AgentStartPanes identifies a nonempty agent command in the original pane argv,
+// even while the login shell is still starting. Only the pane id and installed
+// release name leave tmux. Ordinary terminal-exec panes have an empty argument.
+func (client Client) AgentStartPanes(ctx context.Context, expected ServerIdentity) ([]AgentStartPane, error) {
 	const arguments = `/skidbladnir[^ ]* terminal-exec [A-Za-z0-9_-]+ [A-Za-z0-9_-]+ [A-Za-z0-9_-]+$`
 	const release = `/releases/(v[0-9.]+-[0-9a-f]+)` + arguments
-	const format = `#{?#{m/r:` + release + `,#{pane_start_command}},#{s|.*` + release + `|\1|:pane_start_command},#{?#{m/r:/current` + arguments + `,#{pane_start_command}},current,}}`
-	list := commandText("list-panes", "-a", "-F", format)
+	const source = `#{?#{m/r:` + release + `,#{pane_start_command}},#{s|.*` + release + `|\1|:pane_start_command},#{?#{m/r:/current` + arguments + `,#{pane_start_command}},current,}}`
+	const format = `#{pane_id}|` + source
+	list := commandText("list-panes", "-a", "-f", `#{m/r:`+arguments+`,#{pane_start_command}}`, "-F", format)
 	server, text, err := client.batch(ctx, commandText("if-shell", "-F", "#{server_sessions}", list, ""))
 	if err != nil {
 		return nil, err
@@ -59,7 +64,15 @@ func (client Client) ManagedLaunchReleases(ctx context.Context, expected ServerI
 	if server != expected {
 		return nil, WorkspaceSourceChanged
 	}
-	return strings.Fields(string(text)), nil
+	var panes []AgentStartPane
+	for _, line := range strings.Fields(string(text)) {
+		pane, name, ok := strings.Cut(line, "|")
+		if !ok || !ValidID(pane, '%') {
+			return nil, WorkspaceProtocolInvalid
+		}
+		panes = append(panes, AgentStartPane{pane, name})
+	}
+	return panes, nil
 }
 
 // AutomaticWindowNames marks labels tmux recomputes as the foreground

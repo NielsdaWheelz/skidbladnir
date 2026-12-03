@@ -35,6 +35,11 @@ type releaseManifest struct {
 	Version   string `json:"version"`
 }
 
+// v0.37.0 was the last release with the native launch and delegated job routes.
+func (m releaseManifest) predecessor() bool {
+	return m.Version != "" && !versionBefore("v0.37.0", m.Version)
+}
+
 func readManifest(path string) (releaseManifest, error) {
 	var manifest releaseManifest
 	data, err := os.ReadFile(path)
@@ -42,6 +47,9 @@ func readManifest(path string) (releaseManifest, error) {
 		return manifest, err
 	}
 	err = json.Unmarshal(data, &manifest)
+	if err == nil && !versionPattern.MatchString(manifest.Version) {
+		return releaseManifest{}, errors.New("installed release version is invalid")
+	}
 	return manifest, err
 }
 
@@ -61,7 +69,7 @@ sessions, unless --restart-terminals explicitly selects the default server for
 checkpointed restart. finish terminal work and pause session creation first.
 the restart requires a fresh complete checkpoint and a confirmed resume target
 for every recognized agent. shells are rebuilt; running processes are stopped.
---check-terminals lists retirement blockers while the gateway is available.
+--check-terminals lists retirement blockers and outstanding predecessor admissions.
 `,
 	"update": `usage: skid update [--version vX.Y.Z] [--source-sha SHA] [--archive PATH --signature PATH] [--restart-terminals]
        skid update --check-terminals
@@ -73,7 +81,7 @@ runtime replacement requires closed sessions or explicit --restart-terminals,
 which checkpoints and stops the selected default server before recovery.
 finish work and pause session creation; provider resume requests do not prove
 successful resume, and shell process state is not preserved.
---check-terminals lists retirement blockers while the gateway is available.
+--check-terminals lists retirement blockers and outstanding predecessor admissions.
 `,
 	"uninstall": `usage: skid uninstall
 
@@ -139,6 +147,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		return err
 	}
 	i := installer{dirs: dirs, stdout: stdout, stderr: stderr}
+	current := filepath.Join(dirs.Data, "current")
 	if *checkTerminals {
 		if flags.NFlag() != 1 {
 			return errors.New("--check-terminals must run alone")
@@ -147,7 +156,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 		if err != nil {
 			return err
 		}
-		_, err = i.preflightWorkers(ctx, settings, true)
+		installed, err := readManifest(filepath.Join(current, "release.json"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_, err = i.preflightWorkers(ctx, settings, true, installed.predecessor())
 		return err
 	}
 	if err = os.MkdirAll(dirs.State, 0700); err != nil {
@@ -167,7 +180,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	if err = platform(ctx); err != nil {
 		return err
 	}
-	current := filepath.Join(dirs.Data, "current")
 	installed, err := readManifest(filepath.Join(current, "release.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		if action == "update" {
@@ -273,6 +285,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	var before tmux.ServerObservation
 	var present bool
 	var restartConfig restartSettings
+	predecessor := installed.predecessor()
 	if *restartTerminals {
 		chosen, selectionErr := inspectRestartSelection(ctx)
 		if selectionErr != nil {
@@ -295,7 +308,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			return err
 		}
 		// A native daemon can hold its conversation after the terminal server exits.
-		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals); err != nil {
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, predecessor); err != nil {
 			return err
 		}
 	}
@@ -315,7 +328,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}
 	completed = "gateway stopped"
 	var restartCheckpoint *sessions.RuntimeRestart
-	reopenGateway := installed.Version != ""
+	reopenGateway := installed.Version != "" && !predecessor
 	defer func() {
 		if restartCheckpoint != nil {
 			result = cleanupError(result, restartCheckpoint.Close(), "checkpoint writer release failed")
@@ -332,9 +345,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 	}()
 	final := filepath.Join(releases, manifest.Version+"-"+manifest.SourceSHA)
 	var retained map[string]bool
+	if predecessor {
+		// The old gateway could have admitted work after the online inventory.
+		// Keep it stopped on refusal. Only the operator can reopen old intake.
+		if err = gatewayAddressFree(); err != nil {
+			return err
+		}
+		if _, err = i.preflightWorkers(ctx, restartConfig, *restartTerminals, true); err != nil {
+			reopen := "systemctl --user start skidbladnir.service"
+			if runtime.GOOS == "darwin" {
+				reopen = `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.niels.skidbladnir.plist"`
+			}
+			return fmt.Errorf("%w; previous gateway remains stopped with its release and service definition in place. keep callers paused; to recover through the original gateway run %s, then settle the reported ids and retry", err, reopen)
+		}
+	}
 	if !*restartTerminals && reopenGateway {
 		// The old gateway could admit a writer between inspection and shutdown.
-		if retained, err = i.preflightWorkers(ctx, restartConfig, false); err != nil {
+		if retained, err = i.preflightWorkers(ctx, restartConfig, false, false); err != nil {
 			return err
 		}
 		// An admitted shell can still need its original router even across
@@ -348,15 +375,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) (result e
 			if err != nil {
 				return err
 			}
-			starts, err := client.ManagedLaunchReleases(ctx, after.Identity)
+			starts, err := client.AgentStartPanes(ctx, after.Identity)
 			if err != nil {
 				return err
 			}
-			for _, name := range starts {
-				if name == "current" {
+			for _, start := range starts {
+				if start.Release == "current" {
 					retained[""] = true
-				} else {
-					retained[filepath.Join(releases, name)] = true
+				} else if start.Release != "" {
+					retained[filepath.Join(releases, start.Release)] = true
 				}
 			}
 		}
