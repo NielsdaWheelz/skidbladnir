@@ -882,6 +882,7 @@ class Worker:
         staged = entry.get("attachment_input", {})
         if any(prompt_files(staged)):
             try:
+                self.terminal.question_files.prepare(self.provider.thread_id, staged["thread"], action)
                 retain_prompt_files(self.results, self.socket_name, staged)
             except (ValueError, OSError):
                 self._record(action, "refused", reason="sealed_attachments_invalid")
@@ -891,9 +892,7 @@ class Worker:
     def _discard_unsubmitted_files(self, entry: dict[str, Any]) -> None:
         staged = entry.get("attachment_input", {})
         if not entry.get("accepted_item") and any(prompt_files(staged)):
-            directory = self.terminal.question_files.root / staged["thread"] / staged["action_id"]
-            if directory.exists():
-                shutil.rmtree(directory)
+            self.terminal.question_files.abandon(staged["thread"], staged["action_id"])
 
     def _track_result(self, action: str) -> None:
         entry = self.inputs.entries[action]

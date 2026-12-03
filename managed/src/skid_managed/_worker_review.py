@@ -16,6 +16,8 @@ from uuid import UUID, uuid4
 from wcwidth import iter_graphemes
 
 from ._input_attachments import ComposedInput, Input, composed_digest
+from ._question_files import prompt_files
+from ._question_history import QuestionFiles
 
 
 def replace_file(path: Path, *parts: bytes) -> None:
@@ -131,6 +133,14 @@ class ReviewInputs:
         pending = self.editor.get("pending")
         for entry in self.entries.values():
             entry.pop("stopping_goal_turn", None)
+            staged = entry.get("attachment_input", {})
+            if (
+                entry["state"] in ("claimed", "queued")
+                and not (entry.get("start_dispatched") or entry.get("steer_root"))
+                and any(prompt_files(staged))
+            ):
+                # This generation never crossed the native write boundary.
+                QuestionFiles(path.parent, account).abandon(staged["thread"], staged["action_id"])
             if entry["state"] != "claimed":
                 continue
             if entry.get("input_mode") and not (
@@ -472,8 +482,6 @@ class ReviewInputs:
                 and entry.get("native_id") == request_id
             ):
                 if state == "submitted" and (source := entry.get("question_source")):
-                    from ._question_history import QuestionFiles
-
                     QuestionFiles(self.path.parent, self.account).submitted(
                         source[0],
                         source[1],
