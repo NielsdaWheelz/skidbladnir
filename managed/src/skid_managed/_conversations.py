@@ -385,6 +385,8 @@ class ConversationBinding:
                 "query": query,
             },
         )
+        if not isinstance(value, dict):
+            raise ValueError("expected a thread reference catalog")
         return value["threads"]
 
     def resolve_references(
@@ -438,7 +440,7 @@ class ConversationBinding:
         )
 
 
-def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str, Any]:
+def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str, Any] | list[str]:
     from . import _app_lifecycle
     from ._conversation_search import matches
 

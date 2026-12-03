@@ -150,7 +150,7 @@ async def codex_rows(
         batches = list(batched(sorted(app_pins), _PAGE_SIZE))
     else:
         batches = []
-    lookups = [
+    lookups: list[tuple[str, list[str], list[str] | None]] = [
         ("app-pinned", sources, list(batch))
         for batch, sources in product(batches, ([], ["exec", "appServer"]))
     ]

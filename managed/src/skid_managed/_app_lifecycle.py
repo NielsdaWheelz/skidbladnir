@@ -397,6 +397,8 @@ def _park(worker: Worker, state: dict[str, Any], ident: str) -> None:
 
 def park_side(worker: Worker, ident: str) -> dict[str, Any]:
     history = worker.conversation.history
+    if history is None:
+        return {"state": "kept", "reason": "the side chat has no bound app history"}
     state = _state(history.db)
     reason = _blocker(worker, "archive")
     if reason:
@@ -642,17 +644,17 @@ def change(
                 state.pop(key, None)
         else:
             raise ValueError("unknown app lifecycle operation")
-        closing_writer = not blocked and operation in ("archive", "settle") and worker is not None
-        if closing_writer:
-            _park(worker, state, ident)
+        closing_writer = worker if not blocked and operation in ("archive", "settle") else None
+        if closing_writer is not None:
+            _park(closing_writer, state, ident)
         _save(db, state)
         result["lifecycle"] = status(db, owner, saved=True)
         db.execute(
             "INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, encoded, json.dumps(result))
         )
-    if closing_writer:
-        worker.retiring = ident
-        if history := worker.conversation.history:
+    if closing_writer is not None:
+        closing_writer.retiring = ident
+        if history := closing_writer.conversation.history:
             history.mark_empty()
     if not blocked and operation == "settle":
         _cancel_recorded(state, ledgers)
