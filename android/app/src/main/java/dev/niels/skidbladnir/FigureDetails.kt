@@ -26,7 +26,10 @@ internal fun ReviewBlock.figureDetailLabel(): String {
     return "Item details · ${figures.size} " + kind + if (figures.size > 1) "s" else ""
 }
 
-private val ReviewFigure.title get() = "${kind.replaceFirstChar { it.uppercase() }} ${ordinal + 1} · $label"
+private val ReviewFigure.title get(): String {
+    val name = "$kind ${ordinal + 1}"
+    return if (label.isEmpty() || label.equals(name, ignoreCase = true)) name else "$name · $label"
+}
 
 @Composable
 internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Boolean, OutputStream) -> Boolean,
@@ -60,14 +63,14 @@ internal fun FigureDetails(block: ReviewBlock, read: suspend (ReviewFigure, Bool
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(selected?.title ?: "Item details", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(selected?.title?.replaceFirstChar { it.uppercase() } ?: "Item details", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = close) { Text("Close") }
                 }
                 if (superseded) Text("Earlier revision", Modifier.padding(horizontal = 12.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     if (selected != null) TextButton(onClick = { selection = null }) { Text("Item text") }
                     block.figures.forEach { f ->
-                        TextButton(onClick = { selection = f; source = false }) { Text("View ${f.kind} ${f.ordinal + 1} · ${f.label}") }
+                        TextButton(onClick = { selection = f; source = false }) { Text("View ${f.title}") }
                     }
                     if (selected?.kind == "diagram") TextButton(onClick = { source = !source }) {
                         Text(if (source) "View diagram" else "View source")

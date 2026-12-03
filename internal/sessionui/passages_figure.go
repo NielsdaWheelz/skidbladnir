@@ -48,7 +48,11 @@ func figureCountLabel(figures []api.ReviewFigure) string {
 }
 
 func figureTitle(f api.ReviewFigure) string {
-	return fmt.Sprintf("%s %d · %s", f.Kind, f.Ordinal+1, displaytext.SingleLine(f.Label))
+	name := fmt.Sprintf("%s %d", f.Kind, f.Ordinal+1)
+	if label := displaytext.SingleLine(f.Label); label != "" && !strings.EqualFold(name, label) {
+		name += " · " + label
+	}
+	return name
 }
 
 func (p *passageView) paintFigureChoice(stage func(int, string)) {
