@@ -436,7 +436,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
             // Keep only the facts needed to compose for this account and thread after a cold start.
             val context = ConversationPage(next.session, target = target, epoch = next.epoch,
                 conversation = next.conversation, environmentId = next.environmentId, capabilities = next.capabilities,
-                modes = next.modes, attachmentTypes = next.attachmentTypes, currentRoot = next.currentRoot,
+                modes = next.modes, attachmentTypes = next.attachmentTypes, attachmentLimits = next.attachmentLimits, currentRoot = next.currentRoot,
                 resumeCompaction = next.resumeCompaction)
             if (context != journal.queueContext) persist { copy(queueContext = context) }
         }
@@ -887,8 +887,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     fun attachments(note: Boolean) = if (note) journal.noteAttachments else journal.mainAttachments
 
     fun attachmentTypes(note: Boolean, offline: Boolean = false) = (if (offline) listOf("queue") else listOf("direct", "queue")).flatMap { mode ->
-        val types = composerPage?.attachmentTypesFor(mode, !note && freshArm != null).orEmpty()
-        if (attachments(note).all { it.descriptor.mediaType in types }) types else emptyList()
+        val current = composerPage
+        val fresh = !note && freshArm != null
+        if (current != null && current.attachmentProblem(mode, fresh, attachments(note).map { it.descriptor }) == null)
+            current.attachmentTypesFor(mode, fresh) else emptyList()
     }.distinct()
 
     private fun saveAttachments(note: Boolean, files: List<PickedAttachment>) = persist {
@@ -1134,7 +1136,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         val path = File(attachmentDir, id)
         readingAttachment = true
         try {
-            val picked = readAttachment(resolver, uri, path, id, pick.types, pick.provider, question = prompt != null)
+            val picked = readAttachment(resolver, uri, path, id, pick.types, question = prompt != null)
             if (prompt != null) {
                 val current = questionDraft(prompt)
                 if (current == null || current.target != pick.target || current.epoch != pick.epoch || current.files != files) {
@@ -1155,9 +1157,11 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 throw ReviewCallFailure(null, "conversation changed · select the file again")
             }
             val selected = files + picked
-            if (selected.size > REVIEW_FILE_COUNT && selected.any { it.descriptor.kind == "file" }) {
-                throw ReviewCallFailure(null, "messages with files allow up to $REVIEW_FILE_COUNT attachments")
-            }
+            val parts = selected.map { it.descriptor }
+            reviewAttachmentLimitError(pick.provider, parts)?.let { throw ReviewCallFailure(null, it) }
+            val fresh = !note && freshArm != null
+            if (listOf("direct", "queue").all { current.attachmentProblem(it, fresh, parts) != null })
+                throw ReviewCallFailure(null, "these attachments do not fit an available send mode")
             saveAttachments(note, selected)
         } finally {
             readingAttachment = false
@@ -1694,8 +1698,10 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
     private suspend fun stageAttachments(id: String, mode: String, frozen: JsonObject,
         files: List<PickedAttachment>): JsonObject {
         if (files.isEmpty()) return frozen
-        val types = page?.attachmentTypesFor(mode, frozen.word("freshContext") == "true").orEmpty()
-        if (files.any { it.descriptor.mediaType !in types }) throw ReviewCallFailure(null, "attachments unavailable in this send mode")
+        val current = page ?: throw ReviewCallFailure(null, "conversation not loaded")
+        current.attachmentProblem(mode, frozen.word("freshContext") == "true", files.map { it.descriptor })?.let {
+            throw ReviewCallFailure(null, it, notSent = true)
+        }
         val target = requireNotNull(frozen.objectAt("target"))
         val epoch = requireNotNull(frozen.word("epoch"))
         for ((index, file) in files.withIndex()) {
@@ -1741,6 +1747,12 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         if (readingAttachment || (if (note) notePending else mainPending) ||
             words.fieldText().all(Char::isPromptSpace) && files.isEmpty()) throw ReviewCallFailure(null, "nothing available to queue")
         val body = envelope(if (note) "note" else "main", "queue")
+        if (files.isNotEmpty()) {
+            val current = composerPage ?: throw ReviewCallFailure(null, "open the saved conversation before queueing")
+            current.attachmentProblem("queue", body.word("freshContext") == "true", files.map { it.descriptor })?.let {
+                throw ReviewCallFailure(null, it, notSent = true)
+            }
+        }
         val destination = body.objectAt("target")
         if (destination != journal.queueContext?.target || destination?.word("thread").isNullOrBlank() ||
             !note && (journal.target != destination || journal.epoch != body.word("epoch") || base == null)) {
@@ -1849,8 +1861,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                     return null
                 }
                 observe(current)
-                if (entry.files.any { it.descriptor.mediaType !in current.attachmentTypesFor("queue") }) {
-                    record(entry.copy(failure = "attachment type unavailable"))
+                current.attachmentProblem("queue", request.word("freshContext") == "true", entry.files.map { it.descriptor })?.let {
+                    record(entry.copy(failure = it))
                     return null
                 }
                 var body = request

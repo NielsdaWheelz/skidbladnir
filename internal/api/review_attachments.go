@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -8,13 +9,13 @@ import (
 
 const (
 	ReviewAttachmentsCapability = "review-attachments/1"
-	ReviewAttachmentCount       = RequestBodyLimit / 128
-	ReviewImageLimit            = 1 << 30 // Codex's native local image input limit.
-	ReviewClaudeMediaLimit      = 32 << 20
-	ReviewFileCount             = 100
-	QuestionAttachmentCount     = ReviewFileCount
-	QuestionImageLimit          = 10 << 20
-	QuestionImagesTotalLimit    = 80 << 20
+	ReviewAttachmentCount       = 100
+	ReviewImageLimit            = 10 << 20
+	ReviewImagesTotalLimit      = 80 << 20
+	ReviewClaudeMediaLimit      = 32 << 20 // Native media staging, before SDK encoding.
+	QuestionAttachmentCount     = ReviewAttachmentCount
+	QuestionImageLimit          = ReviewImageLimit
+	QuestionImagesTotalLimit    = ReviewImagesTotalLimit
 	ReviewFileLimit             = 50 << 20
 	QuestionFileLimit           = ReviewFileLimit
 	// Worst-case JSON escaping for the answer, 100 names and MIME types, and their descriptors.
@@ -100,8 +101,7 @@ func (a ReviewAttachment) Valid(provider string) bool {
 	case "image":
 		switch a.MediaType {
 		case "image/png", "image/jpeg", "image/gif", "image/webp":
-			return strings.EqualFold(provider, "Codex") && a.Length <= ReviewImageLimit ||
-				strings.EqualFold(provider, "Claude") && a.Length <= ReviewClaudeMediaLimit
+			return a.Length <= ReviewImageLimit && (strings.EqualFold(provider, "Codex") || strings.EqualFold(provider, "Claude"))
 		}
 	case "file":
 		return (strings.EqualFold(provider, "Codex") || strings.EqualFold(provider, "Claude")) &&
@@ -110,4 +110,106 @@ func (a ReviewAttachment) Valid(provider string) bool {
 		return strings.EqualFold(provider, "Claude") && a.MediaType == "application/pdf" && a.Length <= ReviewClaudeMediaLimit
 	}
 	return false
+}
+
+// ReviewAttachmentLimitError checks the complete ordinary selection, including
+// restored descriptors. File contents travel by host path and use no inline bytes.
+func ReviewAttachmentLimitError(provider string, parts []ReviewAttachment) string {
+	if len(parts) > ReviewAttachmentCount {
+		return "up to 100 attachments per message"
+	}
+	var images, inline int64
+	for _, part := range parts {
+		switch part.Kind {
+		case "image":
+			if part.Length > ReviewImageLimit {
+				return "each native image must be 10 MiB or smaller"
+			}
+			images += int64(part.Length)
+			inline += int64(part.Length)
+		case "document":
+			inline += int64(part.Length)
+		case "file":
+			if part.Length > ReviewFileLimit {
+				return "each supplied file must be 50 MiB or smaller"
+			}
+		}
+		if images > ReviewImagesTotalLimit {
+			return "native images must total 80 MiB or less"
+		}
+		if strings.EqualFold(provider, "Claude") && inline > ReviewClaudeMediaLimit {
+			return "native images and PDFs exceed the 32 MiB Claude staging limit"
+		}
+	}
+	return ""
+}
+
+// Native queue receipts echo encoded images in Codex. Claude carries native
+// images and documents inline in its SDK input stream on every offered route.
+func ReviewAttachmentFrameLimit(provider, operation string) int {
+	switch {
+	case strings.EqualFold(provider, "Claude"):
+		return 16 << 20
+	case strings.EqualFold(provider, "Codex") && operation == "queue":
+		return 4 << 20
+	default:
+		return 0
+	}
+}
+
+// Media alone can rule out a selection before upload. The worker checks the
+// complete encoded frame with resolved references, file paths and provider text.
+func ReviewAttachmentFitsFrame(provider, operation string, parts []ReviewAttachment) bool {
+	limit := ReviewAttachmentFrameLimit(provider, operation)
+	if limit == 0 {
+		return true
+	}
+	encoded := 0
+	for _, part := range parts {
+		if part.Kind == "file" {
+			continue
+		}
+		if part.Length > limit || part.Length < 0 {
+			return false
+		}
+		encoded += 4 * ((part.Length + 2) / 3)
+		if encoded >= limit {
+			return false
+		}
+	}
+	return true
+}
+
+type ReviewAttachmentLimits struct {
+	Operation            string `json:"operation"`
+	MaxCount             int    `json:"maxCount"`
+	MaxImageBytes        int    `json:"maxImageBytes,omitempty"`
+	MaxTotalImageBytes   int    `json:"maxTotalImageBytes,omitempty"`
+	MaxFileBytes         int    `json:"maxFileBytes,omitempty"`
+	MaxEncodedFrameBytes int    `json:"maxEncodedFrameBytes,omitempty"`
+}
+
+func OfferedAttachmentLimits(provider string, types map[string][]string) []ReviewAttachmentLimits {
+	var limits []ReviewAttachmentLimits
+	for _, operation := range []string{"send", "steer", "queue"} {
+		media := types[operation]
+		if len(media) == 0 {
+			continue
+		}
+		row := ReviewAttachmentLimits{Operation: operation, MaxCount: ReviewAttachmentCount}
+		for _, mime := range media {
+			if strings.HasPrefix(mime, "image/") {
+				row.MaxImageBytes, row.MaxTotalImageBytes = ReviewImageLimit, ReviewImagesTotalLimit
+				break
+			}
+		}
+		if slices.Contains(media, "application/octet-stream") {
+			row.MaxFileBytes = ReviewFileLimit
+		}
+		if row.MaxImageBytes != 0 || slices.Contains(media, "application/pdf") {
+			row.MaxEncodedFrameBytes = ReviewAttachmentFrameLimit(provider, operation)
+		}
+		limits = append(limits, row)
+	}
+	return limits
 }

@@ -901,7 +901,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val canSend = !busy && !unsettled && !heldMain && referencesCurrent && (!field.value.text.all(Char::isPromptSpace) || files.isNotEmpty())
     fun supports(mode: String) = page?.offersDelivery(if (compactCommand) "queue" else mode, fresh) == true &&
         (!compactCommand || COMPOSER_COMPACTION_CAPABILITY in page.capabilities) &&
-        files.all { it.descriptor.mediaType in page.attachmentTypesFor(mode, fresh) }
+        page.attachmentProblem(mode, fresh, files.map { it.descriptor }) == null
     val direct = { send("direct") }.takeIf { live && canSend &&
         if (goalCommand) page?.capabilities?.contains(COMPOSER_GOAL_CAPABILITY) == true else if (clearCommand || usageCommand || feedbackCommand) true else if (sideCommand) onSideChat != null && !drafts.sideChatPending else supports("direct") }
     val queue = { send("queue") }.takeIf { canSend && !usageCommand && !feedbackCommand && !sideCommand && !clearCommand && supports("queue") }
@@ -953,7 +953,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 when {
                     text.isEmpty() || bytes.size < 32 * 1024 && !overflow -> false
                     pick != null && FILE_MEDIA_TYPE in pick.types && !unsettled && !busy &&
-                        files.size < REVIEW_FILE_COUNT && bytes.size <= 50 * 1024 * 1024 -> {
+                        bytes.size <= FILE_LIMIT -> {
                         val original = field.segments
                         act {
                             val added = drafts.attachPastedText(note, original, range, bytes, pick)
@@ -1025,7 +1025,11 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                         label = { Text("Remove ${file.descriptor.name}") })
                 }
             }
-            if (modes.none(::supports)) Text("attachments unavailable in this turn", color = Muted)
+            if (modes.none(::supports)) {
+                val parts = files.map { it.descriptor }
+                val reason = modes.firstNotNullOfOrNull { page?.attachmentProblem(it, fresh, parts) }
+                Text(reason ?: "attachments unavailable in this turn", color = Muted)
+            }
         }
         if (threadReferences.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

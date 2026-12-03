@@ -151,6 +151,7 @@ internal data class ReviewPlanExport(val filename: String, val markdown: String)
     val capabilities: List<String> = emptyList(),
     val environmentId: String? = null,
     val attachmentTypes: Map<String, List<String>> = emptyMap(),
+    val attachmentLimits: List<ReviewAttachmentLimits> = emptyList(),
     val recalledNotes: List<String> = emptyList(),
     val omittedBefore: Boolean = false,
     val blocks: List<ReviewBlock> = emptyList(),

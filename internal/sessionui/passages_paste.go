@@ -77,7 +77,7 @@ func (p *passageView) pasteComposer(text string, plain bool) tea.Cmd {
 
 	files := p.composerAttachments(p.note)
 	if current == &p.local.FollowUp || p.local.Delivery != nil || p.sending || p.local.Conflict ||
-		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewFileCount ||
+		len(text) > api.ReviewFileLimit || len(*files) >= api.ReviewAttachmentCount ||
 		!slices.Contains(p.composerAttachmentTypes(), "application/octet-stream") {
 		if overflow {
 			p.notice = "pasted text exceeds the message limit · remove text or an attachment"

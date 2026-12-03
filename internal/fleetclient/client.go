@@ -87,9 +87,9 @@ func (client *Client) Execute(ctx context.Context, request Request) Result {
 	if request.Operation == "workspace-trust" && request.TrustVerb == "grant" {
 		timeout = workspaceTrustGrantTimeout
 	}
-	// A question upload may contain 100 files. Each page and the final answer
-	// have their own deadline; cancelling the caller still stops the transfer.
-	if request.Operation != "answer" || len(request.Attachments) == 0 {
+	// Attachments are paged. Bound each exchange so a large, progressing
+	// transfer can finish while cancellation still stops the whole operation.
+	if len(request.Attachments) == 0 || request.Operation != "send" && request.Operation != "answer" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

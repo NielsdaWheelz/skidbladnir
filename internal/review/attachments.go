@@ -24,24 +24,13 @@ type stagedAttachment struct {
 }
 
 func ValidateAttachments(provider string, attachments []api.ReviewAttachment) error {
-	if len(attachments) > api.ReviewAttachmentCount {
+	if api.ReviewAttachmentLimitError(provider, attachments) != "" {
 		return ErrOversize
 	}
-	var total int64
 	for _, attachment := range attachments {
 		if !attachment.Valid(provider) {
 			return ErrInvalid
 		}
-		if attachment.Kind == "file" {
-			if len(attachments) > api.ReviewFileCount {
-				return ErrOversize
-			}
-			continue
-		}
-		total += int64(attachment.Length)
-	}
-	if strings.EqualFold(provider, "Claude") && total > api.ReviewClaudeMediaLimit {
-		return ErrOversize
 	}
 	return nil
 }
@@ -100,7 +89,7 @@ func (s *Store) StageAttachment(ctx context.Context, socket, action string, inde
 	a := m.Attachment
 	if !api.ValidUUID(action) || !api.ValidUUID(m.Epoch) || !validTarget(m.Target) ||
 		m.Target.Thread == "" || m.Target.Session.Machine != s.machine ||
-		index < 0 || index >= api.ReviewAttachmentCount || !m.ValidPart() || (m.InteractionID != "" || a.Kind == "file") && index >= api.ReviewFileCount {
+		index < 0 || index >= api.ReviewAttachmentCount || !m.ValidPart() {
 		return api.ReviewContextProgress{}, ErrInvalid
 	}
 	data, err := decodeSealedPage(offset, a.Length, stage.Page)

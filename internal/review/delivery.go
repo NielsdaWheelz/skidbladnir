@@ -62,6 +62,10 @@ func validateInput(input api.ReviewInput) error {
 		if err := ValidateAttachments(input.Target.Foreground.Provider, input.Attachments); err != nil {
 			return err
 		}
+		op := api.ReviewAttachmentOperation(input.Mode, input.ObservedRoot, input.FreshContext)
+		if !api.ReviewAttachmentFitsFrame(input.Target.Foreground.Provider, op, input.Attachments) {
+			return ErrOversize
+		}
 	}
 	if action := input.Action; action != nil {
 		if input.Scope != "" || input.Mode != "" || input.Home != "" || input.Payload != "" ||
@@ -246,9 +250,6 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 	if req.CompactCommand != (plain && api.IsCompactCommand(text)) || req.GoalCommand != (plain && api.IsGoalCommand(text)) {
 		return out, ErrInvalid
 	}
-	if err := validateInput(input); err != nil {
-		return out, err
-	}
 	err = s.editCollection(handle, req.Session, func(d *document, c *collection) error {
 		requestDigest := digest(req)
 		if existing := c.reservation(id); existing != nil {
@@ -257,6 +258,9 @@ func (s *Store) Reserve(handle, id string, req api.ReviewDeliveryRequest) (out a
 			}
 			out = existing.Delivery
 			return nil
+		}
+		if err := validateInput(input); err != nil {
+			return err
 		}
 		if d.reserved(id) {
 			return ErrStale
@@ -408,10 +412,15 @@ func (s *Store) ClaimInput(id string, input api.ReviewInput) (api.ReviewReceipt,
 
 // ReplayInput observes an existing claim only if the caller supplied the same request.
 func (s *Store) ReplayInput(id string, input api.ReviewInput) error {
-	if err := validateInput(input); err != nil {
-		return err
+	if !api.ValidUUID(id) || input.Target.Session.Machine != s.machine {
+		return ErrInvalid
 	}
 	claim, _, err := s.Input(id, false)
+	if errors.Is(err, ErrMissing) {
+		if invalid := validateInput(input); invalid != nil {
+			return invalid
+		}
+	}
 	if err == nil && claim.Receipt.Digest != digest(input) {
 		return ErrStale
 	}
@@ -428,9 +437,6 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 	if !api.ValidUUID(id) || input.Target.Session.Machine != s.machine {
 		return out, false, ErrInvalid
 	}
-	if err := validateInput(input); err != nil {
-		return out, false, err
-	}
 	expected := digest(input)
 	owned, err = s.claim(id, s.dispatching, func(d *document) (bool, error) {
 		if r, exists := d.Inputs[id]; exists {
@@ -439,6 +445,9 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 			}
 			out = r.Receipt
 			return false, nil
+		}
+		if err := validateInput(input); err != nil {
+			return false, err
 		}
 		if input.Home != "" {
 			c, err := d.collection(input.Home)

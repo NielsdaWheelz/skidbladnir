@@ -38,27 +38,28 @@ type ManagedProposedPlan struct {
 }
 
 type ManagedView struct {
-	UsageLimits         *api.QuotaProfileView       `json:"usageLimits,omitempty"`
-	ProposedPlans       []ManagedProposedPlan       `json:"proposedPlans,omitempty"`
-	ResumeCompaction    *api.ReviewResumeCompaction `json:"resumeCompaction,omitempty"`
-	Lifecycle           *api.AppLifecycle           `json:"lifecycle,omitempty"`
-	EnvironmentID       string                      `json:"environmentId,omitempty"`
-	Target              *api.ReviewTarget           `json:"target,omitempty"`
-	Epoch               string                      `json:"epoch,omitempty"`
-	Work                []api.ReviewWork            `json:"work,omitempty"`
-	AvailableActions    []api.ReviewAvailableAction `json:"availableActions,omitempty"`
-	Commands            []api.ReviewCommand         `json:"commands,omitempty"`
-	CurrentRoot         string                      `json:"currentRoot,omitempty"`
-	Capabilities        []string                    `json:"capabilities,omitempty"`
-	AttachmentTypes     map[string][]string         `json:"attachmentTypes,omitempty"`
-	Revision            string                      `json:"revision,omitempty"`
-	Model               string                      `json:"model,omitempty"`
-	Activity            string                      `json:"activity,omitempty"`
-	Modes               []string                    `json:"modes,omitempty"`
-	UnavailableModes    map[string]string           `json:"unavailableModes,omitempty"`
-	Gaps                []string                    `json:"gaps,omitempty"`
-	PendingInteractions []api.ReviewInteraction     `json:"pendingInteractions,omitempty"`
-	RecalledInput       *api.ReviewRecalledInput    `json:"recalledInput,omitempty"`
+	UsageLimits         *api.QuotaProfileView        `json:"usageLimits,omitempty"`
+	ProposedPlans       []ManagedProposedPlan        `json:"proposedPlans,omitempty"`
+	ResumeCompaction    *api.ReviewResumeCompaction  `json:"resumeCompaction,omitempty"`
+	Lifecycle           *api.AppLifecycle            `json:"lifecycle,omitempty"`
+	EnvironmentID       string                       `json:"environmentId,omitempty"`
+	Target              *api.ReviewTarget            `json:"target,omitempty"`
+	Epoch               string                       `json:"epoch,omitempty"`
+	Work                []api.ReviewWork             `json:"work,omitempty"`
+	AvailableActions    []api.ReviewAvailableAction  `json:"availableActions,omitempty"`
+	Commands            []api.ReviewCommand          `json:"commands,omitempty"`
+	CurrentRoot         string                       `json:"currentRoot,omitempty"`
+	Capabilities        []string                     `json:"capabilities,omitempty"`
+	AttachmentLimits    []api.ReviewAttachmentLimits `json:"attachmentLimits,omitempty"`
+	AttachmentTypes     map[string][]string          `json:"attachmentTypes,omitempty"`
+	Revision            string                       `json:"revision,omitempty"`
+	Model               string                       `json:"model,omitempty"`
+	Activity            string                       `json:"activity,omitempty"`
+	Modes               []string                     `json:"modes,omitempty"`
+	UnavailableModes    map[string]string            `json:"unavailableModes,omitempty"`
+	Gaps                []string                     `json:"gaps,omitempty"`
+	PendingInteractions []api.ReviewInteraction      `json:"pendingInteractions,omitempty"`
+	RecalledInput       *api.ReviewRecalledInput     `json:"recalledInput,omitempty"`
 }
 
 func (client *Client) managedPeer(request Request) (peer, bool) {
@@ -591,11 +592,16 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		if !slices.Contains(view.Capabilities, api.ReviewAttachmentsCapability) {
 			return Failed("ReviewAttachmentsUnavailable", "not_sent")
 		}
+		provider := view.Target.Foreground.Provider
+		operation := api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot, request.FreshContext)
+		if api.ReviewAttachmentLimitError(provider, attachments) != "" || !api.ReviewAttachmentFitsFrame(provider, operation, attachments) {
+			return Failed("ReviewAttachmentLimit", "not_sent")
+		}
 		for _, descriptor := range attachments {
-			if !descriptor.Valid(view.Target.Foreground.Provider) {
+			if !descriptor.Valid(provider) {
 				return Failed("invalid_attachment", "not_sent")
 			}
-			if !slices.Contains(view.AttachmentTypes[api.ReviewAttachmentOperation(request.Mode, view.CurrentRoot, request.FreshContext)], descriptor.MediaType) {
+			if !slices.Contains(view.AttachmentTypes[operation], descriptor.MediaType) {
 				return Failed("ReviewAttachmentsUnavailable", "not_sent")
 			}
 		}

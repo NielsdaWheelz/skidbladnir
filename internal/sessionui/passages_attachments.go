@@ -170,7 +170,27 @@ func (p *passageView) composerAttachmentTypes() []string {
 	return types
 }
 
+func attachmentDescriptors(files []passageAttachment) []api.ReviewAttachment {
+	parts := make([]api.ReviewAttachment, len(files))
+	for i, file := range files {
+		parts[i] = file.Descriptor
+	}
+	return parts
+}
+
 func (p *passageView) attachmentsFit(mode string, files []passageAttachment) bool {
+	if len(files) == 0 {
+		return true
+	}
+	if p.latest.Target == nil {
+		return false
+	}
+	provider := p.latest.Target.Foreground.Provider
+	parts := attachmentDescriptors(files)
+	operation := api.ReviewAttachmentOperation(mode, p.latest.CurrentRoot, p.freshArm().id != "")
+	if api.ReviewAttachmentLimitError(provider, parts) != "" || !api.ReviewAttachmentFitsFrame(provider, operation, parts) {
+		return false
+	}
 	types := p.attachmentTypes(mode)
 	for _, file := range files {
 		if !slices.Contains(types, file.Descriptor.MediaType) {
@@ -359,7 +379,7 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 			p.notice = "question file limit reached"
 			return
 		}
-	} else if !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
+	} else if p.latest.Target == nil || !slices.Contains(p.composerAttachmentTypes(), event.files[0].Descriptor.MediaType) {
 		discard()
 		p.notice = "attachment type became unavailable"
 		return
@@ -374,12 +394,16 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 		}
 		files = append(files, file)
 	}
-	if picker.question == nil && len(files) > api.ReviewFileCount && slices.ContainsFunc(files, func(file passageAttachment) bool {
-		return file.Descriptor.Kind == "file"
-	}) {
-		discard()
-		p.notice = fmt.Sprintf("messages with files allow up to %d attachments", api.ReviewFileCount)
-		return
+	if picker.question == nil {
+		problem := api.ReviewAttachmentLimitError(p.latest.Target.Foreground.Provider, attachmentDescriptors(files))
+		if problem == "" && !p.attachmentsFit("direct", files) && !p.attachmentsFit("queue", files) {
+			problem = "these attachments do not fit an available send mode"
+		}
+		if problem != "" {
+			discard()
+			p.notice = problem
+			return
+		}
 	}
 	if !p.setPickerFiles(picker, files) {
 		discard()

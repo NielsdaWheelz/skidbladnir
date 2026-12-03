@@ -26,7 +26,10 @@ ATTACHMENT_ONLY = (
 )
 CLAUDE_TYPES = (*IMAGE_TYPES, "application/pdf")
 _CLAUDE_LIMIT = 32 << 20
-_IMAGE_LIMIT = 1 << 30
+_IMAGE_LIMIT = 10 << 20
+_IMAGES_TOTAL_LIMIT = 80 << 20
+_FILE_LIMIT = 50 << 20
+_ATTACHMENT_COUNT = 100
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
         or request.get("scope") not in ("main", "note")
         or "sealed_input" in request
         or not isinstance(attachments, list)
-        or not 0 < len(attachments) <= 512
+        or not attachments
     ):
         return False
     for part in attachments:
@@ -159,7 +162,7 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
             or any(c in "/\\" or category(c) in ("Cc", "Cs") for c in name)
             or len(name.encode()) > 255
             or type(length) is not int
-            or not 0 < length <= _IMAGE_LIMIT
+            or length <= 0
             or not isinstance(digest, str)
             or re.fullmatch(r"[0-9a-f]{64}", digest) is None
             or not isinstance(media, str)
@@ -168,11 +171,21 @@ def valid_attachment_request(request: dict[str, Any]) -> bool:
                 and media in IMAGE_TYPES
                 or kind == "document"
                 and media == "application/pdf"
-                or kind == "file" and media == FILE_TYPE and length <= 50 << 20 and len(attachments) <= 100
+                and length <= _CLAUDE_LIMIT
+                or kind == "file" and media == FILE_TYPE and length <= _FILE_LIMIT
             )
         ):
             return False
     return True
+
+
+def attachment_sizes_fit(parts: list[dict[str, Any]]) -> bool:
+    # Limits govern new admission. Previously admitted bytes retain their
+    # original identity and are still subject to the native route at dispatch.
+    if len(parts) > _ATTACHMENT_COUNT:
+        return False
+    images = [part["length"] for part in parts if part["kind"] == "image"]
+    return max(images, default=0) <= _IMAGE_LIMIT and sum(images) <= _IMAGES_TOTAL_LIMIT
 
 
 def load_composed_input(

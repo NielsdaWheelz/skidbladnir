@@ -64,7 +64,7 @@ func (m *model) pasteInitialPrompt(text string) tea.Cmd {
 	plain := p.plainPaste
 	p.plainPaste = false
 	overflow := api.PromptTextLength(p.text)+api.PromptTextLength(text) > api.PromptTextLimit
-	if !plain && text != "" && (len(text) >= 32<<10 || overflow) && len(text) <= api.ReviewFileLimit && len(p.files) < api.ReviewFileCount {
+	if !plain && text != "" && (len(text) >= 32<<10 || overflow) && len(text) <= api.ReviewFileLimit && len(p.files) < api.ReviewAttachmentCount {
 		if scope, _ := m.retainedScope(); scope.provider != "" && m.form.retained == nil {
 			name := nextPasteName(&p.pasteSequence, func(name string) bool {
 				return slices.ContainsFunc(p.files, func(f *fleetclient.ReviewAttachmentFile) bool { return strings.EqualFold(name, f.Descriptor.Name) })
@@ -152,7 +152,7 @@ func (m *model) pickDraftFile() tea.Cmd {
 		p.notice = "enter a local file path"
 		return nil
 	}
-	if len(p.files) >= api.ReviewAttachmentCount || len(p.files) >= api.ReviewFileCount && (p.fileKind == "file" || slices.ContainsFunc(p.files, func(f *fleetclient.ReviewAttachmentFile) bool { return f.Descriptor.Kind == "file" })) {
+	if len(p.files) >= api.ReviewAttachmentCount {
 		p.notice = "attachment limit reached"
 		return nil
 	}
@@ -264,7 +264,19 @@ func (m *model) submitInitialPrompt(background bool) tea.Cmd {
 	if !isolated {
 		targets = []draftModel{{scope.machine, scope.profile, scope.account, scope.provider, ""}}
 	}
+	parts := make([]api.ReviewAttachment, len(p.files))
+	for i, f := range p.files {
+		parts[i] = f.Descriptor
+	}
 	for _, t := range targets {
+		if problem := api.ReviewAttachmentLimitError(t.provider, parts); problem != "" {
+			p.notice = problem
+			return nil
+		}
+		if !api.ReviewAttachmentFitsFrame(t.provider, "send", parts) {
+			p.notice = t.profile + " cannot fit these attachments in the provider input"
+			return nil
+		}
 		if t.machine != scope.machine || !slices.ContainsFunc(m.draftPeer().Profiles, func(profile api.Profile) bool {
 			return profile.Managed && profile.Key == t.profile && profile.Provider == t.provider && profile.AccountScope == t.account && api.ValidSHA256(t.account)
 		}) {

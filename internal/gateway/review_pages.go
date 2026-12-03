@@ -287,6 +287,7 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 			composition, _ := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
 			if composition.Attachments == api.ReviewAttachmentsCapability && len(composition.Types) != 0 {
 				out.AttachmentTypes = composition.Types
+				out.AttachmentLimits = api.OfferedAttachmentLimits(actor.Foreground.Provider, composition.Types)
 				out.Capabilities = append(out.Capabilities, api.ReviewAttachmentsCapability)
 			}
 			if composition.ComposerGoal == api.ReviewComposerGoalCapability {

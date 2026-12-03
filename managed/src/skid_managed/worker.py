@@ -49,6 +49,7 @@ from ._input_attachments import (
     ComposedInput,
     Input,
     attachment_grant,
+    attachment_sizes_fit,
     composed_digest,
     input_digest,
     load_composed_input,
@@ -2122,7 +2123,9 @@ class Worker:
                 references_valid = False
         attachment_error = ""
         if attachments and not rich_question:
-            if media_unavailable:
+            if not attachment_sizes_fit(attachments):
+                attachment_error = "attachment_input_limit"
+            elif media_unavailable:
                 attachment_error = "attachment_type_unavailable"
             else:
                 try:

@@ -295,11 +295,16 @@ func (g *Gateway) submitManagedDelivery(ctx context.Context, handle, id, device 
 	if req.SessionProtocol != api.ManagedSessionProtocol {
 		return api.ReviewReceipt{}, managedworker.ErrSessionProtocol
 	}
-	if err := review.ValidateAttachments(req.Target.Foreground.Provider, req.Attachments); err != nil {
-		return api.ReviewReceipt{}, err
-	}
 	delivery, err := g.existingManagedDelivery(handle, id, req, device == "")
 	if errors.Is(err, review.ErrMissing) {
+		provider := req.Target.Foreground.Provider
+		if err := review.ValidateAttachments(provider, req.Attachments); err != nil {
+			return api.ReviewReceipt{}, err
+		}
+		operation := api.ReviewAttachmentOperation(req.Mode, req.ObservedRoot, req.FreshContext)
+		if !api.ReviewAttachmentFitsFrame(provider, operation, req.Attachments) {
+			return api.ReviewReceipt{}, review.ErrOversize
+		}
 		delivery, err = g.reserveManagedDelivery(ctx, handle, id, device, req)
 		if err != nil {
 			// Another caller may have frozen and consumed the editor during this read.

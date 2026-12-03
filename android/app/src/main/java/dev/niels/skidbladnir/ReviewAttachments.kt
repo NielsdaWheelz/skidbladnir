@@ -18,18 +18,43 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
-private const val IMAGE_LIMIT = 1 shl 30
+private const val IMAGE_LIMIT = 10 shl 20
+private const val IMAGES_TOTAL_LIMIT = 80 shl 20
 private const val CLAUDE_LIMIT = 32 shl 20
-private const val FILE_LIMIT = 50 shl 20
+internal const val FILE_LIMIT = 50 shl 20
 internal const val FILE_MEDIA_TYPE = "application/octet-stream"
-internal const val REVIEW_FILE_COUNT = 100
-internal const val QUESTION_FILE_COUNT = REVIEW_FILE_COUNT
-internal const val QUESTION_IMAGES_TOTAL = 80 shl 20
-internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
+internal const val ATTACHMENT_COUNT = 100
+internal const val QUESTION_FILE_COUNT = ATTACHMENT_COUNT
+internal const val QUESTION_IMAGES_TOTAL = IMAGES_TOTAL_LIMIT
 
 @Serializable internal data class ReviewAttachment(
     val kind: String, val mediaType: String, val name: String, val length: Int, val sha256: String,
 )
+@Serializable internal data class ReviewAttachmentLimits(val operation: String, val maxCount: Int,
+    val maxImageBytes: Int? = null, val maxTotalImageBytes: Int? = null,
+    val maxFileBytes: Int? = null, val maxEncodedFrameBytes: Int? = null)
+
+/** Path-backed files count as selections but add no base64 bytes to a provider frame. */
+internal fun reviewAttachmentLimitError(provider: String?, parts: List<ReviewAttachment>): String? {
+    if (parts.size > ATTACHMENT_COUNT) return "up to 100 attachments per message"
+    var images = 0L
+    var media = 0L
+    for (part in parts) {
+        when (part.kind) {
+            "image" -> {
+                if (part.length > IMAGE_LIMIT) return "each native image must be 10 MiB or smaller"
+                images += part.length
+                media += part.length
+            }
+            "document" -> media += part.length
+            "file" -> if (part.length > FILE_LIMIT) return "each supplied file must be 50 MiB or smaller"
+        }
+    }
+    if (images > IMAGES_TOTAL_LIMIT) return "native images must total 80 MiB or less"
+    if (provider.equals("Claude", ignoreCase = true) && media > CLAUDE_LIMIT) return "native images and PDFs exceed the 32 MiB Claude staging limit"
+    return null
+}
+
 @Serializable internal data class ReviewAttachmentSource(val action: String, val index: Int, val edit: String? = null)
 @Serializable internal data class PickedAttachment(val id: String, val descriptor: ReviewAttachment,
     val source: ReviewAttachmentSource? = null)
@@ -42,14 +67,30 @@ private val mediaTypes = setOf("image/png", "image/jpeg", "image/gif", "image/we
 internal fun ConversationPage.offersDelivery(mode: String, fresh: Boolean) =
     (if (fresh && mode == "direct" && !currentRoot.isNullOrEmpty()) "queue" else mode) in modes
 
+private fun ConversationPage.attachmentOperation(mode: String, fresh: Boolean) = when {
+    mode == "queue" || fresh -> "queue"
+    !currentRoot.isNullOrEmpty() -> "steer"
+    else -> "send"
+}
+
 internal fun ConversationPage.attachmentTypesFor(mode: String, fresh: Boolean = false): List<String> {
     if (MANAGED_SESSION_PROTOCOL !in capabilities || !offersDelivery(mode, fresh)) return emptyList()
-    val operation = when {
-        mode == "queue" || fresh -> "queue"
-        !currentRoot.isNullOrEmpty() -> "steer"
-        else -> "send"
-    }
-    return attachmentTypes[operation].orEmpty().filter { it in mediaTypes }
+    return attachmentTypes[attachmentOperation(mode, fresh)].orEmpty().filter { it in mediaTypes }
+}
+
+internal fun ConversationPage.attachmentProblem(mode: String, fresh: Boolean, parts: List<ReviewAttachment>): String? {
+    if (parts.isEmpty()) return null
+    reviewAttachmentLimitError(conversation?.provider, parts)?.let { return it }
+    val types = attachmentTypesFor(mode, fresh)
+    if (parts.any { it.mediaType !in types }) return "attachments unavailable in this send mode"
+    val native = parts.filter { it.kind != "file" }
+    if (native.isEmpty()) return null
+    val limits = attachmentLimits.firstOrNull { it.operation == attachmentOperation(mode, fresh) }
+        ?: return "reopen the conversation to refresh native attachment limits"
+    val limit = limits.maxEncodedFrameBytes
+    if (limit != null && native.sumOf { 4 * ((it.length.toLong() + 2) / 3) } >= limit)
+        return "native attachments exceed the ${limit shr 20} MiB encoded limit for this send mode"
+    return null
 }
 
 private fun attachmentType(header: ByteArray): String? {
@@ -72,7 +113,7 @@ private fun attachmentType(header: ByteArray): String? {
 
 /** Keep the selected bytes private with the local draft, including after the document provider closes. */
 internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: File, id: String,
-    allowed: List<String>, provider: String?, question: Boolean = false): PickedAttachment = withContext(Dispatchers.IO) {
+    allowed: List<String>, question: Boolean = false): PickedAttachment = withContext(Dispatchers.IO) {
     try {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -91,9 +132,8 @@ internal suspend fun readAttachment(resolver: ContentResolver, uri: Uri, path: F
             }
             if (header.isEmpty()) throw ReviewCallFailure(null, "selected file is empty")
             val preferredLimit = when {
-                question && preferredType.startsWith("image/") -> 10 shl 20
+                preferredType.startsWith("image/") -> IMAGE_LIMIT
                 question || preferredType == FILE_MEDIA_TYPE -> FILE_LIMIT
-                provider.equals("Codex", ignoreCase = true) -> IMAGE_LIMIT
                 else -> CLAUDE_LIMIT
             }
             val limit = if (!question && FILE_MEDIA_TYPE in allowed) maxOf(preferredLimit, FILE_LIMIT) else preferredLimit

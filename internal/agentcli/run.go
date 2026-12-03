@@ -328,6 +328,9 @@ skid send HANDLE (TEXT | --stdin)
   accepts /compact INSTRUCTIONS. codex accepts /compact alone.
   with --epoch, --review-target takes the exact managed target from skid info --json.
   repeat attachment flags in input order. --file supplies a saved host path. omit --stdin for attachments only.
+  up to 100 attachments, 10 MiB per native image, 80 MiB of images, and 50 MiB per supplied file.
+  codex queue must fit a 4 MiB encoded reply. claude native images and PDFs share a 16 MiB
+  encoded input budget with the message text. skid info --json lists limits for each offered operation.
   repeat --thread-reference with exact rows from skid conversations --json.
   without --id, sends one direct input to a managed session with a generated id.
 `},
@@ -837,7 +840,7 @@ func parse(args []string) (command, error) {
 			return result, invalid
 		}
 		for _, part := range result.attachments {
-			if operation == "answer" && part.kind != "file" || part.kind == "file" && len(result.attachments) > api.ReviewFileCount {
+			if operation == "answer" && part.kind != "file" {
 				return result, invalid
 			}
 		}

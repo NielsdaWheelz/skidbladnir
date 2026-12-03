@@ -127,7 +127,7 @@ func (s *Store) StageEditedAttachment(socket, action string, index int, stage ap
 	if editor == nil || source == nil || !api.ValidUUID(source.Edit) || !api.ValidUUID(source.Action) ||
 		!api.ValidUUID(stage.Target.Thread) || !api.ValidUUID(action) || source.Action == action || source.Index < 0 ||
 		!api.ValidUUID(stage.Epoch) || stage.Target.Session.Machine != s.machine || index < 0 || index >= api.ReviewAttachmentCount ||
-		(stage.Attachment.Kind == "file" && index >= api.ReviewFileCount) || !stage.Attachment.Valid(stage.Target.Foreground.Provider) {
+		!stage.Attachment.Valid(stage.Target.Foreground.Provider) {
 		return out, ErrInvalid
 	}
 	dir, err := s.attachmentDir(socket)

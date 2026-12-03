@@ -57,7 +57,7 @@ func (client *Client) reviewAt(ctx context.Context, target peer, method, path st
 		route.status = http.StatusNoContent
 	}
 	operation := "review"
-	if stage, ok := in.(api.ReviewAttachmentStage); ok && stage.InteractionID != "" {
+	if _, ok := in.(api.ReviewAttachmentStage); ok {
 		// The last page can run a document reader for up to 15 seconds.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 40*time.Second)
