@@ -1437,7 +1437,9 @@ class CodexWorker:
                 return None
             raise
 
-    async def delivery_status(self, action: str, root: str) -> str | None:
+    async def delivery_status(
+        self, action: str, root: str, expected: ComposedInput | None = None
+    ) -> str | None:
         turn = await self._turn_info(self.thread.id, root)
         marker = turn.get("rootTurnId") if turn else None
         if not isinstance(marker, str) or not marker:

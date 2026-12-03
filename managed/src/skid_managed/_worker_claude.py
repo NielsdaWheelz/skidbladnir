@@ -35,7 +35,15 @@ from ._claude_history import (
 from ._claude_project_init import ProjectInit
 from ._claude_resume_dialog import ClaudeResumeDialogs
 from ._claude_work import ClaudeWork, control_work, work_stop_grant, workflow_start_offer
-from ._input_attachments import CLAUDE_TYPES, ComposedInput, Input, composed_digest, require_input
+from ._input_attachments import (
+    CLAUDE_TYPES,
+    ComposedInput,
+    Input,
+    claude_input_digest,
+    claude_steer_id,
+    composed_digest,
+    require_input,
+)
 from ._input_history import InputBindings, TimedInput
 from ._limits import _MAX_FINAL_TEXT_BYTES
 from ._review_items import block as review_block
@@ -90,7 +98,7 @@ class _Root:
 class _Steer:
     action: str
     changed: asyncio.Event = field(default_factory=asyncio.Event)
-    ended: bool = False
+    refused: bool = False
     result: dict[str, Any] | None = None
 
 
@@ -673,6 +681,14 @@ class ClaudeWorker:
         require_input(self.permits, operation, text)
         if init is not None:
             init.before = _project_init.instructions(init.path)
+        native_prompt = claude_steer_id(prompt, text) if operation == "steer" else prompt
+        if (
+            native_prompt != prompt
+            and await asyncio.to_thread(claude_input_digest, content) != composed_digest(text)
+        ):
+            raise UnsupportedCapability(
+                "The encoded image input changed before dispatch", reason="attachment_input_changed"
+            )
         if priority == "later":
             self.queued_payloads[prompt] = composed_digest(text)
 
@@ -683,7 +699,7 @@ class ClaudeWorker:
                 self.on_input(prompt)
             yield {
                 "type": "user",
-                "uuid": prompt,
+                "uuid": native_prompt,
                 "message": {"role": "user", "content": content},
                 "parent_tool_use_id": None,
                 "priority": priority,
@@ -1276,38 +1292,37 @@ class ClaudeWorker:
             or not self.connected
         ):
             return None
-        steering = self.steering = _Steer(action)
-        digest = composed_digest(text) if isinstance(text, ComposedInput) else None
+        native = claude_steer_id(action, text)
+        steering = self.steering = _Steer(native)
+        expected = text if isinstance(text, ComposedInput) else None
+        digest = composed_digest(expected) if expected is not None else None
         try:
             async with asyncio.timeout(_STEER_CUSTODY_SECONDS):
                 async with self.claude_controls.lock:
                     await self._send(action, text, operation="steer")
+                await steering.changed.wait()
                 while self.connected:
-                    await steering.changed.wait()
-                    steering.changed.clear()
-                    # Replayed input can precede its canonical journal append.
-                    for _ in range(4):
-                        position = await asyncio.to_thread(
-                            self.history.delivery_position, action, digest
-                        )
-                        if position:
-                            root_id, _ = position
-                            receiving = (
-                                original if root_id == original.id else self.pending.get(root_id)
-                            )
-                            if not receiving and root_id not in self.completed:
-                                receiving = self._observe_root(root_id)
-                            if receiving:
-                                receiving.steered.add(action)
-                                self.unowned.discard(action)
-                                if steering.result is not None and not receiving.result.done():
-                                    outcome = self._for_root(receiving, steering.result)
-                                    if outcome is not None:
-                                        self._finish(receiving, outcome)
-                            return position
-                        await asyncio.sleep(0.05)
-                    if steering.ended:
+                    # The exact command can finish before its canonical journal row is readable.
+                    # Keep the existing custody deadline across both native observations.
+                    position = await asyncio.to_thread(
+                        self.history.delivery_position, action, digest, expected
+                    )
+                    if position:
+                        root_id, _ = position
+                        receiving = original if root_id == original.id else self.pending.get(root_id)
+                        if not receiving and root_id not in self.completed:
+                            receiving = self._observe_root(root_id)
+                        if receiving:
+                            receiving.steered.add(native)
+                            self.unowned.discard(native)
+                            if steering.result is not None and not receiving.result.done():
+                                outcome = self._for_root(receiving, steering.result)
+                                if outcome is not None:
+                                    self._finish(receiving, outcome)
+                        return position
+                    if steering.refused:
                         break
+                    await asyncio.sleep(0.1)
             raise ProtocolDefect("Claude did not prove the delivered user item")
         except (TimeoutError, ProtocolDefect, SdkUnavailable):
             # No new input may overtake a native command of unknown disposition.
@@ -1413,7 +1428,7 @@ class ClaudeWorker:
     ) -> tuple[str, str] | None:
         # Claude may keep a steer for a later turn. Its journal identifies the receiver.
         digest = composed_digest(expected) if expected else None
-        return await asyncio.to_thread(self.history.delivery_position, action, digest)
+        return await asyncio.to_thread(self.history.delivery_position, action, digest, expected)
 
     async def queued_item(
         self, action: str, payload_sha256: str, expected: ComposedInput | None = None
@@ -1478,15 +1493,13 @@ class ClaudeWorker:
 
         return await asyncio.to_thread(read)
 
-    async def accepted_item(self, action: str, root: str) -> str:
-        position = await self.delivery_position(action)
-        return position[1] if position and position[0] == root else ""
-
-    async def delivery_status(self, action: str, root: str) -> str | None:
-        position = await self.delivery_position(action)
+    async def delivery_status(
+        self, action: str, root: str, expected: ComposedInput | None = None
+    ) -> str | None:
+        position = await self.delivery_position(action, expected)
         if not position or position[0] != root or not position[1]:
             return None
-        return "accepted" if root == action else "steered"
+        return "accepted" if root in (action, claude_steer_id(action, expected)) else "steered"
 
     async def run(
         self,
@@ -1930,9 +1943,7 @@ class ClaudeWorker:
                 and message.get("uuid") == steering.action
                 or steering.action in echoes
             ):
-                steering.ended |= (
-                    state in ("completed", "cancelled", "discarded", "refused") or kind == "result"
-                )
+                steering.refused |= state in ("cancelled", "discarded", "refused")
                 if kind == "result":
                     steering.result = message
                 steering.changed.set()

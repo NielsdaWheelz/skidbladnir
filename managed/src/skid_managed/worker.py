@@ -246,7 +246,9 @@ class Provider(Protocol):
     async def recall_queued(
         self, action: str, payload_sha256: str, expected: ComposedInput | None = None, /
     ) -> str | None: ...
-    async def delivery_status(self, action: str, root: str, /) -> str | None: ...
+    async def delivery_status(
+        self, action: str, root: str, expected: ComposedInput | None = None, /
+    ) -> str | None: ...
     def work(self) -> list[dict[str, Any]]: ...
     def delegation_modes(self) -> dict[str, str] | None: ...
 
@@ -1126,7 +1128,9 @@ class Worker:
                 state = (
                     "steered"
                     if root == expected_root
-                    else await self.provider.delivery_status(action, root)
+                    else await self.provider.delivery_status(
+                        action, root, text if isinstance(text, ComposedInput) else None
+                    )
                 )
                 if state not in ("steered", "accepted"):
                     self._record(action, "unknown", reason="outcome_unconfirmed")
@@ -2014,7 +2018,7 @@ class Worker:
             elif entry.get("queued") and not entry.get("sent_now"):
                 state = "accepted"
             else:
-                state = await provider.delivery_status(action, root)
+                state = await provider.delivery_status(action, root, expected)
         except (
             AgentRuntimeError,
             AgentRuntimeDefect,

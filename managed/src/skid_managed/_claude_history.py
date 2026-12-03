@@ -19,7 +19,14 @@ from xml.etree import ElementTree
 
 from ._claude_guidance import retained_guidance
 from ._idle_compaction import ClaudeContextSample, context_sample
-from ._input_attachments import claude_input_digest
+from ._input_attachments import (
+    ComposedInput,
+    PartDigest,
+    claude_input_digest,
+    claude_steer_id,
+    composed_digest,
+    original_image_digest,
+)
 from ._input_history import InputBindings, TimedInput, native_input_text
 from ._review_items import ProposedPlan, block, display_json, tool_content
 from .errors import SessionMismatch
@@ -1383,6 +1390,7 @@ class ClaudeHistory:
         stream: BinaryIO,
         addr: dict[str, Any],
         expected_digest: str | None = None,
+        committed_images: tuple[PartDigest, ...] | None = None,
     ) -> list[dict[str, Any]]:
         stream.seek(addr["offset"])
         row = json.loads(stream.readline())
@@ -1447,8 +1455,16 @@ class ClaudeHistory:
                 return []
             return [command_block(self.thread, addr["turn"], addr["uuid"], text)]
         content = row["attachment"]["prompt"] if addr["steer"] else row["message"].get("content")
-        if expected_digest is not None and claude_input_digest(content) != expected_digest:
-            return []
+        if expected_digest is not None:
+            observed = claude_input_digest(content)
+            if observed is None:
+                return []
+            if observed != expected_digest:
+                if committed_images is not None:
+                    if claude_input_digest(content, committed_images) != expected_digest:
+                        return []
+                elif not self._matches_original_images(stream, row, content, expected_digest):
+                    return []
         root = addr["turn"]
         # A root can hold several replies. An item's enclosing reply is the
         # first finished native assistant row at or after it on the main chain.
@@ -1554,10 +1570,13 @@ class ClaudeHistory:
             self._refresh(stream)
             matches: list[TimedInput] = []
             partial = False
+            by_row: dict[tuple[str, str], set[str]] = defaultdict(set)
+            for binding in actions.values():
+                native_row = binding.item.partition("/")[0]
+                by_row[binding.root, native_row].add(binding.item)
             for addr in reversed(self.visible):
-                action = addr.get("steer") or addr["uuid"]
-                binding = actions.get(action)
-                if addr["type"] != "user" or binding is None or binding.root != addr["turn"]:
+                items = by_row.get((addr["turn"], addr["uuid"]))
+                if addr["type"] != "user" or not items:
                     continue
                 stream.seek(addr["offset"])
                 row = json.loads(stream.readline())
@@ -1569,7 +1588,7 @@ class ClaudeHistory:
                     row["attachment"]["prompt"] if addr["steer"] else row["message"]["content"]
                 )
                 if not any(
-                    item["source"]["item"] == binding.item
+                    item["source"]["item"] in items
                     for item in content_blocks(
                         self.thread, addr["turn"], addr["uuid"], "user", content
                     )
@@ -1603,9 +1622,80 @@ class ClaudeHistory:
                     return sample
             return None
 
+    def _matches_original_images(
+        self, stream: BinaryIO, user: dict[str, Any], content: object, expected: str
+    ) -> bool:
+        """Claude may resize an image in the user row and retain its original in a turn companion."""
+        ids = user.get("imagePasteIds")
+        prompt = user.get("promptId")
+        if (
+            user.get("rowSource") != "local"
+            or not isinstance(prompt, str)
+            or not prompt
+            or not isinstance(ids, list)
+            or not ids
+            or any(type(ident) is not int or ident <= 0 for ident in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            return False
+        # Follow only this user's native attachment chain. A later user or assistant
+        # starts a different causal scope, even if the same image was selected there.
+        parents = {user["uuid"]}
+        for addr in self.rows:
+            if (
+                addr["parentUuid"] not in parents
+                or not addr["local"]
+                or addr["isSidechain"]
+                or addr["teamName"]
+            ):
+                continue
+            if addr["type"] == "attachment":
+                parents.add(addr["uuid"])
+                continue
+            if addr["type"] != "user" or not addr["isMeta"]:
+                continue
+            stream.seek(addr["offset"])
+            companion = json.loads(stream.readline())
+            if (
+                companion.get("uuid") != addr["uuid"]
+                or companion.get("sessionId") != self.thread
+                or companion.get("turnCompanion") is not True
+                or companion.get("rowSource") != "local"
+                or companion.get("promptId") != prompt
+            ):
+                continue
+            parts = (companion.get("message") or {}).get("content")
+            if not isinstance(parts, list) or len(parts) != len(ids):
+                continue
+            originals: list[PartDigest] = []
+            for ident, part in zip(ids, parts, strict=True):
+                if not isinstance(part, dict) or part.get("type") != "text":
+                    break
+                cue = part.get("text")
+                if not isinstance(cue, str) or not (
+                    match := re.fullmatch(r"\[Image: source: (.+)\]", cue)
+                ):
+                    break
+                path = Path(match[1])
+                if (
+                    not path.is_absolute()
+                    or path.parent.name != "images"
+                    or path.parent.parent.name != self.thread
+                    or path.stem != str(ident)
+                    or not (fingerprint := original_image_digest(path))
+                ):
+                    break
+                originals.append(fingerprint)
+            else:
+                return claude_input_digest(content, tuple(originals)) == expected
+        return False
+
     def delivery_position(
-        self, action: str, expected_digest: str | None = None
+        self, action: str, expected_digest: str | None = None, expected: ComposedInput | None = None
     ) -> tuple[str, str] | None:
+        if expected is not None and composed_digest(expected) != expected_digest:
+            return None
+        native = claude_steer_id(action, expected)
         path = self.locate(self.thread, str(self.cwd))
         if path is None:
             return None
@@ -1615,11 +1705,19 @@ class ClaudeHistory:
                 addr
                 for addr in self.visible
                 if addr["type"] == "user"
-                and (addr["uuid"] == action or addr.get("steer") == action)
+                and (addr["uuid"] in (action, native) or addr.get("steer") in (action, native))
             ]
             if len(candidates) != 1:
                 return None
-            items = self._blocks(stream, candidates[0], expected_digest)
+            addr = candidates[0]
+            originals = None
+            if expected is not None and native != action and (addr.get("steer") or addr["uuid"]) == native:
+                # This acknowledged native id commits to the ordered pre-conversion input.
+                # Claude retains only its resized representation for a busy-turn delivery.
+                originals = tuple(
+                    (a.kind, a.media_type, a.sha256) for a in expected.attachments if a.kind == "image"
+                )
+            items = self._blocks(stream, addr, expected_digest, originals)
             for item in items:
                 if item["source"]["itemKind"] in ("user", "image", "document", "audio"):
                     return candidates[0]["turn"], item["source"]["item"]

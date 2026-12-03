@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from unicodedata import category
+from uuid import UUID, uuid5
 
 from ._question_files import extracted_path, named_file, prompt_files
 from .errors import UnsupportedCapability
@@ -69,6 +70,13 @@ def composed_digest(prompt: Input) -> str:
     return input_digest(prompt.text, ((a.kind, a.media_type, a.sha256) for a in prompt.attachments))
 
 
+def claude_steer_id(action: str, text: Input | None) -> str:
+    """Bind Claude's native input UUID to the exact original images on a busy turn."""
+    if isinstance(text, ComposedInput) and any(a.kind == "image" for a in text.attachments):
+        return str(uuid5(UUID(action), "skid/claude/image-steer/" + composed_digest(text)))
+    return action
+
+
 def native_digest(
     content: object, attachment: Callable[[dict[str, Any]], PartDigest | None]
 ) -> str | None:
@@ -90,7 +98,11 @@ def native_digest(
     return input_digest(text, parts)
 
 
-def claude_input_digest(content: object) -> str | None:
+def claude_input_digest(
+    content: object, original_images: tuple[PartDigest, ...] | None = None
+) -> str | None:
+    images = iter(original_images or ())
+
     def attachment(part: dict[str, Any]) -> PartDigest | None:
         match part:
             case {
@@ -99,10 +111,35 @@ def claude_input_digest(content: object) -> str | None:
             } if media in CLAUDE_TYPES and kind == (
                 "document" if media == "application/pdf" else "image"
             ):
+                if original_images is not None and kind == "image":
+                    return next(images, None)
                 return base64_part_digest(kind, media, data)
         return None
 
-    return native_digest(content, attachment)
+    result = native_digest(content, attachment)
+    return result if next(images, None) is None else None
+
+
+def original_image_digest(path: Path) -> PartDigest | None:
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as image:
+            header = image.read(12)
+            if header.startswith(b"\x89PNG\r\n\x1a\n"):
+                media = "image/png"
+            elif header.startswith(b"\xff\xd8\xff"):
+                media = "image/jpeg"
+            elif header.startswith((b"GIF87a", b"GIF89a")):
+                media = "image/gif"
+            elif header.startswith(b"RIFF") and header[8:] == b"WEBP":
+                media = "image/webp"
+            else:
+                return None
+            image.seek(0)
+            return "image", media, hashlib.file_digest(image, "sha256").hexdigest()
+    except OSError:
+        return None
 
 
 def base64_part_digest(kind: str, media: str, data: str) -> PartDigest | None:
