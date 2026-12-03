@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,6 +45,12 @@ type PullWatchRead struct {
 	Remarks        []WatchRemark          `json:"remarks"`
 }
 
+type watchHead struct {
+	HeadRefOid          string
+	IsCrossRepository   bool
+	HeadRepositoryOwner struct{ Login string }
+}
+
 type watchApproval struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
@@ -79,7 +86,10 @@ func (s *Service) watchRead(ctx context.Context, r watchRef, fields, declaration
 		Number int
 		URL    string
 	}
-	if data.Viewer.Login == "" || !strings.EqualFold(data.Repository.NameWithOwner, r.owner+"/"+r.name) || json.Unmarshal(data.Repository.PullRequest, &identity) != nil || identity.Number != r.number || !strings.EqualFold(identity.URL, r.url) {
+	if !strings.EqualFold(data.Repository.NameWithOwner, r.owner+"/"+r.name) {
+		return "", ErrPullWatchInaccessible
+	}
+	if data.Viewer.Login == "" || json.Unmarshal(data.Repository.PullRequest, &identity) != nil || identity.Number != r.number || !strings.EqualFold(identity.URL, r.url) {
 		return "", errWatchChanged
 	}
 	return data.Viewer.Login, json.Unmarshal(data.Repository.PullRequest, dest)
@@ -112,16 +122,17 @@ func (s *Service) WatchPullRequest(ctx context.Context, folder, address string) 
 	ref := watchRef{folder, owner, name, address, number}
 	var first struct {
 		forgePullSnapshot
-		Mergeable, HeadRefOid string
-		Author                struct{ Login string }
-		Removals              struct {
+		watchHead
+		Mergeable string
+		Author    struct{ Login string }
+		Removals  struct {
 			Nodes []struct {
 				ID, RemovedAt string
 				Reason        *string
 			}
 		}
 	}
-	base := composerPullFields + ` author{login} headRefOid mergeable removals:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent {id removedAt:createdAt reason}}}`
+	base := composerPullFields + ` author{login} headRefOid isCrossRepository headRepositoryOwner{login} mergeable removals:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent {id removedAt:createdAt reason}}}`
 	viewer, err := s.watchRead(ctx, ref, base, "", nil, &first)
 	if err != nil {
 		return result, err
@@ -170,7 +181,7 @@ func (s *Service) WatchPullRequest(ctx context.Context, folder, address string) 
 		}
 		cursor = page.PageInfo.EndCursor
 	}
-	approvals, e := s.watchApprovals(ctx, ref, result.Head, first.HeadRefName)
+	approvals, e := s.watchApprovals(ctx, ref, first.watchHead, first.HeadRefName, viewer)
 	if e == nil {
 		result.Approvals = approvals
 	} else {
@@ -187,37 +198,93 @@ func cursorVars(after string) []string {
 	return nil
 }
 
-// gh follows the host's Link headers. A partial or denied Actions read must
-// never make the remaining visible checks look like a fully passing gate.
-func (s *Service) watchApprovals(ctx context.Context, r watchRef, head, branch string) ([]watchApproval, error) {
-	path := "repos/" + r.owner + "/" + r.name + "/actions/runs?" + url.Values{"head_sha": {head}, "branch": {branch}, "event": {"pull_request"}, "status": {"action_required"}, "per_page": {"100"}}.Encode()
-	var pages []struct {
-		WorkflowRuns []struct {
-			ID                        int64
-			Name                      string
-			URL                       string `json:"html_url"`
-			Head                      string `json:"head_sha"`
-			Branch                    string `json:"head_branch"`
-			Status, Conclusion, Event string
-			Pulls                     []struct{ Number int } `json:"pull_requests"`
-		} `json:"workflow_runs"`
+// GitHub can omit the pull request association on fork runs. The selected
+// number owns such a run only if the complete branch lookup identifies it uniquely.
+func (s *Service) uniqueWatchHead(ctx context.Context, r watchRef, head watchHead, branch, viewer string) error {
+	const query = `query($owner:String!,$name:String!,$head:String!,$after:String){
+	  viewer{login} repository(owner:$owner,name:$name){nameWithOwner
+	  pullRequests(first:100,after:$after,states:[OPEN],headRefName:$head){
+	    pageInfo{hasNextPage endCursor} nodes{number headRefOid isCrossRepository headRepositoryOwner{login}}}}}`
+	matches, seen := 0, 0
+	for cursor := ""; ; {
+		var data struct {
+			Viewer     struct{ Login string }
+			Repository struct {
+				NameWithOwner string
+				PullRequests  watchPage[struct {
+					Number int
+					watchHead
+				}]
+			}
+		}
+		vars := []string{"-f", "owner=" + r.owner, "-f", "name=" + r.name, "-f", "head=" + branch}
+		if err := s.forgeGraphQL(ctx, r.folder, query, append(vars, cursorVars(cursor)...), &data); err != nil {
+			return err
+		}
+		rows := data.Repository.PullRequests
+		seen += len(rows.Nodes)
+		if data.Viewer.Login != viewer || !strings.EqualFold(data.Repository.NameWithOwner, r.owner+"/"+r.name) || rows.Nodes == nil || seen > 1000 || head.HeadRepositoryOwner.Login == "" {
+			return errWatchChanged
+		}
+		for _, pr := range rows.Nodes {
+			if pr.HeadRefOid == head.HeadRefOid && pr.IsCrossRepository == head.IsCrossRepository && strings.EqualFold(pr.HeadRepositoryOwner.Login, head.HeadRepositoryOwner.Login) {
+				if pr.Number != r.number {
+					return errWatchChanged
+				}
+				matches++
+			}
+		}
+		if !rows.PageInfo.HasNextPage {
+			if matches != 1 {
+				return errWatchChanged
+			}
+			return nil
+		}
+		if rows.PageInfo.EndCursor == "" || rows.PageInfo.EndCursor == cursor {
+			return errWatchChanged
+		}
+		cursor = rows.PageInfo.EndCursor
 	}
+}
+
+// gh follows Link headers. Decode its consecutive HTTP result bodies directly,
+// which also works with gh versions predating --slurp.
+func (s *Service) watchApprovals(ctx context.Context, r watchRef, head watchHead, branch, viewer string) ([]watchApproval, error) {
+	path := "repos/" + r.owner + "/" + r.name + "/actions/runs?" + url.Values{"head_sha": {head.HeadRefOid}, "branch": {branch}, "event": {"pull_request"}, "status": {"action_required"}, "per_page": {"100"}}.Encode()
 	var out capped
-	cmd := s.forgeCommand(ctx, r.folder, "api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", path)
+	cmd := s.forgeCommand(ctx, r.folder, "api", "--hostname", "github.com", "--method", "GET", "--paginate", path)
 	cmd.Stdout = &out
 	if err := runCommand(ctx, cmd); err != nil {
 		return nil, err
 	}
-	if out.over || json.Unmarshal(out.buffer.Bytes(), &pages) != nil || len(pages) == 0 {
+	if out.over || out.buffer.Len() == 0 {
 		return nil, errors.New("incomplete GitHub Actions read")
 	}
+	decoder := json.NewDecoder(&out.buffer)
 	runs := []watchApproval{}
-	for _, p := range pages {
-		if p.WorkflowRuns == nil {
+	seen := 0
+	for {
+		var page struct {
+			WorkflowRuns []struct {
+				ID                        int64
+				Name                      string
+				URL                       string `json:"html_url"`
+				Head                      string `json:"head_sha"`
+				Branch                    string `json:"head_branch"`
+				Status, Conclusion, Event string
+				Pulls                     []struct{ Number int } `json:"pull_requests"`
+			} `json:"workflow_runs"`
+		}
+		err := decoder.Decode(&page)
+		if err == io.EOF {
+			break
+		}
+		seen += len(page.WorkflowRuns)
+		if err != nil || page.WorkflowRuns == nil || seen > 1000 {
 			return nil, errors.New("incomplete GitHub Actions read")
 		}
-		for _, run := range p.WorkflowRuns {
-			if run.Head != head || run.Branch != branch || run.Event != "pull_request" || (run.Status != "action_required" && run.Conclusion != "action_required") {
+		for _, run := range page.WorkflowRuns {
+			if run.Head != head.HeadRefOid || run.Branch != branch || run.Event != "pull_request" || (run.Status != "action_required" && run.Conclusion != "action_required") {
 				continue
 			}
 			matches := false
@@ -225,16 +292,23 @@ func (s *Service) watchApprovals(ctx context.Context, r watchRef, head, branch s
 				matches = matches || pr.Number == r.number
 			}
 			if len(run.Pulls) == 0 {
-				return nil, errors.New("GitHub omitted the workflow run pull request association")
+				if !head.IsCrossRepository {
+					return nil, errors.New("GitHub omitted the workflow run pull request association")
+				}
+				matches = true
 			}
-			if !matches {
-				continue
+			if matches {
+				name := strings.TrimSpace(run.Name)
+				if name == "" {
+					name = "Workflow run " + strconv.FormatInt(run.ID, 10)
+				}
+				runs = append(runs, watchApproval{name, run.URL})
 			}
-			name := strings.TrimSpace(run.Name)
-			if name == "" {
-				name = "Workflow run " + strconv.FormatInt(run.ID, 10)
-			}
-			runs = append(runs, watchApproval{name, run.URL})
+		}
+	}
+	if len(runs) > 0 {
+		if err := s.uniqueWatchHead(ctx, r, head, branch, viewer); err != nil {
+			return nil, err
 		}
 	}
 	return runs, nil
