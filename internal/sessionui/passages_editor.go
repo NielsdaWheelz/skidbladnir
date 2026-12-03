@@ -38,6 +38,11 @@ func composerProblem(segments []api.ReviewSegment) string {
 		return promptLengthNotice
 	}
 	if err != nil {
+		for _, segment := range segments {
+			if segment.Text != nil && strings.ContainsRune(*segment.Text, 0) {
+				return "message contains a null character"
+			}
+		}
 		return "invalid message text or citation"
 	}
 	return ""
@@ -103,6 +108,7 @@ type passageEditResponse struct {
 	edit   *passageLocalEdit
 	result api.ReviewEditorResult
 	err    error
+	first  bool
 }
 
 type passageFlush struct {
@@ -504,6 +510,7 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 	if page.Editor.Pending != "" && !observingRestore {
 		return nil
 	}
+	first := local.Edit == nil || firstRestore
 	if local.Edit == nil {
 		if problem := composerProblem(local.Draft); problem != "" {
 			p.notice = problem
@@ -548,23 +555,23 @@ func (p *passageView) flushLocalEdit(firstRestore bool) tea.Cmd {
 		if edit.StashID != "" {
 			store, err := p.openStash()
 			if err != nil {
-				return passageEditResponse{p, edit, api.ReviewEditorResult{}, err}
+				return passageEditResponse{p, edit, api.ReviewEditorResult{}, err, false}
 			}
 			owned := store.claimed(edit.StashID, edit.ID, p.journal) >= 0
 			store.lock.Close()
 			if !owned {
-				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil}
+				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil, false}
 			}
 			if observingRestore {
 				result, err := p.client.ObserveManagedEdit(p.ctx, edit.ID, routed)
 				if err == nil && result.State == "conflict" {
 					err = errors.New("original stash receipt does not match")
 				}
-				return passageEditResponse{p, edit, result, err}
+				return passageEditResponse{p, edit, result, err, false}
 			}
 		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
-		return passageEditResponse{p, edit, result, err}
+		return passageEditResponse{p, edit, result, err, first}
 	}
 }
 
@@ -575,7 +582,15 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	p.editing = false
 	if msg.err != nil {
 		var failure *fleetclient.Failure
-		if msg.edit.StashID == "" && errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
+		if errors.As(msg.err, &failure) && failure.Code == "RequestTooLarge" && failure.Dispatch == "not_sent" {
+			if !msg.first {
+				p.notice = "earlier edit outcome unconfirmed · checking the original request"
+				return nil
+			}
+			if msg.edit.StashID != "" {
+				p.stopStashEdit(msg.edit, api.ReviewEditor{})
+				return nil
+			}
 			p.local.Edit, p.sendAfterEdit = nil, nil
 			p.notice = "draft saved here · this connection refused the message size"
 			p.persist()

@@ -1194,7 +1194,8 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
         try {
             while (true) {
                 if (MANAGED_SESSION_PROTOCOL !in page?.capabilities.orEmpty() || expected != null && main.segments != expected) return
-                val pending = journal.edit ?: run {
+                val previous = journal.edit
+                val pending = previous ?: run {
                     if (main.composition != null) return
                     val base = journal.base ?: return
                     if (base.pending != null) return // a frozen send keeps newly typed words local
@@ -1224,6 +1225,7 @@ internal class SessionDrafts(private val api: ReviewGateway, val pane: PaneRef, 
                 val result = try { writeEditor(pending.copy(request = request)) }
                 catch (failure: ReviewCallFailure) {
                     if (failure.status == 413 && failure.notSent) {
+                        if (previous != null) throw ReviewCallFailure(413, "Earlier edit outcome unconfirmed · checking the original request")
                         persist { copy(edit = null) }
                         throw ReviewCallFailure(413, "Draft saved here · this connection refused the message size", notSent = true)
                     }
