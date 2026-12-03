@@ -368,6 +368,13 @@ func (p *passageView) acceptAttachment(event passageAttachmentPicked) {
 		}
 		files = append(files, file)
 	}
+	if picker.question == nil && len(files) > api.ReviewFileCount && slices.ContainsFunc(files, func(file passageAttachment) bool {
+		return file.Descriptor.Kind == "file"
+	}) {
+		discard()
+		p.notice = fmt.Sprintf("messages with files allow up to %d attachments", api.ReviewFileCount)
+		return
+	}
 	if !p.setPickerFiles(picker, files) {
 		discard()
 		return

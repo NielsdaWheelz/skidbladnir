@@ -21,7 +21,8 @@ private const val IMAGE_LIMIT = 1 shl 30
 private const val CLAUDE_LIMIT = 32 shl 20
 private const val FILE_LIMIT = 50 shl 20
 internal const val FILE_MEDIA_TYPE = "application/octet-stream"
-internal const val QUESTION_FILE_COUNT = 100
+internal const val REVIEW_FILE_COUNT = 100
+internal const val QUESTION_FILE_COUNT = REVIEW_FILE_COUNT
 internal const val QUESTION_IMAGES_TOTAL = 80 shl 20
 internal const val ATTACHMENT_COUNT = REVIEW_REQUEST_BYTES / 128
 
