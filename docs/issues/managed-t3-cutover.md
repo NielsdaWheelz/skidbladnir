@@ -53,7 +53,15 @@ ten policy cases passed on signed providers. after a crash during a change from 
 
 the mac terminal, android emulator and jarvis each sent a draft once after confirmed claude compaction. keeping history sent without compacting. with before-expiry compaction enabled, signed claude compacted once at 180.46 seconds on a five-minute cache entry. turning the setting off or reopening the conversation skipped the timer. the native resume dialog passed protocol replay. the signed reference cli did not emit that optional dialog in the backdated-session rehearsal. evidence in `skid-native/worker/compaction-return-verification.json`, `skid-owned/claude-expiry-timer-completed`, `skid-owned/claude-expiry-reopened-before-window` and `skid-owned/return-dialog-joined`.
 
-the pr stays in draft. open work includes active goal clearing, typed composer commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). check each [reference family](../managed-session-references.md), then verify the assembled release through host drain, terminal and physical handset actions. earlier machine and phone results apply to the revisions exercised.
+the pr stays in draft. an independent comparison traced all 17 [reference families](../managed-session-references.md) from pinned stable t3 to skid at `d6b4ad5f`. the dated report is retained in `independent-reference-audit/coverage.md`, sha256 `dcd1cf259cffc4e4e09fb1851d13a09634ad1f08c721d4496f592559fc4fadf8`. earlier installed-host and handset results apply to the versions tested.
+
+| open work at that revision | what closes it |
+| --- | --- |
+| new and saved conversations | select several repositories for a worktree, move the same thread into its new worktree, and pin, archive and restore a claude conversation. exercise background and multi-model launches at the stable desktop entry. |
+| composer and workspace | queue a message and file while offline, then deliver it once. send an ordinary generic file to each provider. exercise stash, save a proposed plan to the workspace, typed commands, [editing an earlier prompt](managed-edit-from-here.md) and [rich file previews](managed-rich-file-preview.md). |
+| control of running work | clear the displayed goal with the selected timing. stop a codex turn and check the command it started and a separate, unaffected command. verify delegated permissions, stopping children and waking the parent once after reconnect. |
+| settings, usage and extensions | verify what a new thread inherits across projects and accounts, show retained usage over the selected dates, restart a session to load changed extensions and finish a claude mcp sign-in within the selected thread. |
+| assembled release | verify the same package in both install paths. drain an old host, check both mixed-version directions and recover the original conversation after process loss. exercise transcript overflow, the adjacent terminal, a native workflow decision and background attention through the joined clients. record account observations separately from disposable model-service responses. |
 
 ## earlier service-backed evidence
 
