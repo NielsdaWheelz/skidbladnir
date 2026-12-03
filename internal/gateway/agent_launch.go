@@ -81,6 +81,8 @@ func (g *Gateway) putAgentLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	receipt, err := g.sessions.LaunchAgent(r.Context(), id, input, label)
 	switch {
+	case errors.Is(err, sessions.ErrAgentLaunchPreflightUnavailable):
+		writeError(w, apiError{api.Error{Code: "AgentLaunchPreflightUnavailable", Message: err.Error(), Dispatch: "not_sent"}, http.StatusServiceUnavailable})
 	case errors.Is(err, sessions.ErrAgentLaunchProtocol):
 		writeError(w, apiError{api.Error{Code: "AgentSessionProtocolMismatch", Message: "update the client, gateway and managed worker to start an agent."}, http.StatusConflict})
 	case errors.Is(err, sessions.ErrAgentLaunchConflict):

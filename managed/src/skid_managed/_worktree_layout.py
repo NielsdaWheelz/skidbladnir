@@ -122,7 +122,8 @@ def discover(project):
 
 def base_commit(repo, ref, from_origin, *, inspect=False):
     def local():
-        return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"), False
+        resolve = optional_git if inspect else git
+        return resolve(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"), False
 
     if not from_origin:
         return local()
@@ -178,10 +179,9 @@ def project_facts(cwd, selection):
     ref = selection or branch
     facts.update(head=head, branch=branch, baseRef=ref)
     if ref:
-        try:
-            facts["baseOid"], _ = base_commit(cwd, ref, True, inspect=True)
-        except subprocess.CalledProcessError:
-            pass
+        oid, _ = base_commit(cwd, ref, True, inspect=True)
+        if oid:
+            facts["baseOid"] = oid
     return facts
 
 

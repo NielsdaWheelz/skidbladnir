@@ -166,7 +166,13 @@ func (manager *Manager) qualifiedLaunchCommands(ctx context.Context, profile age
 		options = append(options, "--worktree")
 		if request.RequireGitProject {
 			page, err := manager.AgentWorktrees(ctx, api.AgentWorktreesRequest{Profile: request.Profile, Account: request.ExpectedAccount, CWD: cwd, InspectBaseRef: &request.WorktreeBaseRef})
-			if err != nil || page.Project == nil || page.Project.BaseOID == "" {
+			if errors.Is(err, ErrRetainedUnavailable) {
+				return "", "", ErrAgentLaunchPreflightUnavailable
+			}
+			if err != nil {
+				return "", "", err
+			}
+			if page.Project == nil || page.Project.BaseOID == "" {
 				return "", "", newSessionError(ErrorLaunchOptionsInvalid, "select a git project and an available base branch on this machine")
 			}
 			options = append(options, "--require-git-project")

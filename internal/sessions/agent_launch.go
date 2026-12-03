@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	ErrAgentLaunchConflict = errors.New("this launch id already describes a different request")
-	ErrAgentLaunchProtocol = errors.New("this host needs a compatible managed worker")
+	ErrAgentLaunchConflict             = errors.New("this launch id already describes a different request")
+	ErrAgentLaunchProtocol             = errors.New("this host needs a compatible managed worker")
+	ErrAgentLaunchPreflightUnavailable = errors.New("the host could not finish inspecting this launch; retry its original id")
 )
 
 type agentBirth struct {
@@ -449,6 +450,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		return api.AgentLaunchReceipt{}, err
 	}
 	if request.SessionProtocol != api.ManagedSessionProtocol || manager.InstalledSessionProtocol(ctx) != api.ManagedSessionProtocol || manager.InstalledPassageProtocol(ctx) != api.PassageProtocol {
+		if ctx.Err() != nil {
+			return api.AgentLaunchReceipt{}, ErrAgentLaunchPreflightUnavailable
+		}
 		return api.AgentLaunchReceipt{}, ErrAgentLaunchProtocol
 	}
 	birth = agentBirth{Digest: digest, Conversation: request.Conversation, Receipt: api.AgentLaunchReceipt{LaunchID: id, State: "unknown"}}
@@ -631,6 +635,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 			}
 		}
 		command, reopen, err := manager.qualifiedLaunchCommands(ctx, profile, cwd, launch, homeTrustLaunch)
+		if ctx.Err() != nil {
+			return ErrAgentLaunchPreflightUnavailable
+		}
 		if err != nil {
 			return err
 		}
@@ -655,6 +662,9 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		if original != nil && (birth.Settings == nil || !original.matches(*birth.Settings)) {
 			return errors.New("original_launch_settings_changed")
 		}
+		if ctx.Err() != nil {
+			return ErrAgentLaunchPreflightUnavailable
+		}
 		if remember != nil {
 			if err := manager.newThreadStore().Remember(*remember, modelSet, effortSet); err != nil {
 				return err
@@ -673,6 +683,8 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 	if birth.Receipt.State == "unknown" && c != nil {
 		held, err := manager.claimConversation(ctx, id, *c, nil, prepare, "")
 		switch {
+		case errors.Is(err, ErrAgentLaunchPreflightUnavailable):
+			return api.AgentLaunchReceipt{}, err
 		case err != nil:
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 		case held.Target != nil:
@@ -711,11 +723,18 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		}
 	} else if birth.Receipt.State == "unknown" {
 		if err := prepare(); err != nil {
+			// The fresh birth has no writer or tmux reservation until prepare succeeds.
+			if errors.Is(err, ErrAgentLaunchPreflightUnavailable) {
+				return api.AgentLaunchReceipt{}, ErrAgentLaunchPreflightUnavailable
+			}
 			birth.Receipt.State, birth.Receipt.Reason = "refused", err.Error()
 		}
 	}
 	if birth.Receipt.State == "unknown" {
-		created, err := manager.createLocked(ctx, input, nil, &confirmed)
+		// The durable birth now owns this dispatch, even if its caller disconnects.
+		dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		created, err := manager.createLocked(dispatch, input, nil, &confirmed)
 		birth.Receipt.Target = created.Target()
 		switch {
 		case err == nil:
