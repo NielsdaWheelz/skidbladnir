@@ -43,6 +43,9 @@ func (g *Gateway) reviewInput(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("a")
 	if r.Method == http.MethodGet {
 		receipt, err := g.currentReviewInput(r.Context(), id, false)
+		if errors.Is(err, review.ErrMissing) {
+			receipt, err = g.observeUsageRetry(r.Context(), id)
+		}
 		reviewResult(w, receipt, err)
 		return
 	}

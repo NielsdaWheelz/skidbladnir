@@ -80,6 +80,10 @@ func (l *lifecycleMenu) accept(r lifecycleReply) {
 			l.clock, l.sampled = serverTime, time.Now()
 		}
 	}
+	if r.result.State == "pending" {
+		l.notice = "generating title · press r to check"
+		return
+	}
 	l.id, l.change = "", nil
 	l.current, l.notice = r.result.Lifecycle, r.result.Reason
 }
@@ -156,7 +160,7 @@ func (l *lifecycleMenu) lines() []string {
 	if l.current.PinnedAt != "" {
 		pin = "unpin"
 	}
-	lines = append(lines, "p   "+pin, "a   archive conversation", "d   delete app conversation")
+	lines = append(lines, "p   "+pin, "a   archive conversation", "d   delete app conversation", "g   regenerate title")
 	if l.current.State == "settled" {
 		lines = append(lines, "s   return to active")
 	} else {
@@ -235,6 +239,8 @@ func (l *lifecycleMenu) key(k tea.KeyPressMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch key {
+	case "g":
+		q.Operation = "regenerate-title"
 	case "t":
 		q.Operation = "auto-settle-never"
 		if l.current.AutoSettleDisabled {

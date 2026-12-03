@@ -18,6 +18,7 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
 	"github.com/NielsdaWheelz/skidbladnir/internal/sessions"
 	"github.com/NielsdaWheelz/skidbladnir/internal/tmux"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
 )
 
 var errorReviewSourceOffline = apiError{api.Error{Code: "ReviewSourceOffline", Message: "source offline"}, http.StatusServiceUnavailable}
@@ -42,6 +43,9 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 		return false
 	}
 	if in.FileAssets != "" && (in.FileRevision == "" || !api.ValidSHA256(in.FileAssets)) {
+		return false
+	}
+	if in.FileDependency != "" && (in.FileRevision == "" || in.FileAssets != "" || in.CompleteSource || workdir.HTMLAssetType(in.FileDependency) == "") {
 		return false
 	}
 	if in.DiffBase != "" && (in.Kind != "workspace-diff" || !api.ValidDiffBase(in.DiffBase) || in.DiffBase == "list" && in.Cursor != "") {

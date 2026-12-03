@@ -10,17 +10,19 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     let title: String
     let mode: String
     let renderedMarkdown: URL?
+    let documentURL: URL?
     var reader: Process?
     var window: NSWindow?
     var loading: NSProgressIndicator?
     private var markdownToggle: NSButton?
     private weak var markdownWeb: WKWebView?
 
-    init(file: URL, title: String, mode: String, renderedMarkdown: URL?) {
+    init(file: URL, title: String, mode: String, renderedMarkdown: URL?, documentURL: URL?) {
         self.file = file
         self.title = title
         self.mode = mode
         self.renderedMarkdown = renderedMarkdown
+        self.documentURL = documentURL
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -42,7 +44,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
         } else if mode != "document" {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = documentURL != nil
             let web = WKWebView(frame: rect, configuration: configuration)
             let indicator = NSProgressIndicator()
             indicator.style = .spinning
@@ -58,7 +60,9 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
             web.navigationDelegate = self
             if renderedMarkdown != nil { markdownWeb = web }
             present(web)
-            if mode == "rendered" {
+            if let documentURL {
+                web.load(URLRequest(url: documentURL.appending(queryItems: [URLQueryItem(name: "nativeLinks", value: "1")])))
+            } else if mode == "rendered" {
                 web.loadFileURL(file, allowingReadAccessTo: file)
             } else {
                 inspect(web, query: "")
@@ -81,7 +85,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 
     private func present(_ viewer: NSView) {
         let frame = NSView()
-        let ownership = NSTextField(labelWithString: "Working copy at open")
+        let ownership = NSTextField(labelWithString: mode == "html-output" ? "Generated output" : "Working copy at open")
         ownership.font = .preferredFont(forTextStyle: .caption1)
         ownership.textColor = .secondaryLabelColor
         ownership.translatesAutoresizingMaskIntoConstraints = false
@@ -161,6 +165,7 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if loading != nil, documentURL != nil { webView.window?.makeFirstResponder(webView) }
         loading?.removeFromSuperview()
         loading = nil
     }
@@ -180,6 +185,32 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let documentURL, let url = action.request.url {
+            let root = documentURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let withinPreview = url.scheme == documentURL.scheme && url.host == documentURL.host
+                && url.port == documentURL.port && (url.path == "/" + root || url.path.hasPrefix("/" + root + "/"))
+            if withinPreview || url.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+            if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme),
+               let window, window.attachedSheet == nil {
+                if action.sourceFrame.isMainFrame {
+                    NSWorkspace.shared.open(url)
+                    return
+                }
+                let ask = NSAlert()
+                ask.messageText = "Open link in your browser?"
+                ask.informativeText = url.absoluteString
+                ask.addButton(withTitle: "Open link")
+                ask.addButton(withTitle: "Cancel")
+                ask.beginSheetModal(for: window) { answer in
+                    if answer == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+                }
+            }
+            return
+        }
         guard action.targetFrame?.isMainFrame == true, let url = action.request.url else {
             decisionHandler(.cancel)
             return
@@ -205,11 +236,19 @@ private final class PreviewWindow: NSObject, NSApplicationDelegate, NSWindowDele
 private struct FilePreviewApp {
     @MainActor static func main() {
         let args = CommandLine.arguments
-        guard args.count == 4 || args.count == 5 && args[1] == "markdown" && args[4].hasPrefix("/"),
-              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text"].contains(args[1]), args[3].hasPrefix("/") else { exit(2) }
+        guard args.count == 4 || args.count == 5,
+              ["document", "media", "image", "rendered", "archive", "sqlite", "table", "markdown", "text", "html", "html-output"].contains(args[1]),
+              args[3].hasPrefix("/") else { exit(2) }
+        let browserDocument = args[1] == "html" || args[1] == "html-output"
+        let documentURL = browserDocument && args.count == 5 ? URL(string: args[4]) : nil
+        if browserDocument {
+            guard let url = documentURL, url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+                  url.user == nil, url.password == nil, url.pathComponents.count == 2 else { exit(2) }
+        } else if args.count == 5 && (args[1] != "markdown" || !args[4].hasPrefix("/")) { exit(2) }
         let file = URL(fileURLWithPath: args[3])
         let context = PreviewWindow(file: file, title: args[2], mode: args[1],
-                                    renderedMarkdown: args.count == 5 ? URL(fileURLWithPath: args[4]) : nil)
+                                    renderedMarkdown: args.count == 5 && args[1] == "markdown" ? URL(fileURLWithPath: args[4]) : nil,
+                                    documentURL: documentURL)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.delegate = context

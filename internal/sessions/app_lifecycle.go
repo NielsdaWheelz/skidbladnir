@@ -84,6 +84,10 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 	if out.State == "conflict" {
 		return api.AppLifecycleReceipt{}, ErrConversationActionConflict
 	}
+	if out.State == "pending" && out.TitleOutcome == "pending" {
+		claim, err := m.titleCatalog(ctx, thread, id, map[string]any{})
+		return claim.Receipt, err
+	}
 	if out.State != "missing" {
 		if out.ID != id || out.Thread != thread || out.Lifecycle == nil {
 			return api.AppLifecycleReceipt{}, ErrRetainedUnavailable
@@ -118,6 +122,9 @@ func (m *Manager) applyAppLifecycle(ctx context.Context, thread, id string, requ
 	}
 	if err != nil {
 		return out, err
+	}
+	if request.Operation == "regenerate-title" {
+		return m.regenerateTitle(ctx, owner, id, request)
 	}
 	query["command"], query["owner"] = request, owner
 	if auto != nil {

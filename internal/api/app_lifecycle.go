@@ -8,17 +8,21 @@ import (
 const AppConversationsPath = "/v1/app-conversations/"
 
 type UsageLimitFailure struct {
-	Reason       string `json:"reason"`
-	Snoozed      bool   `json:"snoozed,omitempty"`
-	Provider     string `json:"provider"`
-	Account      string `json:"account"`
-	NativeThread string `json:"nativeThread"`
-	RunID        string `json:"runId"`
-	StoppedAt    string `json:"stoppedAt"`
-	ResetsAt     string `json:"resetsAt,omitempty"`
+	RequestID     string `json:"requestId,omitempty"`
+	RetryID       string `json:"retryId,omitempty"`
+	RecoveryState string `json:"recoveryState,omitempty"`
+	Reason        string `json:"reason"`
+	Snoozed       bool   `json:"snoozed,omitempty"`
+	Provider      string `json:"provider"`
+	Account       string `json:"account"`
+	NativeThread  string `json:"nativeThread"`
+	RunID         string `json:"runId"`
+	StoppedAt     string `json:"stoppedAt"`
+	ResetsAt      string `json:"resetsAt,omitempty"`
 }
 
 type AppLifecycle struct {
+	Title              string             `json:"title,omitempty"`
 	PinOrderKey        string             `json:"pinOrderKey,omitempty"`
 	ActiveOrderKey     string             `json:"activeOrderKey,omitempty"`
 	AutoSettleDisabled bool               `json:"autoSettleDisabled,omitempty"`
@@ -96,7 +100,7 @@ func (q AppLifecycleChange) Valid() bool {
 	switch q.Operation {
 	case "auto-settle-follow", "auto-settle-never":
 		return q.Until == ""
-	case "delete", "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
+	case "regenerate-title", "delete", "mark-read", "mark-unread", "settle", "unsettle", "unsnooze", "archive", "restore", "pin", "unpin":
 		return q.Until == ""
 	case "snooze":
 		_, err := time.Parse(time.RFC3339Nano, q.Until)

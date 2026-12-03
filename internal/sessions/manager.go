@@ -22,6 +22,7 @@ import (
 )
 
 type Manager struct {
+	titleHost        string
 	workerExecutable string
 	launchRouter     string
 	tmux             tmuxclient.Client
@@ -53,6 +54,7 @@ func New(config Config) (*Manager, error) {
 		profilesByKey[profile.Key] = profile
 	}
 	manager := &Manager{
+		titleHost:        api.NewUUID(),
 		workerExecutable: config.WorkerExecutable,
 		launchRouter:     config.LaunchRouter,
 		tmux:             tmux,

@@ -1,0 +1,159 @@
+// Package workspacehtml serves the selected working document to a local browser.
+package workspacehtml
+
+import (
+	"context"
+	_ "embed"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/NielsdaWheelz/skidbladnir/internal/api"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workdir"
+	"golang.org/x/sync/singleflight"
+)
+
+//go:embed assets/working-file.html
+var viewer []byte
+
+//go:embed assets/working-file-links.html
+var linkActions []byte
+
+//go:embed assets/working-file-policy.txt
+var documentPolicy string
+
+type localHTMLResource struct{ path, mediaType string }
+
+// Only the receiving browser gets this short-lived origin. The gateway bearer
+// remains in the fleet client. Each dependency is verified and frozen on its first read.
+// The caller keeps file immutable and removes its private directory after closing the view.
+// A nil readDependency serves only that snapshot.
+func Open(ctx context.Context, name, file string, readDependency func(context.Context, string, io.Writer) (string, error)) (string, func(), error) {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+		return "", nil, fs.ErrInvalid
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	authority := listener.Addr().String()
+	origin := "http://" + authority
+	prefix := "/" + api.NewUUID() + "/"
+	entry := name
+	var cached sync.Map
+	var reads singleflight.Group
+	cached.Store(entry, localHTMLResource{file, "text/html"})
+	resource := func(name string) (localHTMLResource, error) {
+		result, err, _ := reads.Do(name, func() (any, error) {
+			if found, ok := cached.Load(name); ok {
+				return found, nil
+			}
+			target, err := os.CreateTemp(filepath.Dir(file), "resource-*")
+			if err != nil {
+				return nil, err
+			}
+			read, finish := context.WithTimeout(ctx, 2*time.Minute)
+			defer finish()
+			mimeType, readErr := readDependency(read, name, target)
+			closeErr := target.Close()
+			if readErr != nil || closeErr != nil {
+				os.Remove(target.Name())
+				if readErr != nil {
+					return nil, readErr
+				}
+				return nil, closeErr
+			}
+			r := localHTMLResource{target.Name(), mimeType}
+			cached.Store(name, r)
+			return r, nil
+		})
+		if err != nil {
+			return localHTMLResource{}, err
+		}
+		return result.(localHTMLResource), nil
+	}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, ok := strings.CutPrefix(r.URL.Path, prefix)
+		if !ok || r.Host != authority || r.Method != "GET" && r.Method != "HEAD" {
+			http.NotFound(w, r)
+			return
+		}
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=()")
+		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		if path == "" {
+			h.Set("Content-Type", "text/html; charset=utf-8")
+			h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'")
+			_, _ = w.Write(viewer)
+			return
+		}
+		item := localHTMLResource{file, "text/plain; charset=utf-8"}
+		name := entry
+		if path != "source" {
+			name, ok = strings.CutPrefix(path, "files/")
+			if !ok || name != entry && (readDependency == nil || workdir.HTMLAssetType(name) == "") {
+				http.NotFound(w, r)
+				return
+			}
+			var err error
+			item, err = resource(name)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			// Modules, fonts and same-preview fetches originate in the sandbox's opaque origin.
+			if r.Header.Get("Origin") == "null" {
+				h.Set("Access-Control-Allow-Origin", "null")
+			}
+			if item.mediaType == "text/html" {
+				h.Set("Content-Security-Policy", strings.ReplaceAll(strings.TrimSpace(documentPolicy), "{origin}", origin))
+			} else if item.mediaType == "image/svg+xml" {
+				h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+			}
+		}
+		output, err := os.Open(item.path)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer output.Close()
+		h.Set("Content-Type", item.mediaType)
+		if item.mediaType == "text/html" {
+			info, err := output.Stat()
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			h.Set("Content-Length", strconv.FormatInt(info.Size()+int64(len(linkActions)), 10))
+			if r.Method == http.MethodGet {
+				if _, err := io.Copy(w, output); err == nil {
+					_, _ = w.Write(linkActions)
+				}
+			}
+			return
+		}
+		http.ServeContent(w, r, name, time.Time{}, output)
+	})
+	go func() { _ = server.Serve(listener) }()
+	return origin + prefix + "?file=" + url.QueryEscape(entry), func() {
+		cancel()
+		grace, done := context.WithTimeout(context.Background(), 3*time.Second)
+		defer done()
+		if server.Shutdown(grace) != nil {
+			_ = server.Close()
+		}
+	}, nil
+}

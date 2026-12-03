@@ -46,6 +46,24 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (g *Gateway) conversationPane(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("thread")
+	if !api.ValidUUID(thread) {
+		writeError(w, errorInvalidRequest)
+		return
+	}
+	conversation, pane, launchID, ok := g.sessions.ConversationPane(r.Context(), thread)
+	if !ok {
+		writeError(w, apiError{api.Error{Code: "ConversationPaneUnavailable", Message: "The linked conversation has no available pane."}, http.StatusNotFound})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Conversation api.AgentConversation `json:"conversation"`
+		Pane         api.Target            `json:"pane"`
+		LaunchID     string                `json:"launchId"`
+	}{conversation, pane, launchID}, nil)
+}
+
 func (g *Gateway) agentWorktrees(w http.ResponseWriter, r *http.Request) {
 	input, ok := decodeJSON[api.AgentWorktreesRequest](w, r)
 	if !ok {

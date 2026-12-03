@@ -12,6 +12,9 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -62,22 +65,37 @@ internal data class ThreadReferencePick(
     val target: JsonObject, val epoch: String, val note: Boolean, val environmentId: String,
     val selected: List<ReviewThreadReference>, val recalledFrom: String?, val draft: LocalText,
 ) {
-    fun accepts(row: ThreadReferenceOption): Boolean =
+    private fun eligible(row: ThreadReferenceOption): Boolean =
         row.environmentId.isNotBlank() && row.threadId.isNotBlank() && row.title.validThreadTitle() &&
-            row.scope != (environmentId to target.word("thread")) && selected.none { it.scope == row.scope }
+            row.scope != (environmentId to target.word("thread"))
 
-    suspend fun search(api: ReviewGateway, machine: MachineHandle, query: String): List<ThreadReferenceOption> {
+    fun accepts(row: ThreadReferenceOption) = eligible(row) && selected.none { it.scope == row.scope }
+
+    private suspend fun rows(api: ReviewGateway, machine: MachineHandle,
+        request: JsonObjectBuilder.() -> Unit): List<ThreadReferenceOption> {
         val page = api.read<ThreadReferenceResults>(machine, "POST", listOf("review-thread-references"), buildJsonObject {
             put("target", target)
             put("epoch", epoch)
-            put("query", query)
+            request()
         })
-        return page.threads.orEmpty().filter(::accepts).distinctBy { it.scope }
+        return page.threads.orEmpty().filter(::eligible).distinctBy { it.scope }
     }
+
+    suspend fun search(api: ReviewGateway, machine: MachineHandle, query: String) =
+        rows(api, machine) { put("query", query) }.filter(::accepts)
+
+    suspend fun resolve(api: ReviewGateway, machine: MachineHandle, environment: String,
+        threads: List<String>) = rows(api, machine) {
+        put("reference", buildJsonObject {
+            put("environmentId", environment)
+            put("threadIds", JsonArray(threads.map(::JsonPrimitive)))
+        })
+    }.filter { it.environmentId == environment && it.threadId in threads }
 }
 
 @Composable internal fun ThreadReferenceDialog(api: ReviewGateway, machine: MachineHandle, pick: ThreadReferencePick,
     current: Boolean, onClose: () -> Unit, onSelect: (ThreadReferenceOption) -> Unit) {
+    val clipboard = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.content.ClipboardManager::class.java)
     var query by remember { mutableStateOf("") }
     val search = query.trim()
     val tooLong = search.codePointCount(0, search.length) > 200
@@ -93,6 +111,10 @@ internal data class ThreadReferencePick(
     }
     AlertDialog(onDismissRequest = onClose, title = { Text("Reference thread") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(enabled = current, onClick = {
+                val link = copiedThreadUrl(pick.environmentId, requireNotNull(pick.target.word("thread")))
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Thread", link))
+            }) { Text("Copy this thread link") }
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), enabled = current,
                 label = { Text("Search thread titles") }, singleLine = true, isError = invalid)
             when {

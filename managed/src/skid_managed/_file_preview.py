@@ -229,8 +229,6 @@ def render_text(kind: str, name: str, text: str, clipped: bool, size: int | None
             return "<p>Could not render this diagram. Open the source to inspect it.</p>"
         svg = base64.b64encode(diagram.stdout).decode("ascii")
         return f'<img alt="{escape(name)}" src="data:image/svg+xml;base64,{svg}">'
-    if kind == "html":
-        return notice + passive(text)
     if kind == "markdown":
         return notice + passive(
             MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
@@ -253,7 +251,7 @@ def render_text(kind: str, name: str, text: str, clipped: bool, size: int | None
 
 def render(kind: str, name: str, data: bytes) -> str:
     suffix = Path(name).suffix.lower()
-    if kind in {"table", "html", "markdown", "mermaid", "text"}:
+    if kind in {"table", "markdown", "mermaid", "text"}:
         return render_text(
             kind,
             name,

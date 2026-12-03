@@ -37,6 +37,7 @@ def _records(
     records = []
     contexts = {}
     deleted: set[str] = set()
+    titles: dict[str,str] = {}
     sides: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for path in sorted(
         (*results.glob("managed-*.identity.json"), *results.glob("saved-*.identity.json"))
@@ -58,9 +59,9 @@ def _records(
             continue
         # A parent's one commit hides its exact attached side chats at the same instant.
         if row["side"] and row["parent"] not in contexts:
-            contexts[row["parent"]] = AppHistory.context_visits(results, row["parent"], deleted=deleted)
+            contexts[row["parent"]] = AppHistory.context_visits(results, row["parent"], deleted=deleted, titles=titles)
         if thread not in contexts:
-            contexts[thread] = AppHistory.context_visits(results, thread, deleted=deleted)
+            contexts[thread] = AppHistory.context_visits(results, thread, deleted=deleted, titles=titles)
         replacements, retired = contexts[thread]
         if retired_visits is not None:
             retired_visits.update(retired)
@@ -68,6 +69,8 @@ def _records(
         row["native"] = replacements.get(native, native)
         if (row["provider"], row["account"], row["native"]) in retired:
             continue
+        if thread in titles:
+            row["title"] = titles[thread]
         records.append(row)
         if row["side"]:
             sides.setdefault(row["thread"], []).append((path, row))
@@ -525,8 +528,8 @@ def _current_row(
     return max(rows, key=lambda r: r["updated"])
 
 
-def _settlement_candidates(results: Path, environment: str, after: str) -> dict:
-    from . import _app_lifecycle
+def _maintenance_candidates(results: Path, environment: str, after: str, *, recovery: bool) -> dict:
+    from . import _app_lifecycle, _usage_recovery
     from ._worktrees import attached_record
 
     threads = sorted(
@@ -538,10 +541,15 @@ def _settlement_candidates(results: Path, environment: str, after: str) -> dict:
     for thread in threads[:64]:
         try:
             with closing(open_history(_path(results, thread))) as db:
-                if db.execute("SELECT environment,thread FROM app").fetchall() == [
+                if db.execute("SELECT environment,thread FROM app").fetchall() != [
                     (environment, thread)
                 ]:
-                    visits[thread] = []
+                    continue
+                if recovery:
+                    failure = _app_lifecycle._state(db).get("usageLimit")
+                    if not isinstance(failure, dict) or failure.get("recoveryState") != "armed":
+                        continue
+                visits[thread] = []
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             continue  # One unreadable history cannot prevent maintenance on the others.
     if visits:
@@ -555,6 +563,10 @@ def _settlement_candidates(results: Path, environment: str, after: str) -> dict:
             if "transition" in row:
                 continue
             with closing(open_history(_path(results, thread))) as db:
+                if recovery:
+                    if due := _usage_recovery.due(db, row):
+                        candidates.append({key: row[key] for key in _VISIT_KEYS} | due)
+                    continue
                 snap = _app_lifecycle.settlement_snapshot(db, row, _app_lifecycle._state(db), now)
             if not snap:
                 continue
@@ -583,7 +595,9 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
     if query["environment"] != environment:
         raise ValueError("different reference host")
     if "settlementCandidates" in query:
-        return _settlement_candidates(results, environment, query["settlementCandidates"])
+        return _maintenance_candidates(results, environment, query["settlementCandidates"], recovery=False)
+    if "usageRecoveryDue" in query:
+        return _maintenance_candidates(results, environment, query["usageRecoveryDue"], recovery=True)
     if "adopt" in query:
         native = query["adopt"]
         address = native["conversation"]
@@ -667,6 +681,10 @@ def catalog(results: Path, environment: str, query: dict[str, Any]) -> dict[str,
             row = selected
         else:
             row = max(rows, key=lambda x: x["updated"])
+        if "titleHost" in target:
+            from . import _thread_title
+
+            return _thread_title.request(results, row, target)
         if "cancelled" in target:
             return _app_lifecycle.read(
                 results, row, cancelled=(target["ledger"], target["cancelled"])

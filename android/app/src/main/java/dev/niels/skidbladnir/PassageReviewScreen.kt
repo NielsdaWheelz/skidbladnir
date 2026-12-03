@@ -85,12 +85,18 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
         workShown = true
     }
     var composer by rememberSaveable { mutableStateOf(reader.composer) }
+    LaunchedEffect(controller.composerEntry.showMain, target.pane) {
+        if (controller.composerEntry.showMain == target.pane) {
+            composer = Composer.Main
+            controller.composerEntry.showMain = null
+        }
+    }
     var question by remember(target.lifetime) { mutableStateOf<ChildQuestion?>(null) }
     var showProviders by remember(drafts) { mutableStateOf(false) }
     var editPrompt by remember(drafts) { mutableStateOf<EditPrompt?>(null) }
     var workspacePick by remember(drafts) { mutableStateOf<WorkspaceReferencePick?>(null) }
     var threadPick by remember(drafts) { mutableStateOf<ThreadReferencePick?>(null) }
-    var inputHistory by remember(drafts) { mutableStateOf<InputHistoryPick?>(null) }
+    var inputHistory by remember(drafts) { mutableStateOf<MainEditorPick?>(null) }
     var changes by remember(reader) { mutableStateOf<PassageChanges?>(null) }
     var plan by remember(reader) { mutableStateOf<SelectedPlan?>(null) }
     val scroll = rememberScrollState(reader.scrollPosition)
@@ -105,7 +111,7 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
     val activeComposer by rememberUpdatedState(composer)
     val activePane by rememberUpdatedState(target.pane)
     fun workspaceCurrent() = reader.workCurrent && drafts.pane == activePane
-    fun historyCurrent(pick: InputHistoryPick) = workspaceCurrent() && composer == Composer.Main && drafts.inputHistoryCurrent(pick)
+    fun historyCurrent(pick: MainEditorPick) = workspaceCurrent() && composer == Composer.Main && drafts.inputHistoryCurrent(pick)
     fun openHistory() {
         if (!busy && workspaceCurrent() && composer == Composer.Main) inputHistory = drafts.inputHistoryPick()
     }
@@ -989,6 +995,13 @@ private suspend fun guarded(report: (String) -> Unit, block: suspend () -> Unit)
                 catch (_: IOException) { outcome = "private draft could not be saved" }
             }, onCitation = jump, modifier = fieldFocus.passageKeys(direct, queue, escape, onHistory.takeUnless { busy }),
             threadReferences = threadReferences, compact = compact, enabled = !heldMain,
+            onPasteReference = if (busy || unsettled || heldMain) null else { range, clip ->
+                val saved = field.saved()
+                act {
+                    val skipped = drafts.pasteComposerFragment(note, saved, range, clip)
+                    if (skipped != 0) outcome = "Kept unavailable references as text · $skipped"
+                }
+            },
             onPaste = { value, range, text ->
                 val bytes = text.encodeToByteArray()
                 val overflow = value.text.length.toLong() - range.length + text.length > PROMPT_CHARS

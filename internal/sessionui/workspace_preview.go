@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/NielsdaWheelz/skidbladnir/internal/workspacehtml"
 )
 
 type filePreviewClosed struct {
@@ -84,9 +86,23 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 		if ctx.Err() != nil {
 			return filePreviewClosed{m, ctx.Err()}
 		}
+		var documentURL string
+		if pin.Kind == "html" {
+			var closePreview func()
+			documentURL, closePreview, err = workspacehtml.Open(ctx, name, path,
+				func(read context.Context, dependency string, out io.Writer) (string, error) {
+					asset := request
+					asset.FileDependency = dependency
+					return m.client.ReadWorkspacePreview(read, m.ref, asset, pin, false, out)
+				})
+			if err != nil {
+				return filePreviewClosed{m, err}
+			}
+			defer closePreview()
+		}
 		if runtime.GOOS == "darwin" {
 			mode := "document"
-			if inspect || pin.Kind == "image" {
+			if inspect || pin.Kind == "image" || pin.Kind == "html" {
 				mode = pin.Kind
 			} else if pin.Kind == "audio" || pin.Kind == "video" {
 				mode = "media"
@@ -96,11 +112,18 @@ func (m *checkoutDiff) visualPreview() tea.Cmd {
 			args := []string{mode, filepath.Base(request.File.Path), path}
 			if markdown != "" {
 				args = append(args, markdown)
+			} else if documentURL != "" {
+				args = append(args, documentURL)
 			}
 			err = exec.CommandContext(ctx, localDesktopHelper("skid-file-preview"), args...).Run()
-		} else if err = exec.CommandContext(ctx, "xdg-open", path).Run(); err == nil {
-			// A desktop opener can return before its viewer reads the file.
-			<-ctx.Done()
+		} else {
+			if documentURL != "" {
+				path = documentURL
+			}
+			if err = exec.CommandContext(ctx, "xdg-open", path).Run(); err == nil {
+				// A desktop opener can return before its viewer reads the file.
+				<-ctx.Done()
+			}
 		}
 		if ctx.Err() != nil {
 			err = ctx.Err()

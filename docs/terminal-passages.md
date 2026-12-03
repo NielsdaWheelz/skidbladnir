@@ -9,6 +9,10 @@ desktop and android · implementation spec
 3. **send.** enter sends when idle or steers when supported. tab queues for the next turn in a busy editor offering queue. shift+enter inserts a newline. in the child form tab navigates and enter on the ready question opens the child. android offers labeled **send**, **queue** and **open child** actions. software return inserts a newline.
 4. **jump.** click a citation in a draft or sent message, or press `j` on a shelf row. the original words light up in their scrollable conversation. escape or android back restores the caller, caret, position and follow setting, even across sessions. other viewers keep their places.
 
+**share into android.** choose skid from another app’s share sheet, then choose the machine, project and profile in **new conversation**. shared text and supported files appear in the new conversation’s main draft. review them and press **send** when ready. **discard** removes the pending share.
+
+**open a linked draft.** `skid://threads/<machine-handle>/<app-thread-id>?prompt=<url-encoded-text>` opens that conversation’s main composer on an enrolled machine. choose **keep mine** or **replace** if the draft already has different text. attached files stay with the draft. copying selected references also carries readable text. **paste as text** inserts that text directly.
+
 **lifetimes.** the shelf is local to one viewer and session until skid quits. the worker owns the shared main draft. each device keeps private notes and unsent child questions. each sent message keeps its own numbered citations across devices and restarts.
 
 **desktop.** pin rows during drag while output continues. ignore empty ranges. show excerpts, one selected row and one key strip. use the existing right rail below folder details at 162+ columns, left rail at 110–161, edge overlay below 110. keep terminal dimensions fixed. click words to focus, number to jump. keyboard users focus the conversation, move with arrows, extend with shift+arrows and enter to save. letters in editors always type.
@@ -41,6 +45,10 @@ from a selected shell on its host, press `ctrl+g`, then `l` to list local tcp li
 each project can assign one setup command and one settle command. setup runs on worktree creation. switch off **async setup** to wait for a successful exit before the agent starts. agent-initiated creation requires full access to run setup. **on settle** runs in the thread's owned worktree. **stop on settle** closes that action's terminal when the thread settles. a failed setup or settle command leaves its terminal open for inspection.
 
 in the terminal main composer, `ctrl+s` stashes the draft and its attachments. press it in an empty composer to restore the sole entry or choose among several. `ctrl+g`, then `b`, opens the stash to browse or delete. it holds 100 entries until you restore or delete them. review text before restoring it in another project. linked conversations and citation chips need their original conversation. files need their original environment. their private copies expire after 24 hours. use `option+f` to remove or replace an expired file before sending.
+
+**resume at reset.** when a provider reports a failed turn and a future reset time, open work with `ctrl+g`, then `w`. select the limit, choose **resume at reset**, and confirm. skid schedules one new turn in that conversation with the message “Continue where you left off.” a native workflow still needs its own controls. scheduling is off for each new failure. **cancel scheduled resume** withdraws the request before the worker claims it.
+
+**hide chat until reset** controls visibility independently. after the deadline, the host checks the original account and checkout and can reopen the conversation. a later snooze, an occupied draft, or active work holds the retry.
 
 ## files in a question answer
 

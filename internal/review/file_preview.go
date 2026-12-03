@@ -55,7 +55,7 @@ func (s *Store) parseWorkingFile(ctx context.Context, file *os.File, preview api
 		if text == nil && preview.Length > readLimit {
 			return nil, ErrOversize
 		}
-	case "markdown", "html", "table", "mermaid", "text":
+	case "markdown", "table", "mermaid", "text":
 		readLimit = (1 << 20) + 1
 	case "font":
 		if preview.Length > 10<<20 {

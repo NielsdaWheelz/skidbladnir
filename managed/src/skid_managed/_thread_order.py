@@ -141,7 +141,7 @@ def plan(rows: list[dict], move: dict, results: Path, environment: str) -> list[
             key = _digits(value + (value % 26 == 0), width)
             if key not in reserved:
                 choices.append(key)
-        assignments = {k: v for k, v in zip(spread, choices) if stored.get(k) != v}
+        assignments = {k: v for k, v in zip(spread, choices, strict=False) if stored.get(k) != v}
     if any(k not in writable for k in assignments):
         return []
     return [{"thread": k, "key": v, "previous": stored.get(k, "")} for k, v in assignments.items()]
