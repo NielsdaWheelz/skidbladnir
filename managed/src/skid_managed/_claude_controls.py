@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -2680,13 +2681,16 @@ async def _rewind(worker: ClaudeWorker, operation: str, arguments: dict[str, Any
                 ) is None:
                     await asyncio.sleep(0.05)
                 await worker.rewind_view(removed)
-                if operation != "message.edit" and (history := view.history):
-                    with history.db:
-                        history.discard_turns(removed)
         except Exception as error:
             raise ProtocolDefect(
                 "Claude acknowledged the rewind but its view could not be verified"
             ) from error
+        if operation != "message.edit" and (history := view.history):
+            try:
+                with history.db:
+                    history.discard_turns(removed)
+            except sqlite3.Error as error:
+                raise ProtocolDefect("Claude rewound the conversation but skid could not update saved history") from error
     if files and files[1] != "restored":
         file_notice = "Files unchanged." if files[1] == "unchanged" else "File restore incomplete."
         worker._show_output(f"Claude restored the conversation. {file_notice}")

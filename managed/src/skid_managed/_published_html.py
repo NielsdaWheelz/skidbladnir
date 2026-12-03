@@ -82,7 +82,7 @@ async def render(
     else:
         if (not isinstance(title, str) or not 1 <= len(title.encode("utf-16-le")) // 2 <= 200
                 or type(height) is not int):
-            return {"error": "Choose a title of 1 to 200 characters and a height in CSS pixels."}
+            return {"error": "Choose a title of 1 to 200 UTF-16 units and an integer height in CSS pixels."}
         previous = history.db.execute(
             "SELECT digest,reference FROM published_html WHERE session=? AND turn=? AND call_id=?",
             identity,
@@ -137,7 +137,11 @@ async def render(
         return capture if current() else changed
 
     document = page["html"].encode()
-    title = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in title).strip() or "HTML"
+    # Keep joiners used by writing systems and emoji. Bidi controls can reorder adjacent UI text.
+    title = "".join(
+        " " if unicodedata.category(c) in {"Cc", "Zl", "Zp"} or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" else c
+        for c in title
+    ).strip() or "HTML"
     ref: dict[str, Any] = {
         "attachmentId": str(uuid4()), "title": title, "height": min(2000, max(80, height)),
     }

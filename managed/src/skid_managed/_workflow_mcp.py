@@ -86,7 +86,7 @@ def run_tool() -> None:
         meta={"anthropic/alwaysLoad": True},
     )
     async def html_preview(
-        ctx: Context, html: Annotated[str | None, Field(max_length=512000)] = None,
+        ctx: Context, html: Annotated[str | None, Field(min_length=1, max_length=512000, description="Inline HTML, up to 512000 UTF-16 units.")] = None,
         path: str | None = None, width: int | None = None, appearance: str | None = None,
     ) -> CallToolResult:
         args = {"html": html, "path": path, "width": width, "appearance": appearance}
@@ -111,8 +111,8 @@ def run_tool() -> None:
         meta={"anthropic/alwaysLoad": True},
     )
     async def html_render(
-        ctx: Context, title: Annotated[str, Field(min_length=1, max_length=200)], height: int,
-        html: Annotated[str | None, Field(max_length=512000)] = None, path: str | None = None,
+        ctx: Context, title: Annotated[str, Field(min_length=1, max_length=200, description="Page title, up to 200 UTF-16 units.")], height: int,
+        html: Annotated[str | None, Field(min_length=1, max_length=512000, description="Inline HTML, up to 512000 UTF-16 units.")] = None, path: str | None = None,
     ) -> dict[str, Any]:
         args = {"title": title, "height": height, "html": html, "path": path}
         return await invoke("html_render", {"arguments": {k: v for k, v in args.items() if v is not None}}, ctx)

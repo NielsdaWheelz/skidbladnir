@@ -97,7 +97,7 @@ const afterDoctype = (text: string, from: number) => {
 
 function readFile(path: string, limit: number, privateRoot: string, allowedRoots: string[] | null, page: boolean): Buffer {
   if (!isAbsolute(path) || path.startsWith("//")) throw new Error("Choose an absolute local file.");
-  const resolved = realpathSync(path);
+  const resolved = realpathSync.native(path);
   if (resolved === privateRoot || resolved.startsWith(privateRoot + sep)) {
     throw new Error("The selected file is private to skid.");
   }
@@ -126,14 +126,17 @@ function readFile(path: string, limit: number, privateRoot: string, allowedRoots
 export function preparePublishedHTML(input: {
   html?: string; path?: string; privateRoot: string; allowedRoots: string[] | null; preview: boolean;
 }): {html: string; missing: string[]} {
-  const root = realpathSync(input.privateRoot);
-  const allowedRoots = input.allowedRoots?.map(root => realpathSync(root)) ?? null;
+  const root = realpathSync.native(input.privateRoot);
+  const allowedRoots = input.allowedRoots?.map(root => realpathSync.native(root)) ?? null;
   let source: string;
   if (input.path !== undefined && input.html === undefined) {
     const bytes = readFile(input.path, PAGE_LIMIT, root, allowedRoots, true);
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     if (!/^\s*<(?:!doctype\s+html|html)[\s>]/i.test(source)) throw new Error("Choose an HTML document.");
-  } else if (typeof input.html === "string" && input.path === undefined && input.html.length > 0 && input.html.length <= 512000) {
+  } else if (typeof input.html === "string" && input.path === undefined) {
+    if (input.html.length === 0 || input.html.length > 512000) {
+      throw new RangeError("Inline HTML must contain 1 to 512000 UTF-16 units.");
+    }
     source = input.html;
   } else {
     throw new Error("Pass one HTML document or one HTML path.");
