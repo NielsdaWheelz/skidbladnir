@@ -14,7 +14,7 @@ import sys
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 from uuid import UUID
 
 from . import _project_layout_commands as commands
@@ -408,20 +408,28 @@ def _attached_row(results, app_thread, cwd):
     return None
 
 
-def delegated_worktree(results, app, cwd):
+class DelegatedWorktree(TypedDict):
+    cwd: str
+    baseRef: str
+    baseOid: NotRequired[str]
+    repositories: NotRequired[list[str]]
+
+
+def delegated_worktree(results: Path, app: str, cwd: Path) -> DelegatedWorktree:
     """Capture the parent's local commit before its immutable child task is accepted."""
     cwd = cwd.resolve(strict=True)
     row = _attached_row(results, app, cwd)
     source = Path(row["source"]) if row else cwd
     project, is_git, tracked = layout.project_for_layout(source)
-    plan = {"cwd": str(source), "baseRef": "HEAD"}
+    plan: DelegatedWorktree = {"cwd": str(source), "baseRef": "HEAD"}
     if is_git:
         head = layout.optional_git(cwd, "rev-parse", "--verify", "HEAD^{commit}")
         if not head or not layout.optional_git(project, "rev-parse", "--verify", head + "^{commit}"):
             raise LaunchRefused("parent_checkout_commit_unavailable")
         branch = layout.optional_git(cwd, "symbolic-ref", "--short", "HEAD")
-        matches = branch and layout.optional_git(project, "rev-parse", "--verify", "refs/heads/" + branch) == head
-        plan.update(baseRef=branch if matches else head, baseOid=head)
+        plan["baseRef"] = plan["baseOid"] = head
+        if branch and layout.optional_git(project, "rev-parse", "--verify", "refs/heads/" + branch) == head:
+            plan["baseRef"] = branch
     else:
         # An existing plain task folder can delegate only the repositories it checked out.
         selected = [Path(m["source"]) for m in layout.members(row)] if row else layout.default_repositories(tracked)

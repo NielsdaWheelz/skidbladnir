@@ -2869,6 +2869,35 @@ class Worker:
             return {"state": "unavailable"}
         return {"state": self.provider.recap_focus(viewer, sequence, focus)}
 
+    async def _delegation_parent(self, *, worktree: bool) -> dict[str, Any]:
+        workspace = self.provider.review_workspace
+        parent: dict[str, Any] = {
+            "epoch": self.editor.epoch,
+            "thread": self.provider.thread_id,
+            "current_root": self.provider.root_id,
+            "workspace": workspace,
+            "additional_directories": self.additional_directories,
+            "session_protocol": _SESSION_PROTOCOL,
+            "delegation_modes": self.provider.delegation_modes() if self.provider.connected else None,
+        }
+        if worktree:
+            if not workspace:
+                return {**parent, "state": "unavailable"}
+            try:
+                parent["delegated_worktree"] = await asyncio.to_thread(
+                    _worktrees.delegated_worktree, self.results, self.conversation.public,
+                    Path(workspace),
+                )
+            except LaunchRefused as error:
+                parent.update(state="refused", reason=error.code)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                parent["state"] = "unavailable"
+            if (self.retiring or self.provider.review_workspace != workspace or self.provider.root_id != parent["current_root"]
+                    or self.editor.epoch != parent["epoch"]
+                    or self.provider.delegation_modes() != parent["delegation_modes"]):
+                return {"state": "changed"}
+        return parent
+
     async def request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         end_writer = False
         try:
@@ -3100,28 +3129,7 @@ class Worker:
                     response = ({"state": "ready", "thread": native, "epoch": epoch, "prompt_checkout": checkpoint["root"]}
                                 if checkpoint else {"state": "changed"})
                 case {"op": "delegation-parent" | "delegation-parent-worktree"} if request.keys() == {"op"} and not self.retiring:
-                    response = {
-                        "epoch": self.editor.epoch,
-                        "thread": self.provider.thread_id,
-                        "current_root": self.provider.root_id,
-                        "workspace": self.provider.review_workspace,
-                        "additional_directories": self.additional_directories,
-                        "session_protocol": _SESSION_PROTOCOL,
-                        "delegation_modes": self.provider.delegation_modes() if self.provider.connected else None,
-                    }
-                    if request["op"] == "delegation-parent-worktree":
-                        try:
-                            response["delegated_worktree"] = await asyncio.to_thread(
-                                _worktrees.delegated_worktree, self.results, app, Path(response["workspace"])
-                            )
-                        except LaunchRefused as error:
-                            response.update(state="refused", reason=error.code)
-                        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                            response["state"] = "unavailable"
-                        if (self.retiring or self.provider.root_id != response["current_root"]
-                                or self.editor.epoch != response["epoch"]
-                                or self.provider.delegation_modes() != response["delegation_modes"]):
-                            response = {"state": "changed"}
+                    response = await self._delegation_parent(worktree=request["op"] == "delegation-parent-worktree")
                 case {"op": "review-controls"} if request.keys() == {"op"}:
                     if self._unbound_queue():
                         self._wake_queue()
