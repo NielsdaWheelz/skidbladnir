@@ -236,6 +236,9 @@ func (m *model) foldLines(capacity, columns int) []line {
 		v := m.fold.usageHistory
 		header, window := v.window(capacity, width)
 		lines = window.appendTo(header, v.offset)
+		for len(lines) < capacity {
+			lines = append(lines, nil)
+		}
 	case m.fold.kind == foldQuota:
 		header, window := m.quotaWindow(capacity, width)
 		lines = window.appendTo(header, m.quotaDetails.offset)

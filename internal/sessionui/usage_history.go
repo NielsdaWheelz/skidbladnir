@@ -92,7 +92,10 @@ func usageCost(t api.UsageHistoryTotals) string {
 	}
 	amount := fmt.Sprintf("$%.2f", *t.CostUSD)
 	if *t.CostUSD > 0 && *t.CostUSD < 0.01 {
-		amount = "<$0.01"
+		amount = "$" + strings.TrimRight(fmt.Sprintf("%.6f", *t.CostUSD), "0")
+		if *t.CostUSD < 0.000001 {
+			amount = "<$0.000001"
+		}
 	}
 	if t.Unpriced > 0 {
 		return fmt.Sprintf("%s priced · %d unpriced", amount, t.Unpriced)
@@ -141,7 +144,11 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 			text = append(text, "partial history · "+strings.Join(missing, ", "))
 		}
 		t := p.Totals
-		text = append(text, fmt.Sprintf("%d tokens · %d sessions", t.Tokens, t.Sessions), "api estimate · "+usageCost(t))
+		sessionNoun := "sessions"
+		if t.Sessions == 1 {
+			sessionNoun = "session"
+		}
+		text = append(text, fmt.Sprintf("%d tokens · %d %s", t.Tokens, t.Sessions, sessionNoun), "api estimate · "+usageCost(t))
 		if t.PremiumUSD > 0 {
 			text = append(text, fmt.Sprintf("includes $%.4f speed premium", t.PremiumUSD))
 		}
@@ -158,7 +165,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 		if t.Records == 0 {
 			text = append(text, "no usage in this range")
 		} else {
-			text = append(text, "", title+"                 tokens · api estimate")
+			text = append(text, "", title)
 			for _, row := range rows {
 				label := row.Label
 				if row.Provider != "" {
@@ -168,7 +175,7 @@ func (v *usageHistoryView) window(capacity, width int) ([]line, textWindow) {
 				if row.Totals.Records == 0 {
 					cost = "—"
 				}
-				text = append(text, fmt.Sprintf("%s  %d · %s", label, row.Totals.Tokens, cost))
+				text = append(text, fmt.Sprintf("%s  %d tokens · %s", label, row.Totals.Tokens, cost))
 			}
 		}
 	}

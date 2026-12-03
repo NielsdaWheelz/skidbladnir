@@ -130,6 +130,7 @@ func (s *codexState) parse(line []byte) ([]event, bool) {
 			ForkID          *string `json:"forked_from_id"`
 			Source          json.RawMessage
 			ResponseID      string `json:"response_id"`
+			ThreadID        string `json:"thread_id"`
 			Usage           json.RawMessage
 			Settings        *struct {
 				Tier string `json:"service_tier"`
@@ -183,6 +184,15 @@ func (s *codexState) parse(line []byte) ([]event, bool) {
 	isRequest := row.Type == "token_usage_record"
 	if !isRequest && (p.Type != "token_count" || p.Info == nil) {
 		return nil, false
+	}
+	// Modern request ledgers name the thread that spent the tokens. A
+	// real child request can complete inside the legacy fork-copy burst.
+	if isRequest && p.ResponseID != "" && p.ThreadID != "" && s.thread != "" {
+		if p.ThreadID != s.thread {
+			s.ledger = true // its following context snapshot is also a copy
+			return nil, false
+		}
+		s.fork = false
 	}
 	copy := false
 	if s.fork {
