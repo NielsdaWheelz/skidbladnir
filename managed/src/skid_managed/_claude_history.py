@@ -166,16 +166,16 @@ def _tool_edge(row: dict[str, Any]) -> dict[str, Any]:
             }
     if (
         row["type"] == "user"
-        and len(parts) == 1
-        and isinstance(part := parts[0], dict)
-        and part.get("type") == "tool_result"
-        and isinstance(tool := part.get("tool_use_id"), str)
         and isinstance(source := row.get("sourceToolAssistantUUID"), str)
         and source == row.get("parentUuid")
     ):
-        edge = {"parallel_result": (source, tool)}
-        if tool in _tool_images.claude_outputs(parts, row.get("toolUseResult")):
-            edge["image_result"] = (source, tool)
+        edge = {}
+        if len(parts) == 1 and isinstance(part := parts[0], dict) and (
+            part.get("type") == "tool_result" and isinstance(tool := part.get("tool_use_id"), str)
+        ):
+            edge["parallel_result"] = (source, tool)
+        if outputs := _tool_images.claude_outputs(parts, row.get("toolUseResult")):
+            edge["image_results"] = [(source, call) for call in outputs]
         return edge
     return {}
 
@@ -852,7 +852,9 @@ class ClaudeHistory:
             review = [*reversed(restored), *review]
         self.review_rows = review
         self.review_positions = {row["uuid"]: index for index, row in enumerate(review)}
-        self.image_results = {edge: addr for addr in review if (edge := addr.get("image_result"))}
+        self.image_results = {
+            edge: addr for addr in review for edge in addr.get("image_results", ())
+        }
 
     @staticmethod
     def _compacted_prefix(
@@ -1565,7 +1567,7 @@ class ClaudeHistory:
                 native = json.loads(stream.readline())
                 if native.get("uuid") != result["uuid"] or native.get("sessionId") != self.thread:
                     raise SessionMismatch("The native Claude tool result changed")
-                if _tool_edge(native).get("image_result") == (addr["uuid"], call):
+                if (addr["uuid"], call) in _tool_edge(native).get("image_results", ()):
                     tool_images.update(_tool_images.claude_outputs(
                         native["message"]["content"], native.get("toolUseResult")
                     ))

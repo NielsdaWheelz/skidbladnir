@@ -2761,7 +2761,7 @@ def _row(
 
     if item["type"] == "plan" and not streaming and text.strip():
         row = ProposedPlan(row, text)
-    if item.get("status") in {"completed", "failed"}:
+    if item.get("status") in {"completed", "failed"} and (cutoff or not _positional_id(item["id"])):
         result = item.get("result")
         media = []
         if item["type"] == "mcpToolCall" and isinstance(result, dict) and not item.get("error"):

@@ -2258,6 +2258,7 @@ class ClaudeWorker:
         if kind == "result":
             if message.get("isReplay"):
                 return
+            self.image_calls = {key: row for key, row in self.image_calls.items() if key[0] != scope}
             work_id = owner or turn or ""
             self.streams.pop(scope, None)
             index = message.get("result_index")
