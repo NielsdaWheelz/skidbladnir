@@ -269,8 +269,16 @@ def read(
 def queued_work(db: sqlite3.Connection, ledger: ReviewInputs) -> None:
     if db.in_transaction:
         return
-    pending = [entry["state"] for _, entry in ledger.queued() if not entry.get("automatic")]
-    work = "preparing" if any(s != "queued" for s in pending) else "queued" if pending else None
+    work = None
+    for entry in ledger.entries.values():
+        if entry.get("automatic") or entry.get("accepted_item"):
+            continue
+        phase = entry["state"]
+        if phase in ("claimed", "unknown") and entry.get("input_mode"):
+            work = "preparing"
+            break
+        if phase == "queued" and (entry.get("input_mode") or entry.get("queued")):
+            work = "queued"
     with db:
         state = _state(db)
         if state.get("triageWork") != work:
