@@ -24,13 +24,23 @@ def main(argv: list[str]) -> None:
     parser.add_argument("--move", required=True)
     parser.add_argument("--track", type=Path, action="append", default=[])
     parser.add_argument("--discard", action="store_true")
+    parser.add_argument("--released-native", default="")
     args = parser.parse_args(argv)
     account = scope(args.provider.title(), args.account_home)
     if account != args.expected_account or args.cwd.resolve(strict=True) != args.cwd:
         raise ValueError("source account or project changed")
     move = json.loads(args.move)
     if args.discard:
-        removed = _worktrees.discard(args.results, args.socket, args.id)
+        # Claude's set_cwd may already have moved its only journal before a
+        # later startup check failed. Keep its cwd for an explicit source resume.
+        keep = False
+        if args.provider == "claude" and args.released_native:
+            from ._retained_conversations import claude_rows
+
+            os.environ["CLAUDE_CONFIG_DIR"] = str(args.account_home)
+            saved = claude_rows(args.account_home, account, str(args.cwd), "", args.released_native)
+            keep = not saved["conversations"]
+        removed = not keep and _worktrees.discard(args.results, args.socket, args.id)
         reply = {"state": "removed" if removed else "retained"}
     else:
         try:

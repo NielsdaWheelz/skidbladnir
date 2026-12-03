@@ -179,6 +179,7 @@ class ConversationBinding:
         self.expected: str | None = None
         self.recovery_id = ""
         self.worktree_source: Path | None = None
+        self.worktree_recovery: Path | None = None
         self.public = launch_id
         self.switch = os.environ.get("SKID_SWITCH_APP", "")
         self.inherited: dict[str, Any] = {}
@@ -282,8 +283,9 @@ class ConversationBinding:
                 transfer = handoff(self.results, self.environment, self.public)
                 if transfer and transfer["phase"] == "failed":
                     prior = transfer["source"]
+                    replacements, _ = AppHistory.context_visits(self.results, self.public)
                     if (
-                        prior["native"] != self.expected
+                        replacements.get(prior["native"], prior["native"]) != self.expected
                         or any(
                             self.scope[key] != prior[key] for key in ("account", "profile", "cwd")
                         )
@@ -291,6 +293,8 @@ class ConversationBinding:
                     ):
                         raise ValueError("the failed handoff can only resume its confirmed source")
                     self.recovery_id = transfer["id"]
+                    if transfer.get("request", {}).get("worktree"):
+                        self.worktree_recovery = Path(transfer["destination"]["cwd"])
             else:
                 self.public = self.expected = resume
         from . import _app_lifecycle

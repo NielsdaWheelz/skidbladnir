@@ -2402,6 +2402,12 @@ class Worker:
             return {"state": "blocked", "reason": "draining"}
         move = transfer.get("request", {}).get("worktree")
         initiating = transfer.get("initiatingRoot")
+        if move and (
+            self.provider.review_workspace != transfer["source"]["cwd"]
+            or tuple(transfer.get("sourceDirectories", ())) != self.additional_directories
+            or transfer.get("sourceEditorId") != self.inputs.editor.get("id")
+        ):
+            return {"state": "blocked", "reason": "target_changed"}
         if move and initiating and self.provider.root_id:
             if self.provider.root_id != initiating or self.session_background_work():
                 return {"state": "blocked", "reason": "work_changed"}
@@ -2413,6 +2419,12 @@ class Worker:
                     await self.provider.interrupt(initiating)
                 except ValueError:
                     pass  # The selected turn can complete before the native request.
+                except UnsupportedCapability as error:
+                    return {"state": "blocked", "reason": error.reason}
+                except (AgentRuntimeError, AgentRuntimeDefect, CodexAppServerResponseError, OSError):
+                    # A transport failure can follow the write. Keep the original
+                    # writer and report uncertainty instead of sending a second stop.
+                    return {"state": "blocked", "reason": "native_interrupt_unconfirmed"}
             return {"state": "waiting"}
         reason = self._retirement_blocker(ident)
         if reason == "unacknowledged_result" and all(
@@ -3855,7 +3867,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     options.sandbox,
                     resume,
                     additional_dirs=tuple(options.add_dir),
-                    moving=bool(binding.worktree_source and resume and initial),
+                    moving=bool((binding.worktree_source or binding.worktree_recovery) and resume and initial),
                     fork_from=initial_fork,
                     fork_cwd=source_cwd,
                     restore_archive=restore_native and initial,
@@ -3877,11 +3889,20 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
             permission = selection.get("permission_mode") or options.permission_mode
             from ._worker_claude import ClaudeWorker
 
+            move_from = binding.worktree_source if resume and initial else None
+            if (recovery := binding.worktree_recovery) and resume and initial:
+                from ._retained_conversations import claude_rows
+
+                moved = await asyncio.to_thread(
+                    claude_rows, profile_home, worker.input_account, str(recovery), "", resume
+                )
+                if moved["conversations"]:
+                    move_from = recovery
             if retained and initial:
                 from ._retained_conversations import claude_rows
 
                 page = await asyncio.to_thread(
-                    claude_rows, profile_home, retained, str(source_cwd), "", fork_native or resume
+                    claude_rows, profile_home, retained, str(move_from or source_cwd), "", fork_native or resume
                 )
                 if not page["conversations"]:
                     raise LaunchRefused("retained_selection_changed")
@@ -3909,7 +3930,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                 new_thread_permission=new_thread_permission,
                 fork_from=initial_fork,
                 fork_cwd=source_cwd,
-                move_from=binding.worktree_source if resume and initial else None,
+                move_from=move_from,
                 on_workspace=os.chdir,
                 session_home=session_home,
             ) as provider:

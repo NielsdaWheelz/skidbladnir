@@ -188,29 +188,57 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	if move == nil || move.ContinuationPrompt == nil || !api.ValidUUID(out.ContinuationID) {
 		return errors.New("invalid worktree continuation")
 	}
+	home := api.SessionRef{Machine: g.machine.String(), TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken}
+	finish := func(receipt api.ReviewReceipt) error {
+		if err := recordWorktreeContinuation(dir, id, receipt); err != nil {
+			return err
+		}
+		return os.Remove(path)
+	}
 	prior, err := g.currentReviewInput(ctx, out.ContinuationID, false)
 	if err != nil && !errors.Is(err, review.ErrMissing) {
 		return err
 	}
 	if errors.Is(err, review.ErrMissing) {
-		session, target, err := g.reviewActor(ctx, sessions.TerminalTarget(*out.Target))
-		if err != nil || session.Agent == nil {
-			return errors.New("worktree receiver unavailable")
-		}
-		c, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
-		if err != nil {
+		var target api.ReviewTarget
+		var epoch string
+		automatic := api.WorktreeContinuation
+		stored, err := g.reviews.DeliveryForWrite(home.Handle(), out.ContinuationID)
+		switch {
+		case err == nil:
+			// Recover the already reserved input against its original visit.
+			// The normal delivery path fences its claim if that visit is gone.
+			target, epoch, automatic = stored.Input.Target, stored.Input.Epoch, stored.Input.Automatic
+		case errors.Is(err, review.ErrMissing):
+			session, live, err := g.reviewActor(ctx, sessions.TerminalTarget(*out.Target))
+			var sessionErr *sessions.Error
+			if errors.Is(err, sessions.ErrTerminalTargetChanged) || errors.As(err, &sessionErr) &&
+				(sessionErr.Code == sessions.ErrorSessionNotFound || sessionErr.Code == sessions.ErrorSessionIdentityMismatch) {
+				return finish(api.ReviewReceipt{ActionID: out.ContinuationID, State: "refused", Reason: "the receiving session closed before delivery"})
+			}
+			if err != nil {
+				return err
+			}
+			if session.Agent == nil || session.ForegroundFailed() {
+				return errors.New("worktree receiver unavailable")
+			}
+			c, err := managedworker.Call(ctx, session.Agent.WorkerSocket, managedworker.Request{Op: "review-controls"})
+			if err != nil {
+				return err
+			}
+			if c.Thread != out.Thread || c.Workspace != out.Workspace || session.Agent.WorkerSocket != g.sessions.AgentLaunchSocket(id) {
+				return finish(api.ReviewReceipt{ActionID: out.ContinuationID, State: "refused", Reason: "the receiving writer changed before delivery"})
+			}
+			live.Thread = c.Thread
+			target, epoch = live, c.Epoch
+		default:
 			return err
 		}
-		if target.Profile != out.Request.Profile || target.Account != out.Request.From.Account || c.Thread != out.Thread || c.Workspace != out.Workspace {
-			return errors.New("worktree receiver changed")
+		if target.Session != home || target.PaneID != out.Target.PaneID || target.Thread != out.Thread || target.Profile != out.Request.Profile ||
+			target.Account != out.Request.From.Account || target.Foreground.Provider != out.Request.From.Foreground.Provider {
+			return finish(api.ReviewReceipt{ActionID: out.ContinuationID, State: "refused", Reason: "the receiving conversation changed before delivery"})
 		}
-		target.Thread = c.Thread
-		automatic := api.WorktreeContinuation
-		// An interrupted reservation written by an older host retains its original digest.
-		if stored, e := g.reviews.DeliveryForWrite(target.Session.Handle(), out.ContinuationID); e == nil && stored.Input.Automatic == "" {
-			automatic = ""
-		}
-		prior, err = g.submitManagedDelivery(ctx, target.Session.Handle(), out.ContinuationID, "worktree handoff", api.ReviewDeliveryRequest{Automatic: automatic, SessionProtocol: api.ManagedSessionProtocol, Session: &target.Session, Target: target, Epoch: c.Epoch, Mode: "queue", Scope: "note", Segments: []api.ReviewSegment{{Text: move.ContinuationPrompt}}})
+		prior, err = g.submitManagedDelivery(ctx, home.Handle(), out.ContinuationID, "worktree handoff", api.ReviewDeliveryRequest{Automatic: automatic, SessionProtocol: api.ManagedSessionProtocol, Session: &home, Target: target, Epoch: epoch, Mode: "queue", Scope: "note", Segments: []api.ReviewSegment{{Text: move.ContinuationPrompt}}})
 		if prior.ActionID == "" && err != nil {
 			return err
 		}
@@ -218,7 +246,6 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 	if prior.Target.Thread != out.Thread || prior.Target.Account != out.Request.From.Account || prior.ActionID != out.ContinuationID {
 		return errors.New("worktree continuation receipt changed")
 	}
-	home := api.SessionRef{Machine: g.machine.String(), TmuxID: out.Target.TmuxID, IdentityToken: out.Target.IdentityToken}
 	delivery, err := g.reviews.DeliveryForWrite(home.Handle(), out.ContinuationID)
 	if err != nil {
 		return err
@@ -228,9 +255,5 @@ func (g *Gateway) sendWorktreeContinuation(ctx context.Context, dir, id string) 
 		in.Mode != "queue" || in.Scope != "note" || in.Payload != *move.ContinuationPrompt || len(in.Attachments) != 0 || len(in.ThreadReferences) != 0 || in.Action != nil {
 		return errors.New("worktree continuation id belongs to another message")
 	}
-	if err := recordWorktreeContinuation(dir, id, prior); err != nil {
-		return err
-	}
-	// An uncertain delivery remains observable under its original input id.
-	return os.Remove(path)
+	return finish(prior)
 }

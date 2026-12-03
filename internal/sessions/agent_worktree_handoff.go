@@ -37,6 +37,9 @@ func (m *Manager) handoffCheckout(ctx context.Context, h conversationHandoff, di
 	}
 	if discard {
 		args = append(args, "--discard")
+		if h.Phase == "failed" && h.Destination.Native != "" {
+			args = append(args, "--released-native", h.Destination.Native)
+		}
 	}
 	err = m.retainedCommand(ctx, source, "worktree.handoff", h.Source.Account, args, &result)
 	return result, err

@@ -36,6 +36,7 @@ type conversationHandoff struct {
 	Directories       []string               `json:"directories,omitempty"`
 	SourceGroup       string                 `json:"sourceGroup,omitempty"`
 	SourceEditorID    string                 `json:"sourceEditorId,omitempty"`
+	CheckoutCleanup   string                 `json:"checkoutCleanup,omitempty"`
 	InitiatingRoot    string                 `json:"initiatingRoot,omitempty"`
 	Model             *string                `json:"model,omitempty"`
 	Effort            *string                `json:"effort,omitempty"`
@@ -385,15 +386,6 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 	if err == nil && h.Phase == "closing" {
 		err = m.releaseHandoff(ctx, &h)
 	}
-	if err == nil && h.Request.Worktree != nil && h.Phase == "blocked" && h.Destination.CWD != h.Source.CWD {
-		cleanup, e := m.handoffCheckout(ctx, h, true)
-		if e != nil {
-			err = e
-		} else if cleanup.State != "removed" && !strings.Contains(h.Reason, "checkout retained") {
-			h.Reason += "; checkout retained at " + h.Destination.CWD
-			err = m.saveHandoff(h)
-		}
-	}
 	m.release()
 	if err != nil {
 		return api.AgentSwitchReceipt{}, err
@@ -408,6 +400,11 @@ func (m *Manager) SwitchFromTurn(ctx context.Context, id string, request api.Age
 			return h.receipt(), err
 		}
 		birth, err := m.launchAgent(ctx, id, launch, label, "", "", nil, "", "", &h, false)
+		if errors.Is(err, ErrAgentLaunchConflict) {
+			// A different birth digest after release is not proof the receiver
+			// never started. Preserve the handoff and its original launch id.
+			return h.receipt(), fmt.Errorf("%w: receiving launch identity changed", ErrConversationTransition)
+		}
 		if err != nil {
 			return h.receipt(), err
 		}
@@ -439,25 +436,44 @@ func (m *Manager) ObserveSwitch(ctx context.Context, id string) (api.AgentSwitch
 	if err != nil {
 		return api.AgentSwitchReceipt{}, err
 	}
-	if h.Phase != "starting" {
-		return h.receipt(), nil
-	}
-	birth, err := m.readBirth(id)
-	if err != nil {
-		return h.receipt(), nil
-	}
-	end := m.observeBirth(ctx, birth)
-	switch end.State {
-	case "created":
-		native, err := m.previousProviderVisit(ctx, h.Destination)
-		if err != nil || native == "" {
+	if h.Phase == "starting" {
+		birth, err := m.readBirth(id)
+		if err != nil {
 			return h.receipt(), nil
 		}
-		h.Phase, h.Target, h.Destination.Native, h.Reason = "committed", end.Target, native, ""
-	case "refused":
-		h.Phase, h.Reason = "failed", "previous provider stopped; "+end.Reason
-	default:
-		return h.receipt(), nil
+		end := m.observeBirth(ctx, birth)
+		switch end.State {
+		case "created":
+			native, err := m.previousProviderVisit(ctx, h.Destination)
+			if err != nil || native == "" {
+				return h.receipt(), nil
+			}
+			h.Phase, h.Target, h.Destination.Native, h.Reason = "committed", end.Target, native, ""
+		case "refused":
+			h.Phase, h.Reason = "failed", "previous provider stopped; "+end.Reason
+		default:
+			return h.receipt(), nil
+		}
+		if err := m.saveHandoff(h); err != nil {
+			return api.AgentSwitchReceipt{}, err
+		}
 	}
-	return h.receipt(), m.saveHandoff(h)
+	if (h.Phase == "blocked" || h.Phase == "failed") && h.Request.Worktree != nil && h.Destination.CWD != h.Source.CWD && h.CheckoutCleanup == "" {
+		cleanup, err := m.handoffCheckout(ctx, h, true)
+		if err != nil {
+			return api.AgentSwitchReceipt{}, err
+		}
+		switch cleanup.State {
+		case "retained":
+			h.Reason += "; checkout retained at " + h.Destination.CWD
+		case "removed":
+		default:
+			return api.AgentSwitchReceipt{}, errors.New("unconfirmed worktree cleanup")
+		}
+		h.CheckoutCleanup = cleanup.State
+		if err := m.saveHandoff(h); err != nil {
+			return api.AgentSwitchReceipt{}, err
+		}
+	}
+	return h.receipt(), nil
 }
