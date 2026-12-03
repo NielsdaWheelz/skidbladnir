@@ -20,6 +20,7 @@ import (
 )
 
 type passageLocalEdit struct {
+	StashID string                      `json:"stashId,omitempty"`
 	Threads []api.ReviewThreadReference `json:"threads,omitempty"`
 	Draft   []api.ReviewSegment         `json:"draft"`
 	ID      string                      `json:"id"`
@@ -461,6 +462,10 @@ func (p *passageView) flushEditor() tea.Cmd {
 	target := *page.Target
 	if original.Thread != target.Thread || original.Account != target.Account ||
 		original.Foreground.Provider != target.Foreground.Provider || original.Session != target.Session {
+		if edit.Request.RequireIdle {
+			p.stopStashEdit(edit, *page.Editor)
+			return nil
+		}
 		local.Conflict = true
 		p.notice = "conversation changed · draft saved here"
 		p.persist()
@@ -473,6 +478,17 @@ func (p *passageView) flushEditor() tea.Cmd {
 	routed.SessionProtocol = api.ManagedSessionProtocol
 	p.editing = true
 	return func() tea.Msg {
+		if edit.StashID != "" {
+			store, err := p.openStash()
+			if err != nil {
+				return passageEditResponse{p, edit, api.ReviewEditorResult{}, err}
+			}
+			owned := store.claimed(edit.StashID, p.journal) >= 0
+			store.lock.Close()
+			if !owned {
+				return passageEditResponse{p, edit, api.ReviewEditorResult{State: "taken"}, nil}
+			}
+		}
 		result, err := p.client.EditManaged(p.ctx, edit.ID, routed)
 		return passageEditResponse{p, edit, result, err}
 	}
@@ -488,16 +504,18 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 		return nil
 	}
 	result := msg.result
+	if msg.edit.Request.RequireIdle {
+		accepted := (result.State == "applied" || result.State == "same") &&
+			(result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
+			slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) &&
+			slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)
+		if !accepted {
+			p.stopStashEdit(msg.edit, result.Editor)
+			return nil
+		}
+	}
 	switch result.State {
 	case "applied", "same":
-		// A replay may return our receipt with a newer editor snapshot.
-		// Keep the transferred draft and its attached files together.
-		if msg.edit.Request.RequireIdle && result.AppliedRevision != 0 && result.AppliedRevision != result.Editor.Revision {
-			p.local.Dirty, p.local.Conflict = true, true
-			p.sendAfterEdit = nil
-			p.notice = "draft changed after the stash edit · review the local draft"
-			break
-		}
 		if (result.AppliedRevision == 0 || result.AppliedRevision == result.Editor.Revision) &&
 			!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) {
 			p.local.Conflict = true
@@ -534,6 +552,7 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	if !p.persist() || p.local.Conflict {
 		return nil
 	}
+	p.finishStash(msg.edit.StashID, true)
 	if p.local.Dirty {
 		return p.flushEditor()
 	}

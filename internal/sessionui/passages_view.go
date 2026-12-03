@@ -730,6 +730,17 @@ func (p *passageView) copyText() tea.Cmd {
 }
 
 func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if edit := p.local.Edit; edit != nil && edit.Request.RequireIdle {
+		switch input := msg.(type) {
+		case tea.KeyPressMsg:
+			if input.String() != "ctrl+]" {
+				p.notice = "finishing stash edit · ctrl+] closes the reader"
+				return p, p.flushEditor()
+			}
+		case tea.PasteMsg, tea.MouseMsg:
+			return p, nil
+		}
+	}
 	if p.diff != nil {
 		switch value := msg.(type) {
 		case tea.KeyPressMsg:
@@ -1075,6 +1086,9 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		p.shortcutsOpen = false
 		for _, choice := range p.shortcuts() {
 			if key.String() == string(choice.key) {
+				if choice.key == 'b' {
+					return p.promptStash(true)
+				}
 				return p.key(tea.KeyPressMsg{Code: choice.key, Mod: tea.ModAlt})
 			}
 		}
@@ -1131,8 +1145,6 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "ctrl+s":
 		return p.promptStash(false)
-	case "alt+b":
-		return p.promptStash(true)
 	case "ctrl+g":
 		p.shortcutsOpen = true
 		return nil

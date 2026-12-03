@@ -79,6 +79,9 @@ func (p *passageView) pruneAttachmentCache() {
 	var retained = make(map[string]bool)
 	for _, files := range [][]passageAttachment{p.local.MainAttachments, p.local.NoteAttachments} {
 		for _, file := range files {
+			if file.StashExpires != 0 && file.StashExpires <= time.Now().Unix() {
+				continue
+			}
 			retained[file.CacheID] = true
 		}
 	}

@@ -27,11 +27,12 @@ type passageStashOrigin struct {
 }
 
 type passageStashEntry struct {
-	ID       string                      `json:"id"`
-	Origin   passageStashOrigin          `json:"origin"`
-	Segments []api.ReviewSegment         `json:"segments"`
-	Threads  []api.ReviewThreadReference `json:"threads,omitempty"`
-	Files    []passageAttachment         `json:"files,omitempty"`
+	Restoring string                      `json:"restoring,omitempty"`
+	ID        string                      `json:"id"`
+	Origin    passageStashOrigin          `json:"origin"`
+	Segments  []api.ReviewSegment         `json:"segments"`
+	Threads   []api.ReviewThreadReference `json:"threads,omitempty"`
+	Files     []passageAttachment         `json:"files,omitempty"`
 }
 
 type passageStashPicker struct {
@@ -186,7 +187,7 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 			p.notice = "could not save prompt stash · draft kept"
 			return nil
 		}
-		if !p.installStashDraft(nil, nil, nil) {
+		if !p.installStashDraft(nil, nil, nil, "") {
 			return nil
 		}
 		p.pruneAttachmentCache()
@@ -201,11 +202,12 @@ func (p *passageView) promptStash(browse bool) tea.Cmd {
 	return nil
 }
 
-func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment) bool {
+func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api.ReviewThreadReference, files []passageAttachment, stashID string) bool {
 	old := p.local
 	p.local.Draft, p.local.Caret, p.local.MainThreads, p.local.MainAttachments, p.local.Dirty = draft, passageDraftSize(draft), threads, files, true
 	// Journal the exact target, epoch and idempotent edit with the transferred bytes.
 	p.local.Edit = p.newLocalEdit(true)
+	p.local.Edit.StashID = stashID
 	if !p.persist() {
 		p.local = old
 		return false
@@ -216,12 +218,15 @@ func (p *passageView) installStashDraft(draft []api.ReviewSegment, threads []api
 
 func (e passageStashEntry) semantic() bool {
 	return len(e.Threads) > 0 || slices.ContainsFunc(e.Segments, func(s api.ReviewSegment) bool {
-		return s.Citation != nil || s.Text != nil && strings.Contains(*s.Text, "skid-context://")
+		return s.Citation != nil || s.Text != nil && strings.Contains(strings.ToLower(*s.Text), "skid-context://")
 	})
 }
 
 func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	entry := s.entries[index]
+	if !p.stashAvailable(entry) {
+		return nil
+	}
 	if passageDraftSize(p.local.Draft) > 0 || len(p.local.MainAttachments) > 0 {
 		p.notice = "stash or clear the current draft before restoring"
 		return nil
@@ -249,13 +254,26 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	for _, file := range entry.Files {
 		copy := file
 		copy.CacheID = newUUID()
-		if file.stashUsable(dest.Environment, time.Now()) != nil || copyStashFile(file, filepath.Join(s.dir, "files", file.CacheID), p.attachmentPath(copy)) != nil {
+		if file.StashExpires <= time.Now().Unix() {
 			copy.CacheID = ""
 			missing = true
+		} else if err := copyStashFile(file, filepath.Join(s.dir, "files", file.CacheID), p.attachmentPath(copy)); err != nil {
+			p.notice = "could not copy " + file.Descriptor.Name + " · stash kept; check storage or return to the original file"
+			p.pruneAttachmentCache()
+			return nil
 		}
 		files = append(files, copy)
 	}
-	if !p.installStashDraft(entry.Segments, entry.Threads, files) {
+	// The journal lock identifies a live recipient. Keep the source and its
+	// files until that recipient durably accepts the worker's edit receipt.
+	s.entries[index].Restoring = p.journal
+	if err := s.write(s.entries); err != nil {
+		p.notice = "could not reserve prompt stash · retry"
+		return nil
+	}
+	if !p.installStashDraft(entry.Segments, entry.Threads, files, entry.ID) {
+		s.entries[index].Restoring = ""
+		_ = s.write(s.entries)
 		return nil
 	}
 	p.stashPicker = nil
@@ -263,10 +281,66 @@ func (p *passageView) restoreStash(s *passageStashStore, index int) tea.Cmd {
 	if missing {
 		p.notice = "file expired or unavailable · remove or replace it with option+f before sending"
 	}
-	if err := s.remove(index); err != nil {
-		p.notice = "draft restored locally · check the stash before restoring again"
-	}
 	return p.flushEditor()
+}
+
+// A closed/crashed reader releases its journal lock. A later reader can
+// recover the original entry; the old journal must check ownership on replay.
+func (p *passageView) stashAvailable(entry passageStashEntry) bool {
+	if entry.Restoring == "" || entry.Restoring == p.journal {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 25*time.Millisecond)
+	defer cancel()
+	lock, err := privatefile.Lock(ctx, entry.Restoring+".lock")
+	if err != nil {
+		p.notice = "restore pending in another reader · finish there or close it to recover here"
+		return false
+	}
+	lock.Close()
+	return true
+}
+
+func (s *passageStashStore) claimed(id, journal string) int {
+	return slices.IndexFunc(s.entries, func(e passageStashEntry) bool { return e.ID == id && e.Restoring == journal })
+}
+
+func (p *passageView) stopStashEdit(edit *passageLocalEdit, editor api.ReviewEditor) {
+	// Both directions keep their source until acceptance. Adopt the winning
+	// editor without offering to reapply a clear over another writer's words.
+	p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
+	p.local.MainAttachments = nil
+	p.sendAfterEdit = nil
+	if editor.ID != "" {
+		p.latest.Editor, p.latest.EditorRevision = &editor, editor.Revision
+	}
+	p.observeEditor(p.latest.Editor)
+	p.notice = "stash transfer stopped · check the current draft and prompt stash"
+	if p.persist() {
+		p.pruneAttachmentCache()
+		p.finishStash(edit.StashID, false)
+	}
+}
+
+func (p *passageView) finishStash(id string, accepted bool) {
+	if id == "" {
+		return
+	}
+	s, err := p.openStash()
+	if err == nil {
+		defer s.lock.Close()
+		if i := s.claimed(id, p.journal); i >= 0 {
+			if accepted {
+				err = s.remove(i)
+			} else {
+				s.entries[i].Restoring = ""
+				err = s.write(s.entries)
+			}
+		}
+	}
+	if err != nil {
+		p.notice = "check the retained stash before restoring again"
+	}
 }
 
 func (s *passageStashStore) remove(index int) error {
@@ -334,6 +408,9 @@ func (p *passageView) stashKey(key string) tea.Cmd {
 		return nil
 	}
 	if picker.confirmation == "delete" {
+		if !p.stashAvailable(s.entries[index]) {
+			return nil
+		}
 		if err := s.remove(index); err != nil {
 			p.notice = "could not delete prompt stash · reopen to check"
 			return nil
