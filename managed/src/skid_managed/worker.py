@@ -1143,7 +1143,19 @@ class Worker:
         action, target = request["action_id"], request.get("target_id", "")
         operation, args = request["operation"], request.get("arguments", {})
         original = self.inputs.entries.get(target, {})
-        if operation == "queue.edit":
+        can_change = original.get("state") == "queued" and (
+            operation == "queue.remove" or not (original.get("goal_clear") or original.get("goal_control"))
+        )
+        if operation != "queue.edit" and args:
+            self.inputs.settle(action, "invalid", reason="invalid_arguments")
+            return
+        if operation in ("queue.pause", "queue.resume"):
+            if target != self.provider.thread_id:
+                self.inputs.settle(action, "refused", reason="target_changed")
+                return
+            self.queue_held_for_restart = False
+            self.inputs.data["queue_paused"] = operation == "queue.pause"
+        elif operation == "queue.edit":
             text = args.get("text")
             automatic = original.get("automatic")
             if isinstance(text, str) and (not automatic or automatic == "worktree-continuation"):
@@ -1158,20 +1170,7 @@ class Worker:
             ):
                 self.inputs.settle(action, "invalid", reason="invalid_arguments")
                 return
-        elif args:
-            self.inputs.settle(action, "invalid", reason="invalid_arguments")
-            return
-        if operation in ("queue.pause", "queue.resume"):
-            if target != self.provider.thread_id:
-                self.inputs.settle(action, "refused", reason="target_changed")
-                return
-            self.queue_held_for_restart = False
-            self.inputs.data["queue_paused"] = operation == "queue.pause"
-        elif original.get("state") != "queued" or (original.get("goal_clear") or original.get("goal_control")) and operation != "queue.remove":
-            self.inputs.settle(action, "refused", reason="queue_changed")
-            return
-        elif operation == "queue.edit":
-            if args["base_sha256"] != original["payload_sha256"]:
+            if not can_change or args["base_sha256"] != original["payload_sha256"]:
                 self.inputs.settle(action, "refused", reason="queue_changed")
                 return
             refs = original.get("thread_references", [])
@@ -1207,6 +1206,9 @@ class Worker:
             original.pop("source_segments", None)
             if "queued_editor" in original:
                 original["queued_editor"]["segments"] = [{"text": text}]
+        elif not can_change:
+            self.inputs.settle(action, "refused", reason="queue_changed")
+            return
         elif operation == "queue.remove":
             # Commit withdrawal and the control receipt together.
             self.inputs.entries[action].update(state="applied", native_id="skid-queue/" + target)
