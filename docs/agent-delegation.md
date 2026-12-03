@@ -12,6 +12,8 @@ a peer can send a reply to its caller. a delegated assignment can also request a
 
 ## delegated answers
 
+for a local `skid start --delegate --worktree --stdin`, the parent records its current commit when it accepts the task. the child starts there, including unpublished commits and detached heads. other project repositories use the parent's branch when available. a parent in a plain multi-repository worktree passes its selected repositories to the child. retrying an accepted task reuses its original child and input. delegated tasks on another machine use that machine's project checkout.
+
 jarvis persists a launch uuid and an input uuid before submitting work. the caller chooses direct or queue. a direct message can steer an active turn and share its answer. a queued message receives its own turn. a provider queue id confirms custody. jarvis waits for the accepted user item and receiving turn before it reads the answer. after a lost reply it observes the original uuid.
 
 jarvis invokes the configured skid binary by absolute path. it records the verified result and its wake together, then acknowledges that action's sealed bytes. settled historical delegations retain their stored outcome. drain pending assignments on the installed release before switching. [managed session contract](managed-session-parity.md) · [passage-era job design](https://github.com/NielsdaWheelz/skidbladnir/blob/c438f907/docs/agent-delegation.md)
