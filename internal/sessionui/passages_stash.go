@@ -27,8 +27,9 @@ type passageStashOrigin struct {
 }
 
 type passageStashReceipt struct {
-	StashID string `json:"stashId"`
-	EditID  string `json:"editId"`
+	AppliedRevision int64  `json:"appliedRevision"`
+	StashID         string `json:"stashId"`
+	EditID          string `json:"editId"`
 }
 
 type passageStashEntry struct {

@@ -345,8 +345,8 @@ func (p *passageView) observeEditor(editor *api.ReviewEditor) {
 	if editor == nil || p.local.Edit != nil || p.local.Delivery != nil {
 		return
 	}
-	if p.local.StashReceipt != nil && (editor.ID != p.local.ID || editor.Revision != p.local.Revision) {
-		p.local.MainAttachments = nil
+	if receipt := p.local.StashReceipt; receipt != nil && len(p.local.MainAttachments) > 0 && editor.Revision > receipt.AppliedRevision {
+		p.notice = "draft changed elsewhere · review the restored files before sending"
 	}
 	p.observeRestoredFiles(editor)
 	if recalled := editor.RecalledInput; recalled != nil && recalled.FreshContext && recalled.ActionID != "" &&
@@ -555,25 +555,21 @@ func (p *passageView) settleEdit(msg passageEditResponse) tea.Cmd {
 	}
 	if msg.edit.StashID != "" && (result.State == "applied" || result.State == "same") {
 		// The receipt settles this transfer even if someone edited the draft
-		// afterwards. Keep the newer editor and do not pair it with our files.
+		// afterwards. Files belong to this recipient journal; a remote text
+		// edit cannot remove them, including while this reader was closed.
 		if latest := p.latest.Editor; latest != nil && latest.ID == result.Editor.ID && latest.Revision > result.Editor.Revision {
 			result.Editor = *latest
 		}
-		if result.Editor.ID != msg.edit.Request.Editor || result.AppliedRevision <= 0 || result.Editor.Revision < result.AppliedRevision ||
-			result.Editor.Revision == result.AppliedRevision && (!slices.Equal(result.Editor.ThreadReferences, msg.edit.Threads) ||
-				!slices.EqualFunc(result.Editor.Segments, msg.edit.Draft, passageSameSegment)) {
-			p.notice = "stash receipt does not match the restored editor · source kept"
+		if result.AppliedRevision <= 0 {
+			p.notice = "stash receipt has no applied revision · source kept"
 			return nil
 		}
 		old := p.local
-		if result.Editor.Revision > result.AppliedRevision {
-			p.local.MainAttachments = nil
-		}
+		p.local.StashReceipt = &passageStashReceipt{StashID: msg.edit.StashID, EditID: msg.edit.ID, AppliedRevision: result.AppliedRevision}
 		p.local.Edit, p.local.Dirty, p.local.Conflict = nil, false, false
 		p.sendAfterEdit = nil
 		p.latest.Editor, p.latest.EditorRevision = &result.Editor, result.Editor.Revision
 		p.observeEditor(&result.Editor)
-		p.local.StashReceipt = &passageStashReceipt{msg.edit.StashID, msg.edit.ID}
 		if !p.persist() {
 			p.local = old
 			return nil

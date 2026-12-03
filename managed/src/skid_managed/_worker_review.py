@@ -250,10 +250,10 @@ class ReviewInputs:
 
     def edit_receipt(self, edit_id: str, epoch: str, request: dict[str, Any]) -> dict[str, Any] | None:
         # Match the original request even when another edit has advanced the live editor.
-        if request.get("editor") != self.editor["id"]:
-            return {"state": "conflict", "editor": self.snapshot()}
         previous = self.data["edits"].get(edit_id)
         if previous is None:
+            if request.get("editor") != self.editor["id"]:
+                return {"state": "conflict", "editor": self.snapshot()}
             return None
         if previous["digest"] != _digest([epoch, request]):
             return {"state": "conflict", "editor": self.snapshot()}
