@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ import (
 
 //go:embed assets/working-file.html
 var viewer []byte
+
+//go:embed assets/working-file-links.html
+var linkActions []byte
 
 //go:embed assets/working-file-policy.txt
 var documentPolicy string
@@ -127,6 +131,20 @@ func Open(ctx context.Context, name, file string, readDependency func(context.Co
 		}
 		defer output.Close()
 		h.Set("Content-Type", item.mediaType)
+		if item.mediaType == "text/html" {
+			info, err := output.Stat()
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			h.Set("Content-Length", strconv.FormatInt(info.Size()+int64(len(linkActions)), 10))
+			if r.Method == http.MethodGet {
+				if _, err := io.Copy(w, output); err == nil {
+					_, _ = w.Write(linkActions)
+				}
+			}
+			return
+		}
 		http.ServeContent(w, r, name, time.Time{}, output)
 	})
 	go func() { _ = server.Serve(listener) }()

@@ -27,6 +27,7 @@ import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.SequenceInputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -43,15 +44,20 @@ private data class HTMLResource(val file: File, val mediaType: String)
 @SuppressLint("SetJavaScriptEnabled") // Only the sandboxed working document runs authored scripts.
 @Composable
 internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boolean = false,
-    readDependency: (suspend (relative: String, destination: File) -> String)? = null) = key(file, name) {
+    readDependency: (suspend (relative: String, destination: File) -> String)? = null): Unit = key(file, name) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val origin = remember { "https://${UUID.randomUUID()}.skid-preview.invalid" }
     val cached = remember { ConcurrentHashMap<String, Deferred<HTMLResource?>>() }
     var outside by remember { mutableStateOf<Uri?>(null) }
     var openFailed by remember { mutableStateOf(false) }
+    fun openBrowser(link: Uri) {
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, link)) }
+        catch (_: ActivityNotFoundException) { openFailed = true }
+    }
     AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
         val shell = ctx.assets.open("working-file.html").use { it.readBytes() }
+        val linkActions = ctx.assets.open("working-file-links.html").use { it.readBytes() }
         val policy = ctx.assets.open("working-file-policy.txt").bufferedReader().use { it.readText() }.trim().replace("{origin}", origin)
         WebView(ctx).apply {
             contentDescription = name
@@ -68,7 +74,9 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (local(request.url) || request.url.toString() == "about:blank") return false
-                    if (request.hasGesture() && request.url.scheme in setOf("http", "https")) outside = request.url
+                    if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
+                        if (request.isForMainFrame) openBrowser(request.url) else outside = request.url
+                    }
                     return true
                 }
 
@@ -129,13 +137,18 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
                     if (resource.requestHeaders.entries.any { it.key.equals("Origin", true) && it.value == "null" })
                         headers["Access-Control-Allow-Origin"] = "null"
                     return try {
+                        val stream = when {
+                            resource.method == "HEAD" -> null
+                            item.mediaType == "text/html" -> SequenceInputStream(item.file.inputStream(), linkActions.inputStream())
+                            else -> item.file.inputStream()
+                        }
                         WebResourceResponse(item.mediaType, if (item.mediaType.startsWith("text/")) "utf-8" else null,
-                            200, "OK", headers, if (resource.method == "HEAD") null else item.file.inputStream())
+                            200, "OK", headers, stream)
                     } catch (_: IOException) { missing() }
                 }
             }
             val suffix = if (partialSource) "&partialSource" else ""
-            loadUrl("$origin/?file=${Uri.encode(name)}$suffix")
+            loadUrl("$origin/?file=${Uri.encode(name)}&nativeLinks$suffix")
         }
     }, onRelease = { it.stopLoading(); it.destroy() })
     outside?.let { link ->
@@ -143,8 +156,7 @@ internal fun WorkspaceHTMLPreview(file: File, name: String, partialSource: Boole
             text = { Text(link.toString()) }, confirmButton = {
                 TextButton(onClick = {
                     outside = null
-                    try { context.startActivity(Intent(Intent.ACTION_VIEW, link)) }
-                    catch (_: ActivityNotFoundException) { openFailed = true }
+                    openBrowser(link)
                 }) { Text("Open link") }
             }, dismissButton = { TextButton(onClick = { outside = null }) { Text("Cancel") } })
     }
