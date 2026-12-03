@@ -326,6 +326,30 @@ class AppHistory:
             source.update(thread=self.native, originThread=native, account=account)
         return row
 
+    def discard_from(self, sequence: int) -> None:
+        """Discard one visit's native rewind inside the caller's draft and receipt transaction."""
+        # Pagination and handoff watermarks must never address future messages.
+        self.db.execute(
+            """INSERT INTO message_floor VALUES(1,(SELECT max(sequence) FROM messages))
+               ON CONFLICT(slot) DO UPDATE SET sequence=max(sequence,excluded.sequence)"""
+        )
+        scope = self.session, self.session, sequence
+        self.db.execute(
+            """DELETE FROM published_html WHERE session=? AND turn IN (
+                   SELECT turn FROM messages WHERE session=? AND sequence>=?)""", scope,
+        )
+        self.db.execute(
+            """DELETE FROM details WHERE session=?
+               AND (json_extract(block,'$.source.turn'),item,json_extract(block,'$.source.itemKind')) IN (
+                   SELECT turn,item,kind FROM messages WHERE session=? AND sequence>=?)""", scope,
+        )
+        self.db.execute(
+            """DELETE FROM figure_bytes WHERE session=? AND NOT EXISTS (
+                   SELECT 1 FROM details d WHERE d.session=figure_bytes.session
+                   AND d.item=figure_bytes.item AND d.revision=figure_bytes.revision)""", (self.session,),
+        )
+        self.db.execute("DELETE FROM messages WHERE session=? AND sequence>=?", (self.session, sequence))
+
     def admit(
         self,
         action: str,

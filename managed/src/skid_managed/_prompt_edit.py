@@ -383,19 +383,7 @@ async def apply(worker: Worker, request: dict[str, Any]) -> None:
         entry["native_id"] = native
         # The chat result and returned draft survive a crash during the separate git effect.
         with history.db:
-            # Existing pagination and handoff watermarks must never address a future message.
-            history.db.execute(
-                """INSERT INTO message_floor VALUES(1,(SELECT max(sequence) FROM messages))
-                   ON CONFLICT(slot) DO UPDATE SET sequence=max(sequence,excluded.sequence)"""
-            )
-            history.db.execute(
-                """DELETE FROM details WHERE session=? AND item IN (
-                    SELECT item FROM messages WHERE session=? AND sequence>=?)""",
-                (history.session, history.session, sequence),
-            )
-            history.db.execute(
-                "DELETE FROM messages WHERE session=? AND sequence>=?", (history.session, sequence)
-            )
+            history.discard_from(sequence)
             history.db.execute(
                 "INSERT INTO prompt_rewinds VALUES (?,?,?,?,?,?,?,?)",
                 (
