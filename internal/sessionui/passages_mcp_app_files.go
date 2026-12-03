@@ -50,7 +50,11 @@ func (f *linuxAppFiles) handle(ctx context.Context, method string, params json.R
 		}
 		args := []string{"--file-selection", "--save", "--confirm-overwrite", "--title=Save app file", "--filename=" + file.Name}
 		if filepath.Base(f.chooser) == "kdialog" {
-			args = []string{"--title", "Save app file", "--getsavefilename", "./" + file.Name}
+			start, err := filepath.Abs(file.Name)
+			if err != nil {
+				return nil, err
+			}
+			args = []string{"--title", "Save app file", "--getsavefilename", start}
 		}
 		out, err := exec.CommandContext(ctx, f.chooser, args...).Output()
 		if err != nil {
