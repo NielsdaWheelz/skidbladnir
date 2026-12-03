@@ -4060,11 +4060,12 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         # Workspace-write includes the expanded roots in its policy. Every
                         # other sandbox grant and every existing root must still match.
                         policy = json.loads(expected["sandbox"])
-                        if policy.get("type") == "workspaceWrite":
-                            reported = json.loads(actual["sandbox"])
+                        actual_sandbox = actual.get("sandbox")
+                        if policy.get("type") == "workspaceWrite" and isinstance(actual_sandbox, str):
+                            reported = json.loads(actual_sandbox)
                             roots = set(policy.pop("writableRoots"))
                             if set(reported.pop("writableRoots")) == roots | added and reported == policy:
-                                expected["sandbox"] = actual["sandbox"]
+                                expected["sandbox"] = actual_sandbox
                     if any(actual.get(k) != v for k, v in expected.items()):
                         raise SessionMismatch("Provider reopened with different settings")
                     if fresh:

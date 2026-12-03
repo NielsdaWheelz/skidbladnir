@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from . import _worktree_layout as layout
+from ._claude_trust import planned_worktree_trusted, workspace_trusted
 from ._worker_review import replace_file
 from .errors import LaunchRefused
 
@@ -185,7 +186,6 @@ def attach(results, record, app, cwd, source, *, check_trust=False):
         if prior is not None and prior["source"] != source:
             raise LaunchRefused("previous_repository_add_unconfirmed")
         if check_trust:
-            from ._claude_trust import planned_worktree_trusted, workspace_trusted
             if not planned_worktree_trusted(path, target):
                 raise LaunchRefused("workspace_trust_required")
         if prior is None:
@@ -231,6 +231,9 @@ def attach(results, record, app, cwd, source, *, check_trust=False):
                     prior["looseBefore"] = loose_contents(row, exclude)
             row["addingRepository"] = prior
             replace_file(record, json.dumps(row).encode())
+        branch, base = prior["branch"], prior["base"]
+        if not isinstance(branch, str) or not isinstance(base, str):
+            raise LaunchRefused("worktree_selection_changed")
         member = {key: prior[key] for key in ("source", "root", "common", "base")}
         try:
             if not (target / ".git").is_file() or target.resolve(strict=False) != target:
@@ -238,9 +241,9 @@ def attach(results, record, app, cwd, source, *, check_trust=False):
                 if target.resolve(strict=False) != target or os.path.lexists(target) and (not target.is_dir() or any(target.iterdir())):
                     raise LaunchRefused("worktree_repository_path_occupied")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                args = ("--", str(target), prior["branch"]) if prior["existing"] else ("-b", prior["branch"], "--", str(target), prior["base"])
+                args = ("--", str(target), branch) if prior["existing"] else ("-b", branch, "--", str(target), base)
                 layout.git(path, "worktree", "add", *args, lease=lease.fileno())
-            member["registration"] = layout.verify_member(member, prior["branch"])
+            member["registration"] = layout.verify_member(member, branch)
             if check_trust and not workspace_trusted(target):
                 raise LaunchRefused("workspace_trust_required")
         except (LaunchRefused, OSError, KeyError, ValueError, subprocess.CalledProcessError):
