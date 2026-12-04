@@ -113,7 +113,7 @@ func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) te
 		if !m.blurred && !m.terminalLent && m.managed == nil && m.readerTTY == nil && !m.rail.state.StageKeys {
 			rows := m.frame().fold
 			if len(rows) > 0 && slices.ContainsFunc(rows[0], func(s span) bool { return s.text == r.status }) {
-				if err := m.client.DismissConversationChange(m.ctx, r.change.Machine, r.change.ID); err != nil {
+				if err := m.dismissSavedChange(r.menu, r.change); err != nil {
 					m.fail("could not clear local reminder")
 				}
 				return nil
@@ -175,6 +175,7 @@ func (m *model) forgetDeletedConversation(change fleetclient.SavedConversationCh
 		page.Conversations = slices.DeleteFunc(page.Conversations, matches)
 		p.cached[key] = page
 	}
+	p.selected = slices.DeleteFunc(p.selected, matches)
 	p.page.Conversations = slices.DeleteFunc(p.page.Conversations, matches)
 	p.cursor = min(p.cursor, max(0, len(p.page.Conversations)-1))
 	if p.confirmDelete != nil && matches(*p.confirmDelete) {
@@ -182,6 +183,19 @@ func (m *model) forgetDeletedConversation(change fleetclient.SavedConversationCh
 	}
 	if p.search != nil {
 		return m.searchConversations(p.query)
+	}
+	return nil
+}
+
+func (m *model) dismissSavedChange(menu *savedChangeMenu, change fleetclient.SavedConversationChange) error {
+	if err := m.client.DismissConversationChange(m.ctx, change.Machine, change.ID); err != nil {
+		return err
+	}
+	if menu != nil {
+		menu.rows = slices.DeleteFunc(menu.rows, func(row fleetclient.SavedConversationChange) bool {
+			return row.Machine == change.Machine && row.ID == change.ID
+		})
+		menu.cursor = min(menu.cursor, max(0, len(menu.rows)-1))
 	}
 	return nil
 }
@@ -208,12 +222,10 @@ func (m *model) savedChangeKeys(p *conversationPicker) []key {
 	}
 	change := v.rows[v.cursor]
 	keys = append(keys, key{keys: []string{"x"}, show: "x", label: "dismiss locally", rank: 2, act: func(m *model) tea.Cmd {
-		if err := m.client.DismissConversationChange(m.ctx, change.Machine, change.ID); err != nil {
+		if err := m.dismissSavedChange(v, change); err != nil {
 			v.problem = "could not dismiss local reminder"
 			return nil
 		}
-		v.rows = slices.Delete(v.rows, v.cursor, v.cursor+1)
-		v.cursor = min(v.cursor, max(0, len(v.rows)-1))
 		p.changeResult = nil
 		v.problem = "local reminder dismissed"
 		return nil
