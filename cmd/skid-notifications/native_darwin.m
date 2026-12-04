@@ -4,16 +4,17 @@
 #import <CoreServices/CoreServices.h>
 #import <UserNotifications/UserNotifications.h>
 #include <math.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #import "native.h"
 
 extern void goSkidNativeEvent(char *encoded);
 
-static NSURL *ApplicationURL(const char *application_path) {
+static NSURL *ApplicationURL(const char *application_path, BOOL resolveGeneration) {
     NSString *path = [NSString stringWithUTF8String:application_path];
     if (!path.isAbsolutePath || ![path.pathExtension isEqual:@"app"]) return nil;
-    // Keep the installer's logical path. A physical generation is not a substitute.
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES].URLByStandardizingPath;
+    if (resolveGeneration) url = url.URLByResolvingSymlinksInPath;
     NSBundle *bundle = [NSBundle bundleWithURL:url];
     if (![bundle.bundleIdentifier isEqual:@"dev.niels.skidbladnir"] ||
         ![bundle.infoDictionary[@"CFBundlePackageType"] isEqual:@"APPL"] ||
@@ -21,21 +22,26 @@ static NSURL *ApplicationURL(const char *application_path) {
     return url;
 }
 
-static NSArray<NSRunningApplication *> *ApplicationsAtURL(NSURL *url) {
+static BOOL MatchesFile(NSURL *url, const struct stat *expected) {
+    struct stat actual;
+    return url.isFileURL && stat(url.fileSystemRepresentation, &actual) == 0 &&
+        actual.st_dev == expected->st_dev && actual.st_ino == expected->st_ino;
+}
+
+static NSArray<NSRunningApplication *> *ApplicationsForFiles(const struct stat *bundle, const struct stat *executable) {
     NSMutableArray<NSRunningApplication *> *matches = [NSMutableArray new];
-    NSURL *executable = [url URLByAppendingPathComponent:@"Contents/MacOS/skid-notifications"];
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if (!app.isTerminated && app.processIdentifier != getpid() &&
             [app.bundleIdentifier isEqual:@"dev.niels.skidbladnir"] &&
-            [app.bundleURL.URLByStandardizingPath isEqual:url] &&
-            [app.executableURL.URLByStandardizingPath isEqual:executable]) [matches addObject:app];
+            MatchesFile(app.bundleURL, bundle) && MatchesFile(app.executableURL, executable)) [matches addObject:app];
     }
     return matches;
 }
 
 int32_t skid_native_register(const char *application_path) {
     @autoreleasepool {
-        NSURL *url = ApplicationURL(application_path);
+        // Launch Services receives the caller's registered location.
+        NSURL *url = ApplicationURL(application_path, NO);
         if (url == nil) return paramErr;
         return LSRegisterURL((__bridge CFURLRef)url, true);
     }
@@ -44,16 +50,20 @@ int32_t skid_native_register(const char *application_path) {
 int32_t skid_native_stop_application(const char *application_path) {
     @autoreleasepool {
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3.0;
-        NSURL *url = ApplicationURL(application_path);
-        if (url == nil) return 1;
-        NSArray<NSRunningApplication *> *apps = ApplicationsAtURL(url);
+        // Capture the selected generation once, even when the caller supplied current/Skid.app.
+        NSURL *url = ApplicationURL(application_path, YES);
+        NSURL *executable = [url URLByAppendingPathComponent:@"Contents/MacOS/skid-notifications"];
+        struct stat bundleFile, executableFile;
+        if (url == nil || stat(url.fileSystemRepresentation, &bundleFile) != 0 || !S_ISDIR(bundleFile.st_mode) ||
+            stat(executable.fileSystemRepresentation, &executableFile) != 0 || !S_ISREG(executableFile.st_mode)) return 1;
+        NSArray<NSRunningApplication *> *apps = ApplicationsForFiles(&bundleFile, &executableFile);
         for (NSRunningApplication *app in apps) {
             if (NSProcessInfo.processInfo.systemUptime >= deadline || ![app terminate]) return 1;
         }
         while (NSProcessInfo.processInfo.systemUptime < deadline) {
             BOOL exited = YES;
             for (NSRunningApplication *app in apps) if (!app.isTerminated) exited = NO;
-            if (exited && ApplicationsAtURL(url).count == 0) return 0;
+            if (exited && ApplicationsForFiles(&bundleFile, &executableFile).count == 0) return 0;
             NSTimeInterval remaining = deadline - NSProcessInfo.processInfo.systemUptime;
             if (remaining <= 0) return 1;
             // Cocoa refreshes application state only when its main run loop advances.

@@ -2652,6 +2652,8 @@ result; the stream reconnects with 1-30 s backoff. `skid notifications setup`
 asks the running app to present its setup window on the main thread and waits
 up to three seconds for acknowledgement. the private owner file identifies
 the message port across directory aliases and admits one app per state directory.
+registration keeps the requested bundle path. stopping the app matches both the
+selected bundle and executable by filesystem identity, including through `current`.
 A click runs
 `skid --config STATE enter --ref REF` in a new Ghostty window or Apple Terminal
 `do script`, per the accepted `terminal`. macos may ask for automation permission
