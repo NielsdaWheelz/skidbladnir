@@ -2,6 +2,7 @@ package sessionui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -222,7 +223,7 @@ func entries(page api.ReviewPage) []entry {
 					e.detail = fmt.Sprintf("+%d −%d", added, removed)
 					if len(files) == 1 {
 						for path := range files {
-							e.detail = displaytext.SingleLine(path) + " " + e.detail
+							e.detail = displaytext.SingleLine(filepath.Base(path)) + " " + e.detail
 						}
 					}
 				}
@@ -249,7 +250,7 @@ func (e entry) state() string {
 
 func (e entry) heading() (line, string) {
 	s := e.step
-	verb, object := span{text: fmt.Sprintf("%-6s", s.Verb), role: quietRole}, span{text: s.Object, role: quietRole}
+	verb, object := span{text: fmt.Sprintf("%-6s ", s.Verb), role: quietRole}, span{text: s.Object, role: quietRole}
 	outcome := ""
 	switch state := e.state(); state {
 	case "running":

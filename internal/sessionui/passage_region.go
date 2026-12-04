@@ -328,7 +328,7 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 		return false
 	}
 	var first, last transcriptPos
-	var blocks []int
+	picked := make(map[int]blockSpan)
 	for i, part := range parts {
 		found := false
 		for j, block := range p.book.page.Blocks {
@@ -340,7 +340,10 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 				first = transcriptPos{j, bytesPlace, a}
 			}
 			last = transcriptPos{j, bytesPlace, z}
-			blocks = append(blocks, j)
+			if old, ok := picked[j]; ok {
+				a = old.start
+			}
+			picked[j] = blockSpan{j, a, z}
 			found = true
 			break
 		}
@@ -348,7 +351,7 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 			return false
 		}
 	}
-	for _, i := range blocks {
+	for i := range picked {
 		b := &p.book
 		e := b.entries[i]
 		if e.work {
@@ -394,6 +397,11 @@ func (p *passageView) highlight(parts []api.ReviewAnchor) bool {
 		p.book.caret = p.adjacent(p.book.caret, 1)
 	}
 	p.book.top = p.book.anchor
+	// Revealing a fold may expose additional text between two cited blocks.
+	// Only the explicitly verified intervals belong to the saved excerpt.
+	if len(picked) > 1 {
+		p.book.verified = picked
+	}
 	return true
 }
 
@@ -596,6 +604,7 @@ func (p *passageView) pointer(msg tea.MouseMsg) tea.Cmd {
 			p.drag = false
 			return nil
 		}
+		p.book.verified = nil
 		p.book.anchor = p.regionAt(row, m.X-p.startX-2)
 		p.book.caret = p.book.anchor
 		if p.selectedApp() != nil || p.selectedDetailBlock() != nil || p.selectedForkTurn() != "" || p.selectedOutputBlock() != nil {
@@ -685,12 +694,13 @@ type transcriptBook struct {
 	entries            []entry
 	anchor, caret, top transcriptPos
 	// Only explicit fold and body choices are stored. Defaults follow the stretch.
-	folds  map[string]bool
-	bodies map[string]bool
-	cache  map[string]blockLayout
-	laid   []transcriptRow
-	width  int
-	lips   bool
+	verified map[int]blockSpan
+	folds    map[string]bool
+	bodies   map[string]bool
+	cache    map[string]blockLayout
+	laid     []transcriptRow
+	width    int
+	lips     bool
 }
 
 func (b *transcriptBook) sorted() (transcriptPos, transcriptPos) {
@@ -700,9 +710,32 @@ func (b *transcriptBook) sorted() (transcriptPos, transcriptPos) {
 	return b.anchor, b.caret
 }
 
-func (b *transcriptBook) selected(yield func(blockSpan) bool) {
+func (b *transcriptBook) selectionRange(block int) (int, int) {
 	lo, hi := b.sorted()
-	if lo == hi {
+	if lo == hi || block < lo.block || block > hi.block {
+		return -1, -1
+	}
+	if b.verified != nil {
+		if s, ok := b.verified[block]; ok {
+			return s.start, s.end
+		}
+		return -1, -1
+	}
+	a, z := 0, len(b.page.Blocks[block].VisibleText)
+	if block == lo.block && lo.place == bytesPlace {
+		a = lo.offset
+	}
+	if block == hi.block {
+		if hi.place != bytesPlace {
+			return -1, -1
+		}
+		z = hi.offset
+	}
+	return a, z
+}
+
+func (b *transcriptBook) selected(yield func(blockSpan) bool) {
+	if b.anchor == b.caret {
 		return
 	}
 	// Read only cells actually present in the layout, including across closed work.
@@ -716,23 +749,15 @@ func (b *transcriptBook) selected(yield func(blockSpan) bool) {
 		return yield(got)
 	}
 	for _, r := range b.laid {
-		if r.at.block < lo.block || r.at.block > hi.block || r.at.place != bytesPlace || r.spacer {
+		if r.at.place != bytesPlace || r.spacer {
+			continue
+		}
+		lo, hi := b.selectionRange(r.at.block)
+		if lo >= hi {
 			continue
 		}
 		for _, run := range r.body.runs {
-			a, z := run.start, run.end
-			if a < 0 {
-				continue
-			}
-			if r.at.block == lo.block && lo.place == bytesPlace {
-				a = max(a, lo.offset)
-			}
-			if r.at.block == hi.block {
-				if hi.place != bytesPlace {
-					continue
-				}
-				z = min(z, hi.offset)
-			}
+			a, z := max(lo, run.start), min(hi, run.end)
 			if a >= z {
 				continue
 			}
@@ -875,14 +900,14 @@ func (b *transcriptBook) layout(width int, lips bool) []transcriptRow {
 		if !hidden {
 			pos := transcriptPos{i, linePlace, 0}
 			body := true
-			isPane := block.Source.Kind == "pane-output"
+			isPane := block.Source.Kind == "pane-output" && !block.Warning && block.Source.ItemKind != "warning" && block.Source.ItemKind != "error"
 			var showTail int
 			if s := e.step; s != nil {
 				var explicit bool
 				body, explicit = b.bodies[s.ID]
 				hasEdit := s.Verb == "edit" || s.Verb == "write"
 				if !explicit {
-					body = !e.over && hasEdit
+					body = !e.over && hasEdit && (block.IsNativeEdit() || len(block.CodeFiles) > 0)
 					if e.state() == "failed" && s.Verb == "run" {
 						showTail = 5
 					} else if e.state() == "running" && s.Verb == "run" {
@@ -1005,18 +1030,15 @@ func (p *passageView) toggleEntry(pos transcriptPos) bool {
 		}
 		b.bodies[block.ID] = !b.bodies[block.ID]
 	case linePlace:
-		if e.step != nil {
-			key := e.step.ID
-			open, ok := b.bodies[key]
-			if !ok {
-				open = !e.over && (e.step.Verb == "edit" || e.step.Verb == "write")
-			}
-			b.bodies[key] = !open
-		} else if block.Source.Kind == "pane-output" {
-			b.bodies[block.ID] = !b.bodies[block.ID]
-		} else {
+		if e.step == nil {
 			return false
 		}
+		key := e.step.ID
+		open, ok := b.bodies[key]
+		if !ok {
+			open = !e.over && (e.step.Verb == "edit" || e.step.Verb == "write")
+		}
+		b.bodies[key] = !open
 	default:
 		return false
 	}
@@ -1040,24 +1062,26 @@ func (p *passageView) adjacent(pos transcriptPos, dir int) transcriptPos {
 			continue
 		}
 		candidate := pos
-		found := false
-		r.body.cells(func(_, _, at, end int, _ span) bool {
+		r.body.cells(func(_, _, at, _ int, _ span) bool {
 			if at < 0 {
 				return true
 			}
-			for _, off := range []int{at, end} {
-				next := transcriptPos{r.at.block, bytesPlace, off}
-				if compareTranscript(next, pos)*dir > 0 {
-					candidate, found = next, true
-					if dir > 0 {
-						return false
-					}
-				}
+			next := transcriptPos{r.at.block, bytesPlace, at}
+			if compareTranscript(next, pos)*dir > 0 {
+				candidate = next
+				return dir < 0
 			}
 			return true
 		})
-		if found {
+		if candidate != pos {
 			return candidate
+		}
+		// The last selectable cell has an exclusive end for shift-right at EOF.
+		if dir > 0 && (i+1 == len(area) || area[i+1].at.block != r.at.block || area[i+1].spacer) {
+			_, end := r.body.bounds()
+			if end > pos.offset && r.at.block == pos.block {
+				return transcriptPos{r.at.block, bytesPlace, end}
+			}
 		}
 	}
 	return pos
@@ -1067,6 +1091,7 @@ func (p *passageView) moveCaret(key string) {
 	if len(area) == 0 {
 		return
 	}
+	p.book.verified = nil
 	pos := p.book.caret
 	plain := strings.TrimPrefix(key, "shift+")
 	dir := 1
@@ -1121,7 +1146,7 @@ func (p *passageView) pinnedPrompt(height int) string {
 		i = max(0, len(area)-height)
 	}
 	e := p.book.entries[area[i].at.block]
-	if area[i].at.block <= e.stretch {
+	if area[i].at.block == e.stretch && (i == 0 || !area[i-1].strip || area[i-1].at.block != e.stretch) {
 		return ""
 	}
 	block := p.book.page.Blocks[e.stretch]
@@ -1141,11 +1166,22 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 	if p.follow {
 		top = max(0, len(area)-height)
 	}
-	p.rows = area[top:min(top+height, len(area))]
+	end := min(top+height, len(area))
+	// Keep a clipped strip out of a followed frame; its pinned first line
+	// supplies the context. A very long prompt still shows its own tail.
+	if p.follow && p.height >= 24 && p.ground.raise != nil && top > 0 && area[top].strip && area[top-1].strip {
+		i := top
+		for i < end && (area[i].strip || area[i].spacer) {
+			i++
+		}
+		if i < end {
+			top = i
+		}
+	}
+	p.rows = area[top:end]
 	if p.follow {
 		p.startY += height - len(p.rows)
 	}
-	lo, hi := p.book.sorted()
 	for j, row := range p.rows {
 		i := row.at.block
 		block := p.book.page.Blocks[i]
@@ -1172,6 +1208,11 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 			}
 		case row.at.place != bytesPlace || len(row.head) > 0:
 			content = frameLine(row.head, row.outcome, p.book.width)
+			if p.focus == passageConversation && p.book.anchor == p.book.caret && p.book.caret == row.at {
+				for k := range content {
+					content[k].under = ansi.UnderlineSingle
+				}
+			}
 			if row.outcome != "" && len(content) > 0 {
 				last := &content[len(content)-1]
 				if e := p.book.entries[i]; row.at.place == linePlace && e.step != nil && e.state() == "failed" {
@@ -1186,19 +1227,16 @@ func (p *passageView) paintRegion(height int, place func(int, int, int, string))
 				}
 			}
 		default:
-			a, z := -1, -1
-			if lo != hi && i >= lo.block && i <= hi.block {
-				a, z = 0, len(block.VisibleText)
-				if i == lo.block && lo.place == bytesPlace {
-					a = lo.offset
-				}
-				if i == hi.block {
-					if hi.place == bytesPlace {
-						z = hi.offset
-					} else {
-						z = 0
+			a, z := p.book.selectionRange(i)
+			if p.focus == passageConversation && p.book.anchor == p.book.caret && p.book.caret.block == i && p.book.caret.place == bytesPlace {
+				pos := p.book.caret.offset
+				row.body.cells(func(_, _, at, end int, _ span) bool {
+					if at == pos {
+						a, z = at, end
+						return false
 					}
-				}
+					return at <= pos
+				})
 			}
 			content = row.body.cut(a, z)
 			if row.strip && row.at.offset == 0 && len(row.body.runs) > 0 {
