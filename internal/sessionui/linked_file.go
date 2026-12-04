@@ -227,7 +227,7 @@ func (v *linkedFileView) reportText(file *os.File, source **linkedText) error {
 				if err := reader.Skip(); err != nil {
 					return err
 				}
-			case "br", "hr":
+			case "br", "hr", "p", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
 				if body {
 					writer.WriteByte('\n')
 				}
