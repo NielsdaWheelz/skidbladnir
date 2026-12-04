@@ -1343,8 +1343,9 @@ def _inspection(worker: ClaudeWorker, subtype: str, reply: dict[str, Any]) -> ob
     if subtype == "get_settings":
         sources = _rows(reply, "sources")
         speed = worker.claude_controls.fast_mode or _fast_state(_info(worker))
+        window = _object(reply, "effective").get("autoCompactWindow")
         return {
-            **_fields(_object(reply, "effective"), "autoCompactWindow"),
+            "configuredAutoCompactWindow": window if type(window) is int else None,
             "applied": _fields(
                 _object(reply, "applied"),
                 "model",

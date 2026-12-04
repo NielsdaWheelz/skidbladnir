@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -226,6 +227,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     val profileKey = profile.key.encoded
     val account = requireNotNull(profile.accountScope)
     var open by remember { mutableStateOf(false) }
+    var rebound by remember { mutableStateOf(false) }
     var check by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<CompactionWindow?>(null) }
     var text by remember { mutableStateOf("") }
@@ -234,7 +236,7 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     var notice by remember { mutableStateOf<String?>(null) }
     val coroutine = rememberCoroutineScope()
     fun exchange(save: Boolean, preview: Boolean = false) {
-        if (waiting) return
+        if (waiting || rebound) return
         val raw = text.trim()
         val value = raw.toIntOrNull()
         if (save && raw.isNotEmpty() && (raw.any { it !in '0'..'9' } || value == null || value !in 100_000..1_000_000)) {
@@ -261,7 +263,10 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
                 if (check && current != text) {
                     problem = "Saved window · " + current.ifEmpty { "profile default" } +
                         ". Your edit · " + text.ifEmpty { "profile default" } + ". Save window replaces it."
-                } else text = current
+                } else {
+                    text = current
+                    if (check) problem = "Saved window · " + current.ifEmpty { "profile default" }
+                }
                 check = false
                 if (save) {
                     open = false
@@ -272,10 +277,16 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
             } catch (failure: Exception) {
                 saved = null
                 check = check || save
-                problem = when ((failure as? ReviewCallFailure)?.wireCode) {
+                val refusal = failure as? ReviewCallFailure
+                rebound = refusal?.wireCode == "ClaudeCompactionAccountChanged"
+                problem = when (refusal?.wireCode) {
                     "ClaudeCompactionWindowStale" -> "Changed elsewhere. Not saved. Reload to check."
-                    "ClaudeCompactionAccountChanged" -> "Account changed. Select the profile again."
-                    else -> if (save) "Save not confirmed. Reload to check." else "Could not read the setting. Reload to check."
+                    "ClaudeCompactionAccountChanged" -> if (save) "Account changed. Not saved. Go back to select its current account." else "Account changed. Go back to select its current account."
+                    else -> when {
+                        save && refusal?.notSent == true -> "Not sent. Reload to check the saved window."
+                        save -> "Save not confirmed. Reload to check."
+                        else -> "Could not read the setting. Reload to check."
+                    }
                 }
             } finally {
                 waiting = false
@@ -286,11 +297,12 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
     if (!open) {
         val window = saved
         val summary = when {
-            window != null -> window.autoCompactWindow?.let { "$it tokens" } ?: "Profile default"
+            rebound -> "Select current account"
+            window != null -> window.autoCompactWindow?.let { NumberFormat.getIntegerInstance().format(it) + " tokens" } ?: "Profile default"
             waiting -> "Reading profile…"
             else -> "Unavailable · open to retry"
         }
-        OutlinedButton(onClick = { exchange(false) }, enabled = enabled && !waiting) { Text("Summary window · $summary") }
+        OutlinedButton(onClick = { exchange(false) }, enabled = enabled && !waiting && !rebound) { Text("Summary window · $summary") }
         notice?.let { Text(it, color = Muted) }
         return
     }
@@ -311,10 +323,10 @@ private fun ClaudeCompactionSetting(handle: MachineHandle, profile: ProfileChoic
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled && !waiting, onClick = { exchange(saved != null) }) {
+            if (!rebound) TextButton(enabled = enabled && !waiting, onClick = { exchange(saved != null) }) {
                 Text(if (waiting) "Waiting…" else if (saved == null) "Reload" else "Save window")
             }
         },
-        dismissButton = { TextButton(enabled = !waiting, onClick = { open = false; check = false }) { Text("Cancel") } },
+        dismissButton = { TextButton(enabled = !waiting, onClick = { open = false; check = false }) { Text(if (rebound) "Back" else "Cancel") } },
     )
 }
