@@ -45,9 +45,13 @@ func (p *passageView) shortcuts() []passageShortcut {
 	}
 	if p.canReferenceThreads() {
 		choices = append(choices, passageShortcut{'k', "link a conversation"})
-		if !p.note {
-			choices = append(choices, passageShortcut{'n', "write a separate note"})
+	}
+	if p.canOpenNote() {
+		label := "write a separate note"
+		if p.note {
+			label = "return to main draft"
 		}
+		choices = append(choices, passageShortcut{'n', label})
 	}
 	if p.workCurrent && p.latest.WorkspaceCWD != "" && slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability) {
 		choices = append(choices, passageShortcut{'o', "open folder in host editor"})

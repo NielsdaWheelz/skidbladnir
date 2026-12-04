@@ -15,6 +15,7 @@ import (
 )
 
 type readerTerminal struct {
+	savedOnly     bool
 	program       *tea.Program
 	input, output *os.File
 	inputMu       sync.RWMutex
@@ -69,17 +70,34 @@ func (t *readerTerminal) restore() error {
 
 type readerTerminalEnded terminalclient.Result
 
-func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row fleetclient.Session, input, output *os.File) error {
-	tty := &readerTerminal{input: input, output: output}
-	if err := tty.acquireInput(); err != nil {
-		return err
-	}
+func RunManaged(ctx context.Context, client *fleetclient.Client, ref fleetclient.Reference, row *fleetclient.Session, input, output *os.File) error {
+	tty := &readerTerminal{input: input, output: output, savedOnly: row == nil}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGHUP)
 	m := &model{ctx: ctx, client: client, readerTTY: tty, cursor: -1,
 		ground: terminalGround(output)}
 	m.initRoster()
+	if row == nil {
+		p := m.reader(ref, "", "", "")
+		tty.savedOnly = false
+		if p.localUnavailable || p.local.Recipient == nil {
+			cancel()
+			m.closeReaders()
+			return errors.New("host unavailable · no saved reader for this exact pane")
+		}
+		r := p.local.Recipient
+		p.name, p.profile = r.Name, r.Profile
+		p.latestFailure = "offline"
+		p.note = len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0
+		m.managed = p
+	} else {
+		m.managed = m.reader(ref, row.Name, row.CWD, row.Agent.Profile)
+	}
+	if err := tty.acquireInput(); err != nil {
+		cancel()
+		m.closeReaders()
+		return err
+	}
 	m.recapFocus = startDesktopReviewFocus(ctx, client)
-	m.managed = m.reader(ref, row.Name, row.CWD, row.Agent.Profile)
 	tty.program = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(tty), tea.WithOutput(output), tea.WithColorProfile(m.ground.profile))
 	_, err := tty.program.Run()
 	m.recapFocus.close()

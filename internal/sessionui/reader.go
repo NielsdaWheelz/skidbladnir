@@ -38,6 +38,7 @@ func (m *model) reader(ref fleetclient.Reference, name, cwd, profile string) *pa
 	p := m.managedViews[ref]
 	if p == nil {
 		p = openPassageView(m.ctx, m.client, ref, name)
+		p.readLocal(m.readerTTY != nil && m.readerTTY.savedOnly)
 		p.browser, p.ground, p.triage = m, &m.ground, &m.triage
 		p.cwd, p.inventoryCWD = cwd, cwd
 		m.managedViews[ref] = p
@@ -225,6 +226,16 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case filePreviewClosed:
 		_, command := event.view.Update(event)
 		return command, true
+	case checkoutMore:
+		if reader := m.managedViews[event.view.ref]; reader != nil {
+			for diff := reader.diff; diff != nil; diff = diff.parent {
+				if diff == event.view {
+					_, command := diff.Update(event)
+					return command, true
+				}
+			}
+		}
+		return nil, true // The requesting diff has been closed.
 	case passageSourceResolved:
 		if p == event.from && !m.terminalLent {
 			return m.followCitation(event), true
@@ -278,6 +289,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passagePlanDownloaded:
 		owner = event.view
 	case passageRendered:
+		owner = event.view
+	case appReadReply:
 		owner = event.view
 	case passageTranscriptResult:
 		owner = event.view
@@ -351,8 +364,7 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if !m.terminalLent {
 			owner = p
 		}
-	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg,
-		passageClipboardError, checkoutMore:
+	case tea.MouseMsg, tea.KeyPressMsg, tea.PasteMsg, passageClipboardError:
 		if p == nil {
 			return nil, false
 		}

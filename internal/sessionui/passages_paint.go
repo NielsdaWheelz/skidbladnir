@@ -123,27 +123,51 @@ func (p *passageView) paint() string {
 	stage := func(y int, s string) { place(p.startX, y, p.textW, s) }
 	bold := ansi.Style{}.Bold()
 	dim := ansi.Style{}.Faint()
-	title := p.name
+	title, compactIdentity := "", ""
+	if c := p.latest.Conversation; c != nil {
+		title = c.Provider
+	}
+	if r, ok := p.currentRecipient(); ok {
+		title, compactIdentity = r.Conversation.Provider+" · "+r.Label, r.Profile
+	} else if r := p.local.Recipient; r != nil && r.valid(p.ref) && (p.latest.Conversation == nil || r.Conversation == *p.latest.Conversation) {
+		title, compactIdentity = r.Conversation.Provider+" · last used "+r.Label, "last used "+r.Profile
+	}
+	status := ""
+	if inspection := p.window.WorkInspection; inspection != nil {
+		status = inspection.Kind + " inspection"
+	} else if p.window.WorkID != "" {
+		status = "work output " + p.window.WorkID
+	} else if p.latestFailure != "" {
+		status = p.latestFailure
+	} else if p.latest.Activity == "offline" {
+		status = "offline"
+	} else if p.workCurrent && p.hasBlockingInteraction() {
+		status = "needs an answer"
+	} else if !p.workCurrent && p.latest.Revision == "" {
+		status = "opening…"
+	} else if p.latest.Activity != "" && p.workCurrent {
+		status = p.latest.Activity
+	}
+	if status != "" {
+		status = ansi.Truncate(displaytext.SingleLine(status), max(15, p.textW/2), "…")
+		room := max(0, p.textW-ansi.StringWidth(status)-3)
+		if compactIdentity != "" && ansi.StringWidth(title) > room {
+			title = compactIdentity
+		}
+		title = ansi.Truncate(displaytext.SingleLine(title), room, "…")
+		if title != "" {
+			title += " · "
+		}
+		title += status
+	}
 	if s := p.latest.Lifecycle; s != nil && s.State != "active" {
 		title += " · " + lifecycleLabel(s)
 	}
-	if p.latest.Conversation != nil {
-		title = p.latest.Conversation.Provider + " · " + title
-	}
-	if inspection := p.window.WorkInspection; inspection != nil {
-		title += " · " + inspection.Kind + " inspection"
-	} else if p.window.WorkID != "" {
-		title += " · work output " + p.window.WorkID
-	} else if p.latestFailure != "" {
-		title += " · " + p.latestFailure
-	} else if p.latest.Activity == "offline" {
-		title += " · offline"
-	} else if p.workCurrent && p.hasBlockingInteraction() {
-		title += " · needs an answer"
-	} else if !p.workCurrent && p.latest.Revision == "" {
-		title += " · opening…"
-	} else if p.latest.Activity != "" && p.workCurrent {
-		title += " · " + p.latest.Activity
+	if p.name != "" {
+		if title != "" {
+			title += " · "
+		}
+		title += p.name
 	}
 	if issues := p.latest.Issues; len(issues) > 0 {
 		title += " · " + issues[0].Scope + issues[0].DisplayKey + " " + issues[0].Title
@@ -435,6 +459,12 @@ func (p *passageView) paint() string {
 	caption := "message"
 	if p.note {
 		caption = "main draft kept · send or queue this note to the agent"
+		if !p.workCurrent {
+			caption = "follow-up note · main draft kept"
+			if (len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0) && p.journalSaved && !p.localUnavailable {
+				caption = "follow-up note · saved on this device"
+			}
+		}
 	} else if editor := p.latest.Editor; editor != nil && editor.PendingClaimed || p.local.WaitRevision != 0 ||
 		p.local.Delivery != nil && p.local.Delivery.Scope == "main" {
 		caption = "next message"
@@ -613,6 +643,9 @@ func (p *passageView) paint() string {
 		}
 		if p.latestFailure != "" || p.latest.Activity == "offline" {
 			hint = "retrying · sending unavailable"
+			if p.note {
+				hint = "reconnect to send · option+n main draft"
+			}
 		}
 		stage(p.height-2, dim.Styled(displaytext.SingleLine(hint)))
 	}

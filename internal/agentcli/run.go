@@ -1440,7 +1440,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Result{Error: failure})
 		}
 		inventory := client.InventoryMachine(ctx, ref.Machine)
+		input, output := stdin.(*os.File), stdout.(*os.File)
 		if !inventory.OK {
+			if !parsed.request.Ref.IsZero() && parsed.shellPane == "" && inventory.Error != nil && inventory.Error.Code == "unavailable" {
+				if err := sessionui.RunManaged(ctx, client, ref, nil, input, output); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				return 0
+			}
 			return report(inventory)
 		}
 		sessions := inventory.Value.(fleetclient.Peer).Sessions
@@ -1449,9 +1457,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return report(fleetclient.Failed("SessionIdentityMismatch", "not_sent"))
 		}
 		row := sessions[index]
-		input, output := stdin.(*os.File), stdout.(*os.File)
 		if parsed.shellPane == "" && row.Ref.Reference == ref && row.Agent != nil {
-			if err := sessionui.RunManaged(ctx, client, ref, row, input, output); err != nil {
+			if err := sessionui.RunManaged(ctx, client, ref, &row, input, output); err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}

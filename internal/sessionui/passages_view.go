@@ -48,7 +48,10 @@ type passageRead struct {
 	err    error
 }
 
-type passageTick struct{ view *passageView }
+type passageTick struct {
+	view       *passageView
+	generation uint64
+}
 type passageLeave struct{ from *passageView }
 type passageBack struct {
 	from    *passageView
@@ -103,7 +106,9 @@ type passageView struct {
 	appRun            string
 	appAttempted      string
 	appReadID         string
-	appInFlight       bool
+	appReadFlight     string
+	pollGeneration    uint64
+	lastMaintenance   time.Time
 	readPainted       string
 	readAttempted     string
 	blurred           bool
@@ -133,6 +138,7 @@ type passageView struct {
 	gitCopyReview     pointerTarget
 	seekGeneration    uint64
 	journal           string
+	journalSaved      bool
 	answer            *api.ReviewInteraction
 	answerTarget      api.ReviewTarget
 	answerEpoch       string
@@ -212,7 +218,6 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 	ctx, cancel := context.WithCancel(ctx)
 	p := &passageView{triage: &triageNotice{}, ctx: ctx, cancel: cancel, client: client, ref: ref, name: name, follow: true,
 		leave: tea.Quit, stateDir: client.StateDirectory(), shelfX: -1, speechHelper: localDesktopHelper("skid-apple-speech")}
-	p.readLocal()
 	return p
 }
 
@@ -220,6 +225,7 @@ func openPassageView(ctx context.Context, client *fleetclient.Client, ref fleetc
 // List polling, search, background windows and child work never touch read state.
 type appReadReply struct {
 	view     *passageView
+	id       string
 	revision string
 	err      error
 }
@@ -256,14 +262,14 @@ func (p *passageView) acknowledgeApp(page api.ReviewPage) tea.Cmd {
 			p.appReadID = newUUID()
 		}
 	}
-	if *life.Read || p.appAttempted != revision || p.appInFlight || p.appReadID == "" {
+	if *life.Read || p.appAttempted != revision || p.appReadFlight != "" || p.appReadID == "" {
 		return nil
 	}
-	p.appInFlight = true
 	id, thread := p.appReadID, page.Conversation.Thread
+	p.appReadFlight = id
 	return func() tea.Msg {
 		_, err := p.client.ConversationLifecycle(p.ctx, p.ref.Machine, thread, id, &api.AppLifecycleChange{Operation: "mark-read", CompletedRevision: revision})
-		return appReadReply{view: p, revision: revision, err: err}
+		return appReadReply{view: p, id: id, revision: revision, err: err}
 	}
 }
 
@@ -272,7 +278,14 @@ func (p *passageView) Init() tea.Cmd {
 }
 
 func (p *passageView) tick() tea.Cmd {
-	return tea.Tick(time.Second, func(time.Time) tea.Msg { return passageTick{p} })
+	delay := time.Second
+	if p.visible() && p.workCurrent && !p.blurred && p.follow && p.rootPainted &&
+		(p.sending || p.latest.Activity == "working" && !p.hasBlockingInteraction()) {
+		delay = 100 * time.Millisecond
+	}
+	p.pollGeneration++
+	generation := p.pollGeneration
+	return tea.Tick(delay, func(time.Time) tea.Msg { return passageTick{p, generation} })
 }
 
 func (p *passageView) read(kind passageReadKind, cursor string, seek *api.ReviewSeek) tea.Cmd {
@@ -286,6 +299,9 @@ func (p *passageView) read(kind passageReadKind, cursor string, seek *api.Review
 func (p *passageView) readScoped(kind passageReadKind, cursor string, seek *api.ReviewSeek, workID string) tea.Cmd {
 	request := pageRequest(p.ref, "conversation", nil, cursor)
 	request.Conversation = p.latest.Conversation
+	if saved := p.local.Recipient; request.Conversation == nil && saved != nil && saved.valid(p.ref) {
+		request.Conversation = &saved.Conversation
+	}
 	request.WorkID = workID
 	if workID != "" {
 		scope := p.latest
@@ -407,6 +423,9 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 					p.checkoutTargetGone()
 				}
 				p.notice = "source offline"
+				if failure.Code == "TerminalTargetChanged" && p.local.Recipient != nil && r.kind == passageLatest {
+					p.latestFailure, p.notice = "source changed", "saved draft kept for its original session"
+				}
 			case "ReviewPositionUnavailable":
 				p.notice = "original position unavailable"
 			case "PassageProtocolMismatch", "PassageWorkerMismatch", "ReviewSourceBusy", "ReviewWindowExpired", "ReviewWorkScopeUnavailable":
@@ -444,6 +463,7 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 				p.latest.WorkspaceCWD = next.WorkspaceCWD
 				p.latest.ReadRevision = next.ReadRevision
 				p.latest.Lifecycle = next.Lifecycle
+				p.rememberRecipient()
 				if p.visible() && p.follow && !p.drag {
 					p.window.ReadRevision = next.ReadRevision
 					p.window.Lifecycle = next.Lifecycle
@@ -473,6 +493,10 @@ func (p *passageView) accept(r passageRead) tea.Cmd {
 		}
 		finished := p.latest.Activity == "working" && r.page.Activity != "" && r.page.Activity != "working"
 		p.latest = r.page
+		if p.journal == "" && !p.localUnavailable && p.workCurrent && p.latest.Editor != nil {
+			p.readLocal(false)
+		}
+		p.rememberRecipient()
 		if p.answer != nil && p.answer.ResponseMode == "message" && p.answerManaged && next.Activity != "offline" {
 			p.answerManaged = p.currentMessageQuestion()
 		}
@@ -906,9 +930,6 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_, cmd := p.diff.Update(msg)
 				return p, cmd
 			}
-		case checkoutMore:
-			_, cmd := p.diff.Update(value)
-			return p, cmd
 		case passageClipboardError, filePreviewClosed:
 			_, command := p.diff.Update(msg)
 			return p, command
@@ -997,9 +1018,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case appReadReply:
-		if event.view == p {
-			p.appInFlight = false
-			if event.err == nil && p.appAttempted == event.revision {
+		if event.view == p && p.appReadFlight == event.id {
+			p.appReadFlight = ""
+			if event.err == nil && p.appReadID == event.id && p.appAttempted == event.revision {
 				p.appReadID = ""
 			}
 		}
@@ -1018,12 +1039,17 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.FocusMsg:
 		p.blurred = false
 	case passageTick:
-		if event.view == p {
+		if event.view == p && event.generation == p.pollGeneration {
+			read := p.read(passageLatest, "", nil)
+			if time.Since(p.lastMaintenance) < time.Second {
+				return p, read
+			}
+			p.lastMaintenance = time.Now()
 			var checkout tea.Cmd
 			if p.gitLane.flight == 0 && time.Since(p.gitReadAt) >= time.Minute {
 				checkout = p.readCheckout()
 			}
-			return p, tea.Batch(p.read(passageLatest, "", nil), syncTriage(p.ctx, p.client), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
+			return p, tea.Batch(read, syncTriage(p.ctx, p.client), checkout, p.observeQueuedAttachments(), p.acknowledgeDisplayed())
 		}
 	case passageQueueReceipts:
 		if event.view == p {
@@ -1100,6 +1126,9 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, p.settleEdit(event)
 	case passageSendResponse:
 		p.settleDelivery(event)
+		if event.view == p && p.visible() {
+			return p, p.read(passageLatest, "", nil)
+		}
 	case passageDictation:
 		if event.capture == p.speech && event.view == p {
 			if event.Recording {
@@ -1522,8 +1551,8 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "alt+n":
-		if p.canReferenceThreads() || len(p.local.Note) != 0 || len(p.local.NoteAttachments) != 0 || len(p.attachmentRecoveries(true)) != 0 {
-			p.note, p.child, p.focus = true, nil, passageEditor
+		if p.canOpenNote() {
+			p.note, p.focus = !p.note, passageEditor
 		}
 		return nil
 	case "alt+a":
