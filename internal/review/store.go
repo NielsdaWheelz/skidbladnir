@@ -52,6 +52,7 @@ type collection struct {
 }
 
 type InputClaim struct {
+	GoalClear          bool                        `json:",omitempty"`
 	QueueEditUpload    bool                        `json:"queueEditUpload,omitempty"`
 	QueueEditAttempted bool                        `json:",omitempty"`
 	PlanPath           string                      `json:",omitempty"`

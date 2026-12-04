@@ -208,6 +208,9 @@ type ReviewInput struct {
 	Payload          string                  `json:"payload"`
 }
 
+// ReviewGoalClearQueued identifies a typed clear waiting for earlier work in its conversation.
+const ReviewGoalClearQueued = "goal_clear_queued"
+
 type ReviewReceipt struct {
 	Epoch         string       `json:"epoch,omitempty"`
 	NativeID      string       `json:"nativeId,omitempty"`

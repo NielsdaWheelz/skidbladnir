@@ -552,6 +552,7 @@ func (s *Store) claimInput(id string, input api.ReviewInput, discard bool) (out 
 				d.Inputs[a.TargetID] = original
 			}
 		}
+		claim.GoalClear = input.Action != nil && input.Action.Operation == "goal.clear"
 		claim.PlanPath = planSavePath(input)
 		if input.SealedInput != nil {
 			claim.ContextAside = input.SealedInput.AsideID
@@ -612,7 +613,10 @@ func (s *Store) FinishInput(next api.ReviewReceipt) (out api.ReviewReceipt, err 
 		if prev.Target != next.Target || prev.Digest != next.Digest || prev.Epoch != next.Epoch {
 			return ErrStale
 		}
-		if !validReceipt(claim.Mode, next, claim.PlanPath) {
+		if next.State == "queued" && claim.GoalClear {
+			next.Reason = api.ReviewGoalClearQueued
+		}
+		if !validReceipt(claim.Mode, next, claim.PlanPath) || next.Reason == api.ReviewGoalClearQueued && !claim.GoalClear {
 			// The provider adapter could not prove the outcome it reported.
 			next.State, next.ActualRoot, next.AcceptedItem, next.Reason = "unknown", "", "", "delivery unknown. inspect the destination."
 			next.NativeID = ""

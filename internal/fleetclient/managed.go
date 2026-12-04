@@ -454,6 +454,12 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		}
 	}
 	var compactCommand, goalCommand bool
+	var action api.ReviewAction
+	if request.Operation == "action" && !request.Observe {
+		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {
+			return Failed("invalid_input", "not_sent")
+		}
+	}
 	if request.Operation == "send" && len(request.Attachments) == 0 && len(threadReferences) == 0 && len(pullPositions) == 0 {
 		compactCommand = api.IsCompactCommand(request.Text)
 		goalCommand = api.IsGoalCommand(request.Text)
@@ -478,7 +484,10 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 			return request.Operation == "send" && !goalCommand && (r.State != "steered" || request.Mode != "queue" && !request.FreshContext && request.CompactBeforeSend == "" && !compactCommand) &&
 				r.ActualRoot != "" && r.AcceptedItem != ""
 		case "queued":
-			return request.Operation == "send" && (request.Mode != "direct" || request.FreshContext || compactCommand || goalCommand) && r.ActualRoot == "" && r.AcceptedItem == ""
+			if request.Operation == "action" {
+				return r.ActualRoot == "" && r.AcceptedItem == "" && (action.Operation == "goal.clear" || request.Observe && r.Reason == api.ReviewGoalClearQueued)
+			}
+			return request.Operation == "send" && r.Reason != api.ReviewGoalClearQueued && (request.Mode != "direct" || request.FreshContext || compactCommand || goalCommand) && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "applied":
 			return (request.Operation == "action" || goalCommand) && r.NativeID != "" && r.ActualRoot == "" && r.AcceptedItem == ""
 		case "claimed", "unknown", "refused", "failed", "interrupted", "invalid", "conflict":
@@ -686,10 +695,6 @@ func (client *Client) managedWrite(ctx context.Context, request Request, ref Ref
 		input.PullRequests = pullPositions
 		out, err = submit(input)
 	} else {
-		var action api.ReviewAction
-		if err := strictjson.Decode([]byte(request.Text), &action); err != nil || action.Operation == "" {
-			return Failed("invalid_input", "not_sent")
-		}
 		if len(request.Attachments)+len(request.QueueParts) != 0 {
 			if err := client.stageQueueParts(ctx, ref, request, view, &action); err != nil {
 				return reviewFailure(err)
