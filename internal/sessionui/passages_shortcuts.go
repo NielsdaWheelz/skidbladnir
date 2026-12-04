@@ -217,9 +217,17 @@ func (p *passageView) shortcuts() []passageShortcut {
 		add(0, "insert a newline", tea.KeyEnter, tea.ModShift, true)
 		add(0, "paste inline", 'v', ctrl, true)
 		add('r', "previous input", 'r', ctrl, true)
-		for _, k := range []rune{tea.KeyLeft, tea.KeyRight, tea.KeyHome, tea.KeyEnd} {
-			add(0, "move draft cursor", k, 0, true)
-			add(0, "select draft text", k, tea.ModShift, true)
+		for _, key := range []struct {
+			code             rune
+			move, selectText string
+		}{
+			{tea.KeyLeft, "previous character", "select previous character"},
+			{tea.KeyRight, "next character", "select next character"},
+			{tea.KeyHome, "start of draft", "select to start of draft"},
+			{tea.KeyEnd, "end of draft", "select to end of draft"},
+		} {
+			add(0, key.move, key.code, 0, true)
+			add(0, key.selectText, key.code, tea.ModShift, true)
 		}
 		add(0, "delete before cursor", tea.KeyBackspace, 0, true)
 		add(0, "delete after cursor", tea.KeyDelete, 0, true)

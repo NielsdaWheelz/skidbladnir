@@ -269,7 +269,7 @@ func (m *model) weeklyQuota(room int) line {
 		switch {
 		case row.state != "":
 			item = append(item, span{text: " "}, span{text: row.state, role: mutedRole, italic: true})
-			one = item
+			one = line{name, {text: " · 7d quota "}, {text: row.state, role: mutedRole, italic: true}}
 		case row.week != nil && row.week.left >= 0:
 			one = append(one, span{text: " left", role: name.role})
 			if age := claudeusage.StaleAge(row.week.amountAge); age != "" {
