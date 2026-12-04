@@ -187,7 +187,7 @@ func (gateway *Gateway) terminalOperation(writer http.ResponseWriter, request *h
 			result = closed
 			break
 		}
-		closeErr := gateway.closeSession(ctx, id, target.IdentityToken, closeID)
+		closeErr := gateway.closeSession(ctx, sessions.KillInput{TmuxID: id, IdentityToken: target.IdentityToken, CloseID: closeID})
 		if closeErr == nil {
 			closed.Terminal = "closed"
 		} else if terminalFailure(closeErr).Dispatch == "unknown" {
@@ -219,6 +219,12 @@ func terminalFailure(err error) apiError {
 		failure = errorTerminalUnavailable
 		failure.Message = "could not confirm terminal input. inspect the terminal before trying again."
 		failure.Dispatch = "unknown"
+	case errors.Is(err, sessions.ErrManagedCloseUnconfirmed):
+		failure = apiError{api.Error{Code: "ManagedCloseUnconfirmed", Message: err.Error(), Dispatch: "unknown"}, http.StatusConflict}
+	case errors.Is(err, sessions.ErrManagedWriterExitUnconfirmed):
+		failure = apiError{api.Error{Code: "ManagedWriterExitUnconfirmed", Message: err.Error(), Dispatch: "unknown"}, http.StatusConflict}
+	case errors.Is(err, sessions.ErrManagedCloseBlocked):
+		failure = apiError{api.Error{Code: "ManagedCloseBlocked", Message: err.Error(), Dispatch: "not_sent"}, http.StatusConflict}
 	case errors.Is(err, sessions.ErrSessionDeleteUnknown):
 		failure = errorTerminalUnavailable
 		failure.Message = "could not confirm terminal closure. refresh before trying again."

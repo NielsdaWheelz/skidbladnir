@@ -1808,8 +1808,11 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
 - **info**: one row's facts; `--explain` inspects the same target and prints the
   status and evidence from that sample, replacing the row's status.
 - **wait** follows [terminal control](#terminal-control), item 4.
-- **stop** interrupts. **close** sends an interrupt, then closes only after
-  confirmed input delivery, and reports both outcomes.
+- **stop** interrupts an ordinary terminal. **close** closes a managed agent's
+  local provider and terminal and keeps its saved history. closure checks the
+  original writer process and generation lock. already-started external work
+  may continue. for ordinary terminals, close sends one interrupt and waits for
+  confirmed delivery before deleting that terminal.
   `close --terminal-only` closes without interrupting. a parent lists its
   complete branch before interactive confirmation. redirected input/output
   or `--json` returns the proposed targets and performs no close.
@@ -2036,8 +2039,10 @@ space on a leaf is inert. down selects the first child and enter attaches.
 a nested row names its host when it differs from its displayed parent's.
 disclosure changes no visit, input or acknowledgement.
 
-`x` previews interrupt and close with exact targets and machine names. the
-branch confirmation scrolls through its full list. `s` opens an inline
+`x` previews each exact session and machine. managed agent terminals close
+with their saved history. ordinary terminals receive an interrupt first. a
+mixed branch lists the effect for each member in closing order. the branch
+confirmation scrolls through its full list. `s` opens an inline
 question for the selected pane. enter or `y` confirms once against the captured
 mode and targets. before the preview arrives, enter and `y` do nothing.
 a terminal repeat after readiness counts as a confirmation. the close receipt

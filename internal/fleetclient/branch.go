@@ -21,9 +21,14 @@ type ClosePlan struct {
 }
 
 type CloseTarget struct {
-	Ref   Reference `json:"ref"`
-	Name  string    `json:"name"`
-	Label string    `json:"machine"`
+	Ref     Reference          `json:"ref"`
+	Name    string             `json:"name"`
+	Label   string             `json:"machine"`
+	Managed api.PeerForeground `json:"-"` // Per-target preview and dispatch choice.
+}
+
+func (target CloseTarget) WillInterrupt(terminalOnly bool) bool {
+	return !terminalOnly && target.Managed.PID == 0
 }
 
 type CloseOutcome struct {
@@ -54,7 +59,7 @@ func (report CloseReport) Complete() bool {
 		return false
 	}
 	for _, target := range report.Targets {
-		if target.Terminal != "closed" || !report.TerminalOnly && target.Interrupt != "written" {
+		if target.Terminal != "closed" || target.WillInterrupt(report.TerminalOnly) && target.Interrupt != "written" {
 			return false
 		}
 	}
@@ -195,7 +200,15 @@ func (client *Client) previewClose(ctx context.Context, request Request) (CloseP
 			plan.observations[child].parent = index
 		}
 		host, _ := client.peerByMachine(ref.Machine)
-		plan.Targets = append(plan.Targets, CloseTarget{Ref: ref, Name: node.Name, Label: host.Label})
+		target := CloseTarget{Ref: ref, Name: node.Name, Label: host.Label}
+		if !plan.TerminalOnly {
+			var failure *Failure
+			target.Managed, failure = client.managedTerminal(ctx, resolved{ref: ref})
+			if failure != nil {
+				return -1, failure
+			}
+		}
+		plan.Targets = append(plan.Targets, target)
 		plan.observations = append(plan.observations, observation)
 		return index, nil
 	}
@@ -228,8 +241,13 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			machines[target.Ref.Machine] = true
 		}
 		if !plan.TerminalOnly {
-			if failure := client.requireRawTerminal(ctx, resolved{ref: target.Ref}); failure != nil {
+			managed, failure := client.managedTerminal(ctx, resolved{ref: target.Ref})
+			if failure != nil {
 				report.Failure = failure
+				return report
+			}
+			if managed != target.Managed {
+				report.Failure = Failed("BranchChanged", "not_sent").Error
 				return report
 			}
 		}
@@ -259,13 +277,15 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 			}
 		}
 	}()
-	mode := "interrupt"
-	if plan.TerminalOnly {
-		mode = "terminal"
-	}
 	// Reverse postorder fences a parent before any of its children.
 	for index := len(plan.Targets) - 1; index >= 0; index-- {
 		target, observed := plan.Targets[index], plan.observations[index]
+		mode := "terminal"
+		if target.Managed.PID != 0 {
+			mode = "managed"
+		} else if target.WillInterrupt(plan.TerminalOnly) {
+			mode = "interrupt"
+		}
 		result := client.branch(ctx, target.Ref.SessionRef(), api.BranchRequest{Action: "prepare", CloseID: id, Mode: mode, Expected: &observed.node})
 		if result.OK || result.Error.Dispatch == "unknown" {
 			firstPrepared = index
@@ -317,7 +337,11 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 		}
 		body := map[string]any{"identityToken": ref.IdentityToken, "closeId": id, "protocol": api.BranchProtocol}
 		operation := "terminal_close"
-		if !plan.TerminalOnly {
+		interrupt := target.WillInterrupt(plan.TerminalOnly)
+		if target.Managed.PID != 0 {
+			body["managed"] = target.Managed
+			body["paneId"] = ref.PaneID
+		} else if interrupt {
 			operation = "close"
 			body["paneId"] = ref.PaneID
 		}
@@ -333,15 +357,23 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 				}
 			}
 			if result.Error.Dispatch == "unknown" {
-				outcome.Terminal = "unknown"
-				if !plan.TerminalOnly {
-					outcome.Interrupt = "unknown"
+				switch {
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedCloseUnconfirmed":
+					// The gateway kept the pane open after an inconclusive native stop.
+					outcome.Terminal = "remaining"
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedWriterExitUnconfirmed":
+					outcome.Terminal = "closed"
+				default:
+					outcome.Terminal = "unknown"
+					if interrupt {
+						outcome.Interrupt = "unknown"
+					}
 				}
 			}
 			return report
 		}
 		outcome.Terminal = "closed"
-		if !plan.TerminalOnly {
+		if interrupt {
 			closed := result.Value.(api.CloseResult)
 			outcome.Interrupt = closed.Interrupt
 			switch closed.Terminal {

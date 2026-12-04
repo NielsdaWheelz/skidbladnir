@@ -351,7 +351,7 @@ func (m *model) tableKeys() []key {
 				return m.foldRoom(fold{kind: foldDraft, seeded: true})
 			},
 			act: (*model).seededDraft},
-		{keys: []string{"x"}, show: "x", label: "interrupt and close…", group: "session", rank: 5,
+		{keys: []string{"x"}, show: "x", label: "close session…", group: "session", rank: 5,
 			can: rowGuard("close", false), act: (*model).openClose},
 		{keys: []string{"s"}, show: "s", label: "interrupt…", group: "session", rank: 9,
 			can: func(m *model) string {

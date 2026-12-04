@@ -1716,6 +1716,11 @@ class Worker:
             and _prompt_suggestions.enabled(self.results, self.conversation.public)
         )
         return {
+            "close_after_stop": True,
+            **({"prepared_close": self.retiring} if self.parked and self.retiring and (
+                self.inputs.entries.get(self.retiring, {}).get("state") == "applied"
+                and self.inputs.entries[self.retiring].get("operation") == "session.restart"
+            ) else {}),
             "state": state,
             "draft": self.terminal.draft,
             "thread": self.provider.thread_id,
@@ -1838,9 +1843,13 @@ class Worker:
                 self.inputs.settle(action, "refused", reason="target_changed")
             else:
                 try:
-                    await self.change_session("park", action)
+                    closing = request["op"] == "session-close"
+                    await self.change_session("close" if closing else "park", action)
+                    if closing:
+                        # A local keystroke cannot reopen a parked provider during confirmed closure.
+                        self.retiring = action
                     entry["native_id"] = self.provider.thread_id
-                    self.inputs.settle(action, "applied", reason="Your next message restarts the agent in this conversation.")
+                    self.inputs.settle(action, "applied", reason="local agent stopped" if closing else "Your next message restarts the agent in this conversation.")
                 except IncompleteNativeAction as error:
                     entry["native_id"] = error.native_id
                     self.inputs.settle(action, "failed", reason=error.code)
@@ -3838,7 +3847,7 @@ class Worker:
                                 ),
                             }
                 case {
-                    "op": "review-action",
+                    "op": ("review-action" | "session-close") as action_op,
                     "session_protocol": protocol,
                     "action_id": str(action),
                     "digest": str(digest),
@@ -3852,6 +3861,7 @@ class Worker:
                     and _valid_digest(digest)
                     and thread
                     and operation
+                    and (action_op != "session-close" or operation == "session.restart")
                     and isinstance(request.get("target_id", ""), str)
                     and ("verified_thread_references" not in request or operation == "queue.edit" and isinstance(request["verified_thread_references"], list))
                     and ("verified_checkout" not in request or operation == "message.edit" and isinstance(request["verified_checkout"], str))
@@ -4493,16 +4503,16 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                     await asyncio.gather(request, return_exceptions=True)
                 try:
                     if not worker.parked:
-                        if kind in ("park","roots") and provider.review_workspace != str(cwd):
+                        if kind in ("park", "roots", "close") and provider.review_workspace != str(cwd):
                             raise UnsupportedCapability("The selected workspace changed", reason="workspace_changed")
                         await provider.capture_settings()
                         selection = worker.reopen_settings(provider)
-                        if kind in ("park", "roots"):
+                        if kind in ("park", "roots", "close"):
                             if kind == "roots" and provider.busy():
                                 raise UnsupportedCapability("The active turn still owns this workspace", reason="workspace_in_use")
                             await provider.prepare_restart()
                             # Let the original input seal its result before closing its receiver.
-                            if kind == "park" and (turn := worker.turn):
+                            if kind in ("park", "close") and (turn := worker.turn):
                                 async with asyncio.timeout(8):
                                     await asyncio.shield(turn)
                             resume = provider.thread_id
@@ -4510,10 +4520,11 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         await native.aclose()
                         if kind == "roots":
                             worker.parked = True
-                    if kind == "park":
+                    if kind in ("park", "close"):
                         worker.parked = True
                         worker.queue_held_for_restart = bool(worker.inputs.queued())
-                        await provider.refresh_restart_catalog(executable)
+                        if kind == "park":
+                            await provider.refresh_restart_catalog(executable)
                         ready.set_result(None)
                         continue
                     fresh = kind == "fresh"
@@ -4575,7 +4586,7 @@ async def _run(options: argparse.Namespace, owner_fd: int) -> None:
                         ready.set_exception(UnsupportedCapability(
                             "Agent stopped, but its extensions could not be discovered",
                             reason="agent_stopped_catalog_unavailable"))
-                    elif kind == "park" and provider.connected:
+                    elif kind in ("park", "close") and provider.connected:
                         ready.set_exception(error)
                     else:
                         if kind == "fresh":

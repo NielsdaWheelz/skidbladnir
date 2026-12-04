@@ -387,10 +387,10 @@ func terminalCodeForSessionError(err error) terminal.ErrorCode {
 // closeSession ends the session's live connections, waits for their cleanup for at most six seconds while
 // keeping the last two seconds of ctx's deadline for deletion, then deletes the session only if its lifetime
 // still matches identityToken. Cleanup failure is logged and never vetoes deletion.
-func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken, closeID string) (closeErr error) {
+func (gateway *Gateway) closeSession(ctx context.Context, input sessions.KillInput) (closeErr error) {
 	defer func() {
 		if !errors.Is(closeErr, sessions.ErrSessionDeleteUnknown) {
-			gateway.finishClose(ctx, identityToken, closeID, closeErr == nil)
+			gateway.finishClose(ctx, input.IdentityToken, input.CloseID, closeErr == nil || errors.Is(closeErr, sessions.ErrManagedWriterExitUnconfirmed))
 		}
 	}()
 	startedAt := time.Now()
@@ -401,7 +401,7 @@ func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken,
 	}
 	cleanup, cancelCleanup := context.WithDeadline(ctx, cleanupDeadline)
 	err := gateway.endConnections(cleanup, func(connection *liveConnection) bool {
-		return connection.sessionID == tmuxID && connection.identityToken == identityToken
+		return connection.sessionID == input.TmuxID && connection.identityToken == input.IdentityToken
 	})
 	cancelCleanup()
 	if err != nil {
@@ -410,10 +410,10 @@ func (gateway *Gateway) closeSession(ctx context.Context, tmuxID, identityToken,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := gateway.sessions.Kill(ctx, sessions.KillInput{TmuxID: tmuxID, IdentityToken: identityToken, CloseID: closeID}); err != nil {
+	if err := gateway.sessions.Kill(ctx, input); err != nil {
 		return err
 	}
-	gateway.logger.Info("Session.Killed", "skidbladnir.duration.ms", time.Since(startedAt).Milliseconds(), "skidbladnir.session.tmux_id", tmuxID)
+	gateway.logger.Info("Session.Killed", "skidbladnir.duration.ms", time.Since(startedAt).Milliseconds(), "skidbladnir.session.tmux_id", input.TmuxID)
 	return nil
 }
 
