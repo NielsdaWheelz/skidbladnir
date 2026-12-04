@@ -48,7 +48,7 @@ sessions
   shell            open a new terminal beside a session
   info             one terminal's facts and status
   group            set or clear a session's group
-  close            interrupt and close a terminal
+  close            close a session and its confirmed descendants
   read             a terminal's rendered text
   input-history    find previous inputs in the managed composer
   pull-requests    find, link and watch pull requests in this conversation
@@ -284,7 +284,8 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
   sets or clears the session's group.
 `},
 	{"close", `skid close HANDLE [--terminal-only]
-  interrupts, then closes the terminal, reporting each outcome separately;
+  closes managed agent sessions and keeps their saved history. already-started
+  external work may continue. ordinary terminals receive an interrupt first;
   a parent requires interactive confirmation of every descendant; --json or
   redirected stdin/stdout proposes the targets and closes nothing.
   --terminal-only closes without interrupting. closure may leave shared or
@@ -1928,7 +1929,7 @@ func render(command command, result fleetclient.Result, stdout, stderr io.Writer
 		}
 		for _, target := range value.Targets {
 			fmt.Fprintf(stdout, "%s on %s: terminal %s", displaytext.SingleLine(target.Name), displaytext.SingleLine(target.Label), target.Terminal)
-			if !value.TerminalOnly {
+			if target.WillInterrupt(value.TerminalOnly) {
 				fmt.Fprint(stdout, ", interruption "+target.Interrupt)
 			}
 			fmt.Fprintln(stdout)

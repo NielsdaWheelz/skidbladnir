@@ -121,7 +121,7 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 			if request.TerminalOnly {
 				return "could not confirm terminal deletion. refresh before taking another action."
 			}
-			return "could not confirm terminal interruption or deletion. inspect the terminal if available and refresh before taking another action."
+			return "could not confirm the close. refresh and inspect the selected sessions before taking another action."
 		}
 		return "could not confirm terminal input. inspect the terminal before trying again."
 	}
@@ -159,20 +159,46 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 	}
 }
 
-// CloseQuestion names the confirmed mode and the full branch.
-func CloseQuestion(targets []fleetclient.CloseTarget, terminalOnly bool) string {
+// ClosePreview describes the effects confirmed for the exact branch, in dispatch order.
+func ClosePreview(targets []fleetclient.CloseTarget, terminalOnly bool) (question, effect string, rows []string) {
+	agents := 0
+	machines := map[string]bool{}
+	for _, target := range targets {
+		if target.Managed {
+			agents++
+		}
+		machines[target.Ref.Machine] = true
+	}
+	mixed := agents > 0 && agents < len(targets)
 	action, suffix := "interrupt and close", ""
-	if terminalOnly {
+	effect = "send one interrupt to each selected pane, then close its session after confirmed delivery. shared or remote work may continue."
+	switch {
+	case terminalOnly:
 		action, suffix = "close", " without interrupting"
+		effect = "the listed sessions close leaves first. shared or remote work may continue."
+	case mixed:
+		action = "close"
+		effect = "agent sessions close with saved history. ordinary terminals receive an interrupt first. already-started external work may continue."
+	case agents > 0:
+		action = "close agent session"
+		effect = "saved history is kept. already-started external work may continue."
+	}
+	for _, target := range targets {
+		label := displaytext.SingleLine(target.Name) + " on " + displaytext.SingleLine(target.Label)
+		if mixed {
+			if target.Managed {
+				label += " · close agent session"
+			} else {
+				label += " · interrupt and close terminal"
+			}
+		}
+		rows = append(rows, label)
 	}
 	root := targets[len(targets)-1]
 	name := displaytext.SingleLine(root.Name)
 	if len(targets) == 1 {
-		return action + " " + name + " on " + displaytext.SingleLine(root.Label) + suffix + "?"
-	}
-	machines := map[string]bool{}
-	for _, target := range targets {
-		machines[target.Ref.Machine] = true
+		question = action + " " + name + " on " + displaytext.SingleLine(root.Label) + suffix + "?"
+		return
 	}
 	descendants, hosts := "descendant", "machine"
 	if len(targets) > 2 {
@@ -181,7 +207,8 @@ func CloseQuestion(targets []fleetclient.CloseTarget, terminalOnly bool) string 
 	if len(machines) > 1 {
 		hosts = "machines"
 	}
-	return fmt.Sprintf("%s %s and %d %s on %d %s%s?", action, name, len(targets)-1, descendants, len(machines), hosts, suffix)
+	question = fmt.Sprintf("%s %s and %d %s on %d %s%s?", action, name, len(targets)-1, descendants, len(machines), hosts, suffix)
+	return
 }
 
 func WriteText(operation string, receipt api.WriteResult) string {

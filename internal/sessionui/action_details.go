@@ -83,7 +83,7 @@ func (m *model) historyText() []string {
 		if d.request.TerminalOnly {
 			lines = append(lines, "close without interrupting")
 		} else {
-			lines = append(lines, "interrupt and close")
+			lines = append(lines, "close sessions")
 		}
 		lines = append(lines, "couldn’t check what would close · nothing sent", "preview · "+d.previewFailure.Code)
 		if d.previewFailure.Message != "" {
@@ -95,7 +95,7 @@ func (m *model) historyText() []string {
 	if r.TerminalOnly {
 		lines = append(lines, "close without interrupting")
 	} else {
-		lines = append(lines, "interrupt and close")
+		lines = append(lines, "close sessions")
 	}
 	if r.Failure != nil {
 		reason := fleetview.ErrorMessage(*r.Failure, d.request)
@@ -120,7 +120,7 @@ func (m *model) historyText() []string {
 		case "not_sent":
 			line += " · close not sent"
 		}
-		if !r.TerminalOnly {
+		if t.WillInterrupt(r.TerminalOnly) {
 			line += " · interrupt " + strings.ReplaceAll(t.Interrupt, "_", " ")
 		}
 		lines = append(lines, line)
