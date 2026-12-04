@@ -130,14 +130,10 @@ def codex_step(item: dict, visible: str) -> dict | None:
     step["verb"] = verb
     if obj:
         step["object"] = _label(obj)
-    state = {
-        "inProgress": "running",
-        "completed": "done",
-        "failed": "failed",
-        "declined": "declined",
-    }.get(item.get("status"))
-    if state:
-        step["state"] = state
+    states = {"inProgress": "running", "completed": "done", "failed": "failed", "declined": "declined"}
+    status = item.get("status")
+    if isinstance(status, str) and status in states:
+        step["state"] = states[status]
     return step
 
 

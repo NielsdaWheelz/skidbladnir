@@ -3159,9 +3159,10 @@ def _legacy_passage_items(turn: dict[str, Any]) -> list[tuple[dict[str, Any], st
 
 def _review_turn(native: dict) -> dict:
     record = {"id": native["id"]}
-    state = {"inProgress": "running", "completed": "done", "interrupted": "stopped", "failed": "failed"}.get(native.get("status"))
-    if state:
-        record["state"] = state
+    states = {"inProgress": "running", "completed": "done", "interrupted": "stopped", "failed": "failed"}
+    status = native.get("status")
+    if isinstance(status, str) and status in states:
+        record["state"] = states[status]
     for source, name in (("startedAt", "startedAt"), ("completedAt", "endedAt")):
         if stamp := review_timestamp(native.get(source)):
             record[name] = stamp

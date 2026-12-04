@@ -1725,7 +1725,7 @@ class ClaudeHistory:
                             last = finished[-1]
                             if last + 1 == len(self.visible) or self.visible[last + 1].get("turn") != root:
                                 ending = self.visible[last]
-                        elif (end := self.review_positions.get(addr.get("review_cutoff"))) is not None:
+                        elif (end := self.review_positions.get(addr.get("review_cutoff", ""))) is not None:
                             ending = rows[end]
                         if ending:
                             record["state"] = "failed" if ending.get("error") else "done"
