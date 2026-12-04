@@ -42,7 +42,7 @@ with no command, skid opens the session browser.
 
 sessions
   list             sessions on every machine
-  enter            attach this terminal to a session; ctrl-] then d detaches
+  enter            open managed chat or a shell in this terminal
   start            start an agent or terminal, optionally under a parent
   workspace-trust  inspect, grant or observe Claude workspace trust
   shell            open a new terminal beside a session
@@ -56,6 +56,8 @@ sessions
   worktrees        list this repository's skid worktrees and their saved owners
   project-action   manage and run a thread’s named project actions
   saved-conversations  list or plan an adjacent move in the active saved picker
+  history          read messages in a saved conversation
+  lifecycle        pin, archive, restore or organize a saved conversation
   worktree-layout  inspect, approve or revoke exact project commands
   worktree-remove  remove a selected clean skid worktree or read its receipt
   workspace-reference  list or resolve paths in the managed workspace
@@ -63,11 +65,13 @@ sessions
   export           write a managed transcript to stdout
   diff             read checkout changes or native edits
   feedback         save the native codex feedback archive locally
+  switch           move this conversation to another provider or worktree
   side-chat        fork the selected managed conversation
   reference-read   read an attached conversation
   send             deliver a message to a managed agent
   text             paste text into a terminal and press enter
   action           apply a typed control to a managed session
+  workflow         list this machine's enabled workflow hooks
   answer           answer or observe an exact managed interaction
   result, ack      read or acknowledge a verified managed answer
   reply            send stdin to a peer return address
@@ -226,10 +230,9 @@ skid worktree-remove --machine-id HANDLE --id UUID --observe [--timeout DURATION
   offsets count graphemes and each citation chip counts as one. does not send.
 `},
 	{"enter", `skid enter HANDLE [--pane %ID]
-  opens managed chat or the native terminal from this tty. managed chat keeps
-  its own scroll position and ctrl-] leaves it. choose a skid shell pane
-  when the session has several. ctrl-] then d detaches. use ssh or mosh
-  for unmanaged shells.
+  ctrl-] leaves managed chat and keeps its scroll position. in a skid shell,
+  ctrl-] then d detaches. choose a pane when the session has several.
+  use ssh or mosh for unmanaged shells.
 `},
 	{"start", `skid start [NAME] (--machine LABEL | --machine-id HANDLE) [--profile PROFILE] [--cwd '~'] [--add-dir PATH ...] [--trust-additional-dirs] [--worktree | --scratch] [--expected-account ID] [--group LABEL] [--delegate | --parent HANDLE | --parent-ref REF] [--model MODEL] [--effort EFFORT] [--id UUID | --stdin]
 skid start (--machine LABEL | --machine-id HANDLE) --id UUID --resume-from LAUNCH_UUID --conversation JSON
@@ -286,8 +289,8 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 	{"close", `skid close HANDLE [--terminal-only]
   closes managed agent sessions and keeps their saved history. already-started
   external work may continue. ordinary terminals receive an interrupt first;
-  a parent requires interactive confirmation of every descendant; --json or
-  redirected stdin/stdout proposes the targets and closes nothing.
+  a parent with descendants requires interactive confirmation. for that branch,
+  --json or redirected input/output previews the targets. a single leaf closes.
   --terminal-only closes without interrupting. closure may leave shared or
   remote work running.
 `},
@@ -356,6 +359,12 @@ skid send HANDLE (TEXT | --stdin)
 	{"action", `skid action HANDLE --id UUID [--epoch UUID] (--stdin | --observe)
   applies a typed managed control read from stdin, or reads the receipt.
   use the operations and targets from skid info HANDLE --json.
+  to edit a queued message, take ID from the queue.edit offer's target.
+  read skid info HANDLE --work-id ID --conversation JSON --epoch EPOCH --json
+  for the same provider, account and thread. copy result.queuedMessage.digest.
+  pass {"operation":"queue.edit","targetId":"ID","arguments":{"text":"new message","base_sha256":"DIGEST"}}
+  to skid action HANDLE --id NEW_UUID --epoch EPOCH --stdin. a changed digest
+  requires reading the message again before editing.
   for queue.edit, repeat --queue-part INDEX (zero-based) or --attach PATH in the final order.
   --file, --image and --document keep their explicit byte-exact modes.
   --epoch pins the worker lifetime from the same snapshot.
