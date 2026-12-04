@@ -47,6 +47,19 @@ func (g *Gateway) agentConversations(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Both public reads have two path segments. Go's ServeMux cannot rank
+// /actions/{id} against /{thread}/pane at their intersection, /actions/pane.
+func (g *Gateway) agentConversationRead(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.PathValue("thread") == "actions":
+		g.agentConversationAction(w, r)
+	case r.PathValue("id") == "pane":
+		g.conversationPane(w, r)
+	default:
+		writeError(w, errorInvalidRequest)
+	}
+}
+
 func (g *Gateway) conversationPane(w http.ResponseWriter, r *http.Request) {
 	thread := r.PathValue("thread")
 	if !api.ValidUUID(thread) {
