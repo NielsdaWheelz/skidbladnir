@@ -194,6 +194,9 @@ func (p *passageView) paintPanel(panel *passagePanel, bottom int, stage func(int
 		color = emberRole
 	}
 	title := line{{text: " " + panel.title, role: color, bold: true}}
+	if n > 0 && n < len(panel.rows) {
+		title = append(title, span{text: fmt.Sprintf(" · %d–%d of %d", start+1, start+n, len(panel.rows)), role: quietRole})
+	}
 	stage(top, p.ground.renderLine(title.filled(panel.fill, p.textW)))
 	p.panelHits = make(map[int]answerHit)
 	for i, row := range panel.rows[start : start+n] {

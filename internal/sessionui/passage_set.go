@@ -48,8 +48,12 @@ func plainLines(text string, start int) []setLine {
 	}
 }
 
+func formattedReply(source api.ReviewSource) bool {
+	return source.IsReply() || source.ItemKind == "plan" || source.ItemKind == "proposed_plan"
+}
+
 func lines(block api.ReviewBlock) []setLine {
-	prose := block.Source.IsReply() || block.Source.ItemKind == "plan" || block.Source.ItemKind == "proposed_plan"
+	prose := formattedReply(block.Source)
 	if prose && block.StartByte == 0 {
 		return markdownLines(block.VisibleText)
 	}

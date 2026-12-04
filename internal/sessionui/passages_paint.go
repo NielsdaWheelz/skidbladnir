@@ -659,9 +659,9 @@ func (p *passageView) paintHeading(rail int, place func(int, int, int, string)) 
 		identity = strings.ToLower(c.Provider)
 	}
 	if r, ok := p.currentRecipient(); ok {
-		identity, short = strings.ToLower(r.Conversation.Provider)+" · "+r.Label, r.Profile
+		identity, short = r.displayLabel(), r.Profile
 	} else if r := p.local.Recipient; r != nil && r.valid(p.ref) && (p.latest.Conversation == nil || r.Conversation == *p.latest.Conversation) {
-		identity, short = strings.ToLower(r.Conversation.Provider)+" · last used "+r.Label, "last used "+r.Profile
+		identity, short = "last used "+r.displayLabel(), "last used "+r.Profile
 	}
 	if ansi.StringWidth(identity) > max(1, (p.textW-(x-p.startX))/2) && short != "" {
 		identity = short

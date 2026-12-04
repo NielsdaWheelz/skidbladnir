@@ -121,6 +121,14 @@ func entries(page api.ReviewPage) []entry {
 	for _, t := range page.Turns {
 		turns[t.ID] = t
 	}
+	// Pane progress may arrive after several native turns. Attach it by its
+	// native root, even when a newer user message is closer on screen.
+	type root struct{ provider, thread, turn string }
+	type fold struct {
+		first  int
+		exists bool
+	}
+	completed := make(map[root]fold)
 	for first := 0; first < len(blocks); {
 		end := first + 1
 		for end < len(blocks) && !isStrip(blocks[end]) {
@@ -229,7 +237,35 @@ func entries(page api.ReviewPage) []entry {
 				}
 			}
 		}
+		if b := blocks[first]; over && isStrip(b) && b.Source.Kind == "item" && b.Source.Turn != "" && (!found || turn.State != "running") {
+			completed[root{b.Source.Provider, b.Source.Thread, b.Source.Turn}] = fold{first, foldAt >= 0}
+		}
 		first = end
+	}
+	for i, b := range blocks {
+		turn := b.Source.Turn
+		switch {
+		case b.Source.Kind == "pane-output" && b.Source.Provider == "codex" && (b.ProgressKind == "usage" || b.ProgressKind == "diff"):
+			turn = b.WorkID
+		case b.Source.Kind == "item" && b.Source.Provider == "claude" && b.Source.ItemKind == "usage" && mainBlock(b):
+		default:
+			continue
+		}
+		if b.Warning || b.Source.NativeThread != "" || turn == "" {
+			continue
+		}
+		key := root{b.Source.Provider, b.Source.Thread, turn}
+		f, ok := completed[key]
+		if !ok {
+			continue
+		}
+		e := &out[i]
+		e.stretch, e.over, e.work = f.first, true, true
+		if !f.exists {
+			e.fold = "turn details"
+			f.exists = true
+			completed[key] = f
+		}
 	}
 	return out
 }

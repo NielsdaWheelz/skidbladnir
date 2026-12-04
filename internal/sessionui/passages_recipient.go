@@ -20,6 +20,15 @@ type passageRecipient struct {
 	Name         string                 `json:"name"`
 }
 
+func (r passageRecipient) displayLabel() string {
+	provider := strings.ToLower(r.Conversation.Provider)
+	head, _, _ := strings.Cut(r.Label, " · ")
+	if strings.EqualFold(head, provider) {
+		return r.Label
+	}
+	return provider + " · " + r.Label
+}
+
 func (r passageRecipient) valid(ref fleetclient.Reference) bool {
 	return r.Ref == ref && r.Profile != "" && r.Label != "" && r.Conversation.Provider != "" &&
 		api.ValidSHA256(r.Conversation.Account) && api.ValidConversationID(r.Conversation.Thread)

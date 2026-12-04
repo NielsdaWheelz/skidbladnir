@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -373,12 +374,20 @@ type transcriptSearch struct {
 	query     string
 	later     api.ReviewBlock
 	prefix    string
+	fragments []string           // consecutive slices of one formatted reply, newest first
 	matches   []api.ReviewAnchor // newest first
 	partial   bool
 	truncated bool
 }
 
 func (s *transcriptSearch) breakInterval() {
+	if len(s.fragments) != 0 {
+		slices.Reverse(s.fragments)
+		block := s.later
+		block.VisibleText = strings.Join(s.fragments, "")
+		s.searchReply(block)
+		s.fragments = nil
+	}
 	s.partial = s.partial || s.later.StartByte != 0
 	s.later, s.prefix = api.ReviewBlock{}, ""
 }
@@ -399,8 +408,14 @@ func (s *transcriptSearch) add(block api.ReviewBlock) {
 		s.breakInterval()
 		s.partial = s.partial || block.MoreInItem
 	}
+	if formattedReply(block.Source) {
+		s.fragments = append(s.fragments, block.VisibleText)
+		block.VisibleText = ""
+		s.later = block
+		return
+	}
 	words := block.VisibleText + s.prefix
-	first, after := 0, 0
+	first, afterStart, after := 0, 0, 0
 	var anchors [transcriptSearchMatches]api.ReviewAnchor
 	count := 0
 	limit := transcriptSearchMatches - len(s.matches)
@@ -412,12 +427,13 @@ func (s *transcriptSearch) add(block api.ReviewBlock) {
 		}
 		from := at + offset
 		at = from + 1
-		for after <= from {
-			first, after = after, nextByte(words, after)
+		for afterStart <= from {
+			first, afterStart = afterStart, nextByte(words, afterStart)
 		}
 		left := first
+		after = max(after, afterStart)
 		for after < from+len(s.query) {
-			first, after = after, nextByte(words, after)
+			after = nextByte(words, after)
 		}
 		right := after
 		if left == previousLeft && right == previousRight {
@@ -458,6 +474,69 @@ func (s *transcriptSearch) add(block api.ReviewBlock) {
 			end = next
 		}
 		s.prefix = strings.Clone(words[:end])
+	}
+}
+
+// Search the same logical lines the reader paints. Only the sealed source
+// interval goes to the host. Markdown can span both styles and page seams.
+func (s *transcriptSearch) searchReply(block api.ReviewBlock) {
+	content := lines(block)
+	var cells cellIndex
+	for _, l := range slices.Backward(content) {
+		row := setRow{runs: l.runs}
+		row.expandControls()
+		var visible strings.Builder
+		ends := make([]int, 0, len(row.runs))
+		for _, r := range row.runs {
+			visible.WriteString(r.text)
+			ends = append(ends, visible.Len())
+		}
+		words := visible.String()
+		for end := len(words); end >= len(s.query) && s.query != ""; {
+			start := strings.LastIndex(words[:end], s.query)
+			if start < 0 {
+				break
+			}
+			last := start + len(s.query) - 1
+			end = last
+			left, right := sort.SearchInts(ends, start+1), sort.SearchInts(ends, last+1)
+			a, z := row.runs[left], row.runs[right]
+			if a.start < 0 || z.start < 0 {
+				continue
+			}
+			lo, hi := a.start, z.end
+			if !a.substitute {
+				lo = a.end - (ends[left] - start)
+			}
+			if !z.substitute {
+				hi = z.end - (ends[right] - last - 1)
+			}
+			if cells == nil {
+				cells = appendCells(nil, block.VisibleText)
+			}
+			if cells[lo] == 0 {
+				lo = cells.previous(lo)
+			}
+			if hi < len(cells) && cells[hi] == 0 {
+				hi = cells.next(hi)
+			}
+			lo, hi = expandSelection([]setLine{l}, lo, hi)
+			if hi-lo > api.ReviewTextLimit {
+				s.partial = true
+				continue
+			}
+			if n := len(s.matches); n > 0 {
+				prior := s.matches[n-1]
+				if prior.Source == block.Source && prior.StartByte == block.StartByte+lo && prior.EndByte == block.StartByte+hi {
+					continue
+				}
+			}
+			if len(s.matches) == transcriptSearchMatches {
+				s.truncated = true
+				return
+			}
+			s.matches = append(s.matches, api.ReviewAnchor{Source: block.Source, StartByte: block.StartByte + lo, EndByte: block.StartByte + hi, Text: strings.Clone(block.VisibleText[lo:hi])})
+		}
 	}
 }
 
