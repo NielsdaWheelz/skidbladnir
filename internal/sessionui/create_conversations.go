@@ -42,7 +42,10 @@ type conversationPicker struct {
 	cursor            int
 	search            *conversationSearch
 	problem           string
-	pendingAction     *savedConversationAction
+	sendingChange     bool
+	changes           *savedChangeMenu
+	changeResult      *savedChangeResult
+	oldChangeHost     bool
 	keepThread        string
 	confirmDelete     *api.AgentConversationRow
 	confirmRemoval    *api.AgentWorktreeRemoval
@@ -59,64 +62,10 @@ type conversationSearchMsg struct {
 	result  fleetclient.Result
 }
 
-type savedConversationAction struct {
-	id      string
-	input   api.AgentConversationAction
-	running bool
-}
-
-type savedConversationActionMsg struct {
-	picker  *conversationPicker
-	attempt *savedConversationAction
-	receipt api.AgentConversationActionReceipt
-	err     error
-}
-
 func (m *model) pinConversation() tea.Cmd {
 	p := m.fold.conversations
 	row := p.page.Conversations[p.cursor]
 	return m.changeSavedConversation(row, row.PinOperation, false)
-}
-
-func (m *model) changeSavedConversation(row api.AgentConversationRow, operation string, confirm bool) tea.Cmd {
-	p := m.fold.conversations
-	input := api.AgentConversationAction{Profile: p.scope.profile, CWD: row.CWD, Conversation: row.Conversation, Operation: operation, Confirm: confirm}
-	if p.pendingAction == nil || p.pendingAction.input != input {
-		p.pendingAction = &savedConversationAction{id: newUUID(), input: input}
-	}
-	attempt := p.pendingAction
-	if attempt.running {
-		return nil
-	}
-	attempt.running = true
-	return func() tea.Msg {
-		r, err := m.client.ChangeConversation(m.ctx, p.scope.machine, attempt.id, input)
-		return savedConversationActionMsg{p, attempt, r, err}
-	}
-}
-
-func (m *model) settleSavedConversationAction(msg savedConversationActionMsg) tea.Cmd {
-	p := m.fold.conversations
-	if p == nil || p != msg.picker || p.pendingAction != msg.attempt {
-		return nil
-	}
-	p.pendingAction.running = false
-	if msg.err != nil || msg.receipt.State == "unknown" {
-		m.inform("change unconfirmed · choose the same action to check")
-		return nil
-	}
-	p.pendingAction = nil
-	if (msg.receipt.State != "applied" && msg.receipt.State != "observed") || msg.receipt.ActionID != msg.attempt.id || (msg.receipt.Conversation == nil || *msg.receipt.Conversation != msg.attempt.input.Conversation) && msg.receipt.NativeID != msg.attempt.input.Conversation.Thread {
-		m.inform("saved conversation changed or unavailable")
-	} else if op, ok := strings.CutPrefix(msg.attempt.input.Operation, "app."); ok {
-		input := msg.attempt.input
-		m.triage.remember(triageAction{p.scope.machine, input.Conversation.Thread, msg.attempt.id, api.AppLifecycleChange{Operation: op, Selection: &api.SavedConversationScope{Profile: input.Profile, Account: input.Conversation.Account, CWD: input.CWD}}, nil})
-	} else if selected := m.form.retained; msg.attempt.input.Confirm && selected != nil &&
-		selected.row.Conversation == msg.attempt.input.Conversation {
-		m.form.retained = nil
-	}
-	p.keepThread = msg.attempt.input.Conversation.Thread
-	return m.searchConversations(p.query)
 }
 
 func (m *model) retainedScope() (retainedScope, string) {
@@ -182,6 +131,9 @@ func (m *model) conversationScopeProblem() string {
 
 func (m *model) searchConversations(query string) tea.Cmd {
 	p := m.fold.conversations
+	if p.changes != nil && query != p.query {
+		return nil
+	}
 	p.stop()
 	p.confirmDelete, p.confirmRemoval = nil, nil
 	p.query, p.page, p.cursor, p.problem = query, api.AgentConversationPage{}, 0, ""
@@ -235,6 +187,7 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 		return
 	}
 	p.offline = false
+	p.oldChangeHost = false
 	if !message.result.OK && p.worktrees == nil && message.result.Error != nil && message.result.Error.Code == "unavailable" && len(p.cached) > 0 {
 		p.offline = true
 		p.project(message.pending)
@@ -258,6 +211,7 @@ func (m *model) onConversationSearch(message conversationSearchMsg) {
 		return
 	}
 	page := message.result.Value.(api.AgentConversationPage)
+	p.oldChangeHost = !page.CanObserveChanges
 	p.page.Truncated = page.Truncated
 	for _, row := range page.Conversations {
 		cwd, _, _ := parseDirectoryDraft(row.CWD)
@@ -293,6 +247,9 @@ func (m *model) closeConversations(field int) tea.Cmd {
 
 func (m *model) conversationKeys() []key {
 	p := m.fold.conversations
+	if p.changes != nil {
+		return m.savedChangeKeys(p)
+	}
 	if p.worktrees != nil {
 		return m.worktreeKeys(p)
 	}
@@ -352,6 +309,14 @@ func (m *model) conversationKeys() []key {
 		{keys: []string{"esc"}, show: "esc", label: "back", keep: true,
 			act: func(m *model) tea.Cmd { return m.closeConversations(m.field) }},
 	}
+	keys = append(keys, key{keys: []string{"ctrl+g"}, show: "ctrl-g", label: "check change", rank: 1, act: func(m *model) tea.Cmd {
+		rows, err := m.client.SavedConversationChanges(m.ctx)
+		p.changes = &savedChangeMenu{rows: rows}
+		if err != nil {
+			p.changes.problem = "could not read local reminders"
+		}
+		return nil
+	}})
 	keys = append(keys, key{keys: []string{"ctrl+l"}, show: "ctrl-l", label: "active / snoozed / settled / archived", rank: 2, act: func(m *model) tea.Cmd { p.nextShelf(); return m.searchConversations(p.query) }})
 	if m.triage.caption() != "" {
 		keys = append(keys, key{keys: []string{"ctrl+z"}, show: "ctrl-z", label: m.triage.caption(), rank: 1, act: func(*model) tea.Cmd { return m.triage.reverse(m.ctx, m.client) }})
@@ -409,7 +374,7 @@ func (m *model) conversationKeys() []key {
 		if row.Archived && row.DeleteArchived {
 			keys = append(keys, key{keys: []string{"ctrl+d"}, show: "ctrl-d", label: "delete archive", rank: 2,
 				can: func(m *model) string {
-					if p.pendingAction != nil && p.pendingAction.running {
+					if p.sendingChange {
 						return "updating saved conversation"
 					}
 					return m.conversationScopeProblem()
@@ -421,7 +386,7 @@ func (m *model) conversationKeys() []key {
 		if row.PinOperation != "" {
 			keys = append(keys, key{keys: []string{"ctrl+p"}, show: "ctrl-p", label: strings.TrimPrefix(strings.TrimPrefix(row.PinOperation, "thread."), "app."), rank: 2,
 				can: func(m *model) string {
-					if p.pendingAction != nil && p.pendingAction.running {
+					if p.sendingChange {
 						return "updating pin"
 					}
 					return m.conversationScopeProblem()
@@ -433,6 +398,9 @@ func (m *model) conversationKeys() []key {
 
 func (m *model) conversationLines(capacity, width int) []line {
 	p := m.fold.conversations
+	if p.changes != nil {
+		return m.savedChangeLines(p, capacity, width)
+	}
 	if menu := p.lifecycle; menu != nil {
 		var lines []line
 		for _, s := range menu.lines() {
@@ -457,6 +425,12 @@ func (m *model) conversationLines(capacity, width int) []line {
 	lines := []line{
 		{{text: p.shelfLabel() + " · profile " + m.form.launch.label() + " · " + directory, bold: true}},
 		{{text: "search  ", role: quietRole}, {text: trimField(displaytext.SingleLine(p.query), width-8, true), bold: true}},
+	}
+	if p.page.Truncated {
+		lines[1] = append(lines[1], span{text: "  ·  more matches", role: quietRole})
+	}
+	if p.changeResult != nil && p.changeResult.menu == nil {
+		lines = append([]line{m.savedChangeResultLine(p.changeResult, capacity, width)}, lines...)
 	}
 	if p.offline {
 		lines = append(lines, line{{text: "offline · last observed conversations"}})
@@ -495,9 +469,7 @@ func (m *model) conversationLines(capacity, width int) []line {
 	if problem != "" {
 		return append(lines, line{{text: problem, role: quietRole}})
 	}
-	if p.page.Truncated {
-		lines[1] = append(lines[1], span{text: "  ·  more matches", role: quietRole})
-	}
+
 	room := capacity - len(lines)
 	if room <= 0 {
 		return lines
