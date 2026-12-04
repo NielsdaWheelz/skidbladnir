@@ -495,70 +495,7 @@ func (p *passageView) paint() string {
 				stage(p.startY+i, line)
 			}
 		} else if len(p.book.page.Blocks) > 0 && height > 0 {
-			window := p.book.window(p.textW-p.speakerWidth(), p.book.top, height-1)
-			top := window.rowOf(p.book.top)
-			if p.follow {
-				top = max(0, len(window)-height)
-			}
-			// Card captions map to the end of the source span. They never
-			// enter the selectable text or move a later conversation item.
-			var captions map[int]string
-			for _, span := range window[top:min(len(window), top+height)] {
-				p.rows = append(p.rows, span)
-				block := p.book.page.Blocks[span.block]
-				if q := block.MessageQuestion; q != nil && !block.MoreInItem && span.end == len(block.VisibleText) {
-					if captions == nil {
-						captions = make(map[int]string)
-					}
-					captions[len(p.rows)] = messageQuestionCardLabel(q)
-					p.rows = append(p.rows, blockSpan{span.block, span.end, span.end})
-				}
-			}
-			skipped := 0
-			if p.follow {
-				skipped = max(0, len(p.rows)-height)
-			}
-			p.rows = p.rows[skipped:min(len(p.rows), skipped+height)]
-			if p.follow {
-				p.startY += height - len(p.rows)
-			}
-			if len(p.rows) > 0 && !p.blurred && p.window.WorkID == "" && p.follow {
-				p.readPainted = p.window.ReadRevision
-				if lifecycle := p.window.Lifecycle; lifecycle != nil && lifecycle.Read != nil {
-					for _, span := range p.rows {
-						block := p.book.page.Blocks[span.block]
-						if block.Sealed && block.Source.Turn == lifecycle.LatestRunID && (block.Source.ItemKind == "assistant" || block.Source.ItemKind == "agentMessage" || block.Source.ItemKind == "plan") {
-							p.appPainted = lifecycle.CompletedRevision
-							break
-						}
-					}
-				}
-			}
-			for row, span := range p.rows {
-				y := p.startY + row
-				gutter := p.speakerWidth()
-				if caption := captions[skipped+row]; caption != "" {
-					place(p.startX+gutter, y, p.textW-gutter, dim.Styled(caption))
-					continue
-				}
-				if gutter > 0 && span.start == 0 {
-					block := p.book.page.Blocks[span.block]
-					source := block.Source
-					label := ""
-					switch {
-					case block.Warning:
-						label = "warning"
-					case source.IsPrompt():
-						label = "you"
-					case source.IsReply():
-						label = strings.ToLower(source.Provider)
-					case source.ItemKind == "warning" || source.ItemKind == "error":
-						label = source.ItemKind
-					}
-					place(p.startX, y, gutter-1, dim.Styled(label))
-				}
-				place(p.startX+gutter, y, p.textW-gutter, p.line(span, y))
-			}
+			p.paintRegion(height, place)
 		}
 	}
 
@@ -664,63 +601,6 @@ func (p *passageView) paint() string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-func (p *passageView) speakerWidth() int {
-	if p.textW < 32 {
-		return 0
-	}
-	return 8
-}
-
-func (p *passageView) line(row blockSpan, y int) string {
-	block := p.book.page.Blocks[row.block]
-	index := p.book.blockCells(row.block)
-	lo, hi := p.book.sorted()
-	selected := p.drag || p.copy != "" || p.reveal != nil || p.jumpBack || p.focus == passageConversation
-	style := ansi.Style{}.Reverse(true)
-	var text strings.Builder
-	var binding api.ReviewBinding
-	if p.window.WorkID == "" {
-		binding = p.bindings[api.ReviewBindingItem{Turn: block.Source.Turn, Item: block.Source.Item}]
-	}
-	column := 0
-	for start := row.start; start < row.end; {
-		end := index.next(start)
-		shown, width := displayCell(block.VisibleText[start:end], index[start], column)
-		if selected && comparePos(lo, bookPos{row.block, start}) <= 0 && comparePos(bookPos{row.block, start}, hi) < 0 {
-			shown = style.Styled(shown)
-		}
-		if len(binding.Markers) == len(binding.Citations) {
-			for i, marker := range binding.Markers {
-				relative := marker - block.StartByte
-				if relative < 0 {
-					continue
-				}
-				label := fmt.Sprintf("[%d]", i+1)
-				if start >= relative && start < relative+len(label) && relative+len(label) <= len(block.VisibleText) &&
-					block.VisibleText[relative:relative+len(label)] == label {
-					shown = ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled(shown)
-					p.chips = append(p.chips, passageChip{x: p.startX + p.speakerWidth() + column, y: y, width: width, citation: binding.Citations[i]})
-					break
-				}
-			}
-		}
-		text.WriteString(shown)
-		column += width
-		start = end
-	}
-	rendered := text.String()
-	if block.Source.Kind == "pane-output" && block.Source.ItemKind == "sessionBoundary" {
-		return ansi.Style{}.Faint().Italic(true).Styled(rendered)
-	}
-	if block.Source.IsPrompt() {
-		return ansi.Style{}.Bold().Styled(rendered)
-	}
-	if block.Source.Kind == "item" && !block.Source.IsReply() {
-		return ansi.Style{}.Faint().Styled(rendered)
-	}
-	return rendered
 }
 
 func (p *passageView) composer(width, y, height int) []string {
