@@ -24,6 +24,7 @@ type retainedSelection struct {
 }
 
 type conversationPicker struct {
+	history           *savedHistoryView
 	planning          bool
 	cached            map[[3]string]api.AgentConversationPage
 	pending           map[string]api.AppLifecycleReceipt
@@ -247,6 +248,9 @@ func (m *model) closeConversations(field int) tea.Cmd {
 
 func (m *model) conversationKeys() []key {
 	p := m.fold.conversations
+	if p.history != nil {
+		return m.savedHistoryKeys(p)
+	}
 	if p.changes != nil {
 		return m.savedChangeKeys(p)
 	}
@@ -336,6 +340,11 @@ func (m *model) conversationKeys() []key {
 	}
 	if len(p.page.Conversations) > 0 {
 		row := p.page.Conversations[p.cursor]
+		keys = append(keys, key{keys: []string{"alt+h"}, show: "alt-h", label: "read history", rank: 2, act: func(m *model) tea.Cmd {
+			h := &savedHistoryView{machine: p.scope.machine, thread: row.Conversation.Thread, title: row.Name}
+			p.history = h
+			return h.read(m, "")
+		}})
 		if row.Lifecycle != nil && row.Lifecycle.State == "active" && !p.planning && !m.triage.busy {
 			for _, delta := range []int{-1, 1} {
 				next := p.cursor + delta
@@ -398,6 +407,9 @@ func (m *model) conversationKeys() []key {
 
 func (m *model) conversationLines(capacity, width int) []line {
 	p := m.fold.conversations
+	if h := p.history; h != nil {
+		return h.lines(capacity, width)
+	}
 	if p.changes != nil {
 		return m.savedChangeLines(p, capacity)
 	}

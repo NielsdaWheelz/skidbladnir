@@ -313,7 +313,7 @@ func (p *passageView) readLocal(savedOnly bool) {
 		fresh = filepath.Join(dir, newUUID()+".json")
 		candidates = append(candidates, fresh)
 	}
-	waitForEditor := false
+	waitForEditor, earlierDraft := false, false
 	for _, candidate := range candidates {
 		if candidate == fresh && waitForEditor {
 			return
@@ -341,6 +341,7 @@ func (p *passageView) readLocal(savedOnly bool) {
 				waitForEditor = true
 			}
 			if p.latest.Editor == nil || saved.ID == "" || saved.ID != p.latest.Editor.ID {
+				earlierDraft = true
 				lock.Close()
 				continue
 			}
@@ -352,6 +353,9 @@ func (p *passageView) readLocal(savedOnly bool) {
 			_ = lock.Close()
 		}
 		if errors.Is(err, os.ErrNotExist) {
+			if earlierDraft {
+				p.notice = "earlier draft kept on this device · its editor could not be verified"
+			}
 			return
 		}
 		if err != nil {
@@ -752,7 +756,7 @@ func passageSameSegment(a, b api.ReviewSegment) bool {
 		return *a.Text == *b.Text
 	}
 	if a.PullRequest != nil && b.PullRequest != nil {
-		return *a.PullRequest == *b.PullRequest
+		return reflect.DeepEqual(a.PullRequest, b.PullRequest)
 	}
 	if a.ReviewComment != nil && b.ReviewComment != nil {
 		return reflect.DeepEqual(a.ReviewComment, b.ReviewComment) // a chip holds its read by pointer

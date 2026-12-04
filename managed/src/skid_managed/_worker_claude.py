@@ -27,6 +27,7 @@ from . import (
     _claude_daemon,
     _claude_mcp_apps,
     _project_init,
+    _reply_figures,
     claude_control,
 )
 from ._action_forms import WORKFLOW_LOCATIONS
@@ -2280,6 +2281,8 @@ class ClaudeWorker:
                     if isinstance(call := part.get("id"), str):
                         self.figure_calls[scope, call] = part["name"], row
                 rendered = item_kind != "user" and not message.get("isReplay")
+                if isinstance(row, _reply_figures.ReplyMarkdown) and row.files:
+                    row.completed_here = rendered and not (owner or agent or message.get("parent_tool_use_id"))
                 if rendered:
                     self.terminal.show(row["visibleText"])
                 if rendered and item_kind == "assistant":

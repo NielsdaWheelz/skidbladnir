@@ -93,6 +93,7 @@ type ThreadReferencePage struct {
 	OmittedMessages  int                      `json:"omittedMessages,omitempty"`
 }
 type ThreadReferenceMessage struct {
+	LinkedFiles     []LinkedFileLink   `json:"linkedFiles,omitempty"`
 	MessageQuestion *ReviewInteraction `json:"messageQuestion,omitempty"`
 	MCPApp          *ReviewMCPApp      `json:"mcpApp,omitempty"`
 	ID              string             `json:"id"`

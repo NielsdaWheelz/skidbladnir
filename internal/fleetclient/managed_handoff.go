@@ -73,13 +73,21 @@ func (client *Client) appHistory(ctx context.Context, request Request) Result {
 	if !ok {
 		return Failed("machine_unknown", "not_sent")
 	}
-	var out api.ThreadReferencePage
 	q := api.AppHistoryRequest{Thread: request.Text, Item: request.ContextID, After: request.ReferenceAfter}
-	if err := client.Review(ctx, target.Machine, http.MethodPost, "/v1/app-history", q, &out); err != nil {
+	out, err := client.ReadAppHistory(ctx, target.Machine, q)
+	if err != nil {
 		return reviewFailure(err)
 	}
-	if out.Source != "app" || out.Messages == nil || out.Thread.ThreadID != q.Thread {
-		return Failed("protocol_error", "not_sent")
-	}
 	return success(out)
+}
+
+func (client *Client) ReadAppHistory(ctx context.Context, machine string, q api.AppHistoryRequest) (api.ThreadReferencePage, error) {
+	var out api.ThreadReferencePage
+	if err := client.Review(ctx, machine, http.MethodPost, "/v1/app-history", q, &out); err != nil {
+		return out, err
+	}
+	if out.Source != "app" || out.Messages == nil || out.Thread.ThreadID != q.Thread {
+		return out, Failed("protocol_error", "not_sent").Error
+	}
+	return out, nil
 }

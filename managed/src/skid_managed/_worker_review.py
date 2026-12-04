@@ -145,19 +145,55 @@ def valid_review_comment(quote: dict[str, Any]) -> bool:
     )
 
 
+class EditorTooLarge(ValueError):
+    pass
+
+
 def check_editor_size(parts: list[dict[str, Any]]) -> None:
-    # The gateway formatter owns each chip's expansion. These are the words it must contain.
-    draft = "".join(
-        part["text"] if "text" in part
-        else part["citation"]["text"] if "citation" in part
-        else part["reviewComment"]["excerpt"] + part["reviewComment"]["comment"] if "reviewComment" in part
-        else part["pullRequest"]["title"]
-        for part in parts
-    )
-    if (trimmed := trim_prompt(draft)) and not valid_prompt(trimmed):
-        raise ValueError("editor exceeds the prompt length limit")
+    from ._thread_pulls import pull_prompt
+
+    # Match the gateway expansion before the atomic edit. The opaque terminal
+    # handle has fixed width, regardless of what its hash contains.
+    chunks = []
+    citations = 0
+    for part in parts:
+        if "text" in part:
+            chunks.append(part["text"])
+        elif "pullRequest" in part:
+            chunks.append(pull_prompt(part["pullRequest"]))
+        elif "citation" in part:
+            c = part["citation"]
+            citations += 1
+            heading = f"[{citations}]"
+            if c["parts"][0]["source"]["kind"] == "terminal":
+                heading += " terminal t-" + "0" * 16 + " pane " + c["parts"][0]["source"]["paneId"]
+            chunks.append(("\n" if any(chunks) else "") + heading + "\n> " + c["text"].replace("\n", "\n> ") + "\n")
+        else:
+            q = part["reviewComment"]
+            start, end = q["start"], q["end"]
+            path = q.get("oldPath") if start["side"] == "old" else ""
+            side = start["side"] + " " if start["side"] != "file" else ""
+            if start["side"] != end["side"]:
+                position = f'{side}{start["line"]} → {end["side"]} {end["line"]}'
+            elif start["line"] == end["line"]:
+                position = f'{side}line {start["line"]}'
+            else:
+                position = f'{side}lines {start["line"]}–{end["line"]}'
+            lines = [(path or q["path"]) + " · " + position, "workspace " + q["workspace"]]
+            if q.get("repository"):
+                lines.append("repository " + q["repository"])
+            source = q["source"]
+            scope = " ".join(source[k] for k in ("kind", "scope", "baseOid", "turn", "item") if source.get(k))
+            lines.extend(["source " + scope, "revision " + q["revision"]])
+            if q.get("oldPath") and q["oldPath"] != q["path"]:
+                lines.append(q["oldPath"] + " → " + q["path"])
+            count = q["excerpt"].count("\n") + 1
+            lines.extend([f'excerpt · {count} {"line" if count == 1 else "lines"}', q["excerpt"], "comment", q["comment"], ""])
+            chunks.append("\n".join(lines))
+    if (trimmed := trim_prompt("".join(chunks))) and not valid_prompt(trimmed):
+        raise EditorTooLarge("editor exceeds the prompt length limit")
     if len(_encode(parts)) > 2 * 6 * PROMPT_LIMIT + 65_536:
-        raise ValueError("editor exceeds the request limit")
+        raise EditorTooLarge("editor exceeds the request limit")
 
 
 def segment_units(segments: list[dict[str, Any]]) -> list[str | dict[str, Any]]:

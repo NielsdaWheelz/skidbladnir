@@ -61,12 +61,17 @@ func (service *Service) output(ctx context.Context, folder string, stderr io.Wri
 // capped keeps at most maximumOutputBytes. Refusing a write closes the pipe, so git stops.
 // The buffer is a field, not embedded: its ReadFrom would let io.Copy bypass Write.
 type capped struct {
+	limit  int // zero uses the ordinary Git command limit
 	buffer bytes.Buffer
 	over   bool
 }
 
 func (output *capped) Write(chunk []byte) (int, error) {
-	if len(chunk) > maximumOutputBytes-output.buffer.Len() {
+	limit := output.limit
+	if limit == 0 {
+		limit = maximumOutputBytes
+	}
+	if len(chunk) > limit-output.buffer.Len() {
 		output.over = true
 		return 0, errors.New("git output exceeds limit")
 	}

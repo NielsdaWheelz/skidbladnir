@@ -113,6 +113,8 @@ func (g *Gateway) reviewEditor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case out.State == "oversize":
+		reviewError(w, review.ErrOversize)
 	case out.State == "invalid":
 		reviewError(w, review.ErrInvalid)
 	case out.State == "applied", out.State == "conflict", observe && out.State == "absent", !observe && out.State == "pending":

@@ -128,6 +128,21 @@ func (p *passageView) paint() string {
 	stage := func(y int, s string) { place(p.startX, y, p.textW, s) }
 	bold := func(text string) string { return p.ground.renderLine(line{{text: text, bold: true}}) }
 	p.paintHeading(rail, place)
+	if v := p.linkedFile; v != nil {
+		stage(2, "linked file · "+displaytext.SingleLine(v.name))
+		for i, line := range v.rows(p.textW, max(1, p.height-6)) {
+			stage(4+i, line)
+		}
+		hint := "↑↓ read · esc back"
+		if v.pagedText() {
+			hint = "←→ page · ↑↓ read · esc back"
+		}
+		if v.pin != nil {
+			hint = "enter open file · esc back"
+		}
+		stage(p.height-2, hint)
+		return strings.Join(lines, "\n")
+	}
 	if p.outputActions != nil {
 		p.paintOutputActions(stage)
 		return strings.Join(lines, "\n")

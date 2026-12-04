@@ -54,12 +54,21 @@ func (service *Service) workflowRepository(ctx context.Context, folder string) (
 	return repo, nil
 }
 
+var errForgePageTooLarge = errors.New("the forge response exceeded its page limit")
+
 func (service *Service) forgeGraphQL(ctx context.Context, folder, query string, variables []string, target any) error {
+	return service.forgeGraphQLWithin(ctx, folder, query, variables, target, maximumOutputBytes)
+}
+
+func (service *Service) forgeGraphQLWithin(ctx context.Context, folder, query string, variables []string, target any, limit int) error {
 	args := append([]string{"api", "graphql", "--hostname", "github.com", "--include", "-f", "query=" + query}, variables...)
-	var output capped
+	output := capped{limit: limit}
 	cmd := service.forgeCommand(ctx, folder, args...)
 	cmd.Stdout = &output
 	runErr := runCommand(ctx, cmd)
+	if output.over {
+		return errForgePageTooLarge
+	}
 	response, err := http.ReadResponse(bufio.NewReader(&output.buffer), nil)
 	if err != nil {
 		return errors.New("GitHub could not read this project's items using its configured gh account")

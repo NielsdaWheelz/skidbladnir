@@ -1,5 +1,7 @@
 package dev.niels.skidbladnir
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,9 +14,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,8 +46,7 @@ import java.time.Instant
         val asOf = updatedAt?.let { " at $it" }.orEmpty()
         val base = "pull request #$number (forge data, $stateLabel$asOf, title ${quoted(title)}, branch ${quoted(headBranch)} targeting ${quoted(baseBranch)}, $url)"
         val source = remark ?: return base
-        val excerpt = source.excerpt + if (source.clipped) "…" else ""
-        return "$base\nselected ${source.kind} by ${source.author} at ${source.at} (${source.url}) ${quoted(excerpt)}"
+        return "$base\nselected ${source.kind} by ${source.author} at ${source.at} (${source.url})\n${source.body}\n[end selected comment]"
     }
 }
 
@@ -54,22 +55,29 @@ private val pullUrl = Regex("""https://github\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-
 @Serializable internal data class PullWatchRemark(
     val id: String, val kind: String, val author: String, val at: String, val url: String,
     val excerpt: String, val path: String = "", val reviewState: String = "", val clipped: Boolean = false,
+    val version: String = "", val body: String = "", val sha256: String = "",
 ) {
     fun validFor(address: String) = id.isNotEmpty() && author.isNotEmpty() &&
         kind in setOf("issue-comment", "review", "review-comment") && runCatching { Instant.parse(at) }.isSuccess &&
         (url == address || url.startsWith("$address#") || url.startsWith("$address/")) &&
         listOf(id, author, url, path, excerpt, reviewState).all { it.codePointCount(0, it.length) <= 2048 && it.none(Char::isISOControl) } &&
-        excerpt.codePointCount(0, excerpt.length) <= 200
+        excerpt.codePointCount(0, excerpt.length) <= 200 &&
+        sha256 == reviewDigest(body) && '\u0000' !in body &&
+        version == reviewDigest(listOf(kind, id, author, at, url, path, reviewState, sha256).joinToString("\u0000"))
 }
 
-@Serializable internal data class PullWatchEvent(val id: String, val at: String, val kinds: List<String>, val remarks: List<PullWatchRemark> = emptyList())
+@Serializable internal data class PullWatchSelection(val event: String, val url: String, val kind: String, val id: String, val version: String)
+
+@Serializable internal data class PullWatchSource(val url: String, val event: PullWatchEvent)
+
+@Serializable internal data class PullWatchEvent(val id: String, val remarks: List<PullWatchRemark> = emptyList())
 
 @Serializable internal data class ThreadPullRequestLink(
     val url: String, val number: Int, val snapshot: PullRequestContext? = null, val watchUntil: String? = null,
-    val lastEvent: PullWatchEvent? = null, val checksPending: Boolean? = null,
 )
 
-@Serializable internal data class PullRequestPage(val matches: List<PullRequestContext>, val linked: List<ThreadPullRequestLink>,
+@Serializable internal data class PullRequestPage(val matches: List<PullRequestContext>? = null, val linked: List<ThreadPullRequestLink>? = null,
+    val sources: List<PullWatchSource> = emptyList(), val nextCursor: String? = null, val selected: PullRequestContext? = null,
     val repository: String = "", val unavailable: Boolean = false, val saved: List<String> = emptyList())
 internal data class PullRequestPick(val target: JsonObject, val epoch: String, val note: Boolean, val draft: LocalText)
 
@@ -99,33 +107,17 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
         delay(150)
         try { page = drafts.pullRequests(pick, search) }
         catch (failure: CancellationException) { throw failure }
-        catch (failure: IOException) { notice = failure.message }
-        catch (failure: IllegalArgumentException) { notice = "Could not read pull requests" }
+        catch (failure: Exception) { notice = failure.message ?: "Could not read pull requests" }
     }
-    fun attach(row: PullRequestContext) {
-        try {
-            val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
-            drafts.attachPullRequest(pick, row, range)
-            browsing = false
-        } catch (failure: IOException) { notice = failure.message }
-    }
+    val range = if (!browsing && typed != null) TextRange(typed.range.first, typed.range.last + 1) else value.selection
     var watch by remember(pick.target, pick.epoch) { mutableStateOf<ThreadPullRequestLink?>(null) }
-    var evidence by remember(pick.target, pick.epoch) { mutableStateOf<ThreadPullRequestLink?>(null) }
-    evidence?.let { selected ->
-        AlertDialog(onDismissRequest = { evidence = null }, title = { Text("Review activity") },
-            text = {
-                LazyColumn {
-                    items(selected.lastEvent?.remarks.orEmpty(), key = { it.id }) { r ->
-                        Column {
-                            Text("${r.author} · ${r.at}")
-                            Text(r.excerpt + if (r.clipped) "…" else "")
-                            if (selected.snapshot != null && r.validFor(selected.url)) {
-                                TextButton(onClick = { evidence = null; attach(selected.snapshot.copy(remark = r)) }) { Text("Attach excerpt") }
-                            }
-                        }
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { evidence = null }) { Text("Close") } })
+    var history by remember(pick.target, pick.epoch) { mutableStateOf<Pair<PullRequestPick, TextRange>?>(null) }
+    history?.let { (captured, selection) ->
+        PullCommentHistory(drafts, captured, add = { comments ->
+            drafts.attachPullRequests(captured, comments, selection)
+            history = null
+            browsing = false
+        }, close = { history = null })
     }
     fun change(operation: String, url: String, until: String? = null) {
         if (writes) return
@@ -134,7 +126,8 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
             try {
                 drafts.pullRequests(pick, search, operation, url, reviewId(), until)
                 revision++
-            } catch (failure: IOException) { notice = failure.message }
+            } catch (failure: CancellationException) { throw failure }
+            catch (failure: Exception) { notice = failure.message }
             finally { writes = false }
         }
     }
@@ -154,13 +147,14 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
     Column {
         if (browsing) OutlinedTextField(query, { if (it.length <= 2048) query = it }, Modifier.fillMaxWidth(),
             singleLine = true, label = { Text("Find a pull request") })
+        TextButton(onClick = { history = pick to range }) { Text("Review comments") }
         val result = page
         if (result != null) {
             if (result.unavailable) Text("Some pull requests could not be refreshed", color = Gold)
-            val linked = result.linked.associateBy { it.url.lowercase() }
-            val rows = result.matches.map { choice ->
+            val linked = result.linked.orEmpty().associateBy { it.url.lowercase() }
+            val rows = result.matches.orEmpty().map { choice ->
                 linked[choice.url.lowercase()]?.copy(snapshot = choice) ?: ThreadPullRequestLink(choice.url, choice.number, choice)
-            } + result.linked.filter { it.snapshot == null && it.url.contains(search.removePrefix("#"), ignoreCase = true) }
+            } + result.linked.orEmpty().filter { it.snapshot == null && it.url.contains(search.removePrefix("#"), ignoreCase = true) }
             val address = search.trim()
             if (rows.isEmpty() && pullUrl.matches(address)) {
                 TextButton(enabled = !writes, onClick = { change("link", address) }) { Text("Link this URL") }
@@ -173,7 +167,10 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
                             Text("${choice.url} · details unavailable", color = Muted, modifier = Modifier.weight(1f))
                         } else {
                             TextButton(enabled = !writes, modifier = Modifier.weight(1f), onClick = {
-                                attach(row)
+                                try {
+                                    drafts.attachPullRequests(pick, listOf(row), range)
+                                    browsing = false
+                                } catch (failure: Exception) { notice = failure.message }
                             }) {
                                 val saved = if (row.url in result.saved) " · saved" else ""
                                 Text("#${row.number} · ${row.title} · ${row.stateLabel}$saved")
@@ -190,13 +187,127 @@ private val pullTrigger = Regex("""(?:^|[\s\p{Ps}])(#([\p{L}\p{N}][\p{L}\p{N}_-]
                             }
                         }
                     }
-                    if (!choice.lastEvent?.remarks.isNullOrEmpty()) {
-                        TextButton(onClick = { evidence = choice }) { Text("Review activity") }
-                    }
                 }
             }
         } else if (notice == null) Text("Reading pull requests…", color = Muted)
         notice?.let { Text(it, color = Gold) }
         TextButton(onClick = { dismissed = trigger; browsing = false }) { Text("Close") }
     }
+}
+
+@Composable
+private fun PullCommentHistory(drafts: SessionDrafts, pick: PullRequestPick, add: (List<PullRequestContext>) -> Unit, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val rows = remember { mutableStateListOf<Pair<PullWatchSelection, PullWatchRemark>>() }
+    val chosen = remember { mutableStateListOf<Pair<PullWatchSelection, PullRequestContext>>() }
+    var next by remember { mutableStateOf<String?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<Pair<PullWatchSelection, PullRequestContext>?>(null) }
+
+    fun read(key: PullWatchSelection?) {
+        if (busy) return
+        busy = true
+        notice = null
+        scope.launch {
+            try {
+                val page = drafts.pullRequests(pick, "", history = key == null, cursor = if (key == null) next else null, selection = key)
+                if (key == null) {
+                    for (source in page.sources) for (remark in source.event.remarks) {
+                        rows.add(PullWatchSelection(source.event.id, source.url, remark.kind, remark.id, remark.version) to remark)
+                    }
+                    next = page.nextCursor?.takeIf { it.isNotEmpty() }
+                    loaded = true
+                } else {
+                    val pr = page.selected
+                    val r = pr?.remark
+                    if (pr == null || r == null || pr.url != key.url || r.kind != key.kind || r.id != key.id ||
+                        r.version != key.version || !pr.valid()) notice = "Version unavailable · reopen comments"
+                    else detail = key to pr
+                }
+            } catch (failure: CancellationException) { throw failure }
+            catch (failure: Exception) {
+                notice = when ((failure as? ReviewCallFailure)?.wireCode) {
+                    "PullRemarkChanged" -> "Comment changed · reopen comments"
+                    "PullRemarkUnavailable" -> "Comment unavailable · choose another"
+                    "RequestTooLarge" -> "Full comment is too large to read"
+                    else -> failure.message ?: "Could not read comments"
+                }
+            } finally { busy = false }
+        }
+    }
+
+    LaunchedEffect(Unit) { read(null) }
+    fun back() { if (detail != null) { detail = null; notice = null } else close() }
+    val opened = detail
+    // A single Text for a long review can exceed Android's layout height.
+    // Page the display into lazy rows. Copy and attachment use the original body.
+    val bodyRows = remember(opened) {
+        buildList {
+            opened?.second?.remark?.body?.lineSequence()?.forEach { line ->
+                var start = 0
+                while (line.length - start > 2048) {
+                    var end = start + 2048
+                    if (line[end - 1].isHighSurrogate() && line[end].isLowSurrogate()) end--
+                    add(line.substring(start, end))
+                    start = end
+                }
+                add(line.substring(start))
+            }
+        }
+    }
+    AlertDialog(onDismissRequest = ::back,
+        title = { Text(if (opened == null) "Review comments" else "Comment version") },
+        text = {
+            Column {
+                notice?.let { Text(it, color = Gold) }
+                if (busy) Text("Reading…")
+                LazyColumn {
+                    if (opened == null) {
+                        if (loaded && rows.isEmpty()) item { Text("No recorded comments") }
+                        items(rows, key = { (key, _) -> listOf(key.url, key.kind, key.id, key.version).toString() }) { (key, r) ->
+                            Column {
+                                Text("${r.author} · ${r.at}")
+                                Text(r.url)
+                                Text(r.excerpt + if (r.clipped) "…" else "")
+                                if (key.version.isEmpty()) Text("Version unavailable")
+                                else TextButton(enabled = !busy, onClick = {
+                                    val saved = chosen.find { it.first == key }
+                                    if (saved == null) read(key) else { notice = null; detail = saved }
+                                }) {
+                                    val position = chosen.indexOfFirst { it.first == key }
+                                    Text(if (position < 0) "Read comment" else "Read selection ${position + 1}")
+                                }
+                            }
+                        }
+                        if (!busy && (next != null || !loaded)) item {
+                            TextButton(onClick = { read(null) }) { Text(if (loaded) "More comments" else "Retry") }
+                        }
+                    } else {
+                        val r = requireNotNull(opened.second.remark)
+                        item { Text("${r.author} · ${r.at}\n${r.url}\nVersion ${r.version}") }
+                        item { TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Comment", r.body)) }) { Text("Copy body") } }
+                        items(bodyRows) { line -> Text(line) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (opened == null) {
+                TextButton(enabled = !busy && chosen.isNotEmpty(), onClick = {
+                    try { add(chosen.map { it.second }) }
+                    catch (failure: Exception) { notice = failure.message ?: "Could not save draft" }
+                }) { Text("Add to draft (${chosen.size})") }
+            } else {
+                val (key, pr) = opened
+                val position = chosen.indexOfFirst { it.first == key }
+                TextButton(onClick = {
+                    if (position >= 0) chosen.removeAt(position) else chosen.add(key to pr)
+                    detail = null
+                }) { Text(if (position >= 0) "Deselect" else "Select") }
+            }
+        },
+        dismissButton = { TextButton(onClick = ::back) { Text(if (opened == null) "Close" else "Back") } })
 }

@@ -67,7 +67,8 @@ type WorktreeHandoffOrigin struct {
 }
 
 type AppHistoryRequest struct {
-	Thread string `json:"thread"`
-	Item   string `json:"item,omitempty"`
-	After  string `json:"after,omitempty"`
+	LinkedFile *LinkedFileSelection `json:"linkedFile,omitempty"`
+	Thread     string               `json:"thread"`
+	Item       string               `json:"item,omitempty"`
+	After      string               `json:"after,omitempty"`
 }

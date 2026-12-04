@@ -1977,7 +1977,7 @@ class CodexWorker:
                 and not archival and thread == self.thread_id and turn_id == self.root_id
                 else None
             )
-            row = self._publish(turn, item, live=method == "item/started", question=question)
+            row = self._publish(turn, item, live=method == "item/started", archival=archival, question=question)
             if row and question and row.get("messageQuestion"):
                 turn.completed_questions[item_id] = row
             if (
@@ -2030,9 +2030,13 @@ class CodexWorker:
         self._stop_lineage.item(self, scope, item, legacy=legacy)
 
     def _publish(
-        self, turn: _Turn, item: dict[str, Any], *, live: bool, question: list[dict] | None = None
+        self, turn: _Turn, item: dict[str, Any], *, live: bool, archival: bool = False, question: list[dict] | None = None
     ) -> dict[str, Any] | None:
+        from ._reply_figures import ReplyMarkdown
+
         row = _row(self.thread_id, turn.thread, turn.id, item, None, streaming=live)
+        if isinstance(row, ReplyMarkdown) and row.files:
+            row.completed_here = not live and not archival and turn.thread == self.thread_id
         if row is not None:
             rendered = not live and item["type"] != "userMessage"
             if rendered:
@@ -2985,7 +2989,7 @@ def _row(
         from . import _reply_figures
         from ._shell_blocks import commands
 
-        row = _reply_figures.assistant(row, item["text"])
+        row = _reply_figures.assistant(row, item["text"], visible_markdown=text)
         if lines := commands(item["text"]):
             row["shellLines"] = lines
 

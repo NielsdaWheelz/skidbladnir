@@ -9,6 +9,10 @@ def main() -> None:
         from ._project_action_runs import main as project_actions
 
         return project_actions(sys.argv[2:])
+    if sys.argv[1:2] == ["--pull-watch-catalog"]:
+        from ._pull_watch import watch_catalog
+
+        return watch_catalog(sys.argv[2:])
     if sys.argv[1:2] == ["--reference-catalog"]:
         from ._conversations import catalog_main
 

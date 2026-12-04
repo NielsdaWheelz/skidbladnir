@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -10,6 +11,26 @@ from typing import Any
 from ._app_history import _path, open_history
 from ._app_lifecycle import _save, _state, mark_sent, parent_archive
 from ._thread_pulls import observe_snapshot
+
+
+def watch_catalog(args: list[str]) -> None:
+    from ._conversations import catalog
+
+    if len(args) != 2:
+        raise SystemExit("expected a results directory and environment")
+    data = bytearray()
+    while page := sys.stdin.buffer.readline(65_537):
+        if len(page) > 65_536 or not page.endswith(b"\n"):
+            raise SystemExit("incomplete pull watch request")
+        data.extend(page[:-1])
+    query = json.loads(data)
+    if query.keys() != {"environment", "pullWatch"}:
+        raise SystemExit("expected a pull watch request")
+    value = catalog(Path(args[0]), args[1], query)
+    reply = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    width = 256 * 1024 - 1
+    for pos in range(0, len(reply), width):
+        sys.stdout.buffer.write(reply[pos:pos + width] + b"\n")
 
 
 def holding(state: dict[str, Any]) -> bool:
@@ -114,10 +135,11 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                 record = json.loads(saved[0])
                 outcome = {"delivery": cmd["receipt"]} if operation == "finish" else {"noticeState": "not_sent"}
                 for source in record["sources"]:
-                    source["event"].update(outcome)
+                    if any(kind != "remarks" for kind in source["event"]["kinds"]):
+                        source["event"].update(outcome)
                 db.execute("UPDATE lifecycle_receipts SET result=? WHERE id=? AND request='pullWatchEvent'", (json.dumps(record), ident))
                 for link in links.values():
-                    if (event := link.get("lastEvent")) and event.get("id") == ident:
+                    if (event := link.get("lastEvent")) and event.get("id") == ident and any(k != "remarks" for k in event["kinds"]):
                         event.update(outcome)
                 del pending[ident]
             elif operation == "prepare":
@@ -149,14 +171,15 @@ def update(results: Path, owner: dict, cmd: dict) -> dict:
                     link["watch"] = u["next"]
                 if u.get("kinds") and not quiet:
                     event = {"id": ident, "at": cmd["at"], "kinds": u["kinds"], "remarks": u.get("remarks") or []}
-                    link["lastEvent"] = event
+                    link["lastEvent"] = {k: event[k] for k in ("id", "at", "kinds")}
                     summaries = link.setdefault("events", [])
                     summaries.insert(0, {k: event[k] for k in ("id", "at", "kinds")})
                     del summaries[20:]
                     sources.append({"url": link["url"], "number": link["number"], "snapshot": link.get("snapshot"), "event": event})
             if ident and not quiet:
                 db.execute("INSERT INTO lifecycle_receipts VALUES (?,?,?)", (ident, "pullWatchEvent", json.dumps({"sources":sources})))
-                pending.setdefault(ident, {"id": ident, "text": cmd["text"]})
+                if cmd.get("text"):
+                    pending.setdefault(ident, {"id": ident, "text": cmd["text"]})
         if pending:
             state["pullWatchPending"] = pending
         else:

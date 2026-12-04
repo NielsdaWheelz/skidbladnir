@@ -30,6 +30,7 @@ func (r ReviewCheckout) Valid() bool {
 }
 
 type ReviewPageRequest struct {
+	LinkedFile        *LinkedFileSelection            `json:"linkedFile,omitempty"`
 	CodeQuote         *ReviewCodeQuote                `json:"codeQuote,omitempty"`
 	AttachmentPreview *ReviewAttachmentPreviewRequest `json:"attachmentPreview,omitempty"`
 
@@ -243,29 +244,31 @@ type ReviewTurn struct {
 	EndedAt   string `json:"endedAt,omitempty"`
 }
 type ReviewBlock struct {
-	Step            *ReviewStep           `json:"step,omitempty"`
-	CodeUnavailable bool                  `json:"-"`                        // The source reader replaced undecodable bytes.
-	AuthoredAction  string                `json:"authoredAction,omitempty"` // Private native user-input binding, removed from the public page.
-	CodeIndex       int                   `json:"codeIndex,omitempty"`      // One-based block in this source revision, including across page windows.
-	CodeFiles       []ReviewCodeFile      `json:"codeFiles,omitempty"`      // Exact provider-supplied patch extents within the original block.
-	MessageQuestion *ReviewInteraction    `json:"messageQuestion,omitempty"`
-	MCPApp          *ReviewMCPApp         `json:"mcpApp,omitempty"`
-	Figures         []ReviewFigure        `json:"figures,omitempty"`
-	Figure          *ReviewFigurePage     `json:"figure,omitempty"`
-	ShellCommands   []ReviewShellCommand  `json:"shellCommands,omitempty"`
-	Templates       []ReviewTemplate      `json:"templates,omitempty"`
-	EditFromHere    *ReviewPromptEdit     `json:"editFromHere,omitempty"`
-	PlanExport      *ReviewPlanExportPage `json:"planExport,omitempty"`
-	EditFiles       []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
-	Warning         bool                  `json:"warning,omitempty"`
-	Detail          *ReviewItemDetail     `json:"detail,omitempty"`
-	StartByte       int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
-	ID              string                `json:"id"`
-	WorkID          string                `json:"workId,omitempty"`
-	Source          ReviewSource          `json:"source"`
-	VisibleText     string                `json:"visibleText"`
-	Sealed          bool                  `json:"sealed,omitempty"`
-	MoreInItem      bool                  `json:"moreInItem,omitempty"`
+	Step             *ReviewStep           `json:"step,omitempty"`
+	LinkedFileNotice string                `json:"linkedFileNotice,omitempty"`
+	LinkedFiles      []LinkedFileLink      `json:"linkedFiles,omitempty"`
+	CodeUnavailable  bool                  `json:"-"`                        // The source reader replaced undecodable bytes.
+	AuthoredAction   string                `json:"authoredAction,omitempty"` // Private native user-input binding, removed from the public page.
+	CodeIndex        int                   `json:"codeIndex,omitempty"`      // One-based block in this source revision, including across page windows.
+	CodeFiles        []ReviewCodeFile      `json:"codeFiles,omitempty"`      // Exact provider-supplied patch extents within the original block.
+	MessageQuestion  *ReviewInteraction    `json:"messageQuestion,omitempty"`
+	MCPApp           *ReviewMCPApp         `json:"mcpApp,omitempty"`
+	Figures          []ReviewFigure        `json:"figures,omitempty"`
+	Figure           *ReviewFigurePage     `json:"figure,omitempty"`
+	ShellCommands    []ReviewShellCommand  `json:"shellCommands,omitempty"`
+	Templates        []ReviewTemplate      `json:"templates,omitempty"`
+	EditFromHere     *ReviewPromptEdit     `json:"editFromHere,omitempty"`
+	PlanExport       *ReviewPlanExportPage `json:"planExport,omitempty"`
+	EditFiles        []string              `json:"editFiles,omitempty"` // Provider-reported paths on a completed native edit.
+	Warning          bool                  `json:"warning,omitempty"`
+	Detail           *ReviewItemDetail     `json:"detail,omitempty"`
+	StartByte        int                   `json:"startByte,omitempty"` // offset of this visible window in the frozen block
+	ID               string                `json:"id"`
+	WorkID           string                `json:"workId,omitempty"`
+	Source           ReviewSource          `json:"source"`
+	VisibleText      string                `json:"visibleText"`
+	Sealed           bool                  `json:"sealed,omitempty"`
+	MoreInItem       bool                  `json:"moreInItem,omitempty"`
 }
 
 func (b ReviewBlock) IsNativeEdit() bool {

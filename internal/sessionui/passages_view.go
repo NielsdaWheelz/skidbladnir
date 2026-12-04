@@ -100,6 +100,7 @@ type passageView struct {
 	selection         *composerSelection
 	plainPaste        bool
 	outputActions     *passageOutputActions
+	linkedFile        *linkedFileView
 	promptEdit        *selectedPrompt
 	shellHit          shellViewport
 	terminalDrawer    *passageTerminal
@@ -506,6 +507,11 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.notice = "downloaded " + event.path
 			}
 		}
+	case linkedFileRead:
+		if p.linkedFile == event.view {
+			event.view.accept(event)
+		}
+		return p, nil
 	case passageFigureRead:
 		return p, p.acceptFigure(event)
 	case passageDetailRead:
@@ -731,7 +737,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.shellPointer(event, p.shellHit)
 			return p, nil
 		}
-		if p.stashPicker != nil || p.outputActions != nil {
+		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
 			return p, nil
 		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
@@ -791,7 +797,7 @@ func (p *passageView) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return p, nil
 		}
-		if p.stashPicker != nil || p.outputActions != nil {
+		if p.stashPicker != nil || p.outputActions != nil || p.linkedFile != nil {
 			return p, nil
 		}
 		if p.speechText != "" || p.speechConfirm || p.speech != nil {
@@ -868,6 +874,27 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.leave
 	}
 
+	if v := p.linkedFile; v != nil {
+		switch key.String() {
+		case "esc", "ctrl+]":
+			v.cancel()
+			p.linkedFile = nil
+		case "left":
+			v.showText(-1)
+		case "right":
+			v.showText(1)
+		case "enter":
+			if v.pin != nil && !p.linkCurrent(v) {
+				v.body = "message changed · select it again"
+				v.pin = nil
+				return nil
+			}
+			return v.open()
+		default:
+			v.scroll(key.String(), max(1, p.height-6))
+		}
+		return nil
+	}
 	if v := p.attachmentPreview; v != nil {
 		if key.String() == "esc" || key.String() == "ctrl+]" {
 			v.cancel()

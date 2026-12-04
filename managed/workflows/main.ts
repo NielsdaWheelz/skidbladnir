@@ -58,6 +58,6 @@ if (process.argv.length === 3 && process.argv[2] === "--pull-watch") {
   const { readFileSync } = await import("node:fs");
   const { observePullWatch } = await import("./t3/observePullWatch.ts");
   console.log(JSON.stringify(observePullWatch(JSON.parse(readFileSync(0, "utf8")))));
-  process.exit(0);
+} else {
+  await import("./engine.ts");
 }
-await import("./engine.ts");

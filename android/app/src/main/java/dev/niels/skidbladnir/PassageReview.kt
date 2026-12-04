@@ -61,6 +61,22 @@ internal class Reading(val blocks: List<ReviewBlock>) {
             .all { source[it] == previous.source[it] }
     }
 
+    // A tap anywhere in a split item sees the links from its visible fragments.
+    fun fileOffers(selected: ReviewBlock): ReviewBlock? {
+        val at = blocks.indexOfFirst { it === selected }
+        if (at < 0) return null
+        var first = at
+        var last = at
+        while (first > 0 && blocks[first].continues(blocks[first-1]) && blocks[first].source["originThread"] == blocks[first-1].source["originThread"]) first--
+        while (last < blocks.lastIndex && blocks[last+1].continues(blocks[last]) && blocks[last+1].source["originThread"] == blocks[last].source["originThread"]) last++
+        val fragments = blocks.subList(first, last + 1)
+        val detail = fragments.mapNotNull { it.detail }.distinct().singleOrNull() ?: return null
+        val links = fragments.flatMap { it.linkedFiles }.distinctBy { it.index }
+        val notice = fragments.firstOrNull { it.linkedFileNotice.isNotEmpty() }?.linkedFileNotice.orEmpty()
+        if (links.isEmpty() && notice.isEmpty()) return null
+        return selected.copy(detail = detail, linkedFiles = links, linkedFileNotice = notice)
+    }
+
     fun detail(start: Int, end: Int): ReviewItemDetail? = windows.singleOrNull {
         start >= it.start && start < it.end && end <= it.end
     }?.block?.detail

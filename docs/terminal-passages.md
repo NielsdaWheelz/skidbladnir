@@ -15,9 +15,15 @@ escape closes the current view, returns from a jump or dismisses a suggestion fi
 
 **source selections.** select across the visible cells of each block. copy and quote use the original bytes between the first and last selected cells, including enclosed markdown syntax. a closed body contributes no bytes. finding or jumping to an occurrence opens its fold and step.
 
+**linked files.** open a file link in a completed reply or use **read history** in the saved-conversation picker. skid shows the source machine and resolved path. choose **open file** to read it. an external html report keeps its headings and tables. scripts, forms and neighboring files stay inactive. svg opens as source text. select the link again if the file changes.
+
 **pull requests.** type `#` in the composer to search the selected checkout. enter attaches the selected title, branches, state and address to the draft. `ctrl+l` saves a bookmark on the conversation. a full github pull-request url can be saved offline. skid fills in its details when that checkout can read it again. android offers the same choices under **pull requests**.
 
-use `ctrl+w` or **watch** to receive changes on this conversation. choose **until checks finish** or **until merged or closed**. stopping the watch keeps the bookmark. each pass combines changes into one queued status message with the selected addresses and a watch record id. `ctrl+r` or **review activity** opens the latest review excerpt for inspection. choosing **attach excerpt** adds its author, date, permalink and quotation to your draft. an earlier record remains readable after unlinking with `skid pull-requests --ref <session> --watch-event <id> --json`. add `--remark <review-id>` to select its recorded excerpt.
+use `ctrl+w` or **watch** to follow a pull request until checks finish or the request closes. stopping the watch keeps the bookmark. new review comments collect quietly. a change to checks or pull-request state can still queue a status notice.
+
+open **review comments** with `ctrl+r` in the pull-request picker. read a full comment, select it, and repeat in the order you want. press `a` or tap **add to draft**. the draft keeps each selected version, including its author, permalink and original wording. send when ready. if a comment changed before you selected it, reopen its latest version.
+
+use `skid pull-requests --ref <session> --comment-history --json` to page through observations, or `--watch-event <id>` for one event. `--select-remark` reads the full comment for its event, pull request, kind, id and version.
 
 **share into android.** choose skid from another app’s share sheet, then choose the machine, project and profile in **new conversation**. shared text and supported files appear in the new conversation’s main draft. review them and press **send** when ready. **discard** removes the pending share.
 

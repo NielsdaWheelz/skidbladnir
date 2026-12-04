@@ -230,7 +230,7 @@ func (p *passageView) observeRequest() {
 	switch {
 	case p.answer != nil, p.focus != passageEditor, p.child != nil, p.note, p.localUnavailable:
 		return
-	case p.diff != nil, p.terminalDrawer != nil, p.attachmentPreview != nil, p.attachmentPicker != nil, p.stashPicker != nil, p.threadPicker != nil, p.workspacePicker != nil, p.inputHistory != nil, p.work != nil, p.outputActions != nil, p.detail != nil, p.promptEdit != nil, p.shortcutsOpen, p.lifecycle != nil:
+	case p.linkedFile != nil, p.diff != nil, p.terminalDrawer != nil, p.attachmentPreview != nil, p.attachmentPicker != nil, p.stashPicker != nil, p.threadPicker != nil, p.workspacePicker != nil, p.inputHistory != nil, p.work != nil, p.outputActions != nil, p.detail != nil, p.promptEdit != nil, p.shortcutsOpen, p.lifecycle != nil:
 		return
 	case p.speechConfirm, p.speech != nil, p.speechText != "", p.familyShelf.tree != nil, len(p.switchChoices) > 0, p.local.Switch != nil, p.transcript != nil && p.transcript.mode != "", p.window.WorkID != "", p.reveal != nil, p.searching, p.jumpBack:
 		return

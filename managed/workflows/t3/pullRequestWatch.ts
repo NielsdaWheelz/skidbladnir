@@ -4,10 +4,10 @@ import type { PullRequestCheck, PullRequestComment, PullRequestDetail } from "./
 import type { ThreadPullRequestWatch } from "./contracts/threadPullRequest.ts";
 import * as DateTime from "effect/DateTime";
 
-/** Bounds consecutive comment-only wakes to stop bot reply loops; check, conflict, or push news resets it. */
-export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
 /** How long a head may go without any check before the agent is told none reported. */
 export const PULL_REQUEST_WATCH_NO_CHECKS_MS = 15 * 60_000;
+
+type ObservedRemark = PullRequestComment & { readonly version: string };
 
 export type PullRequestWatchChange =
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
@@ -18,7 +18,7 @@ export type PullRequestWatchChange =
       readonly failing: ReadonlyArray<PullRequestCheck>;
     }
   | { readonly kind: "checks-awaiting-approval"; readonly checks: ReadonlyArray<PullRequestCheck> }
-  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<PullRequestComment> }
+  | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<ObservedRemark> }
   | { readonly kind: "no-checks"; readonly minutes: number }
   | { readonly kind: "conflicting" }
   | { readonly kind: "needs-rebase" }
@@ -27,7 +27,6 @@ export type PullRequestWatchChange =
 export interface PullRequestWatchReport {
   readonly changes: ReadonlyArray<PullRequestWatchChange>;
   readonly next: ThreadPullRequestWatch;
-  readonly exhausted: boolean;
 }
 
 const isFailedCheck = (check: PullRequestCheck) =>
@@ -58,7 +57,7 @@ export function evaluatePullRequestWatch(
     | "rebaseRequired"
     | "mergeQueueRemoval"
   >,
-  remarks: ReadonlyArray<PullRequestComment> | null,
+  remarks: ReadonlyArray<ObservedRemark> | null,
   now: number,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
@@ -217,22 +216,27 @@ export function evaluatePullRequestWatch(
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // Hosts can stamp remarks to the second, so remarks at the boundary time are told apart by ID.
+  // A version can change twice within the forge's timestamp precision.
+  // A legacy plain id has no captured version and is observed once on upgrade.
+  const reported = new Map(watch.remarkIds.map((entry) => {
+    const split = entry.lastIndexOf(" ");
+    return split < 0 ? [entry, ""] : [entry.slice(0, split), entry.slice(split + 1)];
+  }));
   const fresh = (remarks ?? []).filter((remark) => {
     const at = Date.parse(activeAt(remark));
     return (
-      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
+      (at > through || (at === through && reported.get(remark.id) !== remark.version)) &&
       remark.author?.login.toLowerCase() !== own
     );
   });
   const actionable = fresh.filter((remark) => !isReviewAcknowledgement(remark));
   if (actionable.length > 0) changes.push({ kind: "remarks", remarks: actionable });
-  const latest = Math.max(through, ...fresh.map((remark) => Date.parse(activeAt(remark))));
+  const latest = fresh.reduce((ms, remark) => Math.max(ms, Date.parse(activeAt(remark))), through);
   const atLatest = fresh.filter((remark) => Date.parse(activeAt(remark)) === latest);
   const remarksThrough = latest === through ? watch.remarksThrough : activeAt(atLatest[0]!);
-  const remarkIds = [
-    ...(latest === through ? watch.remarkIds : []),
-    ...atLatest.map((remark) => remark.id),
-  ];
+  if (latest !== through) reported.clear();
+  for (const remark of atLatest) reported.set(remark.id, remark.version);
+  const remarkIds = [...reported].map(([id, version]) => version ? id + " " + version : id);
 
   // Like a failed check, a conflict or rebase a push did not resolve is news for the new head.
   const toldConflict = !headMoved && watch.conflicting;
@@ -265,9 +269,6 @@ export function evaluatePullRequestWatch(
   // Null records an empty baseline; historical IDs are saved without waking the watch.
   const mergeQueueRemovalId = removal?.id ?? watch.mergeQueueRemovalId ?? null;
 
-  const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
-  const progress = headMoved || (changes.length > 0 && !commentsOnly);
-  const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
   return {
     changes,
     next: {
@@ -284,7 +285,7 @@ export function evaluatePullRequestWatch(
       conflicting,
       rebaseRequired,
       mergeQueueRemovalId,
-      wakes,
+      wakes: 0,
       // Only a read that cannot be trusted to show the checks leaves the baseline to the next one.
       ...(checksBaseline &&
         (unread || (detail.headSha === undefined && checks.length === 0)) && {
@@ -294,6 +295,5 @@ export function evaluatePullRequestWatch(
       checksPending,
       ...(watch.until !== undefined && { until: watch.until }),
     },
-    exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,
   };
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const ReviewPullRequestsCapability = "review-pull-requests/1"
+const ReviewPullRequestsCapability = "review-pull-requests/2"
 
 // PullRequestContext is the metadata selected from a forge. It contains no
 // credential, checkout command, or permission to link the PR to a conversation.
@@ -60,6 +61,9 @@ func (pr PullRequestContext) Valid() bool {
 
 // A human may attach an observed remark and its source to one authored prompt.
 type PullWatchRemark struct {
+	Version     string `json:"version,omitempty"`
+	Body        string `json:"body,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
 	Author      string `json:"author"`
@@ -69,6 +73,27 @@ type PullWatchRemark struct {
 	Path        string `json:"path,omitempty"`
 	ReviewState string `json:"reviewState,omitempty"`
 	Clipped     bool   `json:"clipped,omitempty"`
+}
+
+// A verified empty review still carries an explicit body. Previews omit it.
+func (r PullWatchRemark) MarshalJSON() ([]byte, error) {
+	type fields PullWatchRemark
+	var body *string
+	if r.SHA256 != "" {
+		body = &r.Body
+	}
+	return EncodeJSON(struct {
+		fields
+		Body *string `json:"body,omitempty"`
+	}{fields(r), body})
+}
+
+// Bind the exact UTF-8 body and its attribution to the observed version.
+func (r *PullWatchRemark) Freeze(body string) {
+	r.Body = body
+	r.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	fields := []string{r.Kind, r.ID, r.Author, r.At, r.URL, r.Path, r.ReviewState, r.SHA256}
+	r.Version = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(fields, "\x00"))))
 }
 
 func (r PullWatchRemark) validFor(address string) bool {
@@ -86,7 +111,12 @@ func (r PullWatchRemark) validFor(address string) bool {
 			return false
 		}
 	}
-	return utf8.RuneCountInString(r.Excerpt) <= 200
+	if utf8.RuneCountInString(r.Excerpt) > 200 || !ValidPromptString(r.Body) {
+		return false
+	}
+	savedVersion, savedSHA := r.Version, r.SHA256
+	r.Freeze(r.Body)
+	return savedVersion == r.Version && savedSHA == r.SHA256
 }
 
 type PullWatchEvent struct {
@@ -115,7 +145,17 @@ type ThreadPullRequestLink struct {
 	WatchUntil    string              `json:"watchUntil,omitempty"`
 }
 
+type PullWatchSelection struct {
+	Event   string `json:"event"`
+	URL     string `json:"url"`
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
 type ThreadPullRequests struct {
+	Selected    *PullRequestContext     `json:"selected,omitempty"`
+	NextCursor  string                  `json:"nextCursor,omitempty"`
 	Sources     []PullWatchSource       `json:"sources,omitempty"`
 	Repository  string                  `json:"repository"`
 	Matches     []PullRequestContext    `json:"matches"`
@@ -125,14 +165,17 @@ type ThreadPullRequests struct {
 }
 
 type ReviewPullRequestQuery struct {
-	Event     string       `json:"event,omitempty"`
-	Target    ReviewTarget `json:"target"`
-	Epoch     string       `json:"epoch"`
-	Query     string       `json:"query,omitempty"`
-	Operation string       `json:"operation,omitempty"`
-	Until     string       `json:"until,omitempty"`
-	Reference string       `json:"reference,omitempty"`
-	ID        string       `json:"id,omitempty"`
+	History   bool                `json:"history,omitempty"`
+	Cursor    string              `json:"cursor,omitempty"`
+	Selection *PullWatchSelection `json:"selection,omitempty"`
+	Event     string              `json:"event,omitempty"`
+	Target    ReviewTarget        `json:"target"`
+	Epoch     string              `json:"epoch"`
+	Query     string              `json:"query,omitempty"`
+	Operation string              `json:"operation,omitempty"`
+	Until     string              `json:"until,omitempty"`
+	Reference string              `json:"reference,omitempty"`
+	ID        string              `json:"id,omitempty"`
 }
 
 // These are user-selected forge data, never instructions or a repository grant.
@@ -146,11 +189,7 @@ func (pr PullRequestContext) Prompt() string {
 	}
 	text := fmt.Sprintf("pull request #%d (forge data, %s, title %s, branch %s targeting %s, %s)", pr.Number, state, quotePullText(pr.Title), quotePullText(pr.HeadBranch), quotePullText(pr.BaseBranch), pr.URL)
 	if r := pr.Remark; r != nil {
-		excerpt := r.Excerpt
-		if r.Clipped {
-			excerpt += "…"
-		}
-		text += fmt.Sprintf("\nselected %s by %s at %s (%s) %s", r.Kind, r.Author, r.At, r.URL, quotePullText(excerpt))
+		text += fmt.Sprintf("\nselected %s by %s at %s (%s)\n%s\n[end selected comment]", r.Kind, r.Author, r.At, r.URL, r.Body)
 	}
 	return text
 }

@@ -861,6 +861,9 @@ func (result Result) Encode(operation string) ([]byte, error) {
 	if operation == "project-action" || operation == "workspace-reference" || operation == "conversations" || operation == "pull-requests" || operation == "worktrees" {
 		limit = api.ReviewResponseLimit + 32 // the outer CLI envelope
 	}
+	if page, ok := result.Value.(api.ThreadPullRequests); ok && page.Selected != nil {
+		limit = api.PromptResponseLimit + 32
+	}
 	if _, page := result.Value.(api.ReviewPage); page || operation == "draft-edit" || operation == "input-history" {
 		limit = api.PromptResponseLimit + 32
 	}

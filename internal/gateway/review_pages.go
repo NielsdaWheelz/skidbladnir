@@ -33,6 +33,11 @@ func validPageRequest(in api.ReviewPageRequest) bool {
 	if !tmux.ValidID(t.TmuxID, '$') || !tmux.ValidID(t.PaneID, '%') || t.IdentityToken == "" {
 		return false
 	}
+	if q := in.LinkedFile; q != nil {
+		return in == (api.ReviewPageRequest{Kind: "conversation", Target: t, Conversation: in.Conversation, Epoch: in.Epoch, Detail: in.Detail, LinkedFile: q}) &&
+			in.Conversation != nil && in.Conversation.Provider != "" && in.Conversation.Account != "" && in.Conversation.Thread != "" &&
+			api.ValidUUID(in.Epoch) && in.Detail != nil && in.Detail.Valid() && q.Valid() && q.ItemRevision == in.Detail.Revision
+	}
 	if p := in.AttachmentPreview; p != nil || in.Kind == "attachment-preview" {
 		return p != nil && in == (api.ReviewPageRequest{Kind: "attachment-preview", Target: t, Epoch: in.Epoch, AttachmentPreview: p}) &&
 			api.ValidUUID(in.Epoch) && p.Valid() && t.TmuxID == p.Target.Session.TmuxID &&
@@ -168,7 +173,7 @@ func (g *Gateway) openReviewPage(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api.ReviewPageRequest, target sessions.TerminalTarget) {
 	timeout := 5 * time.Second
-	if in.Figure != nil {
+	if in.Figure != nil || in.LinkedFile != nil {
 		timeout = 20 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
@@ -258,9 +263,6 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 		reviewError(w, review.ErrStale)
 		return
 	}
-	for i := range view.Blocks {
-		view.Blocks[i].AuthoredAction = ""
-	}
 	before := actor
 	actor.Thread = view.Thread
 	if view.Citation != nil {
@@ -318,6 +320,9 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 				}
 			}
 			composition, _ := managedworker.ReviewCompositionTarget(ctx, session.Agent.WorkerSocket, view.Thread, view.Epoch)
+			if composition.LinkedFile == api.ReviewLinkedFileCapability {
+				out.Capabilities = append(out.Capabilities, api.ReviewLinkedFileCapability)
+			}
 			if composition.ComposerCodeQuotes == api.ReviewCodeQuoteCapability {
 				out.Capabilities = append(out.Capabilities, api.ReviewCodeQuoteCapability)
 			}
@@ -381,6 +386,25 @@ func (g *Gateway) openManagedView(w http.ResponseWriter, r *http.Request, in api
 	if err != nil || current.Agent == nil || *current.Agent != *session.Agent || closing != before {
 		writeError(w, errorTerminalTargetChanged)
 		return
+	}
+	if q := in.LinkedFile; q != nil {
+		// ReadView already verified the exact epoch, app thread and immutable native item detail.
+		b := view.Blocks[0]
+		scope := []string{"live", view.Thread, view.Epoch, b.Source.Provider, actor.Account,
+			in.Detail.SourceThreadID, b.Source.Turn, in.Detail.SourceItemID}
+		g.readLinkedFile(w, ctx, scope, b.LinkedFiles, *q, func() bool {
+			socket, err := g.managedActor(ctx, actor)
+			if err != nil || socket != session.Agent.WorkerSocket {
+				return false
+			}
+			binding, err := managedworker.ReviewCompositionTarget(ctx, socket, view.Thread, view.Epoch)
+			return err == nil && binding.LinkedFile == api.ReviewLinkedFileCapability
+		})
+		return
+	}
+	for i := range out.Blocks {
+		out.Blocks[i].AuthoredAction = ""
+		hideLinkDestinations(out.Blocks[i].LinkedFiles)
 	}
 	if in.Kind == "edits" {
 		out = editReviewPage(out, in.Turn)

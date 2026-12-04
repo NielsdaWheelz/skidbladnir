@@ -16,8 +16,7 @@ type passageThreadPicker struct {
 	pulls        *api.ThreadPullRequests
 	pullStart    int
 	watchPull    string
-	remarkPull   *api.ThreadPullRequestLink
-	remarkIndex  int
+	history      *pullCommentHistory
 	typedPull    bool
 	queue        *passageWorkConfirmation
 	target       api.ReviewTarget
@@ -33,12 +32,14 @@ type passageThreadPicker struct {
 }
 
 type passageThreadResponse struct {
-	pulls   *api.ThreadPullRequests
-	view    *passageView
-	picker  *passageThreadPicker
-	query   string
-	threads fleetclient.ThreadReferences
-	err     error
+	history   *pullCommentHistory
+	selection *api.PullWatchSelection
+	pulls     *api.ThreadPullRequests
+	view      *passageView
+	picker    *passageThreadPicker
+	query     string
+	threads   fleetclient.ThreadReferences
+	err       error
 }
 
 func (p *passageView) editorPending() bool {
@@ -135,12 +136,18 @@ func (p *passageView) receiveThreadPicker(event passageThreadResponse) {
 	if picker.pulls != nil && event.query != picker.query {
 		return
 	}
-	picker.loading = false
 	if !p.threadPickerCurrent() {
 		p.threadPicker = nil
 		p.notice = "conversation changed · reopen thread references"
 		return
 	}
+	if event.history != nil {
+		if picker.history == event.history {
+			p.receivePullHistory(event)
+		}
+		return
+	}
+	picker.loading = false
 	if event.err != nil {
 		p.notice = reviewError(event.err)
 		return
