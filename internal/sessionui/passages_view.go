@@ -1048,14 +1048,15 @@ func (p *passageView) key(key tea.KeyPressMsg) tea.Cmd {
 		return p.treeKey(key.String())
 	}
 	// Named chords share the action list's availability and dispatch.
-	// Unmodified editor text is the common path and needs no action lookup.
-	if key.Mod != 0 || key.Text == "" || p.focus != passageEditor {
+	// Text may carry Shift, Caps Lock, or layout modifiers. A matched chord
+	// owns the event; the editor owns any remaining printable text.
+	if key.Mod&^(tea.ModShift|tea.ModCapsLock|tea.ModNumLock) != 0 || key.Text == "" || p.focus != passageEditor {
 		for _, a := range p.shortcuts() {
 			if a.chord == key.String() {
 				return a.run()
 			}
 		}
-		if key.Mod != 0 && p.child == nil {
+		if key.Mod != 0 && key.Text == "" && p.child == nil {
 			return nil
 		}
 	}
