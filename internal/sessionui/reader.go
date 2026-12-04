@@ -263,6 +263,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		owner = p
 	case passageRead:
 		owner = event.view
+	case codeQuoteResult:
+		owner = m.managedViews[event.view.ref]
 	case passageDetailRead:
 		owner = event.view
 	case passageAppClosed:
