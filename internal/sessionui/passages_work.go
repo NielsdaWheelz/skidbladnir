@@ -25,6 +25,8 @@ type passageWorkRow struct {
 type passageWorkPanel struct {
 	limits    []string
 	id        string
+	otherID   string
+	inventory bool
 	action    int
 	detail    string
 	top       int
@@ -178,8 +180,15 @@ func (p *passageView) hasWorkPanel() bool {
 func (p *passageView) openWork() {
 	if p.hasWorkPanel() {
 		p.work = &passageWorkPanel{action: -1}
-		if rows := p.workRows(); len(rows) > 0 {
+		if rows, _ := p.workLists(); len(rows) > 0 {
 			p.work.id = rows[0].work.ID
+			preferred := p.latest.CurrentRoot
+			if prompts := p.pageInteractions(); len(prompts) > 0 {
+				preferred = prompts[0].WorkID
+			}
+			if slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == preferred }) {
+				p.work.id = preferred
+			}
 		}
 		if !p.localUnavailable && p.local.WorkReceipt != nil && p.workNotice == "" {
 			p.workNotice = "check control receipt with r"
@@ -192,20 +201,89 @@ func (p *passageView) workRows() []passageWorkRow {
 	if len(passageWorkOffers(p.latest, "")) != 0 {
 		rows = append([]passageWorkRow{{work: api.ReviewWork{Label: "session controls"}}}, rows...)
 	}
+	listed := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		listed[row.work.ID] = true
+	}
 	for _, offer := range p.latest.AvailableActions {
-		if offer.Target == "" || offer.Operation == "direct" || offer.Operation == "queue" ||
-			slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == offer.Target }) {
+		if offer.Target == "" || listed[offer.Target] || offer.Operation == "direct" || offer.Operation == "queue" {
 			continue
 		}
+		listed[offer.Target] = true
 		label := "control target"
 		if p.latest.Target != nil && offer.Target == p.latest.Target.Thread {
-			label = "conversation"
+			label = "conversation controls"
 		} else if isMCPCallback(offer.Operation) || offer.Operation == "claude.mcp.oauth.start" || offer.Operation == "codex.mcp.oauth.start" {
 			label = actionOfferLabel(offer)
+		} else if offer.Label != "" {
+			label = offer.Label
 		}
 		rows = append(rows, passageWorkRow{work: api.ReviewWork{ID: offer.Target, Label: label}})
 	}
 	return rows
+}
+
+// Return the displayed list and its alternate. Only known registrations and
+// their settings are inventory. A live request or child keeps its parent in work.
+func (p *passageView) workLists() (work, inventory []passageWorkRow) {
+	rows := p.workRows()
+	settings := make(map[string]bool)
+	keep := map[string]bool{"": true, p.latest.CurrentRoot: true}
+	if p.latest.Target != nil {
+		keep[p.latest.Target.Thread] = true
+	}
+	for _, request := range p.pageInteractions() {
+		keep[request.WorkID] = true
+	}
+	for _, offer := range p.latest.AvailableActions {
+		switch offer.Operation {
+		case "input.skill", "skills.update", "app.enabled", "plugin.install", "plugin.uninstall", "plugin.enabled",
+			"hooks.enabled", "mcp.enabled", "mcp.remove", "preset.run", "preset.command", "preset.clear":
+			settings[offer.Target] = true
+		default:
+			keep[offer.Target] = true
+		}
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i].work
+		passive := false
+		switch row.Kind {
+		case "skill":
+			passive = row.State == "enabled" || row.State == "disabled"
+		case "plugin", "app":
+			passive = row.State == "installed" || row.State == "available" || row.State == "configured"
+		case "hook":
+			passive = row.State == "trusted" || row.State == "disabled"
+		case "mcp":
+			passive = row.State == "configured" || row.State == "disabled"
+		case "preset":
+			passive = row.State == "saved"
+		case "":
+			passive = settings[row.ID]
+		}
+		if !passive || keep[row.ID] {
+			keep[row.ID], keep[row.ParentID] = true, true
+		}
+	}
+	for _, row := range rows {
+		if keep[row.work.ID] {
+			work = append(work, row)
+		} else {
+			inventory = append(inventory, row)
+		}
+	}
+	if p.work != nil && p.work.inventory {
+		return inventory, work
+	}
+	return work, inventory
+}
+
+func (panel *passageWorkPanel) switchWorkList(other []passageWorkRow) {
+	panel.id, panel.otherID = panel.otherID, panel.id
+	if len(other) > 0 && !slices.ContainsFunc(other, func(row passageWorkRow) bool { return row.work.ID == panel.id }) {
+		panel.id = other[0].work.ID
+	}
+	panel.inventory, panel.action = !panel.inventory, -1
 }
 
 func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
@@ -242,6 +320,9 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 			panel.confirm = nil
 		} else if panel.detail != "" {
 			panel.detail, panel.top = "", 0
+		} else if panel.inventory && key == "esc" {
+			_, other := p.workLists()
+			panel.switchWorkList(other)
 		} else {
 			p.work = nil
 		}
@@ -323,11 +404,21 @@ func (p *passageView) workKey(event tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	rows := p.workRows()
+	rows, other := p.workLists()
 	id := panel.id
 	offers := passageWorkOffers(p.latest, id)
+	if !slices.ContainsFunc(rows, func(row passageWorkRow) bool { return row.work.ID == id }) {
+		offers = nil
+	}
 	switch key {
+	case "v":
+		if panel.inventory || len(other) > 0 {
+			panel.switchWorkList(other)
+		}
 	case "i":
+		if !slices.ContainsFunc(p.answerPanels(), func(q api.ReviewInteraction) bool { return q.WorkID == id }) {
+			id = "" // Open the current request when the selected row has none.
+		}
 		p.showInteraction(id)
 	case "c":
 		if len(p.latest.Commands) > 0 {
@@ -571,10 +662,24 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		}
 		return
 	}
-	stage(1, "work · esc returns to draft")
+	rows, other := p.workLists()
+	heading := "work"
+	if panel.inventory {
+		heading = "tools & settings"
+	}
+	if panel.detail == "" && panel.confirm == nil {
+		switch {
+		case panel.inventory:
+			heading += " · esc back to work"
+		case len(other) > 0:
+			heading += " · v tools & settings · esc to draft"
+		default:
+			heading += " · esc returns to draft"
+		}
+	}
+	stage(1, heading)
 	end := p.height - 3
 	reserve := end - 2
-	rows := p.workRows()
 	workAt := slices.IndexFunc(rows, func(row passageWorkRow) bool { return row.work.ID == panel.id })
 	if panel.confirm != nil {
 		if panel.confirm.queue != nil {
@@ -617,10 +722,17 @@ func (p *passageView) paintWork(stage func(int, string)) {
 		for i, line := range output[panel.top:min(len(output), panel.top+height)] {
 			stage(3+i, line)
 		}
-		stage(end, "↑↓ scroll · esc back to work")
+		stage(end, "↑↓ scroll · esc back")
 	} else {
 		visible := max(1, min(len(rows), reserve-3))
 		first := max(0, workAt-visible+1)
+		if len(rows) == 0 {
+			if panel.inventory {
+				stage(2, "no tools or settings listed")
+			} else {
+				stage(2, "no work listed")
+			}
+		}
 		for i, row := range rows[first:min(len(rows), first+visible)] {
 			prefix := "  "
 			if row.work.ID == panel.id {
@@ -634,7 +746,7 @@ func (p *passageView) paintWork(stage func(int, string)) {
 				label = row.work.State + " · " + label
 			}
 			text := prefix + strings.Repeat("  ", min(row.depth, max(0, p.textW/8))) + label
-			if row.work.ID != "" && row.work.Kind != "queued input" {
+			if row.work.ID != "" && row.work.Kind != "queued input" && !strings.HasSuffix(" "+label, " "+row.work.ID) {
 				text += " · " + row.work.ID
 			}
 			if slices.ContainsFunc(p.pageInteractions(), func(prompt api.ReviewInteraction) bool { return prompt.WorkID == row.work.ID }) {
@@ -646,6 +758,9 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			stage(2+i, displaytext.SingleLine(text))
 		}
 		offers := passageWorkOffers(p.latest, panel.id)
+		if workAt < 0 {
+			offers = nil
+		}
 		if len(offers) == 0 {
 			stage(reserve, "no controls for this work")
 		} else {
@@ -660,11 +775,17 @@ func (p *passageView) paintWork(stage func(int, string)) {
 			}
 			stage(reserve, displaytext.SingleLine(label))
 		}
-		detail := "d output"
-		if workAt >= 0 && slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal", "step", "question"}, rows[workAt].work.Kind) {
-			detail = "d inspect"
+		help := "↑↓ select"
+		if workAt >= 0 && rows[workAt].work.Kind != "" {
+			if slices.Contains([]string{"workflow", "workflow-definition", "phase", "goal", "step", "question"}, rows[workAt].work.Kind) {
+				help += " · d inspect"
+			} else {
+				help += " · d output"
+			}
 		}
-		help := "↑↓ work · " + detail + " · i request"
+		if len(p.pageInteractions()) != 0 || len(p.local.AnswerAttempts) != 0 {
+			help += " · i request"
+		}
 		if len(offers) > 0 {
 			help += " · → control · enter review"
 		}

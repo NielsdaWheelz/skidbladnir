@@ -11,6 +11,8 @@ desktop and android · implementation spec
 
 **desktop requests and stops.** a blocking request opens above the footer when the composer has focus and the draft is empty. a draft, selection or open picker keeps focus. option+i switches between the draft and the request. inside a simple choice list a digit submits that choice immediately, including a grant that lasts for the session. tab moves to the optional note. forms keep their own field keys.
 
+ctrl+c opens work and approvals. press `v` for available tools and their settings. escape returns to the selected work item. `c` lists native commands.
+
 escape closes the current view, returns from a jump or dismisses a suggestion first. it closes a child draft or note and returns transcript or shelf focus to the composer. at the composer or a blocking request, escape sends the offered root stop once. an unsettled receipt can be checked with ctrl+c. on claude the provider interrupts the turn running when the request reaches it. ctrl+] leaves the conversation, including in `skid enter`.
 
 **source selections.** select across the visible cells of each block. copy and quote use the original bytes between the first and last selected cells, including enclosed markdown syntax. a closed body contributes no bytes. finding or jumping to an occurrence opens its fold and step.
