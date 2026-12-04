@@ -48,7 +48,7 @@ func (p *passageView) openPassageDiff(kind string, selected api.ReviewWork) tea.
 			req.WorkID = selected.ID
 		}
 	}
-	p.diff = &checkoutDiff{
+	p.diff = &checkoutDiff{ground: p.ground,
 		ctx: p.ctx, client: p.client, ref: p.ref, request: req, width: p.width, height: p.height, workspace: p.latest.WorkspaceCWD, editor: slices.Contains(p.latest.Capabilities, api.ReviewWorkspaceEditorCapability),
 		book: capturedPage(api.ReviewPage{TabLabel: p.latest.TabLabel}),
 	}
@@ -152,7 +152,7 @@ func (p *passageView) openWorkspaceFile(path, tree string, parent *checkoutDiff)
 	request := pageRequest(p.ref, "workspace-file", &api.ReviewFile{Path: path}, "")
 	request.Epoch, request.Conversation = page.Epoch, page.Conversation
 	request.WorkspaceCWD, request.Worktree = page.WorkspaceCWD, tree
-	p.diff = &checkoutDiff{ctx: p.ctx, ref: p.ref, client: p.client, request: request,
+	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, ref: p.ref, client: p.client, request: request,
 		book: capturedPage(api.ReviewPage{}), width: p.width, height: p.height, parent: parent,
 		workspace: page.WorkspaceCWD, editor: slices.Contains(page.Capabilities, api.ReviewWorkspaceEditorCapability)}
 	return p.diff.fetch("")

@@ -127,7 +127,7 @@ func paneView(file *os.File, account string, in api.ReviewPageRequest, page api.
 			row = nil
 		}
 		if row == nil {
-			// Unknown rows also prevent a citation from asserting adjacency.
+			// A missing projection fences a selection across this gap.
 			rows = append(rows, api.ReviewBlock{})
 		} else if in.WorkID == "" || row.WorkID == in.WorkID {
 			row.Source.Account = account
@@ -158,7 +158,7 @@ func paneView(file *os.File, account string, in api.ReviewPageRequest, page api.
 	if in.Seek != nil {
 		return seekPanePage(page, rows, *in.Seek)
 	}
-	return windowPanePage(page, rows, in.Cursor, -1, 0)
+	return windowPanePage(page, rows, in.Cursor, nil)
 }
 
 func validPaneEntry(key []string, row *api.ReviewBlock, renderEnd int) bool {
@@ -210,7 +210,6 @@ func seekPanePage(page api.ReviewPage, rows []api.ReviewBlock, seek api.ReviewSe
 		return page, review.ErrInvalid
 	}
 	row := slices.IndexFunc(rows, func(row api.ReviewBlock) bool { return row.Source == seek.Parts[0].Source })
-	first := row
 	var words strings.Builder
 	for i, anchor := range seek.Parts {
 		if anchor.Source.Kind != "item" || anchor.Source.Cutoff == "" || anchor.StartByte < 0 || anchor.EndByte <= anchor.StartByte ||
@@ -228,10 +227,13 @@ func seekPanePage(page api.ReviewPage, rows []api.ReviewBlock, seek api.ReviewSe
 					return page, managedworker.ErrReviewPositionUnavailable
 				}
 			} else {
-				if previous.EndByte != len(rows[row].VisibleText) || anchor.StartByte != 0 {
+				row++
+				for row < len(rows) && rows[row].ID != "" && rows[row].Source != anchor.Source {
+					row++
+				}
+				if row >= len(rows) || rows[row].ID == "" {
 					return page, managedworker.ErrReviewPositionUnavailable
 				}
-				row++
 				words.WriteByte('\n')
 			}
 		}
@@ -256,7 +258,7 @@ func seekPanePage(page api.ReviewPage, rows []api.ReviewBlock, seek api.ReviewSe
 	}
 	page.SeekState = "found"
 	if !seek.Seal {
-		page, err := windowPanePage(page, rows, "", first, seek.Parts[0].StartByte)
+		page, err := windowPanePage(page, rows, "", seek.Parts)
 		if err != nil {
 			return page, err
 		}
@@ -305,18 +307,14 @@ func paneBoundary(text string, index int) bool {
 
 // Windows address a revision and the exact scoped sequence. A cursor from
 // another pane, revision, work scope, or live worker cannot move this window.
-func windowPanePage(page api.ReviewPage, rows []api.ReviewBlock, cursor string, seekRow, seekByte int) (api.ReviewPage, error) {
+func windowPanePage(page api.ReviewPage, rows []api.ReviewBlock, cursor string, selection []api.ReviewAnchor) (api.ReviewPage, error) {
 	var windows []api.ReviewBlock
-	seekIndex := -1
-	for i, row := range rows {
+	for _, row := range rows {
 		if row.ID == "" {
 			continue
 		}
 		data, _ := api.EncodeJSON(row)
 		if len(data) < api.ReviewResponseLimit/2 {
-			if i == seekRow {
-				seekIndex = len(windows)
-			}
 			windows = append(windows, row)
 			continue
 		}
@@ -340,25 +338,32 @@ func windowPanePage(page api.ReviewPage, rows []api.ReviewBlock, cursor string, 
 				}
 				continue
 			}
-			if i == seekRow && start <= seekByte && seekByte < end {
-				seekIndex = len(windows)
-			}
 			part := row
 			part.StartByte, part.VisibleText, part.MoreInItem = start, row.VisibleText[start:end], end < len(row.VisibleText)
 			windows = append(windows, part)
 		}
-	}
-	if seekRow >= 0 && seekIndex < 0 {
-		return page, managedworker.ErrReviewPositionUnavailable
 	}
 	if len(windows) == 0 {
 		return page, nil
 	}
 	start, end := len(windows), len(windows)
 	backward := true
-	if seekIndex >= 0 {
-		start, end, backward = seekIndex, seekIndex, false
+	needed := 0
+	if len(selection) > 0 {
+		locate := func(part api.ReviewAnchor, at int) int {
+			return slices.IndexFunc(windows, func(w api.ReviewBlock) bool {
+				return part.Source == w.Source && at >= w.StartByte && at-w.StartByte < len(w.VisibleText)
+			})
+		}
+		first, last := selection[0], selection[len(selection)-1]
+		start = locate(first, first.StartByte)
+		needed = locate(last, last.EndByte-1) + 1
+		if start < 0 || needed <= start {
+			return page, managedworker.ErrReviewPositionUnavailable
+		}
+		end, backward = start, false
 	}
+
 	if cursor != "" {
 		revision, tail, _ := strings.Cut(cursor, "/")
 		direction, position, _ := strings.Cut(tail, "/")
@@ -394,6 +399,40 @@ func windowPanePage(page api.ReviewPage, rows []api.ReviewBlock, cursor string, 
 		}
 	}
 	page.Blocks = windows[start:end]
+	if end < needed {
+		// A saved quote can span more surrounding work than one reply holds.
+		// Keep every verified source interval and disclose the missing context.
+		spans := make(map[api.ReviewSource]api.ReviewByteRange, len(selection))
+		for _, p := range selection {
+			r, ok := spans[p.Source]
+			if !ok {
+				r.StartByte = p.StartByte
+			}
+			r.EndByte = p.EndByte
+			spans[p.Source] = r
+		}
+		page.Blocks = nil
+		for _, w := range windows[start:needed] {
+			r, ok := spans[w.Source]
+			if !ok {
+				continue
+			}
+			a, z := max(0, r.StartByte-w.StartByte), min(len(w.VisibleText), r.EndByte-w.StartByte)
+			if z <= a {
+				continue
+			}
+			w.MoreInItem = w.MoreInItem || z < len(w.VisibleText)
+			w.StartByte += a
+			w.VisibleText = w.VisibleText[a:z]
+			page.Blocks = append(page.Blocks, w)
+		}
+		page.Gaps = append(page.Gaps, "selection_context_omitted")
+		end = needed
+		data, _ := api.EncodeJSON(page)
+		if len(data)+512 > api.ReviewResponseLimit {
+			return page, review.ErrOversize
+		}
+	}
 	if start > 0 {
 		page.ClippedBefore = true
 		page.OlderCursor = fmt.Sprintf("%s/before/%d", page.Revision, start)

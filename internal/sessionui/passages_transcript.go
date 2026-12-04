@@ -569,7 +569,7 @@ func (p *passageView) acceptTranscript(result passageTranscriptResult) tea.Cmd {
 		state.index = result.index
 		before := passageReturn{p.book, p.window, p.focus, p.follow}
 		p.showPage(result.page, false)
-		if !p.highlight([]api.ReviewAnchor{result.match}) || p.book.selectedText() != result.match.Text {
+		if !p.highlight([]api.ReviewAnchor{result.match}) {
 			p.book, p.window = before.book, before.window
 			p.notice = "transcript match unavailable · option+, earlier · option+. later"
 			return nil

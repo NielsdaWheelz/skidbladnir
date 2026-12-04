@@ -10,7 +10,6 @@ import (
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/displaytext"
 	"github.com/NielsdaWheelz/skidbladnir/internal/review"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // A code quote picks whole logical lines of one file in a read-only reader and
@@ -413,9 +412,9 @@ func (m *checkoutDiff) screen() []screenLine {
 	window := m.book.window(width, m.book.top, room)
 	var out []screenLine
 	note := func(row blockSpan, label, text string, field bool) {
-		style := ansi.Style{}.Faint()
+		role := faintRole
 		if field {
-			style = ansi.Style{}
+			role = inkRole
 		}
 		rows := wrapped(label+text, max(1, m.width-6))
 		for i, wrappedRow := range rows {
@@ -423,13 +422,13 @@ func (m *checkoutDiff) screen() []screenLine {
 			if i > 0 {
 				lead = "    "
 			}
-			line := screenLine{span: row, inserted: true, text: lead + style.Styled(wrappedRow)}
+			shown := screenLine{span: row, inserted: true, text: lead + m.ground.renderLine(line{{text: wrappedRow, role: role}})}
 			if field && i == len(rows)-1 {
-				line.field = true
-				line.text += ansi.Style{}.Reverse(true).Styled(" ")
+				shown.field = true
+				shown.text += m.ground.renderLine(line{{text: " ", inverse: true}})
 			}
 			if len(out) < room {
-				out = append(out, line)
+				out = append(out, shown)
 			}
 		}
 	}
@@ -508,12 +507,12 @@ func (m *checkoutDiff) gutter(row blockSpan) string {
 	}
 	if q := m.quote; q != nil && q.caret.block >= 0 {
 		if lo, hi := q.lines(); inside(lo, hi) {
-			return ansi.Style{}.Bold().Styled("▌")
+			return m.ground.renderLine(line{{text: "▌", bold: true}})
 		}
 	}
 	for _, mark := range m.marks {
 		if inside(mark.start, mark.end) {
-			return ansi.Style{}.Faint().Styled("│")
+			return m.ground.renderLine(line{{text: "│", role: faintRole}})
 		}
 	}
 	return " "

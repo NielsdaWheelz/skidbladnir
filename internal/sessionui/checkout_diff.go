@@ -83,6 +83,7 @@ func reviewError(err error) string {
 }
 
 type checkoutDiff struct {
+	ground     *ground
 	basePicker *diffBasePicker
 	basePref   string
 
@@ -133,12 +134,13 @@ func RunCheckoutDiff(ctx context.Context, input, output *os.File) error {
 	if err != nil {
 		return err
 	}
-	model := &checkoutDiff{ctx: ctx, client: client, ref: opening.Ref, request: opening.Request, book: capturedPage(opening.Page)}
+	ground := terminalGround(output)
+	model := &checkoutDiff{ground: &ground, ctx: ctx, client: client, ref: opening.Ref, request: opening.Request, book: capturedPage(opening.Page)}
 	_, err = tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output)).Run()
 	return err
 }
 
-func (*checkoutDiff) Init() tea.Cmd { return nil }
+func (m *checkoutDiff) Init() tea.Cmd { return m.ground.probe() }
 
 func (m *checkoutDiff) fetch(cursor string) tea.Cmd {
 	return m.fetchBase(m.request.DiffBase, cursor)
@@ -169,6 +171,9 @@ func (m *checkoutDiff) read(request api.ReviewPageRequest) (api.ReviewPage, erro
 }
 
 func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if handled, cmd := m.ground.observe(m.ctx, message); handled || cmd != nil {
+		return m, cmd
+	}
 	if m.quote != nil {
 		switch msg := message.(type) {
 		case tea.KeyPressMsg:
@@ -333,12 +338,12 @@ func (m *checkoutDiff) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *checkoutDiff) fileHeading(status string) string {
-	heading := " " + ansi.Style{}.Bold().Styled("current working copy")
+	heading := " " + m.ground.renderLine(line{{text: "current working copy", bold: true}})
 	if status != "" {
 		return heading + " · " + displaytext.SingleLine(status)
 	}
 	if m.book.page.FilePreview != nil && visualDesktopAvailable() {
-		heading += "  ·  " + ansi.Style{}.Bold().Styled("v") + " preview on this device"
+		heading += "  ·  " + m.ground.renderLine(line{{text: "v", bold: true}}) + " preview on this device"
 	}
 	return heading
 }
@@ -373,7 +378,7 @@ func (m *checkoutDiff) View() tea.View {
 				file = source.OldPath
 			}
 			if file != "" {
-				lines[1] = " " + ansi.Style{}.Bold().Styled(fmt.Sprintf("%d/%d  %s", at+1, len(m.book.page.Blocks), displaytext.SingleLine(file))) + "  ·  " + displaytext.SingleLine(m.request.WorkspaceCWD)
+				lines[1] = " " + m.ground.renderLine(line{{text: fmt.Sprintf("%d/%d  %s", at+1, len(m.book.page.Blocks), displaytext.SingleLine(file)), bold: true}}) + "  ·  " + displaytext.SingleLine(m.request.WorkspaceCWD)
 			}
 		}
 	} else if m.request.Kind == "workspace-file" {
@@ -394,7 +399,7 @@ func (m *checkoutDiff) View() tea.View {
 		}
 	} else if chip := m.saved; chip != nil {
 		lines[0] = " saved lines · " + displaytext.SingleLine(chip.Label()) + " · esc back"
-		lines[1] = " " + ansi.Style{}.Bold().Styled("saved copy") + " · revision " +
+		lines[1] = " " + m.ground.renderLine(line{{text: "saved copy", bold: true}}) + " · revision " +
 			ansi.Truncate(displaytext.SingleLine(chip.Revision), 12, "") + " · the current file may differ"
 	}
 	if len(m.book.page.Blocks) == 0 && m.notice == "" {
@@ -406,7 +411,7 @@ func (m *checkoutDiff) View() tea.View {
 		}
 	}
 	lo, hi := m.book.sorted()
-	inverse := ansi.Style{}.Reverse(true)
+
 	m.rows, m.rowsY = nil, nil
 	for y, shown := range m.screen() {
 		if shown.inserted {
@@ -415,7 +420,7 @@ func (m *checkoutDiff) View() tea.View {
 		}
 		row := shown.span
 		m.rows, m.rowsY = append(m.rows, row), append(m.rowsY, y)
-		var line strings.Builder
+		var body strings.Builder
 		column := 0
 		cells := m.book.blockCells(row.block)
 		text := m.book.page.Blocks[row.block].VisibleText
@@ -424,25 +429,25 @@ func (m *checkoutDiff) View() tea.View {
 			shown, width := displayCell(text[start:end], cells[start], column)
 			pos := bookPos{row.block, start}
 			if (m.drag || m.copied != "") && comparePos(lo, pos) <= 0 && comparePos(pos, hi) < 0 {
-				shown = inverse.Styled(shown)
+				shown = m.ground.renderLine(line{{text: shown, inverse: true}})
 			}
-			line.WriteString(shown)
+			body.WriteString(shown)
 			column += width
 			start = end
 		}
-		drawn := line.String()
+		drawn := body.String()
 		if m.request.Kind != "workspace-file" && (m.saved == nil || m.saved.Start.Side != "file") && !m.drag && m.copied == "" {
 			start := strings.LastIndexByte(text[:row.start], '\n') + 1
 			logical := text[start:]
 			switch {
 			case strings.HasPrefix(logical, "@@"):
-				drawn = ansi.Style{}.ForegroundColor(ansi.Cyan).Styled(drawn)
+				drawn = m.ground.renderLine(line{{text: drawn, role: frostRole}})
 			case strings.HasPrefix(logical, "diff --git "), strings.HasPrefix(logical, "index "), strings.HasPrefix(logical, "new file mode "), strings.HasPrefix(logical, "deleted file mode "), strings.HasPrefix(logical, "+++ "), strings.HasPrefix(logical, "--- "):
-				drawn = ansi.Style{}.Faint().Styled(drawn)
+				drawn = m.ground.renderLine(line{{text: drawn, role: faintRole}})
 			case strings.HasPrefix(logical, "+"):
-				drawn = ansi.Style{}.ForegroundColor(ansi.Green).Styled(drawn)
+				drawn = m.ground.renderLine(line{{text: drawn, role: mossRole}}.filled(m.ground.add, m.width-1))
 			case strings.HasPrefix(logical, "-"):
-				drawn = ansi.Style{}.ForegroundColor(ansi.Red).Styled(drawn)
+				drawn = m.ground.renderLine(line{{text: drawn, role: emberRole}}.filled(m.ground.del, m.width-1))
 			}
 		}
 		lines[y+2] = m.gutter(row) + drawn
@@ -453,7 +458,7 @@ func (m *checkoutDiff) View() tea.View {
 	case m.notice != "":
 		lines[m.height-1] = " " + m.notice
 	case m.copied != "":
-		lines[m.height-1] = " " + ansi.Style{}.UnderlineStyle(ansi.UnderlineSingle).Styled("copy")
+		lines[m.height-1] = " " + m.ground.renderLine(line{{text: "copy", under: ansi.UnderlineSingle}})
 		if m.quoteOffer != "" && m.canQuote() {
 			lines[m.height-1] += "  ·  a add these lines to " + m.quoteOffer
 		}
