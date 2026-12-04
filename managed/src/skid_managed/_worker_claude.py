@@ -18,7 +18,7 @@ from pathlib import Path
 from threading import Event
 from time import time
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from . import (
@@ -31,6 +31,7 @@ from . import (
     claude_control,
 )
 from ._action_forms import WORKFLOW_LOCATIONS
+from ._app_history import AppHistory
 from ._claude_commands import command_actions, run_command
 from ._claude_diagnostics import SESSION_DIAGNOSTICS
 from ._claude_guidance import ClaudeApprovalGuidance
@@ -90,6 +91,12 @@ _SDK_CHECKPOINTS = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 _NO_CHECKPOINTS = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"
 _CHECKPOINT_REWINDS = ("rewind_files", "rewind_both")
 _INIT_JOURNAL_ERRORS = (OSError, SessionMismatch, json.JSONDecodeError, UnicodeDecodeError)
+type _UnboundReplies = dict[str, tuple[str | None, list[dict[str, Any]]]]
+
+
+def _private_assistant(message: dict[str, Any]) -> bool:
+    local = message.get("local_command_run")
+    return isinstance(local, dict) and local.get("command") == "heapdump"
 
 
 @dataclass
@@ -1817,6 +1824,25 @@ class ClaudeWorker:
     async def _read_stream(
         self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests
     ) -> None:
+        deferred: _UnboundReplies = {}
+        try:
+            await self._consume_stream(guidance, permissions, deferred)
+        finally:
+            app = self.terminal.review_view.history
+            if deferred and app is not None and app.native == self.thread_id:
+                try:
+                    # The journal can flush between the final result and EOF.
+                    await self._save_deferred_replies(app, deferred, [], None)
+                finally:
+                    orphaned = [slot for slot in app.pending_reply_positions if slot.rsplit("/", 1)[0] in deferred]
+                    if orphaned:
+                        for slot in orphaned:
+                            del app.pending_reply_positions[slot]
+                        self.terminal.review_view.note_gap("provider_projection_unverified")
+
+    async def _consume_stream(
+        self, guidance: ClaudeApprovalGuidance, permissions: ClaudePermissionRequests, deferred: _UnboundReplies
+    ) -> None:
         # The pinned SDK's typed decoder drops command receipts, workflow detail and origin.
         query = self.client._query
         assert query is not None
@@ -1958,12 +1984,30 @@ class ClaudeWorker:
                     if work == key or work.startswith(key + "/agent/"):
                         self.terminal.review_view.remember_child_scope(self.thread_id, child, work)
             display_roots = echoes or ([automatic.id] if automatic else [])
+            app = self.terminal.review_view.history
+            projected_final = None
             if not display_roots and not nested and kind in ("user", "assistant"):
                 if isinstance(item := message.get("uuid"), str):
                     turn = await asyncio.to_thread(self.history.turn_for_item, item)
                     if turn:
                         display_roots = [turn]
-            await self._display(message, display_roots, key or self.tasks.owner(message))
+                    elif (
+                        kind == "assistant" and item and not message.get("isReplay") and not _private_assistant(message)
+                        and not message.get("run_id")
+                        and app is not None and app.native == self.thread_id
+                    ):
+                        native_message = message.get("message") or {}
+                        rows = [
+                            row for row in content_blocks(self.thread_id, "", item, "assistant", native_message.get("content"))
+                            if row["source"]["itemKind"] == "assistant"
+                        ]
+                        if rows:
+                            app.reserve_reply_positions([r["id"] for r in rows])
+                            deferred.setdefault(item, (native_message.get("id"), rows))
+            if (kind == "result" and not nested and not message.get("isReplay") and deferred
+                    and app is not None and app.native == self.thread_id):
+                projected_final = await self._save_deferred_replies(app, deferred, echoes, message.get("begun_message_ids"))
+            await self._display(message, display_roots, key or self.tasks.owner(message), projected_final)
             self.changed.set()
             self.changed = asyncio.Event()
             if nested:
@@ -2054,6 +2098,53 @@ class ClaudeWorker:
                         else None,
                     )
                     self._finish(root, outcome)
+
+    async def _save_deferred_replies(
+        self, app: AppHistory, deferred: _UnboundReplies,
+        echoes: list[Any], begun: object,
+    ) -> str | None:
+        # After a tool round, an assistant callback may precede its journal entry.
+        try:
+            canonical = await asyncio.to_thread(self.history.observed_replies, tuple(app.pending_reply_positions))
+        except _INIT_JOURNAL_ERRORS:
+            canonical = []
+            self.terminal.review_view.note_gap("provider_projection_unverified")
+        located: list[tuple[dict[str, Any], Literal["native", "live"]]] = [
+            (row, "native") for row in canonical
+        ]
+        owner = self.pending.get(echoes[0]) if len(echoes) == 1 and isinstance(echoes[0], str) else None
+        if owner is not None and owner.bound and isinstance(begun, list):
+            # A result names its exact model requests. With one known user root,
+            # this links a still-unflushed callback without using its answer text.
+            for item, (model_id, rows) in deferred.items():
+                if not isinstance(model_id, str) or not model_id or model_id not in begun or item in self.history.removed:
+                    continue
+                for row in rows:
+                    row["source"]["turn"] = owner.id
+                    located.append((row, "live"))
+        retained = {}
+        for row, origin in located:
+            if row["id"] in app.pending_reply_positions:
+                if isinstance(row, _reply_figures.ReplyMarkdown):
+                    row.completed_here = True
+                self.terminal.review_view.observe(row, retain=True, history_origin=origin)
+                if row["id"] not in app.pending_reply_positions:
+                    retained[row["id"]] = row
+        projected = None
+        if len(echoes) == 1 and isinstance(begun, list) and begun and isinstance(begun[-1], str):
+            finals = [rows for model_id, rows in deferred.values() if model_id == begun[-1]]
+            if len(finals) == 1:
+                parts = [retained.get(row["id"]) for row in finals[0]]
+                if all(part and part["source"]["turn"] == echoes[0] for part in parts):
+                    projected = "\n".join(part["visibleText"] for part in parts if part)
+        # A native rewind definitively retires its observed slots.
+        for slot in tuple(app.pending_reply_positions):
+            if slot.rsplit("/", 1)[0] in self.history.removed:
+                del app.pending_reply_positions[slot]
+        remaining = {slot.rsplit("/", 1)[0] for slot in app.pending_reply_positions}
+        for item in deferred.keys() - remaining:
+            del deferred[item]
+        return projected
 
     async def _observe_goal_result(self, message: dict[str, Any], error_item: str) -> None:
         failed = message.get("is_error") is True and message.get("terminal_reason") == "api_error"
@@ -2213,7 +2304,9 @@ class ClaudeWorker:
     async def mcp_app_request(self, source: dict, method: str, params: dict) -> dict:
         return await _claude_mcp_apps.request(self, source, method, params)
 
-    async def _display(self, message: dict[str, Any], echoes: list[str], owner: str) -> None:
+    async def _display(
+        self, message: dict[str, Any], echoes: list[str], owner: str, projected_final: str | None = None
+    ) -> None:
         kind, item = message.get("type"), message.get("uuid")
         agent = message.get("agent_id")
         if owner and isinstance(agent, str) and self.tasks.agent_owners.get(agent) == owner:
@@ -2249,8 +2342,7 @@ class ClaudeWorker:
             return
         if kind == "assistant":
             self.streams.pop(scope, None)
-            local = message.get("local_command_run")
-            if isinstance(local, dict) and local.get("command") == "heapdump":
+            if _private_assistant(message):
                 return  # The diagnostic action projects this private output separately.
         if not item:
             return
@@ -2325,7 +2417,10 @@ class ClaudeWorker:
             answer = None if private_output else message.get("result")
             previous = self.last_assistant.pop(scope, None)
             if isinstance(answer, str) and answer and answer != previous:
-                self._show_output(answer, work_id)
+                if answer == projected_final:
+                    self.terminal.show(answer)
+                else:
+                    self._show_output(answer, work_id)
             reason = message.get("terminal_reason")
             subtype = message.get("subtype")
             if not private_output and (

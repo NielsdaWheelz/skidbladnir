@@ -13,7 +13,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any, Literal, TypeGuard
 from uuid import UUID, uuid4
 
 from wcwidth import grapheme_boundary_before, iter_graphemes
@@ -695,6 +695,7 @@ class ReviewView:
         conversation: str = "",
         rendered: bool = False,
         archival: bool = False,
+        history_origin: Literal["native", "live"] | None = None,
         question: list[dict] | None = None,
     ) -> None:
         """Accept only a whole projection supplied by the subscribed reader."""
@@ -712,11 +713,12 @@ class ReviewView:
                 row = self.history.display(row)
                 if (
                     rendered
+                    or history_origin is not None
                     or row["sealed"]
                     or row.get("detail")
                     or row["source"]["itemKind"] in ("user", "userMessage")
                 ):
-                    self.history.observe(row)
+                    self.history.observe(row, origin=history_origin or "live")
         window = self._observe_window(position, retain)
         if window is None:
             return

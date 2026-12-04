@@ -201,6 +201,7 @@ class AppHistory:
         )
         self.account = binding["account"]
         self.results, self.environment = results, binding["environment"]
+        self.pending_reply_positions: dict[str, int] = {}
         self.question_files = QuestionFiles(results, self.account)
         path = _path(results, self.thread)
         owner = binding["environment"], self.thread
@@ -960,11 +961,24 @@ class AppHistory:
             if group["fields"] == fields:
                 row["messageQuestion"] = group
 
+    def reserve_reply_positions(self, items: list[str]) -> None:
+        """Keep the live arrival order while the provider establishes the exact turn."""
+        new = [item for item in items if item not in self.pending_reply_positions]
+        if not new:
+            return
+        with self.db:
+            last = self.db.execute(
+                """INSERT OR REPLACE INTO message_floor SELECT 1,sequence+?-1 FROM next_message
+                   RETURNING sequence""", (len(new),)
+            ).fetchone()[0]
+        self.pending_reply_positions.update(zip(new, range(last - len(new) + 1, last + 1), strict=True))
+
     def observe(self, row: dict[str, Any], *, origin: str = "live", question: list[dict] | None = None) -> None:
         if not self._root(row):
             return
         source = row["source"]
         kind = source["itemKind"]
+        reserved = self.pending_reply_positions.get(source["item"]) if kind == "assistant" else None
         with self.db:
             _reply_figures.retained(self, row)
             if origin == "native" and isinstance(row, _reply_figures.ReplyMarkdown) and "detail" not in row:
@@ -973,11 +987,12 @@ class AppHistory:
                 self._insert_detail(row, row.markdown)
             self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
-                   VALUES ((SELECT sequence FROM next_message),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
+                   VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
                    DO UPDATE SET body=excluded.body,source=excluded.source
                    WHERE (messages.body<>excluded.body OR messages.source<>excluded.source)
                    AND json_type(messages.source,'$.messageQuestion') IS NULL""",
                 (
+                    reserved,
                     self.session,
                     source["turn"],
                     source["item"],
@@ -1008,6 +1023,8 @@ class AppHistory:
                     (_json(group), self.session, turn, item),
                 )
                 self.display_question(row, question, positional=False)
+        if reserved is not None:
+            del self.pending_reply_positions[source["item"]]
 
     async def import_native(
         self, read: Callable[[str, str], Awaitable[dict[str, Any]]], *, adopted: bool
