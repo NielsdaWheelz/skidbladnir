@@ -833,8 +833,13 @@ func (manager *Manager) launchAgent(ctx context.Context, id string, request api.
 		// The durable birth now owns this dispatch, even if its caller disconnects.
 		dispatch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		created, err := manager.createLocked(dispatch, input, nil, &confirmed)
-		birth.Receipt.Target = created.Target()
+		if transfer != nil && transfer.Request.Worktree == nil {
+			birth.Receipt.Target, err = manager.createProviderWindow(dispatch, transfer.Request.From, cwd, profile.Key, input.Worker, &confirmed)
+		} else {
+			var created ObservedSession
+			created, err = manager.createLocked(dispatch, input, nil, &confirmed)
+			birth.Receipt.Target = created.Target()
+		}
 		switch {
 		case err == nil:
 			birth.Receipt.Reason = "waiting for the provider to confirm the conversation"

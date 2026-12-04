@@ -119,8 +119,26 @@ func (client Client) TerminalCommand(directory, launch string) ([]string, error)
 // subprocess cwd; a source supplies the existing lifetime gate in the same
 // tmux command queue. Any command error may follow creation.
 func (client Client) CreateSession(ctx context.Context, directory, sourceID string, server ServerIdentity, args []string) (string, bool, error) {
+	conditions := serverLifetimeConditions(server)
+	if sourceID != "" {
+		conditions = sessionLifetimeConditions(sourceID, server)
+	}
+	return client.create(ctx, directory, sourceID, andFormatConditions(conditions), "new-session", args)
+}
+
+// CreateAgentWindow selects a new provider pane in the same session, leaving
+// the source shell and all other windows intact. Capture the pane id in this
+// queue, before a different client can change the selected window.
+func (client Client) CreateAgentWindow(ctx context.Context, directory string, source PaneTarget, profile string, terminal []string) (string, bool, error) {
+	args := []string{"-P", "-F", "#{pane_id}", "-t", source.SessionID + ":"}
+	args = append(args, terminal...)
+	args = append(args, ";", "set-option", "-t", source.SessionID, "--", "@skid_profile", profile)
+	return client.create(ctx, directory, source.SessionID, source.condition(), "new-window", args)
+}
+
+func (client Client) create(ctx context.Context, directory, target, condition, action string, args []string) (string, bool, error) {
 	var branch strings.Builder
-	branch.WriteString("new-session")
+	branch.WriteString(action)
 	for _, argument := range args {
 		branch.WriteByte(' ')
 		if argument == ";" {
@@ -129,13 +147,11 @@ func (client Client) CreateSession(ctx context.Context, directory, sourceID stri
 			branch.WriteString(commandToken(argument))
 		}
 	}
-	conditions := serverLifetimeConditions(server)
 	guard := []string{"-F"}
-	if sourceID != "" {
-		guard = append(guard, "-t", sourceID)
-		conditions = sessionLifetimeConditions(sourceID, server)
+	if target != "" {
+		guard = append(guard, "-t", target)
 	}
-	guard = append(guard, andFormatConditions(conditions), branch.String(), "display-message -p -l '"+identityMismatchMarker+"'")
+	guard = append(guard, condition, branch.String(), "display-message -p -l '"+identityMismatchMarker+"'")
 	var stdout bytes.Buffer
 	command := client.command(ctx, &stdout, "if-shell", guard...)
 	command.Dir = directory
@@ -145,7 +161,7 @@ func (client Client) CreateSession(ctx context.Context, directory, sourceID stri
 	err := command.Wait()
 	output := strings.TrimSuffix(stdout.String(), "\n")
 	if err != nil {
-		return output, true, fmt.Errorf("tmux create session failed: %w", err)
+		return output, true, fmt.Errorf("tmux %s failed: %w", action, err)
 	}
 	if output == identityMismatchMarker {
 		return "", false, nil

@@ -336,6 +336,7 @@ skid workspace-trust observe (--machine LABEL | --machine-id HANDLE) --id UUID
 skid switch HANDLE --id UUID --worktree --branch BRANCH [--base-ref REF] [--json]
 skid switch --ref REF --id UUID --observe --json
   keeps the saved conversation and draft, stops the old provider, and opens the chosen provider in a new pane.
+  changing providers keeps the session name and group. the previous shell is available in its tmux window.
 `},
 	{"side-chat", `skid side-chat HANDLE [--machine HOST] --id UUID [--epoch UUID --review-target JSON] [--environment-id ID] [--turn TURN] [--observe] [--json]
   use --ref in place of the handle and machine to pin the exact pane.

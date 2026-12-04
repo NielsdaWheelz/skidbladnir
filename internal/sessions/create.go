@@ -144,18 +144,6 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	}
 	character := selectCharacter(scan.characterUse, server.Epoch+"\x00"+name)
 	commandArgs := []string{"-d", "-P", "-F", "#{session_id}", "-s", name}
-	// The launch is command text, opaque to every hop until
-	// agent-exec decodes it for the initialized shell (one binary produces and
-	// consumes it).
-	launch := ""
-	if input.Worker != nil {
-		command, err := input.Worker.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile.Key, input.Worker.ProfileCommand)
-		if err != nil {
-			return ObservedSession{}, err
-		}
-		command = "SKID_PROJECT_TERMINAL=" + quoteLaunchArgument(manager.projectTerminalHost()) + " " + command
-		launch = base64.RawURLEncoding.EncodeToString([]byte(command))
-	}
 	client := manager.tmux.WithShell(manager.settings.Load().shellPath)
 	var terminal []string
 	generation := ""
@@ -163,7 +151,7 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 		generation = api.NewUUID()
 		terminal, err = client.RawTerminalCommand(cwd, generation)
 	} else {
-		terminal, err = client.TerminalCommand(cwd, launch)
+		terminal, err = manager.agentTerminalCommand(client, cwd, profile.Key, input.Worker)
 	}
 	if err != nil {
 		return ObservedSession{}, err
@@ -256,6 +244,17 @@ func (manager *Manager) createLocked(ctx context.Context, input createInput, she
 	}
 	*confirmed = server
 	return observed, nil
+}
+
+// agent-exec decodes the command in the initialized shell. The launch stays
+// opaque to tmux and to the shell used to start the pane.
+func (manager *Manager) agentTerminalCommand(client tmuxclient.Client, cwd string, profile agentruntime.ProfileKey, worker *workerLaunch) ([]string, error) {
+	command, err := worker.command(filepath.Dir(manager.recovery.path), manager.recovery.machine.String(), profile, worker.ProfileCommand)
+	if err != nil {
+		return nil, err
+	}
+	command = "SKID_PROJECT_TERMINAL=" + quoteLaunchArgument(manager.projectTerminalHost()) + " " + command
+	return client.TerminalCommand(cwd, base64.RawURLEncoding.EncodeToString([]byte(command)))
 }
 
 func mapWorkingDirectoryError(err error) error {
