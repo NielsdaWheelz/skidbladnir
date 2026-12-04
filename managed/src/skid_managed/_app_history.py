@@ -132,7 +132,7 @@ def _role(kind: str) -> str:
 
 
 def _message_source(row: dict[str, Any]) -> str:
-    source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction") if row.get(k)}}
+    source = {**row["source"], **{k: row[k] for k in ("detail", "shellLines", "figures", "authoredAction", "step") if row.get(k)}}
     if isinstance(row, _reply_figures.ReplyMarkdown) and row.link_catalog:
         source["linkedFileCatalog"] = row.link_catalog
     return _json(source)
@@ -771,6 +771,15 @@ class AppHistory:
             ).fetchone()[0]
         )
 
+    def remember_turn(self, record: dict) -> None:
+        # A prompt owns its native turn's facts across handoff, fork, and rewind.
+        with self.db:
+            self.db.execute(
+                """UPDATE messages SET source=json_set(source,'$.reviewTurn',json(?))
+                   WHERE session=? AND turn=? AND role='user' AND json_extract(source,'$.reviewTurn') IS NOT ?""",
+                (_json(record), self.session, record["id"], _json(record)),
+            )
+
     def timeline(self, cursor: str, direction: str) -> dict[str, Any]:
         """Read the app chronology across original native visits."""
         if direction not in ("asc", "desc"):
@@ -796,8 +805,12 @@ class AppHistory:
             (after,),
         ).fetchall()
         blocks = []
+        turns = {}
         for _, session, account, native, source_json, body, action, origin, detail in found[:16]:
             source = json.loads(source_json)
+            if turn := source.pop("reviewTurn", None):
+                turns[native, turn["id"]] = {**turn, "nativeThread": native}
+            step = source.pop("step", None)
             selected = source.pop("detail", None)
             shell_lines = source.pop("shellLines", [])
             figures = source.pop("figures", [])
@@ -829,6 +842,7 @@ class AppHistory:
                 "source": source,
                 "sealed": bool(source.get("cutoff")),
                 "visibleText": body,
+                **({"step": step} if step else {}),
             }
             if source.get("itemKind") in {"mcpToolCall", "tool_result"}:
                 if app := _mcp_apps.offer(self.db, self.thread, session, source["turn"], source["item"]):
@@ -852,7 +866,7 @@ class AppHistory:
                 row["detail"] = json.loads(detail)
             blocks.append(row)
         next_cursor = f"app:{direction}:{found[15][0]}" if len(found) > 16 else ""
-        return {"blocks": blocks, "next_cursor": next_cursor}
+        return {"blocks": blocks, "next_cursor": next_cursor, "turns": list(turns.values())}
 
     def freeze(self, ident: str, editor: dict[str, Any]) -> None:
         contents = _json(
@@ -988,7 +1002,8 @@ class AppHistory:
             self.db.execute(
                 """INSERT INTO messages(sequence,session,turn,item,kind,role,body,source,origin)
                    VALUES (coalesce(?,(SELECT sequence FROM next_message)),?,?,?,?,?,?,?,?) ON CONFLICT(session,turn,item,kind)
-                   DO UPDATE SET body=excluded.body,source=excluded.source
+                   DO UPDATE SET body=excluded.body,source=CASE WHEN json_type(messages.source,'$.reviewTurn') IS NULL
+                      THEN excluded.source ELSE json_set(excluded.source,'$.reviewTurn',json_extract(messages.source,'$.reviewTurn')) END
                    WHERE (messages.body<>excluded.body OR messages.source<>excluded.source)
                    AND json_type(messages.source,'$.messageQuestion') IS NULL""",
                 (

@@ -220,7 +220,31 @@ type ReviewTemplate struct {
 	Text  string `json:"text"`
 }
 
+// ReviewStep identifies one native tool call across its call, result and edit rows.
+// Body addresses the original item's UTF-8 bytes, independently of pagination.
+type ReviewStep struct {
+	Paths   []string         `json:"paths,omitempty"` // Display names for counting files, including historical edits.
+	ID      string           `json:"id"`
+	Verb    string           `json:"verb,omitempty"`
+	Object  string           `json:"object,omitempty"`
+	State   string           `json:"state,omitempty"`
+	Exit    *int             `json:"exit,omitempty"`
+	Added   *int             `json:"added,omitempty"`
+	Removed *int             `json:"removed,omitempty"`
+	Body    *ReviewByteRange `json:"body,omitempty"`
+}
+type ReviewByteRange struct {
+	StartByte int `json:"startByte"`
+	EndByte   int `json:"endByte"`
+}
+type ReviewTurn struct {
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	StartedAt string `json:"startedAt,omitempty"`
+	EndedAt   string `json:"endedAt,omitempty"`
+}
 type ReviewBlock struct {
+	Step             *ReviewStep           `json:"step,omitempty"`
 	LinkedFileNotice string                `json:"linkedFileNotice,omitempty"`
 	LinkedFiles      []LinkedFileLink      `json:"linkedFiles,omitempty"`
 	CodeUnavailable  bool                  `json:"-"`                        // The source reader replaced undecodable bytes.
@@ -367,6 +391,8 @@ type ReviewResumeCompaction struct {
 }
 
 type ReviewPage struct {
+	Turns             []ReviewTurn                 `json:"turns,omitempty"`
+	Clock             string                       `json:"clock,omitempty"`
 	CodeRevision      string                       `json:"codeRevision,omitempty"`
 	CodeRepository    string                       `json:"-"`
 	CodeWorkspace     string                       `json:"-"` // Scope of a retained native edit, when established by its provider.

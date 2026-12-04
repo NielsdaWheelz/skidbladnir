@@ -813,7 +813,7 @@ func (p *passageView) deliveryHints() string {
 	if !p.workCurrent {
 		return ""
 	}
-	hints := []string{"ctrl+g actions"}
+	var hints []string
 	fresh := p.freshArm().id != ""
 	if fresh {
 		hints = append(hints, "next message starts fresh · option+c cancels")
@@ -879,6 +879,7 @@ func (p *passageView) deliveryHints() string {
 			hints = append(hints, "option+n recalled note")
 		}
 	}
+	hints = append(hints, "ctrl+g actions")
 	return strings.Join(hints, "  ·  ")
 }
 

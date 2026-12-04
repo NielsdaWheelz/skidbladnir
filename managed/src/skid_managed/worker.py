@@ -3037,12 +3037,16 @@ class Worker:
 
         async def read(native: str, direction: str) -> dict[str, Any]:
             if self.parked and (history := self.conversation.history):
-                return history.timeline(native, direction)
-            if self.provider.connected:
-                return await self._archive_page(native, direction, thread)
-            if native:
+                page = history.timeline(native, direction)
+            elif self.provider.connected:
+                page = await self._archive_page(native, direction, thread)
+            elif native:
                 raise WindowExpired
-            return {"blocks": [], "next_cursor": ""}
+            else:
+                return {"blocks": [], "next_cursor": ""}
+            for turn in page.pop("turns", ()):
+                view.observe_turn(turn.pop("nativeThread", thread), turn)
+            return page
 
         def live_rows() -> list[dict[str, Any]]:
             if not self.provider.connected:
@@ -3117,6 +3121,7 @@ class Worker:
                     page.update(controls, activity=controls["state"], state="page")
                     page.update(feedback_offers(self, account, thread, page["epoch"]))
                     page["model"] = self.provider.model
+                    view.stamp_page(page)
                     # A first visit to a retained root lacks a prior local window.
                     # The current native transcript can still be read and drawn.
                     if read_revision and gaps <= {"native_window_unavailable"}:
@@ -3140,6 +3145,7 @@ class Worker:
             controls = self._review_controls()
             page.update(controls, activity=controls["state"], state="page")
             page["model"] = self.provider.model
+            view.stamp_page(page)
             if len(json.dumps(page, ensure_ascii=False).encode()) > PROMPT_RESPONSE_LIMIT:
                 return {"state": "oversize"}
             return page

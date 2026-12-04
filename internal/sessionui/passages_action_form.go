@@ -248,21 +248,19 @@ func (f *passageActionForm) arguments(offer api.ReviewAvailableAction) (api.Revi
 	return args, ""
 }
 
-func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(int, string), end int, width int) {
+func (f *passageActionForm) panel(offer api.ReviewAvailableAction, width int) *passagePanel {
 	heading := actionOfferLabel(offer)
 	if offer.Target != "" {
 		heading += " · " + offer.Target
 	}
-	stage(2, displaytext.SingleLine(heading))
+	panel := &passagePanel{title: displaytext.SingleLine(heading)}
+	add := func(text string) { panel.rows = append(panel.rows, line{{text: displaytext.SingleLine(text)}}) }
 	form := offer.Forms[f.variant]
-	line := 3
 	if offer.Operation == "session.interrupt" {
-		stage(line, "affects the turn running when the provider receives it")
-		line++
+		add("affects the turn running when the provider receives it")
 	}
 	if len(offer.Forms) > 1 {
-		stage(line, displaytext.SingleLine(form.Label+" · pgup/pgdn for other forms"))
-		line++
+		add(form.Label + " · pgup/pgdn for other forms")
 	}
 	current := offer.Current
 	if isMCPCallback(offer.Operation) {
@@ -271,15 +269,16 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 		current = "current · " + current
 	}
 	for _, detail := range []string{offer.Scope, current} {
-		if detail != "" && line < end-3 {
-			stage(line, displaytext.SingleLine(detail))
-			line++
+		if detail != "" {
+			add(detail)
 		}
 	}
-	room := max(1, end-line-2)
-	first := max(0, f.field-room+1)
-	for i, field := range form.Fields[first:min(len(form.Fields), first+room)] {
-		focused := first+i == f.field
+	for i, field := range form.Fields {
+		focused := i == f.field
+		if focused {
+			panel.cursor = len(panel.rows)
+		}
+
 		value := f.values[field.Key]
 		if _, present := f.values[field.Key]; offer.Operation == "" && field.Kind == "text" && !field.Required && value == "" && present {
 			value = "(empty string)"
@@ -310,16 +309,14 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 		if isMCPCallback(offer.Operation) && f.values[field.Key] != "" {
 			value = "(address entered)"
 		}
-		stage(line+i, displaytext.SingleLine(marker+label+" · "+value))
+		add(marker + label + " · " + value)
 	}
-	if f.problem != "" {
-		stage(end-1, displaytext.SingleLine(f.problem))
-	}
+	panel.status = displaytext.SingleLine(f.problem)
 	help := "enter confirms · esc cancels"
 	if offer.Operation == "" {
 		help = "enter sends form · esc back"
 		if f.field < len(form.Fields) && f.problem == "" {
-			stage(end-1, displaytext.SingleLine(form.Fields[f.field].Description))
+			panel.status = displaytext.SingleLine(form.Fields[f.field].Description)
 		}
 	}
 	if signInURL(offer) != "" {
@@ -340,5 +337,20 @@ func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(in
 	if offer.Operation == "" && len(form.Fields) > 0 && form.Fields[f.field].Kind == "text" {
 		help = "ctrl+u unset · " + help
 	}
-	stage(end, help)
+	panel.hint = help
+	return panel
+}
+
+// Work confirmations occupy their existing full screen. Native conversation
+// decisions use the same form, with the transcript above its bottom panel.
+func (f *passageActionForm) paint(offer api.ReviewAvailableAction, stage func(int, string), end, width int) {
+	panel := f.panel(offer, width)
+	stage(2, panel.title)
+	room := max(0, end-4)
+	start := max(0, panel.cursor-room+1)
+	for i, row := range panel.rows[start:min(len(panel.rows), start+room)] {
+		stage(3+i, row[0].text)
+	}
+	stage(end-1, panel.status)
+	stage(end, panel.hint)
 }

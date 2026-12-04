@@ -80,8 +80,9 @@ func (p *passageView) answerPanels() []api.ReviewInteraction {
 
 func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 	p.answer = &prompt
+	p.answerTop = -1
+	p.noteField = false
 	p.answerForm = nil
-	p.answerTop = 0
 	p.answerTarget, p.answerEpoch = *p.latest.Target, p.latest.Epoch
 	p.answerManaged = p.candidatePage()
 	if prompt.ResponseMode == "message" {
@@ -90,6 +91,9 @@ func (p *passageView) selectAnswer(prompt api.ReviewInteraction) {
 	draft := p.questionDraft()
 	p.answerField = min(max(0, draft.Field), max(0, len(prompt.Fields)-1))
 	p.answerText, p.answerChoice, p.answerFeedback = draft.Text, draft.Choice, ""
+	if p.answerChoice < 0 && len(prompt.Choices) > 0 {
+		p.answerChoice = 0
+	}
 	p.notice = ""
 }
 
@@ -108,6 +112,14 @@ func (p *passageView) showInteraction(work string) {
 			}
 			p.selectAnswer(question)
 			return
+		}
+	}
+	if work == "" {
+		for _, q := range p.pageInteractions() {
+			if q.ResponseMode != "message" {
+				p.selectAnswer(q)
+				return
+			}
 		}
 	}
 	for _, prompt := range p.answerPanels() {
@@ -293,7 +305,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			p.attachmentPicker = picker
 			p.notice = ""
 		}
-	case "esc", "alt+i":
+	case "alt+i":
 		p.answer = nil
 		p.answerText, p.answerFeedback = "", ""
 	case "r":
@@ -314,7 +326,7 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 			p.selectAnswer(prompts[(i+1)%n])
 		}
 	case "pgup":
-		p.answerTop = max(0, p.answerTop-max(1, (p.height-8)/2))
+		p.answerTop = max(0, p.answerTop-max(1, p.height/2-1))
 	case "pgdown":
 		p.answerTop += max(1, (p.height-8)/2)
 	default:
@@ -326,13 +338,35 @@ func (p *passageView) answerKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (p *passageView) instantChoice(i int) tea.Cmd {
+	if i < 0 || i >= len(p.answer.Choices) || p.answerBusy != "" || p.answerFeedback != "" || p.answerAttempt() != nil {
+		return nil
+	}
+	p.answerChoice, p.answerText, p.noteField = i, "", false
+	return p.callbackAnswerKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
 func (p *passageView) answerFormOffer() api.ReviewAvailableAction {
 	return api.ReviewAvailableAction{Label: p.answer.Form.Label, Scope: p.answer.Message, Forms: []api.ReviewActionForm{*p.answer.Form}}
 }
 
 func (p *passageView) callbackAnswerKey(key tea.KeyPressMsg) tea.Cmd {
 	choices := p.answer.Choices
+	p.answerTop = -1
+	if p.answer.Form == nil && !p.noteField && key.Mod == 0 && key.Code >= '1' && key.Code <= '9' && len(choices) > 0 {
+		return p.instantChoice(int(key.Code - '1'))
+	}
 	switch key.String() {
+	case "tab":
+		if len(choices) > 0 && (p.answer.AllowsNote || p.answer.Form == nil && p.answer.AllowsText) {
+			p.noteField = !p.noteField
+			if p.noteField && !p.answer.AllowsNote {
+				p.answerChoice = len(choices)
+			}
+			if !p.noteField && p.answerChoice == len(choices) {
+				p.answerChoice = 0
+			}
+		}
 	case "up":
 		if len(choices) != 0 {
 			next := max(0, p.answerChoice-1)
@@ -446,7 +480,7 @@ func (p *passageView) editingAnswerText() bool {
 		return false
 	}
 	choices := len(p.answer.Choices)
-	return p.editingChoiceNote() || p.answer.Form == nil && p.answer.AllowsText && (choices == 0 || p.answerChoice == choices)
+	return p.noteField && p.editingChoiceNote() || p.answer.Form == nil && p.answer.AllowsText && (choices == 0 || p.noteField && p.answerChoice == choices)
 }
 
 func (p *passageView) editingChoiceNote() bool {
@@ -454,6 +488,17 @@ func (p *passageView) editingChoiceNote() bool {
 }
 
 func (p *passageView) insertAnswerText(text string) {
+	if text == "" {
+		return
+	}
+	if !p.noteField && len(p.answer.Choices) > 0 {
+		if p.answer.AllowsNote {
+			p.noteField = true
+		} else if p.answer.Form == nil && p.answer.AllowsText {
+			p.noteField = true
+			p.answerChoice = len(p.answer.Choices)
+		}
+	}
 	limit := api.ReviewTextLimit
 	if p.editingChoiceNote() {
 		limit -= len(p.answer.Choices[p.answerChoice])

@@ -302,6 +302,11 @@ func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			command = m.searchConversations(p.query)
 		}
 	case tickMsg:
+		for _, p := range m.managedViews {
+			if !p.stopReceipt.expires.IsZero() && !p.now().Before(p.stopReceipt.expires) {
+				p.stopReceipt = actionCaption{}
+			}
+		}
 		if m.rail.client == nil {
 			return m, tea.Batch(m.refresh(false), m.retryDraftLaunches(), syncTriage(m.ctx, m.client), tick())
 		}

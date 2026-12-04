@@ -148,7 +148,7 @@ func (p *passageView) quoteNearCaret() *api.ReviewComment {
 // its lines, so a changed, renamed or deleted file shows the same excerpt.
 func (p *passageView) openCodeQuote(chip api.ReviewComment) {
 	last, _ := codeLine(chip.Excerpt, len(chip.Excerpt))
-	p.diff = &checkoutDiff{ctx: p.ctx, client: p.client, ref: p.ref, request: api.ReviewPageRequest{Kind: "code-quote"},
+	p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: api.ReviewPageRequest{Kind: "code-quote"},
 		book:  capturedPage(api.ReviewPage{Blocks: []api.ReviewBlock{{ID: chip.ID, Source: chip.Source, VisibleText: chip.Excerpt}}}),
 		width: p.width, height: p.height, saved: &chip,
 		marks: []codeMark{{id: chip.ID, end: bookPos{0, last}, label: "note", note: chip.Comment}}}
@@ -182,7 +182,7 @@ func (p *passageView) showCurrentLines(r codeQuoteResult) {
 	saved := r.view
 	request := r.request
 	request.CodeQuote = nil
-	live := &checkoutDiff{ctx: p.ctx, client: p.client, ref: p.ref, request: request, cursor: request.Cursor,
+	live := &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: request, cursor: request.Cursor,
 		book: capturedPage(r.page), width: p.width, height: p.height, parent: saved}
 	if r.err == nil && reflect.DeepEqual(r.page.ReviewComment, saved.saved) {
 		live.mark(saved.saved, "")

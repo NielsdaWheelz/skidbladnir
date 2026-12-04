@@ -62,6 +62,9 @@ func (m *model) closeReaders() {
 }
 
 func (m *model) resumeReader(p *passageView) tea.Cmd {
+	if m.managed != p {
+		p.requestSeen = nil
+	}
 	if old := m.managed; old != nil && old != p {
 		old.sendAfterEdit = nil
 		old.drag = false
@@ -251,6 +254,13 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 		if p == event.from && !m.terminalLent {
 			p.cancelDictation()
 			p.retireCheckout()
+			p.book.folds = nil
+			p.book.bodies = nil
+			p.follow = true
+			p.showPage(p.latest, true)
+			p.copy = ""
+			p.reveal = nil
+			p.focus = passageEditor
 			m.managed = nil
 			m.selectVisit(p.ref)
 			return m.refresh(false), true
@@ -303,6 +313,8 @@ func (m *model) updateReader(message tea.Msg) (tea.Cmd, bool) {
 	case passageAnswerResult:
 		owner = event.view
 	case passageQueueReceipts:
+		owner = event.view
+	case passageClock:
 		owner = event.view
 	case passageTick:
 		if event.view == p && !m.terminalLent {

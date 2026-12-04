@@ -55,9 +55,11 @@ from ._review_items import (
     codex_code_files,
     codex_file_change,
     display_json,
+    review_timestamp,
     tool_content,
     visible_text,
 )
+from ._review_steps import codex_step
 from ._worker_terminal import WorkerTerminal
 from ._workflow_output import HANDOFF, WorkflowOutput
 from ._workflow_output import SERVER as WORKFLOW_SERVER
@@ -1844,6 +1846,7 @@ class CodexWorker:
             for entry in native.get("items", []):
                 self._observe_stop_item(thread, turn_id, entry, legacy=self._history_mode(thread) == "legacy")
             if thread == self.thread.id:
+                self.view.observe_turn(thread, _review_turn(native))
                 self.root_id = turn_id
                 if not archival:
                     self.view.observe_run(thread, turn_id, "running")
@@ -1905,6 +1908,8 @@ class CodexWorker:
             }
             if self.root_id == turn_id:
                 self.root_id = None
+            if thread == self.thread.id:
+                self.view.observe_turn(thread, _review_turn(native))
             if thread == self.thread.id and not archival:
                 limited = outcome.reason in ("quota_exhausted", "rate_limited")
                 reset = self.quota_reset if outcome.reason == "quota_exhausted" else None
@@ -1952,7 +1957,7 @@ class CodexWorker:
                 if message == "final":
                     turn.final_item = item_id
                 if item.get("type") == "commandExecution":
-                    self._show_output(f"running · {item.get('command', '')}", scope)
+                    self.terminal.show(visible_text(f"running · {item.get('command', '')}"))
             else:
                 turn.items.pop(item_id, None)
                 if thread == self.thread.id and item.get("type") == "userMessage":
@@ -3016,6 +3021,8 @@ def _row(
         if media:
             row = _tool_images.ToolImages(row, media)
     row["workId"] = turn if thread == conversation else thread
+    if step := codex_step(item, row["visibleText"]):
+        row["step"] = step
     if item["type"] == "fileChange" and item.get("status") == "completed":
         paths = []
         for change in item["changes"]:
@@ -3150,6 +3157,17 @@ def _legacy_passage_items(turn: dict[str, Any]) -> list[tuple[dict[str, Any], st
     ]
 
 
+def _review_turn(native: dict) -> dict:
+    record = {"id": native["id"]}
+    state = {"inProgress": "running", "completed": "done", "interrupted": "stopped", "failed": "failed"}.get(native.get("status"))
+    if state:
+        record["state"] = state
+    for source, name in (("startedAt", "startedAt"), ("completedAt", "endedAt")):
+        if stamp := review_timestamp(native.get(source)):
+            record[name] = stamp
+    return record
+
+
 async def _page(
     client: CodexAppServerClient,
     conversation: str,
@@ -3164,6 +3182,7 @@ async def _page(
     )
     native_items: list[tuple[dict[str, Any], str | None]] | None = None
     after = ""
+    turns = []
     if not turn:
         try:
             page = await client.request(
@@ -3186,6 +3205,8 @@ async def _page(
             return {"blocks": [], "next_cursor": ""}
         current = page["data"][0]
         turn = current["id"]
+        if thread == conversation:
+            turns.append(_review_turn(current))
         cutoff = turn if current["status"] == "completed" else ""
         next_turn = page.get("nextCursor") or ""
         if history_mode == "legacy":
@@ -3225,4 +3246,4 @@ async def _page(
         following = json.dumps([next_turn, "", "", "", ""], separators=(",", ":"))
     else:
         following = ""
-    return {"blocks": rows, "next_cursor": following}
+    return {"blocks": rows, "next_cursor": following, "turns": turns}

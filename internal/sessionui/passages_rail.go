@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/NielsdaWheelz/skidbladnir/internal/api"
 	"github.com/NielsdaWheelz/skidbladnir/internal/checkout"
-	"github.com/NielsdaWheelz/skidbladnir/internal/compositor"
+
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 )
 
@@ -79,7 +79,7 @@ func (p *passageView) checkoutAfterLatest(refresh bool) tea.Cmd {
 }
 
 func (p *passageView) readCheckout() tea.Cmd {
-	if p.width < compositor.WideColumns || p.gitTargetMissing {
+	if p.gitTargetMissing {
 		return nil
 	}
 	ref, client := p.ref, p.client
@@ -133,7 +133,7 @@ func (p *passageView) acceptCheckout(message passageCheckout) tea.Cmd {
 			p.notice = reviewError(message.err)
 			return nil
 		}
-		p.diff = &checkoutDiff{ctx: p.ctx, client: p.client, ref: p.ref, request: message.request,
+		p.diff = &checkoutDiff{ground: p.ground, ctx: p.ctx, client: p.client, ref: p.ref, request: message.request,
 			book: capturedPage(*message.diff), width: p.width, height: p.height}
 		return nil
 	}
