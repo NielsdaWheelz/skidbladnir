@@ -31,8 +31,12 @@ func (app *app) explain(ctx context.Context, message, command string) {
 
 func (app *app) openSession(ctx context.Context, ref string) clickResult {
 	result := clickResult{command: app.enterCommand(ref), message: "could not open this session. copy the command to open it in a terminal."}
+	if result.command == "" {
+		result.message = "this notification has no valid session reference. open the session from skid."
+		return result
+	}
 	local, err := fleet.ReadLocal(app.configPath)
-	if err != nil || result.command == "" {
+	if err != nil {
 		return result
 	}
 	terminal := local.Settings.Terminal
@@ -75,7 +79,7 @@ func (app *app) openSession(ctx context.Context, ref string) clickResult {
 		result.message, result.command = "the session opened in "+terminal+". select its window.", ""
 	case "denied":
 		result.message = denied
-	case "unavailable": // compile or preparation failed before the create command
+	case "unavailable": // compilation failed before the create command
 	default:
 		result.outcome, result.message = "unknown", uncertainWindow
 	}

@@ -316,9 +316,14 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
                 AuthorizeTerminal(request, args);
             } else if ([op isEqual:@"launch"]) {
                 NSDictionary *error = nil;
-                NSAppleEventDescriptor *answer = [[[NSAppleScript alloc] initWithSource:args] executeAndReturnError:&error];
+                NSAppleScript *script = [[NSAppleScript alloc] initWithSource:args];
+                if (![script compileAndReturnError:&error]) {
+                    Reply(request, YES, @"unavailable");
+                    return;
+                }
+                NSAppleEventDescriptor *answer = [script executeAndReturnError:&error];
                 NSInteger code = [error[NSAppleScriptErrorNumber] integerValue];
-                Reply(request, YES, answer.stringValue ?: (code == errAEEventNotPermitted ? @"denied" : @"unavailable"));
+                Reply(request, YES, answer.stringValue ?: (code == errAEEventNotPermitted ? @"denied" : @"unknown"));
             } else if ([op isEqual:@"health"]) {
                 if (delegate.health != nil) delegate.health.stringValue = args[@"text"];
                 Reply(request, YES, @{});
