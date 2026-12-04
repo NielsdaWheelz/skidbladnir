@@ -139,8 +139,7 @@ func entries(page api.ReviewPage) []entry {
 	// native root, even when a newer user message is closer on screen.
 	type root struct{ provider, thread, turn string }
 	type fold struct {
-		first  int
-		exists bool
+		first, header int
 	}
 	completed := make(map[root]fold)
 	for first := 0; first < len(blocks); {
@@ -254,8 +253,15 @@ func entries(page api.ReviewPage) []entry {
 				}
 			}
 		}
-		if b := blocks[first]; over && isStrip(b) && b.Source.Kind == "item" && b.Source.Turn != "" && b.Source.Turn != page.CurrentRoot && (!found || turn.State != "running") {
-			completed[root{b.Source.Provider, b.Source.Thread, b.Source.Turn}] = fold{first, foldAt >= 0}
+		b := blocks[first]
+		if over && b.Source.Kind == "item" && mainBlock(b) && b.Source.Turn != "" && b.Source.Turn != page.CurrentRoot && (!found || turn.State != "running") {
+			// A retained page may begin at the final answer, with its prompt on
+			// the previous page. The native item still identifies the same root.
+			header := foldAt
+			if header < 0 && workEnd < end && reply(blocks[workEnd]) && blocks[workEnd].Source.Turn == b.Source.Turn {
+				header = workEnd
+			}
+			completed[root{b.Source.Provider, b.Source.Thread, b.Source.Turn}] = fold{first, header}
 		}
 		first = end
 	}
@@ -271,10 +277,12 @@ func entries(page api.ReviewPage) []entry {
 		}
 		e := &out[i]
 		e.stretch, e.over, e.work = f.first, true, true
-		if !f.exists {
-			e.fold = "turn details"
-			f.exists = true
+		if f.header < 0 {
+			f.header = i
 			completed[key] = f
+		}
+		if out[f.header].fold == "" {
+			out[f.header].fold = "turn details"
 		}
 	}
 	return out
