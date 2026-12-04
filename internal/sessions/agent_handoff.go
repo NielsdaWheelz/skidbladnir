@@ -309,15 +309,9 @@ func (m *Manager) releaseHandoff(ctx context.Context, h *conversationHandoff) er
 	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	tick := time.NewTicker(35 * time.Millisecond)
-	defer tick.Stop()
-	for !m.previousWriterExited(h.Owner, boot) {
-		select {
-		case <-wait.Done():
-			h.Reason = "waiting for the original writer to exit"
-			return m.saveHandoff(*h)
-		case <-tick.C:
-		}
+	if !m.waitForWriterExit(wait, h.Owner, boot) {
+		h.Reason = "waiting for the original writer to exit"
+		return m.saveHandoff(*h)
 	}
 	if h.Request.Worktree != nil {
 		if receipt.ResumeNative == nil {

@@ -390,7 +390,7 @@ func terminalCodeForSessionError(err error) terminal.ErrorCode {
 func (gateway *Gateway) closeSession(ctx context.Context, input sessions.KillInput) (closeErr error) {
 	defer func() {
 		if !errors.Is(closeErr, sessions.ErrSessionDeleteUnknown) {
-			gateway.finishClose(ctx, input.IdentityToken, input.CloseID, closeErr == nil)
+			gateway.finishClose(ctx, input.IdentityToken, input.CloseID, closeErr == nil || errors.Is(closeErr, sessions.ErrManagedWriterExitUnconfirmed))
 		}
 	}()
 	startedAt := time.Now()

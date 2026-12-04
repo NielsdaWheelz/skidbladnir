@@ -356,7 +356,7 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 					outcome.Attempt = "refused"
 				}
 			}
-			if result.Error.Dispatch == "unknown" {
+			if result.Error.Dispatch == "unknown" && !(result.Error.fromGateway && result.Error.Code == "ManagedCloseUnconfirmed") {
 				outcome.Terminal = "unknown"
 				if interrupt {
 					outcome.Interrupt = "unknown"

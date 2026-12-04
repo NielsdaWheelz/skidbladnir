@@ -99,7 +99,7 @@ func (m *model) historyText() []string {
 	}
 	if r.Failure != nil {
 		reason := fleetview.ErrorMessage(*r.Failure, d.request)
-		if r.Failure.Dispatch == "unknown" {
+		if r.Failure.Dispatch == "unknown" && r.Failure.Code != "ManagedCloseUnconfirmed" && r.Failure.Code != "ManagedWriterExitUnconfirmed" {
 			reason = "step unconfirmed · " + r.Failure.Code
 		}
 		lines = append(lines, "operation · "+reason)

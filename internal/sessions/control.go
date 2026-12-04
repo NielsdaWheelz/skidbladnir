@@ -12,11 +12,13 @@ import (
 
 // The terminal target sentinels are tmux's own; consumers keep these names.
 var (
-	ErrTerminalTargetChanged = tmuxclient.ErrTargetChanged
-	ErrTerminalUnavailable   = tmuxclient.ErrUnavailable
-	ErrTerminalWriteUnknown  = tmuxclient.ErrWriteUnknown
-	ErrSessionDeleteUnknown  = errors.New("session deletion is unknown")
-	ErrManagedCloseBlocked   = errors.New("the agent could not confirm it stopped. inspect current work, then close the session.")
+	ErrTerminalTargetChanged        = tmuxclient.ErrTargetChanged
+	ErrTerminalUnavailable          = tmuxclient.ErrUnavailable
+	ErrTerminalWriteUnknown         = tmuxclient.ErrWriteUnknown
+	ErrSessionDeleteUnknown         = errors.New("session deletion is unknown")
+	ErrManagedCloseUnconfirmed      = errors.New("could not confirm the native stop. the terminal remains open; inspect current work before closing again.")
+	ErrManagedWriterExitUnconfirmed = errors.New("the terminal closed, but the local agent has not confirmed exit. check the saved conversation before reopening.")
+	ErrManagedCloseBlocked          = errors.New("the agent could not confirm it stopped. inspect current work, then close the session.")
 )
 
 type TerminalTarget struct {

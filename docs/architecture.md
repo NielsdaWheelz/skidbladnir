@@ -1809,8 +1809,9 @@ beside the fleet commands of [§4](#fleet-interfaces) and `update`/`uninstall`.
   status and evidence from that sample, replacing the row's status.
 - **wait** follows [terminal control](#terminal-control), item 4.
 - **stop** interrupts an ordinary terminal. **close** closes a managed agent's
-  terminal and keeps its saved history. already-started external work may
-  continue. for ordinary terminals, close sends one interrupt and waits for
+  local provider and terminal and keeps its saved history. closure checks the
+  original writer process and generation lock. already-started external work
+  may continue. for ordinary terminals, close sends one interrupt and waits for
   confirmed delivery before deleting that terminal.
   `close --terminal-only` closes without interrupting. a parent lists its
   complete branch before interactive confirmation. redirected input/output

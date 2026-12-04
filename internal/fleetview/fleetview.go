@@ -101,6 +101,14 @@ func ErrorMessage(failure fleetclient.Failure, request fleetclient.Request) stri
 	if (request.Operation == "start" || request.Operation == "shell") && !failure.Target.IsZero() {
 		return "terminal was created (" + failure.Target.Handle() + "); creation follow-up failed. refresh to inspect it."
 	}
+	switch failure.Code {
+	case "ManagedCloseBlocked":
+		return "the agent could not confirm it stopped. inspect current work, then close the session."
+	case "ManagedCloseUnconfirmed":
+		return "native stop unconfirmed. the terminal remains open; inspect current work before closing again."
+	case "ManagedWriterExitUnconfirmed":
+		return "the terminal closed. local agent exit is unconfirmed."
+	}
 	if failure.Dispatch == "unknown" {
 		if request.Operation == "rename" {
 			return "name change outcome unknown. checking tmux."

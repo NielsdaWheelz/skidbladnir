@@ -85,29 +85,57 @@ func (manager *Manager) stopClosingWriter(ctx context.Context, input KillInput, 
 	if err != nil || bootErr != nil || boot != held.Boot || held.Socket != a.WorkerSocket || held.PID != a.PID || held.Start != a.StartIdentity || held.Target == nil || held.Target.TmuxID != input.TmuxID || held.Target.IdentityToken != input.IdentityToken || held.Target.PaneID != pane {
 		return none, ErrTerminalTargetChanged
 	}
-	for _, action := range controls.AvailableActions {
-		if action.Operation != "session.restart" || action.Target == "" || action.Reason != "" {
-			continue
+	owner, err := manager.CurrentConversation(ctx, controls.Thread)
+	if err != nil || owner.Provider != expected.Provider || owner.Account != account || owner.Profile != string(a.Profile) {
+		return none, ErrTerminalTargetChanged
+	}
+	id := controls.PreparedClose
+	var target string
+	if id == "" {
+		for _, action := range controls.AvailableActions {
+			if action.Operation == "session.restart" && action.Reason == "" {
+				target = action.Target
+				break
+			}
 		}
+		if target == "" {
+			return none, ErrManagedCloseBlocked
+		}
+		id = localLaunchID("explicit-close", input.CloseID+"\x00"+input.IdentityToken)
+	} else if !api.ValidUUID(id) {
+		return none, ErrManagedCloseUnconfirmed
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+controls.Thread+"\x00"+controls.Epoch+"\x00"+owner.Native)))
+	read := managedworker.Request{Op: "review-receipt", ActionID: id, Thread: controls.Thread}
+	req := read
+	if target != "" {
 		op := "review-action"
 		if controls.CloseAfterStop {
 			op = "session-close"
 		}
-		id := localLaunchID("explicit-close", input.CloseID+"\x00"+input.IdentityToken)
-		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(id+"\x00"+controls.Thread+"\x00"+controls.Epoch+"\x00"+action.Target)))
-		receipt, err := managedworker.Call(ctx, held.Socket, managedworker.Request{Op: op, SessionProtocol: api.ManagedSessionProtocol, ActionID: id, Thread: controls.Thread, Epoch: controls.Epoch, Digest: digest, Operation: action.Operation, TargetID: action.Target})
-		if err == nil && receipt.ActionID == id && receipt.Digest == digest && receipt.Thread == controls.Thread && receipt.Epoch == controls.Epoch && receipt.State == "applied" && api.ValidAgentThread(receipt.NativeID) {
-			return held, nil
-		}
+		req = managedworker.Request{Op: op, SessionProtocol: api.ManagedSessionProtocol, ActionID: id, Thread: controls.Thread, Epoch: controls.Epoch, Digest: digest, Operation: "session.restart", TargetID: target}
+	}
+	receipt, err := managedworker.Call(ctx, held.Socket, req)
+	if err != nil && target != "" && ctx.Err() == nil {
+		// The stop can commit before its reply is lost. Read it without dispatching again.
+		receipt, err = managedworker.Call(ctx, held.Socket, read)
+	}
+	if err != nil || receipt.ActionID != id || receipt.Digest != digest || receipt.Thread != controls.Thread || receipt.Epoch != controls.Epoch {
+		return none, ErrManagedCloseUnconfirmed
+	}
+	if receipt.State == "applied" && receipt.NativeID == owner.Native {
+		return held, nil
+	}
+	if receipt.State == "refused" || receipt.State == "invalid" {
 		return none, ErrManagedCloseBlocked
 	}
-	return none, ErrManagedCloseBlocked
+	return none, ErrManagedCloseUnconfirmed
 }
 
-func (manager *Manager) waitForWriterExit(ctx context.Context, held agentWriter) bool {
+func (manager *Manager) waitForWriterExit(ctx context.Context, held agentWriter, boot string) bool {
 	tick := time.NewTicker(35 * time.Millisecond)
 	defer tick.Stop()
-	for !manager.previousWriterExited(held, held.Boot) {
+	for !manager.previousWriterExited(held, boot) {
 		select {
 		case <-ctx.Done():
 			return false
