@@ -2657,8 +2657,8 @@ A click runs
 `do script`, per the accepted `terminal`. macos may ask for automation permission
 before dispatch. if the terminal confirms creation, the click acknowledges its
 original episode even when focusing the window fails. if permission is denied
-or creation is unconfirmed, the hub keeps the episode open. the alert offers
-the exact command to copy. another sync never opens a window or repeats the sound.
+or creation is unconfirmed, the click leaves the episode open. a separate window
+shows the exact command to select or copy. quitting also closes that window. another sync never opens a window or repeats the sound.
 
 `skid notifications setup` exists only on macOS; elsewhere it exits 2.
 

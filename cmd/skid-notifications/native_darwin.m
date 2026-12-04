@@ -89,9 +89,26 @@ static NSDictionary *Notice(UNNotificationRequest *request) {
              @"body": request.content.body};
 }
 
-@interface SkidDelegate : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
+// One nonmodal recovery window owns one failed click and its exact command.
+@interface SkidRecoveryWindow : NSWindow
+@property(nonatomic) uint64_t request;
+@property(nonatomic, copy) NSString *command;
+- (void)copyCommand:(id)sender;
+@end
+
+@implementation SkidRecoveryWindow
+- (void)copyCommand:(id)sender {
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:self.command forType:NSPasteboardTypeString];
+    [self close];
+}
+@end
+
+@interface SkidDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate>
 @property(nonatomic) NSWindow *setupWindow;
 @property(nonatomic) NSTextField *health;
+@property(nonatomic) NSMutableSet<SkidRecoveryWindow *> *recoveryWindows;
+- (void)showRecovery:(uint64_t)request message:(NSString *)message command:(NSString *)command;
 - (void)showWindow;
 @end
 
@@ -175,6 +192,49 @@ static NSDictionary *Notice(UNNotificationRequest *request) {
     Emit(@{@"kind": @"setup"});
 }
 
+- (void)showRecovery:(uint64_t)request message:(NSString *)message command:(NSString *)command {
+    CGFloat width = 450, height = command.length ? 166 : 124;
+    SkidRecoveryWindow *window = [[SkidRecoveryWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    window.request = request;
+    window.command = command;
+    window.title = @"skid notifications";
+    window.releasedWhenClosed = NO;
+    window.delegate = self;
+
+    NSTextField *label = [NSTextField wrappingLabelWithString:message];
+    label.frame = NSMakeRect(20, height - 74, width - 40, 54);
+    label.selectable = YES;
+    [window.contentView addSubview:label];
+    if (command.length) {
+        NSTextField *field = [NSTextField textFieldWithString:command];
+        field.frame = NSMakeRect(20, 59, width - 40, 24);
+        field.font = [NSFont monospacedSystemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightRegular];
+        field.editable = NO;
+        field.selectable = YES;
+        field.usesSingleLineMode = YES;
+        [field setAccessibilityLabel:@"session command"];
+        [window.contentView addSubview:field];
+        NSButton *copy = [NSButton buttonWithTitle:@"copy session command" target:window action:@selector(copyCommand:)];
+        copy.frame = NSMakeRect(width - 270, 14, 174, 30);
+        [window.contentView addSubview:copy];
+    }
+    NSButton *done = [NSButton buttonWithTitle:@"ok" target:window action:@selector(performClose:)];
+    done.frame = NSMakeRect(width - 92, 14, 76, 30);
+    done.keyEquivalent = @"\r";
+    [window.contentView addSubview:done];
+    [self.recoveryWindows addObject:window];
+    [window center];
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    SkidRecoveryWindow *window = notification.object;
+    Reply(window.request, YES, @{});
+    [self.recoveryWindows removeObject:window];
+}
+
 - (void)allow:(id)sender {
     [UNUserNotificationCenter.currentNotificationCenter
         requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
@@ -207,6 +267,7 @@ int skid_native_run(const char *port_name) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         delegate = [SkidDelegate new];
+        delegate.recoveryWindows = [NSMutableSet set];
         NSApp.delegate = delegate;
         UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
         CFMessagePortSetDispatchQueue(port, dispatch_get_main_queue());
@@ -218,18 +279,13 @@ int skid_native_run(const char *port_name) {
 }
 
 void skid_native_stop(void) {
-    CFRunLoopRef main = CFRunLoopGetMain();
-    // A denial alert runs its own event loop. AppKit's stop: would exit only
-    // that loop. Dismiss it there and stop the application in its outer mode.
-    CFRunLoopPerformBlock(main, (__bridge CFStringRef)NSModalPanelRunLoopMode, ^{ [NSApp abortModal]; });
-    CFRunLoopPerformBlock(main, kCFRunLoopDefaultMode, ^{
+    dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp stop:nil];
         NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
             location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
             subtype:0 data1:0 data2:0];
         [NSApp postEvent:event atStart:NO];
     });
-    CFRunLoopWakeUp(main);
 }
 
 // Apple requires a running target and an off-main permission check. Opening
@@ -339,17 +395,7 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
                 if (delegate.health != nil) delegate.health.stringValue = args[@"text"];
                 Reply(request, YES, @{});
             } else if ([op isEqual:@"error"]) {
-                NSAlert *alert = [NSAlert new];
-                alert.messageText = args[@"text"];
-                [alert addButtonWithTitle:@"ok"];
-                [NSApp activateIgnoringOtherApps:YES];
-                NSString *command = args[@"command"];
-                if (command.length != 0) [alert addButtonWithTitle:@"copy session command"];
-                if ([alert runModal] == NSAlertSecondButtonReturn) {
-                    [NSPasteboard.generalPasteboard clearContents];
-                    [NSPasteboard.generalPasteboard setString:command forType:NSPasteboardTypeString];
-                }
-                Reply(request, YES, @{});
+                [delegate showRecovery:request message:args[@"text"] command:args[@"command"]];
             } else {
                 Reply(request, NO, @{});
             }
