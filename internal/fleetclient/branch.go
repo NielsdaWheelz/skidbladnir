@@ -356,10 +356,18 @@ func (client *Client) ConfirmClose(ctx context.Context, plan ClosePlan) (report 
 					outcome.Attempt = "refused"
 				}
 			}
-			if result.Error.Dispatch == "unknown" && !(result.Error.fromGateway && result.Error.Code == "ManagedCloseUnconfirmed") {
-				outcome.Terminal = "unknown"
-				if interrupt {
-					outcome.Interrupt = "unknown"
+			if result.Error.Dispatch == "unknown" {
+				switch {
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedCloseUnconfirmed":
+					// The gateway kept the pane open after an inconclusive native stop.
+					outcome.Terminal = "remaining"
+				case target.Managed.PID != 0 && result.Error.fromGateway && result.Error.Code == "ManagedWriterExitUnconfirmed":
+					outcome.Terminal = "closed"
+				default:
+					outcome.Terminal = "unknown"
+					if interrupt {
+						outcome.Interrupt = "unknown"
+					}
 				}
 			}
 			return report

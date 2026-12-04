@@ -40,6 +40,9 @@ func (d actionDetail) closeSummary() string {
 			unknown++
 		}
 	}
+	if r.Failure != nil && r.Failure.Code == "ManagedWriterExitUnconfirmed" {
+		return d.name + " · terminal closed, local agent exit unconfirmed"
+	}
 	if closed > 0 && closed == len(r.Targets) && r.CleanupFailure != nil && r.Failure == nil && len(r.FenceFailures) == 0 {
 		return d.name + " closed · former parent cleanup unconfirmed"
 	}
