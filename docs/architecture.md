@@ -2581,7 +2581,9 @@ question stays visible on the session without generating a new alert.
 7. Acknowledgement is the owner's, held by the hub. `POST handled {slot,
    episode, readyGeneration}`: each nonzero field applies only while it equals
    the record's current value, so stale acks are no-ops, and every well-formed
-   body answers 204. Dismiss and click send the episode; a visit (`skid enter`,
+   body answers 204. dismiss sends the episode. a phone click sends it immediately.
+   a mac click sends the clicked episode after the terminal confirms creation.
+   a visit (`skid enter`,
    browser entry, the phone's terminal page) reads its row while dialing and,
    after the first nonempty output, sends that row's episode and ready
    generation. The state read runs beside dialing and never delays output.
@@ -2652,7 +2654,11 @@ up to three seconds for acknowledgement. the private owner file identifies
 the message port across directory aliases and admits one app per state directory.
 A click runs
 `skid --config STATE enter --ref REF` in a new Ghostty window or Apple Terminal
-`do script`, per the accepted `terminal`.
+`do script`, per the accepted `terminal`. macos may ask for automation permission
+before dispatch. if the terminal confirms creation, the click acknowledges its
+original episode even when focusing the window fails. if permission is denied
+or creation is unconfirmed, the hub keeps the episode open. the alert offers
+the exact command to copy. another sync never opens a window or repeats the sound.
 
 `skid notifications setup` exists only on macOS; elsewhere it exits 2.
 

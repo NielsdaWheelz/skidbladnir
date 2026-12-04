@@ -9,14 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/NielsdaWheelz/skidbladnir/internal/attention"
-	"github.com/NielsdaWheelz/skidbladnir/internal/fleet"
 	"github.com/NielsdaWheelz/skidbladnir/internal/fleetclient"
 	"github.com/NielsdaWheelz/skidbladnir/internal/macnotifications"
 )
@@ -59,6 +56,8 @@ func run(ctx context.Context, configPath, skidPath string) error {
 func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	pendingClicks := make(map[attention.Handled]bool)
+	finishedClick := make(chan attention.Handled)
 	stopStream := func() {}
 	open := func() {
 		stopStream()
@@ -76,6 +75,8 @@ func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 		select {
 		case <-ctx.Done():
 			return
+		case click := <-finishedClick:
+			delete(pendingClicks, click)
 		case <-app.hints:
 			due = true
 		case <-bridge.wake:
@@ -93,14 +94,27 @@ func (app *app) loop(ctx context.Context, quit context.CancelFunc) {
 				case "ready", "wake", "setup":
 					open()
 				case "dismiss", "click":
-					if event.Kind == "click" {
-						workers.Go(func() { app.openSession(ctx, event.Ref) })
-					}
-					// The owner has seen this episode: this process never posts it again,
-					// even when it was an earlier process's notice or the ack fails.
-					app.alerted[event.Slot] = event.Episode
-					if app.client != nil && app.client.NotificationHandled(ctx, attention.Handled{Slot: event.Slot, Episode: event.Episode}) != nil {
-						fmt.Fprintln(os.Stderr, "notification acknowledgement unavailable")
+					click := attention.Handled{Slot: event.Slot, Episode: event.Episode}
+					// A consumed notice never beeps twice, even if the window failed.
+					app.alerted[event.Slot] = max(app.alerted[event.Slot], event.Episode)
+					client := app.client
+					if event.Kind == "dismiss" {
+						acknowledge(ctx, client, click)
+					} else if !pendingClicks[click] {
+						pendingClicks[click] = true
+						workers.Go(func() {
+							result := app.openSession(ctx, event.Ref)
+							if result.outcome == "opened" || result.outcome == "unfocused" {
+								acknowledge(ctx, client, click)
+							}
+							if ctx.Err() == nil && result.message != "" {
+								app.explain(ctx, result.message, result.command)
+							}
+							select {
+							case finishedClick <- click:
+							case <-ctx.Done():
+							}
+						})
 					}
 				case "quit":
 					quit()
@@ -202,34 +216,8 @@ func (app *app) stream(ctx context.Context, client *fleetclient.Client) {
 	}
 }
 
-// openSession opens the clicked session's exact lifetime in the configured
-// terminal, or explains why it could not.
-func (app *app) openSession(ctx context.Context, ref string) {
-	text := "notification delivery unavailable."
-	if local, err := fleet.ReadLocal(app.configPath); err == nil {
-		// AppleScript string escaping and shell argument escaping are separate boundaries.
-		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-		command := strconv.Quote(quote(app.skidPath) + " --config " + quote(app.configPath) + " enter --ref " + quote(ref))
-		script := ""
-		switch local.Settings.Terminal {
-		case "ghostty":
-			text = "could not open ghostty. open the session from skid."
-			script = "with timeout of 2 seconds\ntell application id \"com.mitchellh.ghostty\"\n" +
-				"set cfg to new surface configuration\nset command of cfg to " + command + "\n" +
-				"set wait after command of cfg to true\nset created to new window with configuration cfg\n" +
-				"activate window created\nend tell\nend timeout"
-		case "apple-terminal":
-			text = "could not open terminal. open the session from skid."
-			script = "with timeout of 2 seconds\ntell application id \"com.apple.Terminal\"\n" +
-				"do script " + command + "\nactivate\nend tell\nend timeout"
-		}
-		if script != "" && bridge.call(ctx, "launch", struct {
-			Script string `json:"script"`
-		}{script}, nil) == nil {
-			return
-		}
+func acknowledge(ctx context.Context, client *fleetclient.Client, click attention.Handled) {
+	if client != nil && client.NotificationHandled(ctx, click) != nil {
+		fmt.Fprintln(os.Stderr, "notification acknowledgement unavailable")
 	}
-	_ = bridge.call(ctx, "error", struct {
-		Text string `json:"text"`
-	}{text}, nil)
 }

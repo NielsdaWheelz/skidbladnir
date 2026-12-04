@@ -227,6 +227,38 @@ void skid_native_stop(void) {
     });
 }
 
+// Apple requires a running target and an off-main permission check. Opening
+// the application does not dispatch the selected session's command.
+static void AuthorizeTerminal(uint64_t request, NSString *bundle) {
+    void (^authorize)(NSRunningApplication *) = ^(NSRunningApplication *app) {
+        if (app == nil || ![app.bundleIdentifier isEqual:bundle]) {
+            Reply(request, YES, @"unavailable");
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:app.processIdentifier];
+            OSStatus status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true);
+            Reply(request, YES, status == noErr ? @"allowed" :
+                  status == errAEEventNotPermitted ? @"denied" : @"unavailable");
+        });
+    };
+    NSRunningApplication *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].firstObject;
+    if (running != nil) {
+        authorize(running);
+        return;
+    }
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSURL *url = [workspace URLForApplicationWithBundleIdentifier:bundle];
+    if (url == nil) {
+        Reply(request, YES, @"unavailable");
+        return;
+    }
+    NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+    config.activates = NO;
+    [workspace openApplicationAtURL:url configuration:config
+        completionHandler:^(NSRunningApplication *app, NSError *error) { authorize(app); }];
+}
+
 void skid_native_send(uint64_t request, const char *operation, const char *payload) {
     @autoreleasepool {
         NSString *op = [NSString stringWithUTF8String:operation];
@@ -250,7 +282,7 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSDictionary *args = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            id args = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nil];
             UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
             if ([op isEqual:@"permission"]) {
                 [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
@@ -280,10 +312,13 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
                 [center removePendingNotificationRequestsWithIdentifiers:identifiers];
                 [center removeDeliveredNotificationsWithIdentifiers:identifiers];
                 Reply(request, YES, @{});
+            } else if ([op isEqual:@"authorizeTerminal"]) {
+                AuthorizeTerminal(request, args);
             } else if ([op isEqual:@"launch"]) {
                 NSDictionary *error = nil;
-                [[[NSAppleScript alloc] initWithSource:args[@"script"]] executeAndReturnError:&error];
-                Reply(request, error == nil, @{});
+                NSAppleEventDescriptor *answer = [[[NSAppleScript alloc] initWithSource:args] executeAndReturnError:&error];
+                NSInteger code = [error[NSAppleScriptErrorNumber] integerValue];
+                Reply(request, YES, answer.stringValue ?: (code == errAEEventNotPermitted ? @"denied" : @"unavailable"));
             } else if ([op isEqual:@"health"]) {
                 if (delegate.health != nil) delegate.health.stringValue = args[@"text"];
                 Reply(request, YES, @{});
@@ -292,7 +327,12 @@ void skid_native_send(uint64_t request, const char *operation, const char *paylo
                 alert.messageText = args[@"text"];
                 [alert addButtonWithTitle:@"ok"];
                 [NSApp activateIgnoringOtherApps:YES];
-                [alert runModal];
+                NSString *command = args[@"command"];
+                if (command.length != 0) [alert addButtonWithTitle:@"copy session command"];
+                if ([alert runModal] == NSAlertSecondButtonReturn) {
+                    [NSPasteboard.generalPasteboard clearContents];
+                    [NSPasteboard.generalPasteboard setString:command forType:NSPasteboardTypeString];
+                }
                 Reply(request, YES, @{});
             } else {
                 Reply(request, NO, @{});
