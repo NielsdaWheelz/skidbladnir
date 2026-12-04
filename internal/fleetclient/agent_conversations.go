@@ -53,6 +53,8 @@ func (client *Client) savedConversationReceipt(ctx context.Context, machine, id,
 		return receipt, Failed("invalid_input", "not_sent").Error
 	}
 	err := client.Review(ctx, machine, method, api.AgentConversationActionsPath+id, in, &receipt)
+	// Earlier gateways reject this well-formed GET as InvalidRequest. A host with
+	// observation returns ConversationActionNotFound only for an absent claim.
 	var failure *Failure
 	if method == http.MethodGet && errors.As(err, &failure) && failure.Code == "InvalidRequest" {
 		return receipt, Failed("ConversationObservationUnsupported", "not_sent").Error

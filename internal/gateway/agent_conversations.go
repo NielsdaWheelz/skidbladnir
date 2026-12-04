@@ -125,7 +125,11 @@ func (g *Gateway) agentConversationAction(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, sessions.ErrConversationActionConflict):
 		writeError(w, apiError{api.Error{Code: "ConversationActionConflict", Message: err.Error()}, http.StatusConflict})
 	case err != nil:
-		writeError(w, errorInternal)
+		failure := errorInternal
+		if action != nil {
+			failure.Dispatch = "unknown"
+		}
+		writeError(w, failure)
 	default:
 		writeJSON(w, http.StatusOK, receipt, nil)
 	}
